@@ -86,6 +86,58 @@ class OperationsProfileTests(unittest.TestCase):
         self.assertNotIn("<first value>", self.dialogue.arguments.atoms)
         self.assertNotIn("<operation>", self.dialogue.catalog)
 
+    def module_dialogue(self, **overrides):
+        binding = {"uses": "sensor.inspect", "capabilities": ["EXAMINE"],
+                   "requiredSystemConfig": {"sensor": [], "remoteSensor": ["endpoint"]},
+                   "inputs": {"object": "text", "count": "number", "active": "boolean", "credential": "secret"},
+                   "continuity": {"requires": [], "provides": []},
+                   "requiredInputs": ["object"], "sensitiveInputs": ["credential"], "additionalParams": False}
+        self.payload["input"]["moduleBindings"] = [dict(binding, **overrides)]
+        self.payload["input"]["request"]["userText"] += " Use 12 readings with active false."
+        return PROFILE.OperationDialogue(self.payload, bindings=True)
+
+    def test_model_selects_declared_action_system_type_and_typed_arguments_on_each_step(self):
+        dialogue = self.module_dialogue()
+        graph = self.graph({"object": "Café-42", "count": "12", "active": "false"},
+                           {"object": "east-9"}, edges=[{"from": 1, "to": 2}])
+        del graph["dependencies"]
+        for index, step in enumerate(graph["steps"]):
+            step.update(uses="sensor.inspect", systemType="sensor", after=[1] if index else [])
+        reply = dialogue.reply(graph)["normalizedIntent"]
+        first, second = reply["workflows"][0]["steps"]
+        self.assertEqual(["sensor", "sensor"], [s["type"] for s in reply["systems"]])
+        self.assertEqual([s["name"] for s in reply["systems"]], [first["params"]["system"], second["params"]["system"]])
+        self.assertEqual("sensor.inspect", first["uses"])
+        self.assertEqual([first["id"]], second["requires"])
+        self.assertIs(first["params"]["active"], False)
+        self.assertEqual(12, first["params"]["count"])
+        graph["steps"][1]["params"]["count"] = "east-9"
+        self.assertEqual("cannot-plan", dialogue.reply(graph)["kind"])
+
+    def test_binding_choices_exclude_unconfigured_systems_secrets_and_crossed_selectors(self):
+        dialogue = self.module_dialogue()
+        props, = [row["properties"] for row in dialogue.schema()["$defs"]["step"]["oneOf"]]
+        self.assertEqual({"object", "count", "active"}, set(props["params"]["properties"]))
+        self.assertEqual(["object"], props["params"]["required"])
+        graph = self.graph({"object": "east-9"})
+        step = graph["steps"][0]
+        del graph["dependencies"]
+        step.update(uses="sensor.inspect", systemType="sensor", after=[])
+        for key, value in (("uses", "sensor.delete"), ("systemType", "remoteSensor"), ("capability", "DELETE")):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                dialogue.reply(dict(graph, steps=[dict(step, **{key: value})]))
+        for after in ([1], [True], None, "1"):
+            with self.subTest(after=after), self.assertRaises(ValueError):
+                dialogue.reply(dict(graph, steps=[dict(step, after=after)]))
+        for params in ({}, {"object": "east-9", "credential": "east-9"}):
+            with self.assertRaises(ValueError):
+                dialogue.reply(dict(graph, steps=[dict(step, params=params)]))
+        self.assertEqual("clarify", dialogue.reply(dict(graph, steps=[dict(step, params={"object": {"ask": "Which object?"}})]))["kind"])
+        for overrides in ({"capabilities": []}, {"requiredInputs": ["credential"]}, {"requiredSystemConfig": {"remote": ["token"]}}):
+            with self.subTest(overrides=overrides):
+                schema = self.module_dialogue(**overrides).schema()
+                self.assertFalse(any("steps" in option["properties"] for option in schema["oneOf"]))
+
     def test_other_host_protocols_require_the_full_profile(self):
         self.payload["output_schema"] = {"properties": {}}
         with self.assertRaisesRegex(ValueError, "draft goal dialogue"):

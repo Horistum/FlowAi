@@ -116,9 +116,30 @@ def verify(root, cli, work, config, sequence, counter):
             and "resource" in operations["VERIFY"]["optionalParams"]
             and "system" in operations["VERIFY"]["bindingOnlyParams"],
             "Installed provider request must carry the executable catalog and binding restrictions")
+    verify_binding_draft(run, work, config, author, sequence, counter)
     verify_export(run, work, config_file, root, author, sequence, counter)
     verify_dialogue(run, work, config_file, structured, sequence, counter)
     verify_conversation(author, work, config_file, structured, sequence, counter)
+
+
+def verify_binding_draft(run, work, config, author, sequence, counter):
+    settings = copy.deepcopy(config)
+    settings["provider"]["includeModuleBindings"] = True
+    config_file = work / "bound-provider.json"
+    config_file.write_bytes(canonical(settings))
+    folder = work / "generated-binding"
+    url, branch = "https://github.com/example/habitat.git", "survey-9"
+    sequence([{"response": {"bindingDraft": {"summary": "Fetch the survey sources.", "questions": [],
+                               "steps": [{"capability": "CHECKOUT", "uses": "git.checkout", "systemType": "git",
+                                          "after": [], "params": {"branch": branch, "url": url}}]}}}])
+    plan = run(3, "plan", f"Check out {url} on branch {branch}.", "--out", folder, "--config", config_file)
+    require(plan["status"] == "plan-ready-for-review", "Compiler rejected the provider's module binding")
+    destination = work / "generated-binding-target"
+    result = subprocess.run([str(author), "export", "--run", str(folder), "--out", str(destination),
+                             "--target", "jenkins", "--expect", "CHECKOUT", "branch=" + branch, "url=" + url],
+                            cwd=work, text=True, capture_output=True)
+    require(result.returncode == 0 and f"git branch: '{branch}', url: '{url}'" in (destination / "Jenkinsfile").read_text()
+            and counter.read_text() == "1", "Reviewed module selection did not reach the executable file")
 
 
 def verify_export(run, work, config, root, author, sequence, counter):

@@ -94,6 +94,8 @@ class StepChoice:
 
     def schema(self):
         props = {k: {"const": v} for k, v in self.selector.items()}
+        if "uses" in props:
+            props["after"] = {"type": "array", "items": {"type": "integer", "minimum": 1}}
         params = record({k: {"$ref": "#/$defs/argument"} for k in self.fields}, self.required)
         return record({**props, "params": params})
 
@@ -117,10 +119,16 @@ def bound_choices(catalog, bindings):
             required = sorted(set(binding["requiredInputs"] + entry["requiredParams"]) - {"system"})
             if not set(required) <= fields.keys():
                 continue
+            details = [entry["description"]]
+            for relation in ("requires", "provides"):
+                channels = binding["continuity"][relation]
+                if channels:
+                    labels = [f"{c['kind'].lower()}:{c['name']}" for c in channels]
+                    details.append(relation + " " + ", ".join(labels))
             for system, required_config in binding["requiredSystemConfig"].items():
                 if not required_config:
                     yield StepChoice({"capability": name, "uses": binding["uses"], "systemType": system},
-                                     required, fields, entry["description"])
+                                     required, fields, " | ".join(details))
 
 
 def typed_literal(value, field_type):
@@ -182,10 +190,13 @@ class OperationDialogue:
         definitions = {}
         if steps:
             definitions = {"argument": self.arguments.schema(), "step": {"oneOf": steps}}
-            forms.extend([record({**answered, "steps": {"type": "array", "minItems": 1, "maxItems": 1, "items": step},
-                                  "dependencies": {"const": []}}),
-                          record({**answered, "steps": {"type": "array", "minItems": 2, "items": step},
-                                  "dependencies": {"type": "array", "items": edge}})])
+            if self.bindings:
+                forms.append(record({**answered, "steps": {"type": "array", "minItems": 1, "items": step}}))
+            else:
+                forms.extend([record({**answered, "steps": {"type": "array", "minItems": 1, "maxItems": 1, "items": step},
+                                      "dependencies": {"const": []}}),
+                              record({**answered, "steps": {"type": "array", "minItems": 2, "items": step},
+                                      "dependencies": {"type": "array", "items": edge}})])
         forms.append(record({**answered, "limitation": text}))
         return {"$defs": definitions, "oneOf": forms}
 
@@ -223,15 +234,24 @@ class OperationDialogue:
             '"dependencies":[{"from":1,"to":2}]}. Choose actual operations from the catalog below.'
         )
         if self.bindings:
-            directions += ("Conditions, failure paths, produced values and schedules need a richer document. Never execute work. "
-                           "Plan only the requested work using the declared module actions below. "
-                           "Each row gives capability, uses, systemType and named parameters (? means optional). "
-                           "Copy all three selectors from the same row. The system type declares an unconfigured "
-                           "system. If the request needs system configuration, credentials, or an unavailable "
-                           "action, report a limitation. Do not substitute another operation. A pipeline is the "
-                           "output format, not an additional step. Target export follows independent review.")
+            directions = (
+                "Design exactly the requested job using the supplied module actions. Each row lists the capability, "
+                "uses, systemType, parameters (? means optional), and any required or provided resources. "
+                "If a requested operation is unavailable, reply with an empty questions array and a limitation "
+                "identifying the unavailable operation. Asking the user to name or implement a missing action "
+                "cannot make it available. Ask one meaningful question only if an answer could complete this plan. "
+                "For a plan, number the steps from 1. On each step, list the numbers of the earlier steps it "
+                "depends on in after. Include user-requested ordering and dependencies on another step's output. "
+                "Use [] for an independent step. Copy capability, uses and systemType from one row. A system "
+                "has no configuration. Credentials, system configuration, conditions and schedules require a "
+                "richer profile. Copy arguments from the request or previous answers. A quote copies an exact "
+                "phrase and a context pointer supplies a typed value. Use an optional argument only when the "
+                "supplied value has the right meaning for that field. Omit it otherwise. Pipeline export "
+                "follows independent review. Never execute work."
+            )
             examples = (' A step has this shape: {"capability":"<operation>","uses":"<module.action>",'
-                        '"systemType":"<type>","params":{"<field>":"<user value>"}}.')
+                        '"systemType":"<type>","after":[],"params":{"<field>":"<user value>"}}. '
+                        'For a second step depending on the first, write "after":[1].')
         else:
             directions += ("Conditions, failure paths, produced values, schedules and module bindings need a richer "
                            "document. Describe the limitation for such a request. Never execute work.")
@@ -262,6 +282,16 @@ class OperationDialogue:
             raise ValueError("A partial plan cannot accompany questions.")
         if set(result) == {"summary", "questions", "limitation"} and isinstance(result["limitation"], str) and result["limitation"].strip():
             return {"kind": "cannot-plan", "reason": result["limitation"]}
+        if self.bindings and set(result) == {"summary", "questions", "steps"} and isinstance(result["steps"], list):
+            steps, edges = [], []
+            for index, raw in enumerate(result["steps"], 1):
+                if not isinstance(raw, dict) or not isinstance(raw.get("after"), list):
+                    raise ValueError("Expected an explicit list of prerequisite step numbers.")
+                steps.append({key: value for key, value in raw.items() if key != "after"})
+                edges.extend({"from": before, "to": index} for before in raw["after"])
+            result = {**result, "steps": steps, "dependencies": edges}
+        elif self.bindings:
+            raise ValueError("Expected a bound graph with prerequisites on each step.")
         if set(result) != {"summary", "questions", "steps", "dependencies"} or not isinstance(result["steps"], list) or not result["steps"]:
             raise ValueError("Expected questions, a limitation or a nonempty operation graph.")
         questions, steps, systems = [], [], []

@@ -88,6 +88,7 @@ internal object StandardCliCommands {
         val inputs: Map<String, String>,
         val requiredInputs: List<String>,
         val sensitiveInputs: List<String>,
+        val continuity: org.flowlang.modules.ContinuityContract,
         val additionalParams: Boolean
     )
 
@@ -110,6 +111,7 @@ internal object StandardCliCommands {
                     inputs = action.input.mapValues { it.value.type.wireName }.toSortedMap(),
                     requiredInputs = action.input.filterValues { it.required && it.defaultValue == null }.keys.sorted(),
                     sensitiveInputs = action.input.filterValues { it.sensitive || it.type.wireName == "secret" }.keys.sorted(),
+                    continuity = action.continuity,
                     additionalParams = action.additionalParams
                 )
             }

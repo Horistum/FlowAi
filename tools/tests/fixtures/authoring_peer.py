@@ -116,6 +116,10 @@ def provider():
     result = value.get("response", {"normalizedIntent": value, "report": {"openQuestions": []}})
     if "response" in value:
         result = from_input(result, request["input"])
+    if set(result) == {"bindingDraft"}:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "examples/goal-authoring"))
+        from operations_profile import OperationDialogue
+        result = OperationDialogue(request, bindings=True).reply(result["bindingDraft"])
     if "observationTemplate" in value:
         # Generic deterministic test agent: fill a response from delivered JSON facts.
         # No domain names, target adapters, requirements or filesystem reads are involved.

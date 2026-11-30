@@ -107,7 +107,7 @@ def configure(args):
     profile = args.profile or ("operations" if args.download_example else "full")
     if profile != "full":
         argv.extend(["--profile", profile])
-        version_label += "/bindings-v1" if profile == "bindings" else "/operations-v2"
+        version_label += "/bindings-v2" if profile == "bindings" else "/operations-v2"
     config = {"formatVersion": 1,
               "provider": {"id": "local-gguf", "model": model_id, "version": version_label,
                            "evidenceKind": "live", "credentialEnv": [],

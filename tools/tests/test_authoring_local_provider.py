@@ -59,13 +59,16 @@ class LocalProviderSetupTests(unittest.TestCase):
                     patch.object(PROVIDER.subprocess, "check_output", return_value="head"):
                 for index, (preset, profile, operations) in enumerate((
                     (PROVIDER.DEFAULT_EXAMPLE, None, True), (None, None, False),
-                    (PROVIDER.DEFAULT_EXAMPLE, "full", False), (None, "operations", True),
+                    (PROVIDER.DEFAULT_EXAMPLE, "full", False), (None, "operations", True), (None, "bindings", False),
                 )):
                     args = SimpleNamespace(model=model, download_example=preset, profile=profile, out=root / f"config-{index}.json")
                     PROVIDER.configure(args)
                     original = args.out.read_bytes()
                     provider = json.loads(original)["provider"]
                     self.assertEqual(operations, provider["argv"][-2:] == ["--profile", "operations"])
+                    self.assertEqual(profile == "bindings", provider.get("includeModuleBindings", False))
+                    if profile == "bindings":
+                        self.assertEqual(["--profile", "bindings"], provider["argv"][-2:])
                     with self.assertRaises(FileExistsError):
                         PROVIDER.configure(args)
                     self.assertEqual(original, args.out.read_bytes())
