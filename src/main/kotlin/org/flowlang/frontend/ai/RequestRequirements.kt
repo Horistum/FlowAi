@@ -8,8 +8,8 @@ import org.flowlang.effects.EffectDomain
 import org.flowlang.effects.EffectOperation
 import org.flowlang.intent.StandardCapability
 
-enum class RequirementOrigin { REVIEWER_AUTHORED, MODEL_EXTRACTED }
-enum class RequirementConfirmation { PROVISIONAL, CONFIRMED }
+enum class RequirementOrigin { REVIEWER_AUTHORED, MODEL_EXTRACTED, SOURCE_DECLARED }
+enum class RequirementConfirmation { PROVISIONAL, CONFIRMED, SOURCE_DEFINED }
 
 data class RequestRequirementsDocument(
     val formatVersion: Int,
@@ -30,6 +30,7 @@ data class RequirementSelector(
 
 @JsonTypeInfo(use = JsonTypeInfo.Id.NAME, include = JsonTypeInfo.As.PROPERTY, property = "kind")
 @JsonSubTypes(
+    JsonSubTypes.Type(SoleOperation::class, name = "sole-operation"),
     JsonSubTypes.Type(CapabilityCount::class, name = "capability-count"),
     JsonSubTypes.Type(ForbiddenCapability::class, name = "forbid-capability"),
     JsonSubTypes.Type(ForbiddenEffect::class, name = "forbid-effect"),
@@ -46,6 +47,8 @@ data class RequirementSelector(
     JsonSubTypes.Type(UnsupportedRequirement::class, name = "unsupported")
 )
 sealed interface FidelityCheck
+/** One unconditional node in the entire graph, including structural nodes and failure handlers. */
+data class SoleOperation(val capability: StandardCapability) : FidelityCheck
 data class CapabilityCount(val selector: RequirementSelector, val minimum: Int = 1, val maximum: Int? = null) : FidelityCheck
 data class ForbiddenCapability(val capability: StandardCapability) : FidelityCheck
 data class ForbiddenEffect(val domain: EffectDomain, val operation: EffectOperation, val resource: String? = null) : FidelityCheck

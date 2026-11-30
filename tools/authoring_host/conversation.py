@@ -87,6 +87,9 @@ def show_result(view):
         for key, value in view.get("reviewNotes", {}).items():
             print(f"{key}: {_display(value)}")
         print("Portable plan:", _display(view["planFile"]))
+    if "sourceGoalReview" in view:
+        for identifier in view["sourceGoalReview"]["unmet"]:
+            print("Unmet source requirement:", _display(identifier))
     for finding in view.get("diagnostics", []):
         print("Compiler diagnostic:", _display(finding))
     if view.get("reviewFile"):

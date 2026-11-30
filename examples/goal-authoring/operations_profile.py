@@ -383,3 +383,43 @@ class OperationDialogue:
                            "confidence": {k: 0 for k in ("overall", "intentType", "entities", "dependencies", "safety")},
                            "explanation": ["The model selected catalog operations, supplied literals and dependency edges. "
                                            "The local profile supplies the proposal envelope. Confidence is unmeasured."]}}
+
+
+class SourceOperationDialogue(OperationDialogue):
+    """The source reader owns the operation and its literals. Select a compatible implementation."""
+
+    def __init__(self, payload):
+        super().__init__(payload, bindings=True)
+        operation = self.inputs["sourceOperation"]
+        self.capability = operation["capability"]
+        self.params = operation["parameters"]
+        self.choices = {(c.selector["uses"], c.selector["systemType"]): c for c in self.catalog.values()
+                        if c.selector["capability"] == self.capability and
+                        set(c.required) <= self.params.keys() <= c.fields.keys()}
+
+    def schema(self):
+        if not self.choices:
+            return record({"unavailable": {"const": True}})
+        return {"oneOf": [record({"uses": {"const": uses}, "systemType": {"const": system}})
+                          for uses, system in self.choices]}
+
+    def messages(self):
+        return self.conversation(
+            "The original request specifies " + self.capability + " with " + json.dumps(self.params) +
+            ". Choose a declared action and system type for that operation. Available actions:\n" +
+            "\n".join(choice.row() for choice in self.choices.values()))
+
+    def reply(self, result):
+        if not self.choices and result == {"unavailable": True}:
+            return {"kind": "cannot-plan", "reason": f"No eligible installed literal binding for {self.capability}."}
+        if not isinstance(result, dict) or set(result) != {"uses", "systemType"}:
+            raise ValueError("Expected an implementation selection for the source operation")
+        choice = self.choices.get((result["uses"], result["systemType"]))
+        if choice is None:
+            raise ValueError("Unknown implementation selection for the source operation")
+        step = {**choice.selector, "params": {key: {"quote": value} for key, value in self.params.items()}, "after": []}
+        reply = super().reply({"summary": self.inputs["request"]["userText"], "questions": [], "steps": [step]})
+        if "report" in reply:
+            reply["report"]["explanation"] = ["The source reader supplied the operation and its literal arguments. "
+                                              "The model selected the module action and system type."]
+        return reply

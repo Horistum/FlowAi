@@ -117,10 +117,79 @@ def verify(root, cli, work, config, sequence, counter):
             and "resource" in operations["VERIFY"]["optionalParams"]
             and "system" in operations["VERIFY"]["bindingOnlyParams"],
             "Installed provider request must carry the executable catalog and binding restrictions")
+    verify_source_goal(run, work, config_file, root, author, sequence, counter)
     verify_binding_draft(run, work, config, author, sequence, counter)
     verify_export(run, work, config_file, root, author, sequence, counter)
     verify_dialogue(run, work, config_file, structured, sequence, counter)
     verify_conversation(author, work, config_file, structured, sequence, counter)
+
+
+def verify_source_goal(run, work, config, root, author, sequence, counter):
+    repo = "https://github.com/stone-lab/north-ridge.git"
+    branch = "basalt-31"
+    goal = f"Give me a Jenkinsfile containing one Git checkout. The source is {repo} and the branch is {branch}."
+    example = loads(read(root / "examples/proposals/accepted.json"))
+    steps = example["response"]["normalizedIntent"]["workflows"][0]["steps"]
+    extra = steps.pop()
+    params = steps[0]["params"]
+    params.update(url=repo, branch=branch)
+    sequence([example])
+    folder = work / "source-checkout"
+    plan = run(0, "plan", goal, "--out", folder, "--config", config)
+    captured = loads(read(folder / "requirements-0.json"))
+    public = loads(read(folder / "attempt-000/provider-request.json"))["input"]
+    require(plan["sourceGoalReview"] == {"state": "REQUIREMENTS_SATISFIED", "unmet": []}
+            and public["sourceOperation"]["parameters"] == {"branch": branch, "url": repo}
+            and captured["request"] == public["request"] and captured["origin"] == "SOURCE_DECLARED"
+            and "checkout-scope" not in json.dumps(public), "Source facts or provenance changed before dispatch")
+
+    def export(output, *args, expected, message):
+        result = subprocess.run([str(author), "export", "--out", str(output), *map(str, args)],
+                                cwd=work, capture_output=True, text=True, timeout=180)
+        require(result.returncode == expected and message in result.stdout + result.stderr and
+                output.exists() == (expected == 0), f"Unexpected source export: {result.stdout} {result.stderr}")
+
+    output = work / "source-output"
+    export(output, "--run", folder, expected=0, message="Target file:")
+    artifact = (output / "Jenkinsfile").read_text()
+    require(artifact.count("git branch:") == 1 and f"git branch: '{branch}', url: '{repo}'" in artifact,
+            "Export lost the source checkout or included another checkout")
+    export(work / "wrong-target", "--run", folder, "--target", "github-actions", expected=2,
+           message="PROPOSAL_TARGET_CONFLICT")
+    export(work / "conflicting-extra-check", "--run", folder, "--expect", "CHECKOUT", "branch=main",
+           expected=4, message="VIOLATED")
+    original = loads(read(plan["proposalFile"]))
+    for mutation, obligation in (("omitted", "checkout-branch"), ("replaced", "checkout-branch"),
+                                 ("other-url", "checkout-url"), ("extra-step", "checkout-scope")):
+        mutated = copy.deepcopy(original)
+        changed = mutated["response"]["normalizedIntent"]["workflows"][0]["steps"]
+        if mutation == "omitted":
+            del changed[0]["params"]["branch"]
+        elif mutation == "replaced":
+            changed[0]["params"]["branch"] = "main"
+        elif mutation == "other-url":
+            changed[0]["params"]["url"] = "https://github.com/stone-lab/other.git"
+        else:
+            changed.append(extra)
+        proposal = work / f"{mutation}.json"
+        proposal.write_bytes(canonical(mutated))
+        export(work / f"blocked-{mutation}", "--proposal", proposal, "--expect", "CHECKOUT",
+               expected=4, message=obligation)
+        if mutation == "omitted":
+            sequence([mutated])
+            blocked = work / "source-omitted-session"
+            result = run(4, "plan", goal, "--config", config, "--out", blocked)
+            require(result["sourceGoalReview"]["unmet"] == [obligation] and result["status"] == "fidelity-violation",
+                    "The author failed to report the original missing branch")
+            export(work / "blocked-saved", "--run", blocked, "--expect", "CHECKOUT", "url=" + repo,
+                   expected=4, message=obligation)
+    require(counter.read_text() == "1", "Reading or exporting a source-reviewed session replayed the provider")
+    unknown = copy.deepcopy(original)
+    unknown["request"]["userText"] = goal + " Then notify the owner."
+    proposal = work / "partial-goal.json"
+    proposal.write_bytes(canonical(unknown))
+    export(work / "partial-output", "--proposal", proposal, "--target", "jenkins", expected=2,
+           message="does not cover this whole goal")
 
 
 def verify_binding_draft(run, work, config, author, sequence, counter):
@@ -133,8 +202,9 @@ def verify_binding_draft(run, work, config, author, sequence, counter):
     sequence([{"response": {"bindingDraft": {"summary": "Fetch the survey sources.", "questions": [],
                                "steps": [{"capability": "CHECKOUT", "uses": "git.checkout", "systemType": "git",
                                           "after": [], "params": {"branch": branch, "url": url}}]}}}])
-    plan = run(3, "plan", f"Check out {url} on branch {branch}.", "--out", folder, "--config", config_file)
-    require(plan["status"] == "plan-ready-for-review", "Compiler rejected the provider's module binding")
+    plan = run(0, "plan", f"Check out {url} on branch {branch}.", "--out", folder, "--config", config_file)
+    require(plan["status"] == "accepted" and not plan["sourceGoalReview"]["unmet"],
+            "The compiler must check the provider binding against the original goal")
     destination = work / "generated-binding-target"
     result = subprocess.run([str(author), "export", "--run", str(folder), "--out", str(destination),
                              "--target", "jenkins", "--expect", "CHECKOUT", "branch=" + branch, "url=" + url],

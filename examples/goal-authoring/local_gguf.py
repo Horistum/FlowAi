@@ -158,7 +158,10 @@ def generate(model, profile):
         raise ValueError("Provider protocol or GGUF digest changed.")
     dialogue = None
     if profile != "full":
-        if profile == "bindings-v3":
+        if profile in ("bindings", "bindings-v3") and "sourceOperation" in payload["input"]:
+            from operations_profile import SourceOperationDialogue
+            dialogue = SourceOperationDialogue(payload)
+        elif profile == "bindings-v3":
             from binding_profile import BindingDialogue
             dialogue = BindingDialogue(payload)
         else:

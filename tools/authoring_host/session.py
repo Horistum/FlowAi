@@ -10,7 +10,7 @@ import uuid
 from .contracts import (HostError, INSTRUCTIONS, PROMPT_VERSION, canonical, checkpoint, contains_credential, digest,
                         integer, keys, loads, nonblank, preserve_requirements, priced_usage, public_contracts, read,
                         require, requirements, reservation, save, validate_config, validate_goal_context, verify_inventory)
-from .transport import capability_catalog, compiler_environment, compiler_fingerprint, credentials, invoke, module_bindings
+from .transport import capability_catalog, compiler_environment, compiler_fingerprint, credentials, invoke, module_bindings, source_goal
 from . import dialogue, investigation
 
 
@@ -32,15 +32,11 @@ def start(config, request_data, requirements_data, directory, *, target=None, re
     if interactive:
         validate_goal_context(request, config["compiler"]["contracts"])
         require(not target or not requested_target or target == requested_target, "Conflicting target selections")
-    if original_requirements is None:
-        require(target is None and not render and not requested_target,
-                "Target selection requires independently reviewed requirements")
-        require("investigation" not in config, "Investigation sessions require independent requirements")
-    require(not render or target or requested_target, "Rendering requires an explicitly selected target")
     if target is not None:
         nonblank(target)
     environment = credentials(config)
     investigation_config = config.get("investigation")
+    require(investigation_config is None or original_requirements is not None, "Investigation sessions require independent requirements")
     if investigation_config is not None and investigation_config["formatVersion"] == 3:
         require(original_requirements["formatVersion"] == 5 and
                 original_requirements["confirmation"] == "CONFIRMED",
@@ -53,6 +49,22 @@ def start(config, request_data, requirements_data, directory, *, target=None, re
     contracts = public_contracts(config["compiler"]["contracts"])
     compiler_digest = compiler_fingerprint(config)
     contracts["capabilityCatalog"] = capability_catalog(config)
+    source_target = None
+    if investigation_config is None and (interactive or requirements_data is None):
+        source = source_goal(config["compiler"]["argv"], request, config["budget"]["timeoutSeconds"])
+        if source is not None:
+            source_target = source.get("target")
+            selected = target or requested_target
+            require(not source_target or not selected or source_target == selected,
+                    "The selected target conflicts with the deliverable in the original goal")
+            if requirements_data is None:
+                requirements_data = canonical(source["requirements"])
+                original_requirements = requirements(requirements_data, request)
+            contracts["sourceOperation"] = source["operation"]
+    require(not render or target or requested_target or source_target, "Rendering requires an explicitly selected target")
+    if original_requirements is None:
+        require(target is None and not render and not requested_target,
+                "Target selection requires independently reviewed requirements")
     if config["provider"].get("includeModuleBindings"):
         contracts["moduleBindings"] = module_bindings(config)
     if investigation_config is not None and investigation_config["formatVersion"] == 2:
@@ -456,6 +468,9 @@ def _advance(root, state, config, environment, kind):
                                    k: {"type": "string"} for k in ("id", "model", "request_id")}}}}}
         if investigation_config is not None:
             payload["input"]["investigation"] = investigation.public(investigation.load(root, state))
+        if "sourceOperation" in contracts:
+            # Only public facts parsed from the original text. Reviewer criteria stay private.
+            payload["input"]["sourceOperation"] = contracts["sourceOperation"]
         if "moduleBindings" in contracts:
             payload["input"]["moduleBindings"] = contracts["moduleBindings"]
         data = canonical(payload)

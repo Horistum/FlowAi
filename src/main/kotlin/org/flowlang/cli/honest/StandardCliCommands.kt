@@ -4,6 +4,7 @@ import org.flowlang.safety.StandardEnvironmentSafetyPolicyNotes
 import org.flowlang.frontend.FrontendCompilerComposition
 
 import java.io.File
+import org.flowlang.frontend.ai.RequestRequirementsReader
 import org.flowlang.adapters.maturity.AdapterTargetMaturityPublisher
 import org.flowlang.adapters.yaml.TargetRegistryYamlLoader
 import org.flowlang.capabilities.CompatibilityAnalyzer
@@ -28,6 +29,7 @@ internal object StandardCliCommands {
     val names: Set<String> = setOf(
         "flow",
         "catalog",
+        "goal-contract",
         "targets",
         "modules",
         "scenarios",
@@ -38,6 +40,10 @@ internal object StandardCliCommands {
         when (command) {
             "flow" -> runFlow(args, output, requireNotNull(contractRoot))
             "catalog" -> runCatalog(args, output)
+            "goal-contract" -> {
+                val contract = RequestRequirementsReader.readSourceGoal(File(args.positionals.single()))
+                output.section("FLOW SOURCE GOAL CONTRACT", listOfNotNull(contract))
+            }
             "targets" -> runTargets(output, requireNotNull(contractRoot))
             "modules" -> runModules(args, output, requireNotNull(contractRoot))
             "scenarios" -> runScenarios(args, output)

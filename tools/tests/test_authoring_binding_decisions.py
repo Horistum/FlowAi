@@ -6,7 +6,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "examples/goal-authoring"))
 from binding_profile import BindingDialogue
-from operations_profile import OperationDialogue
+from operations_profile import OperationDialogue, SourceOperationDialogue
 
 
 class BindingDecisionTests(unittest.TestCase):
@@ -24,6 +24,20 @@ class BindingDecisionTests(unittest.TestCase):
                                   "compilerFeedback": None, "previousResponse": None}}
         self.step = {"capability": "INSPECT", "requestedModule": "Survey", "uses": "survey.inspect", "systemType": "sensor",
                      "params": {"object": "a-4"}, "after": []}
+
+    def test_source_literals_cannot_be_overwritten_by_a_model_selection(self):
+        self.payload["input"]["sourceOperation"] = {"capability": "INSPECT", "parameters": {"object": "a-4"}}
+        dialogue = SourceOperationDialogue(self.payload)
+        selection = {"uses": "survey.inspect", "systemType": "sensor"}
+        step, = dialogue.reply(selection)["normalizedIntent"]["workflows"][0]["steps"]
+        self.assertEqual("a-4", step["params"]["object"])
+        with self.assertRaises(ValueError):
+            dialogue.reply(dict(selection, params={"object": "b-2"}))
+        with self.assertRaises(ValueError):
+            dialogue.reply(dict(selection, uses="paper.inspect"))
+        self.payload["input"]["sourceOperation"]["parameters"] = {"unsupported": "a-4"}
+        empty = SourceOperationDialogue(self.payload)
+        self.assertEqual("cannot-plan", empty.reply({"unavailable": True})["kind"])
 
     def reply(self, *steps):
         return BindingDialogue(self.payload).reply({"summary": "Review sensors.", "steps": list(steps)})

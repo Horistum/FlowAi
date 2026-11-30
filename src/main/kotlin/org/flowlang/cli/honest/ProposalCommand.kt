@@ -12,6 +12,7 @@ import org.flowlang.frontend.FrontendCompilerComposition
 import org.flowlang.frontend.ai.ExternalAiProposalReader
 import org.flowlang.frontend.ai.ProposalInputException
 import org.flowlang.frontend.ai.ReviewedAiProposalFrontend
+import org.flowlang.frontend.ai.SourceGoalContract
 import org.flowlang.frontend.ai.RequestRequirementsReader
 import org.flowlang.frontend.ai.RequestRequirementsException
 import org.flowlang.frontend.ai.RequestFidelityEvaluator
@@ -91,9 +92,10 @@ internal object ProposalCommand {
             providerReport.risks.any { it.severity == RiskSeverity.HIGH && !it.mitigated } || providerReport.missingDecisions.isNotEmpty()
         val requestedTarget = proposal.request.context.target
         val cliTarget = args.value(CliValueOption.TARGET)
-        val target = cliTarget ?: requestedTarget
+        val sourceGoal = SourceGoalContract.parse(proposal.request)
+        val target = cliTarget ?: requestedTarget ?: sourceGoal?.target?.takeIf { render }
         val base = ProposalReviewReport(
-            formatVersion = reviewVersion,
+            formatVersion = if (sourceGoal != null) 2 else reviewVersion,
             outcome = CliProcessExit.SUCCESS, stage = "INPUT", semanticAcceptance = "not-assessed",
             inputSource = input.inputSource, providerId = proposal.providerId, reviewItems = items,
             target = target, renderRequested = render
@@ -102,11 +104,16 @@ internal object ProposalCommand {
             outcome = CliProcessExit.INVALID_INPUT, diagnostics = listOf(diagnostic(code, field)),
             targetDisposition = disposition
         ), linkedMapOf(), directory, output)
-        val requirements = try {
+        val suppliedRequirements = try {
             requirementsPath?.let { RequestRequirementsReader.read(File(it)).also { captured -> captured.requireRequest(proposal.request) } }
         } catch (failure: RequestRequirementsException) {
             return invalid(failure.code, "$.requirements", if (target == null) "not-requested" else "withheld")
         }
+        val sourceRequirements = sourceGoal?.takeUnless { suppliedRequirements?.isSourceDefined() == true }
+            ?.let(RequestRequirementsReader::fromSource)
+        val requirements = suppliedRequirements ?: sourceRequirements
+        if (sourceGoal?.target != null && target != null && target != sourceGoal.target)
+            return invalid("PROPOSAL_TARGET_CONFLICT", "$.request.userText")
         if (requestedTarget != null && cliTarget != null && requestedTarget != cliTarget)
             return invalid("PROPOSAL_TARGET_CONFLICT", "$.request.context.target")
         if (render && target == null) return invalid("CLI_TARGET_REQUIRED_FOR_RENDER", "$.request.context.target")
@@ -117,6 +124,8 @@ internal object ProposalCommand {
         val selection = if (cliTarget != null) TargetSelectionAuthority.fromCliOption(cliTarget, targets)
             else if (requestedTarget != null) TargetSelectionDecision.Selected(
                 TargetSelectionAuthority.fromIntentDeclaration(requestedTarget, input.inputSource.identity + "#request.context.target", targets)
+            ) else if (target != null) TargetSelectionDecision.Selected(
+                TargetSelectionAuthority.fromIntentDeclaration(target, input.inputSource.identity + "#request.userText", targets)
             ) else TargetSelectionDecision.NotSelected
         val compiler = FrontendCompilerComposition.compiler(
             ModuleRegistry.fromDirectory(File(contractRoot, "modules")), StandardEnvironmentSafetyPolicyNotes.policy(contractRoot)
@@ -142,6 +151,9 @@ internal object ProposalCommand {
         }
         val fidelity = requirements?.let { RequestFidelityEvaluator.evaluate(it, unit) }
         fidelity?.let { values["request-fidelity-review.json"] = it }
+        val sourceReview = if (suppliedRequirements != null && sourceRequirements != null)
+            RequestFidelityEvaluator.evaluate(sourceRequirements, unit) else null
+        sourceReview?.let { values["source-goal-review.json"] = it }
         val accepted = base.copy(
             stage = "CANONICALIZATION", semanticAcceptance = "accepted", compilationSource = unit.source,
             graphDigest = unit.graphDigest.value,
@@ -150,10 +162,16 @@ internal object ProposalCommand {
                 diagnostic(it.code, "$.response.normalizedIntent", it.level.uppercase())
             }
         )
-        if (fidelity != null && fidelity.state != RequestFidelityState.REQUIREMENTS_SATISFIED) return publish(accepted.copy(
-            outcome = if (fidelity.state == RequestFidelityState.REVIEW_REQUIRED) CliProcessExit.REVIEW_REQUIRED else CliProcessExit.BLOCKED,
-            stage = "REQUEST_FIDELITY", targetDisposition = "withheld-for-fidelity"
-        ), values, directory, output)
+        val unmet = listOfNotNull(fidelity, sourceReview).map { it.state }
+            .filter { it != RequestFidelityState.REQUIREMENTS_SATISFIED }
+        if (unmet.isNotEmpty()) {
+            val state = unmet.firstOrNull { it == RequestFidelityState.VIOLATED }
+                ?: unmet.firstOrNull { it != RequestFidelityState.REVIEW_REQUIRED } ?: unmet.first()
+            return publish(accepted.copy(
+                outcome = if (state == RequestFidelityState.REVIEW_REQUIRED) CliProcessExit.REVIEW_REQUIRED else CliProcessExit.BLOCKED,
+                requestFidelity = state.wire, stage = "REQUEST_FIDELITY", targetDisposition = "withheld-for-fidelity"
+            ), values, directory, output)
+        }
         if (reviewRequired) return publish(accepted.copy(
             outcome = CliProcessExit.REVIEW_REQUIRED, targetDisposition = "withheld-for-review"
         ), values, directory, output)
@@ -209,6 +227,7 @@ internal object ProposalCommand {
         values["proposal-review.json"] = report
         output.section("AI PROPOSAL REVIEW", report)
         values["request-fidelity-review.json"]?.let { output.section("REQUEST FIDELITY REVIEW", it) }
+        values["source-goal-review.json"]?.let { output.section("SOURCE GOAL REVIEW", it) }
         values["workflow-execution-plan-set.json"]?.let { output.section("WORKFLOW EXECUTION PLAN SET", it) }
         values["target-manifest.json"]?.let { output.section("TARGET MANIFEST", it) }
         values["target-selection-evidence.json"]?.let { output.section("TARGET SELECTION EVIDENCE", it) }

@@ -149,6 +149,21 @@ withheld the candidate and identified missing provisioning, but associated
 Terraform with deployment. These results keep v3 experimental.
 [Per-request outcomes, model identity and artifact digests](../.flow-agent/reports/goal-module-binding-decisions.json)
 
+## Export a checkout from its original goal
+
+With the local binding configuration above, supply the repository, branch and deliverable once.
+
+```sh
+flow-author plan --config local-bindings.json --out checkout-review \
+  'Write a Jenkinsfile to fetch branch moraine-86 from https://github.com/peak-lab/watershed.git.'
+flow-author check --run checkout-review
+flow-author export --run checkout-review --out checkout-output
+```
+
+The installed compiler recognizes a bounded set of complete English checkout requests. It records the exact branch, HTTPS repository URL and sole operation before the provider runs. The binding profile receives those public values and chooses an installed implementation. The compiler then compares the authorized graph against the original request. The target named in the goal is used at export. A conflicting target returns 2. A missing or different branch, a changed repository or an extra operation returns 4 and withholds the executable. Supplemental checks can add obligations. The original obligations also apply to a standalone proposal when its request contains a recognized goal.
+
+Other supported forms include `Check out URL on branch BRANCH.` (supply `--target` at export) and `Give me a Jenkinsfile containing one Git checkout. The source is URL and the branch is BRANCH.` The compiler also recognizes a GitHub Actions workflow as a named deliverable. Additional instructions, other operations and structured context such as `knownSystems` require separate review. `flow-core goal-contract request.json` displays the source facts and requirements, or an empty list when the full request is outside the grammar. A source review records `SOURCE_DECLARED` and carries its own receipt. It makes no claim of human review.
+
 ## Check what the proposed plan would do
 
 Start with the work you actually want. For example:
@@ -242,7 +257,7 @@ command, answer or configuration returns 2.
 
 After inspecting the candidate, select the printed `proposalFile` for a target
 review. This reuses the exact candidate without calling the model again. The
-compiler reports request fidelity as `unassessed` on this route. To check an
+compiler evaluates recognized source goals on this route. Other goals report request fidelity as `unassessed`. To check an
 independent contract as well, add `--requirements "$REVIEWED_REQUIREMENTS"` with
 confirmed criteria bound to the original goal.
 

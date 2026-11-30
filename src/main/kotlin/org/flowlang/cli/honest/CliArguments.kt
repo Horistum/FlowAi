@@ -126,6 +126,7 @@ internal object ProductCliArguments {
         "standard-verify" to CliArgumentSchema(setOf(CliValueOption.OUT, CliValueOption.BUNDLE),
             maxPositionals = 1, positionalAlternative = CliValueOption.BUNDLE, requireSource = true),
         "flow" to CliArgumentSchema(values = setOf(CliValueOption.CONTRACTS), minPositionals = 1, maxPositionals = 1),
+        "goal-contract" to CliArgumentSchema(minPositionals = 1, maxPositionals = 1),
         "catalog" to CliArgumentSchema(flags = setOf(CliFlagOption.MARKDOWN)),
         "targets" to CliArgumentSchema(setOf(CliValueOption.CONTRACTS)),
         "resources" to CliArgumentSchema(setOf(CliValueOption.CONTRACTS)),

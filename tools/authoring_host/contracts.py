@@ -179,10 +179,14 @@ def reservation(config):
 def requirements(data, request):
     value = loads(data)
     keys(value, ("formatVersion", "request", "origin", "confirmation", "requirements"), ("reviewerId",))
-    require(type(value["formatVersion"]) is int and value["formatVersion"] in (1, 2, 3, 4, 5) and value["request"] == request,
+    require(type(value["formatVersion"]) is int and value["formatVersion"] in (1, 2, 3, 4, 5, 6) and value["request"] == request,
             "Requirements must retain the complete original request")
-    require(value["confirmation"] in ("CONFIRMED", "PROVISIONAL") and
-            value["origin"] in ("REVIEWER_AUTHORED", "MODEL_EXTRACTED"), "Invalid requirements provenance")
+    if value["formatVersion"] == 6:
+        require(value["origin"] == "SOURCE_DECLARED" and value["confirmation"] == "SOURCE_DEFINED" and
+                value.get("reviewerId") is None, "Invalid source-goal provenance")
+    else:
+        require(value["confirmation"] in ("CONFIRMED", "PROVISIONAL") and
+                value["origin"] in ("REVIEWER_AUTHORED", "MODEL_EXTRACTED"), "Invalid requirements provenance")
     require(isinstance(value["requirements"], list) and 0 < len(value["requirements"]) <= 256,
             "Invalid requirements inventory")
     for item in value["requirements"]:
