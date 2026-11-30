@@ -155,13 +155,22 @@ def verify_source_goal(run, work, config, root, author, sequence, counter):
     output = work / "source-output"
     export(output, "--run", folder, expected=0, message="Target file:")
     artifact = (output / "Jenkinsfile").read_text()
-    require(artifact.count("git branch:") == 1 and f"git branch: '{branch}', url: '{repo}'" in artifact,
+    require("skipDefaultCheckout()" in artifact and artifact.count("git branch:") == 1 and f"git branch: '{branch}', url: '{repo}'" in artifact,
             "Export lost the source checkout or included another checkout")
     export(work / "wrong-target", "--run", folder, "--target", "github-actions", expected=2,
            message="PROPOSAL_TARGET_CONFLICT")
     export(work / "conflicting-extra-check", "--run", folder, "--expect", "CHECKOUT", "branch=main",
            expected=4, message="VIOLATED")
     original = loads(read(plan["proposalFile"]))
+    actions = copy.deepcopy(original)
+    actions["request"]["userText"] = f"Prepare a GitHub Actions workflow that checks out {repo} at branch {branch}."
+    actions_file = work / "source-actions.json"
+    actions_file.write_bytes(canonical(actions))
+    actions_target = work / "source-actions-output"
+    export(actions_target, "--proposal", actions_file, expected=0, message="Target file:")
+    workflow = (actions_target / "github-actions.yml").read_text()
+    require(workflow.count('uses: "actions/checkout@') == 1 and 'repository: "stone-lab/north-ridge"' in workflow
+            and f'ref: "{branch}"' in workflow, "GitHub Actions lost the original repository or branch")
     for mutation, obligation in (("omitted", "checkout-branch"), ("replaced", "checkout-branch"),
                                  ("other-url", "checkout-url"), ("extra-step", "checkout-scope"),
                                  ("scheduled", "checkout-scope"), ("required-input", "checkout-scope")):
