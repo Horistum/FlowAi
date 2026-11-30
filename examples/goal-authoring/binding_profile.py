@@ -1,6 +1,7 @@
 """Choose the requested semantics before admitting a local module binding."""
 from decimal import Decimal
 import math
+import re
 
 from operations_profile import OperationDialogue, record, typed_literal
 
@@ -45,16 +46,42 @@ class BindingDialogue(OperationDialogue):
             spellings = sorted(word for word in self.arguments.atoms if word.casefold() in names)
             variants.append(record({"capability": capability, "uses": uses,
                                     "requestedModule": {"enum": [None, *spellings]}, **props}))
-        # A capability can exist in the standard even when no installed action
-        # implements it, or when the caller expressly requested another module.
-        variants.append(record({"capability": {"enum": list(self.capabilities)}, "uses": {"type": "null"},
-                                "requestedModule": {"$ref": "#/$defs/requestedModule"}}))
+        # A missing URL is an argument decision on a real action. Only a tool
+        # outside that capability's inventory can justify declining its binding.
+        by_actions = {}
+        for capability, eligible in self.available.items():
+            by_actions.setdefault(tuple(sorted(eligible)), []).append(capability)
+        for eligible, capabilities in by_actions.items():
+            variants.append(record({"capability": {"enum": capabilities}, "uses": {"type": "null"},
+                                    "requestedModule": self.unavailable_tools(eligible)}))
         text = {"type": "string", "minLength": 1}
         graph = record({"summary": text, "steps": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/step"}}})
         graph["$defs"] = {"argument": self.arguments.schema(missing=record({"missing": {"const": True}})),
-                          "requestedModule": {"oneOf": [{"type": "null"}, *self.arguments.source_text_forms()]},
                           "step": {"oneOf": variants}}
         return graph
+
+    def unavailable_tools(self, eligible):
+        known = {name.casefold() for action in eligible for name in (action, action.split(".", 1)[0])}
+        names = sorted(word for word in self.arguments.atoms if self.is_tool_name(word) and word.casefold() not in known)
+        forms = []
+        if not eligible:
+            forms.append({"type": "null"})
+        short = sum(len(name) + 1 for name in names) <= 12000
+        if names and short:
+            forms.append({"enum": names})
+        # A multiword product name can be copied even on long requests. Require
+        # a name-shaped phrase so URLs, paths and resource addresses cannot bind.
+        pattern = self.multiword_tool_pattern if short else self.tool_pattern
+        forms.append(record({"quote": {"type": "string", "pattern": pattern}}))
+        return {"oneOf": forms}
+
+    tool_word = "[A-Za-z][A-Za-z0-9-]*"
+    tool_pattern = f"^{tool_word}( {tool_word})*$"
+    multiword_tool_pattern = f"^{tool_word}( {tool_word})+$"
+
+    @classmethod
+    def is_tool_name(cls, name):
+        return isinstance(name, str) and re.fullmatch(cls.tool_pattern, name) is not None
 
     def messages(self):
         semantic = [" ".join([f"{name}: {entry['description']}", *entry.get("requiredDesignQuestions", [])]).rstrip()
@@ -99,6 +126,8 @@ class BindingDialogue(OperationDialogue):
                 if not isinstance(ref, str) and not (isinstance(ref, dict) and set(ref) == {"quote"}):
                     raise ValueError("Expected a module name copied from the source")
                 module = self.arguments.resolve(ref)
+                if module.casefold() not in {key.casefold() for key in self.actions} and not self.is_tool_name(module):
+                    return f"The implementation name for {capability} must identify a tool from the request."
             except ValueError:
                 return f"The proposed module for {capability} cannot be traced to the request or its answers."
         available = self.available[capability]

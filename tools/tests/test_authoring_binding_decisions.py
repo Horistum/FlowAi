@@ -43,7 +43,7 @@ class BindingDecisionTests(unittest.TestCase):
             result = self.reply(dict(self.step, requestedModule=module))
             self.assertIn(fragment, result["reason"])
         dialogue = BindingDialogue(self.payload)
-        forms = dialogue.schema()["$defs"]["requestedModule"]["oneOf"]
+        forms = dialogue.unavailable_tools([])["oneOf"]
         words = next(form["enum"] for form in forms if "enum" in form)
         self.assertIn("Survey", words)
         self.assertNotIn("survey.inspect", words)
@@ -55,10 +55,19 @@ class BindingDecisionTests(unittest.TestCase):
 
     def test_bound_tool_choice_excludes_resources_and_unrelated_implementations(self):
         self.payload["input"]["request"]["userText"] = "Inspect https://example.invalid with Survey, then use Paper."
-        bound, unresolved = BindingDialogue(self.payload).schema()["$defs"]["step"]["oneOf"]
+        bound, unresolved, unimplemented = BindingDialogue(self.payload).schema()["$defs"]["step"]["oneOf"]
         self.assertEqual([None, "Survey"], bound["properties"]["requestedModule"]["enum"])
         self.assertEqual({"type": "null"}, unresolved["properties"]["uses"])
         self.assertIn("requestedModule", unresolved["required"])
+        unresolved_forms = unresolved["properties"]["requestedModule"]["oneOf"]
+        names = next(form["enum"] for form in unresolved_forms if "enum" in form)
+        self.assertIn("Paper", names)
+        self.assertNotIn("https://example.invalid", names)
+        self.assertNotIn("Survey", names)
+        self.assertNotIn({"type": "null"}, unresolved_forms)
+        self.assertIn({"type": "null"}, unimplemented["properties"]["requestedModule"]["oneOf"])
+        refused = self.reply({"capability": "INSPECT", "uses": None, "requestedModule": "https://example.invalid"})
+        self.assertIn("must identify a tool", refused["reason"])
         self.payload["input"]["request"]["userText"] = "Inspect https://example.invalid."
         bound = BindingDialogue(self.payload).schema()["$defs"]["step"]["oneOf"][0]
         self.assertEqual([None], bound["properties"]["requestedModule"]["enum"])
