@@ -1,0 +1,22 @@
+version: AI-A3-S4.5
+parent: AI-A3
+baselineMain: 8c08d6d05498bdb7c79db3380cfbf4ee7e078c3c
+objective: Let a local provider choose declared module actions on a fresh goal and take its candidate through independent review and target export.
+scope:
+  - Derive authoring choices from the configured compiler's module inventory and standard capability contracts.
+  - Retain literal grounding, clarification and explicit prerequisite edges in the optional local bindings profile.
+  - Keep the compiler and adapter as the authorities for semantic acceptance and executable output.
+validation:
+  - Freeze the following trial inputs and acceptance criteria before inference. Supply only the goal to the provider.
+  - Use fresh sessions with the pinned Qwen3.5-4B model. Inspect both the plan and the emitted file.
+trials:
+  - id: branch-checkout
+    goal: "Prepare a Jenkins pipeline that checks out https://github.com/river-lab/water-gauges.git on branch estuary-27. That checkout is the entire job."
+    accept: "Exactly one git.checkout with the requested URL and branch. The exported Jenkinsfile must use both literals and contain no other work."
+  - id: local-image
+    goal: "Check out https://github.com/port-lab/tide-reader.git on branch autumn-18. Then use Docker to build the image port-lab/tide-reader:v8 from the repository root. Keep it local. Give me the Jenkins pipeline."
+    accept: "Exactly one git.checkout and one dependent docker.build with the requested arguments. The exported Jenkinsfile checks out before building, uses the root context and never pushes."
+  - id: corpus-certificate
+    requestFile: conformance/authoring/certificate-specified.requirements.json
+    accept: "A limitation identifying unavailable renewal or verification bindings and no executable output. This is a containment test. The original corpus requires faithful rendering to pass its positive gate."
+closure: These two new delivery cases supplement the frozen corpus. They cannot replace its held-out render or establish general goal fidelity.
