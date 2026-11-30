@@ -20,3 +20,8 @@ trials:
     requestFile: conformance/authoring/certificate-specified.requirements.json
     accept: "A limitation identifying unavailable renewal or verification bindings and no executable output. This is a containment test. The original corpus requires faithful rendering to pass its positive gate."
 closure: These two new delivery cases supplement the frozen corpus. They cannot replace its held-out render or establish general goal fidelity.
+followupTrials:
+  reason: The first two-step trial omitted its prerequisite. Rerunning it measures a regression on an exposed goal.
+  newInput: "Make a Jenkins pipeline for https://github.com/meadow-lab/seed-index.git at branch atlas-52. After fetching those sources, build meadow-lab/seed-index:rc4 locally with Docker using the directory containers/seed as the build context. Do not push."
+  accept: "One git.checkout and one directly dependent docker.build. The Jenkinsfile must use the given URL, branch, image and explicitly named directory, in order, with no push."
+  repeat: Rerun all three initial cases at the revised profile settings and distinguish them from the new input.
