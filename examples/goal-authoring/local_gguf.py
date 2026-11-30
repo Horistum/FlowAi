@@ -143,6 +143,13 @@ def model_messages(payload):
             {"role": "user", "content": compact({**inputs, "request": request})}]
 
 
+def completion_result(choice, dialogue):
+    if dialogue is not None and choice["finish_reason"] == "length":
+        return {"kind": "cannot-plan", "reason": "The local model reached its output token limit before completing the plan."}
+    value = json.loads(choice["message"]["content"])
+    return dialogue.reply(value) if dialogue is not None else value
+
+
 def generate(model, profile):
     from llama_cpp import Llama, LlamaGrammar
     payload = json.load(sys.stdin)
@@ -166,11 +173,7 @@ def generate(model, profile):
                 n_threads_batch=min(4, os.cpu_count() or 1), verbose=False)
     answer = llm.create_chat_completion(messages, **decoding,
                                         temperature=0, seed=42, max_tokens=2048)
-    result = json.loads(answer["choices"][0]["message"]["content"])
-    if dialogue is not None:
-        if answer["choices"][0]["finish_reason"] == "length":
-            raise ValueError("Incomplete operation reply.")
-        result = dialogue.reply(result)
+    result = completion_result(answer["choices"][0], dialogue)
     usage = answer["usage"]
     print(json.dumps({"schema": "command-reasoning/v2", "result": result,
                       "usage": {"input_tokens": usage["prompt_tokens"], "output_tokens": usage["completion_tokens"]},

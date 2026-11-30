@@ -45,6 +45,14 @@ class LocalProviderSetupTests(unittest.TestCase):
             self.assertEqual(b"x" * len(expected), path.read_bytes())
             self.assertEqual([path], list(directory.iterdir()))
 
+    def test_truncated_dialogue_is_reported_before_attempting_to_parse_partial_json(self):
+        choice = {"finish_reason": "length", "message": {"content": '{"steps":['}}
+        result = PROVIDER.completion_result(choice, object())
+        self.assertEqual("cannot-plan", result["kind"])
+        self.assertIn("token limit", result["reason"])
+        with self.assertRaises(json.JSONDecodeError):
+            PROVIDER.completion_result(dict(choice, finish_reason="stop"), object())
+
     def test_example_and_user_file_get_distinct_defaults_and_existing_configs_survive(self):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)
