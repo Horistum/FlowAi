@@ -1,5 +1,8 @@
 package org.flowlang.intent
 
+import java.math.BigDecimal
+import java.math.BigInteger
+import org.flowlang.modules.SchemaTypeCompatibility
 import org.flowlang.standard.FlowStandardVersions
 
 /**
@@ -41,7 +44,19 @@ data class IntentInput(
 sealed interface IntentValue { val kind: String }
 
 data class IntentString(val value: String, override val kind: String = "string") : IntentValue
-data class IntentNumber(val value: Double, val isInteger: Boolean = false, override val kind: String = "number") : IntentValue
+data class IntentNumber(val value: Double, val isInteger: Boolean = false, override val kind: String = "number") : IntentValue {
+    companion object {
+        fun fromLiteral(value: Number, normalizeWholeDecimals: Boolean = false): IntentNumber? {
+            if (!SchemaTypeCompatibility.isRepresentableNumber(value)) return null
+            val integer = when (value) {
+                is Byte, is Short, is Int, is Long, is BigInteger -> true
+                is Double, is BigDecimal -> normalizeWholeDecimals && value.toDouble() % 1.0 == 0.0
+                else -> false
+            }
+            return IntentNumber(value.toDouble(), integer)
+        }
+    }
+}
 data class IntentBoolean(val value: Boolean, override val kind: String = "boolean") : IntentValue
 data class IntentNull(override val kind: String = "null") : IntentValue
 data class IntentList(val items: List<IntentValue> = emptyList(), override val kind: String = "list") : IntentValue

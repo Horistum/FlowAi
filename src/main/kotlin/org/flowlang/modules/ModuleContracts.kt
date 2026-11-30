@@ -1,5 +1,7 @@
 package org.flowlang.modules
 
+import java.math.BigDecimal
+import java.math.BigInteger
 import org.flowlang.continuity.StateLifetime
 
 /**
@@ -117,7 +119,7 @@ object SchemaTypeCompatibility {
     fun defaultValidationError(type: SchemaType, value: Any?): String? {
         if (!isRepresentableDefault(value)) {
             val kind = value?.javaClass?.name ?: "null"
-            return "uses unsupported default value kind '$kind'"
+            return "contains a value that cannot be represented (default kind '$kind')"
         }
         val actual = defaultValueKind(value)
         return if (accepts(type, actual)) null
@@ -134,8 +136,25 @@ object SchemaTypeCompatibility {
         else -> throw IllegalArgumentException("Unsupported module schema default type '${value.javaClass.name}'.")
     }
 
+    /** Intent stores a double and renders whole numbers through a signed long. */
+    fun isRepresentableNumber(value: Number): Boolean {
+        val converted = value.toDouble()
+        if (!converted.isFinite()) return false
+        val whole = converted % 1.0 == 0.0
+        // Long.MAX_VALUE.toDouble() is already 2^63; toLong() would silently saturate.
+        if (whole && (converted < Long.MIN_VALUE.toDouble() || converted >= -Long.MIN_VALUE.toDouble())) return false
+        return when (value) {
+            is Byte, is Short, is Int, is Long -> converted.toLong() == value.toLong()
+            is BigInteger -> whole && value == BigInteger.valueOf(converted.toLong())
+            is BigDecimal -> value.compareTo(if (whole) BigDecimal.valueOf(converted.toLong()) else BigDecimal.valueOf(converted)) == 0
+            is Float, is Double -> true
+            else -> false
+        }
+    }
+
     fun isRepresentableDefault(value: Any?): Boolean = when (value) {
-        null, is String, is Number, is Boolean -> true
+        is Number -> isRepresentableNumber(value)
+        null, is String, is Boolean -> true
         is List<*> -> value.all(::isRepresentableDefault)
         is Map<*, *> -> value.entries.all { (key, item) -> key is String && isRepresentableDefault(item) }
         else -> false
