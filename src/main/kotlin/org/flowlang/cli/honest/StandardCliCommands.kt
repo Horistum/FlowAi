@@ -10,6 +10,10 @@ import org.flowlang.capabilities.CompatibilityAnalyzer
 import org.flowlang.compiler.FlowCompilationService
 import org.flowlang.compiler.requireAccepted
 import org.flowlang.frontend.source.FlowSourceFrontend
+import org.flowlang.intent.CanonicalIntentMeaningAuthority
+import org.flowlang.intent.IntentSystemTypeAuthority
+import org.flowlang.modules.ContinuityContract
+import org.flowlang.modules.SchemaType
 import org.flowlang.modules.ModuleContractAnalyzer
 import org.flowlang.modules.ModuleRegistry
 import org.flowlang.preview.PlanPreview
@@ -88,7 +92,7 @@ internal object StandardCliCommands {
         val inputs: Map<String, String>,
         val requiredInputs: List<String>,
         val sensitiveInputs: List<String>,
-        val continuity: org.flowlang.modules.ContinuityContract,
+        val continuity: ContinuityContract,
         val additionalParams: Boolean
     )
 
@@ -100,17 +104,20 @@ internal object StandardCliCommands {
         }
         val bindings = registry.allModules().sortedBy { it.name }.flatMap { module ->
             module.actions.toSortedMap().values.filter { it.implementedCapabilities.isNotEmpty() }.map { action ->
-                val systems = action.targetTypes.sorted().associateWith { type ->
-                    val system = requireNotNull(registry.findSystemType(type)) { "Unknown system type '$type'." }.second
+                val systems = action.targetTypes.sorted().filter {
+                    IntentSystemTypeAuthority.bindingType(it) in action.targetTypes
+                }.associateWith { type ->
+                    val system = module.systemTypes.getValue(IntentSystemTypeAuthority.bindingType(type))
                     system.input.filterValues { it.required }.keys.sorted()
                 }
                 ModuleBindingChoice(
                     uses = "${module.name}.${action.name}",
                     capabilities = action.implementedCapabilities.sorted(),
                     requiredSystemConfig = systems,
-                    inputs = action.input.mapValues { it.value.type.wireName }.toSortedMap(),
+                    inputs = (action.input - CanonicalIntentMeaningAuthority.BINDING_METADATA_PARAMS)
+                        .mapValues { it.value.type.wireName }.toSortedMap(),
                     requiredInputs = action.input.filterValues { it.required && it.defaultValue == null }.keys.sorted(),
-                    sensitiveInputs = action.input.filterValues { it.sensitive || it.type.wireName == "secret" }.keys.sorted(),
+                    sensitiveInputs = action.input.filterValues { it.sensitive || it.type == SchemaType.SECRET }.keys.sorted(),
                     continuity = action.continuity,
                     additionalParams = action.additionalParams
                 )

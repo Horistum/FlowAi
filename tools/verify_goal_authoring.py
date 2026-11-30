@@ -16,7 +16,8 @@ def verify(root, cli, work, config, sequence, counter):
     def run(expected, *args):
         outcome = subprocess.run([str(author), *map(str, args)], cwd=work, capture_output=True, text=True,
                                  timeout=180)
-        require(outcome.returncode == expected, f"Goal command returned {outcome.returncode}, expected {expected}")
+        require(outcome.returncode == expected,
+                f"Goal command returned {outcome.returncode}, expected {expected}: {outcome.stderr} {outcome.stdout[:1200]}")
         return json.loads(outcome.stdout) if expected in (0, 3, 4) else None
 
     deployment = loads(read(root / "examples/proposals/faithful.json"))

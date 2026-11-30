@@ -149,5 +149,6 @@ incorrect arguments during goal review before target selection.
 
 After PR #281, S4.4 checks the complete operation list against a saved candidate.
 An executable export requires the compiler's fidelity decision and the target
-adapter's executable receipt. The next slice tests whether a provider can author
-supported module bindings from new goals. [Check and export a saved goal](../docs/GOAL_AUTHORING.md#check-the-complete-operation-list)
+adapter's executable receipt. S4.5 adds a local bindings profile. On a fresh
+checkout and build goal, Qwen3.5-4B produced a reviewed Jenkinsfile with the
+requested dependency and build context. The original corpus render remains open. [Check and export a saved goal](../docs/GOAL_AUTHORING.md#check-the-complete-operation-list)

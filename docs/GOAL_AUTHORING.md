@@ -40,7 +40,7 @@ The quickstart selects the `operations` profile for goals about named resources 
   flow-author chat --config local-2b.json
 ```
 
-An existing model file uses `full` by default. Use `--profile full` with either downloaded model for proposals involving conditions, schedules, failure handlers or module bindings. Local inference speed depends on your hardware, model size and prompt. Each call starts a fresh inference process. [2B GGUF](https://huggingface.co/unsloth/Qwen3.5-2B-GGUF) · [4B GGUF](https://huggingface.co/unsloth/Qwen3.5-4B-GGUF)
+An existing model file uses `full` by default. Use `--profile full` for conditions, schedules, failure handlers or configured systems. The optional `bindings` profile can author explicit module actions for simple goals. Local inference speed depends on your hardware, model size and prompt. Each call starts a fresh inference process. [2B GGUF](https://huggingface.co/unsloth/Qwen3.5-2B-GGUF) · [4B GGUF](https://huggingface.co/unsloth/Qwen3.5-4B-GGUF)
 
 A missing argument can produce a question before a draft. Plain-text argument
 values are copied from the goal or answers. Structured values, including
@@ -73,6 +73,52 @@ compiler's decision and the reviewed operations. Conditional branches and failur
 handlers are indented separately. Keep the printed plan and review paths for
 machine-readable evidence. Provider limitations and compiler rejection are possible
 outcomes. Conversation mode performs no deployment or resource changes.
+
+## Generate a pipeline from a goal
+
+From the repository checkout, use the installed CLI and the local environment from
+the first conversation setup. Create a separate configuration for bound actions.
+The download command reuses verified model weights already present in the cache.
+
+```sh
+.venv-author/bin/python examples/goal-authoring/local_gguf.py configure \
+  --download-example --profile bindings --out local-bindings.json
+flow-author chat --config local-bindings.json --out seed-review \
+  'Make a Jenkins pipeline for https://github.com/meadow-lab/seed-index.git at branch atlas-52. After fetching those sources, build meadow-lab/seed-index:rc4 locally with Docker using the directory containers/seed as the build context. Do not push.'
+```
+
+When the chat returns a candidate, check its scope and export it:
+
+```sh
+flow-author export --run seed-review --target jenkins --out seed-pipeline \
+  --expect CHECKOUT branch=atlas-52 url=https://github.com/meadow-lab/seed-index.git \
+  --expect BUILD_IMAGE image=meadow-lab/seed-index:rc4 path=containers/seed --in-order
+```
+
+On the recorded first turn for this goal, the model selected `git.checkout` and
+`docker.build`. The exported `seed-pipeline/Jenkinsfile` fetched the requested
+branch and built the named image from `containers/seed`. Inspect the file for
+requirements outside the literal string checks, including the absence of a
+push on the build action. This illustrative repository URL was used as input
+to generation. The workflow was not executed.
+
+`flow-core modules --bindings` lists declared action inputs, system types and
+continuity requirements from the installed compiler. The bindings profile
+offers actions that can use an unconfigured system and literal arguments.
+The model selects the action, system type, arguments and predecessors. A
+generated system name identifies the declaration within the proposal. Systems
+that need credentials or explicit configuration require a richer profile.
+Target support is decided when the compiler reviews the actual graph for
+export. The standard installation has no Terraform provisioning action.
+
+The final profile met the predeclared first-turn criteria on two of four inputs.
+The fresh named-directory build and a replayed checkout produced Jenkinsfiles.
+A different local image build received an unnecessary question about Jenkins
+format. On the frozen certificate case the model asked “renew” instead of
+identifying the missing binding. Neither produced a target file. The original
+AI-A3 corpus render remains open.
+[Inputs and acceptance criteria](../.flow-agent/work-packages/goal-module-bindings.yaml) ·
+[Model replies, compiler graph digests and rendered statements](../.flow-agent/reports/goal-module-bindings.json)
 
 ## Check what the proposed plan would do
 

@@ -116,7 +116,7 @@ def bound_choices(catalog, bindings):
                     fields.setdefault(key, "any")
             for key in binding["sensitiveInputs"] + entry["bindingOnlyParams"]:
                 fields.pop(key, None)
-            required = sorted(set(binding["requiredInputs"] + entry["requiredParams"]) - {"system"})
+            required = sorted(set(binding["requiredInputs"]) | (set(entry["requiredParams"]) - {"system"}))
             if not set(required) <= fields.keys():
                 continue
             details = [entry["description"]]
@@ -147,6 +147,16 @@ def typed_literal(value, field_type):
             return value
         raise ValueError("Expected a supplied number")
     return value
+
+
+def link_prerequisite(steps, before, after):
+    if type(before) is not int or type(after) is not int or not 1 <= before < after <= len(steps):
+        raise ValueError("Expected an explicit dependency on a distinct earlier operation.")
+    source = steps[before - 1]["id"]
+    required = steps[after - 1]["requires"]
+    if source in required:
+        raise ValueError("Duplicate prerequisite.")
+    required.append(source)
 
 
 class OperationDialogue:
@@ -203,36 +213,6 @@ class OperationDialogue:
     def messages(self):
         rows = [choice.row() if self.bindings else choice.selector["capability"] + " | " + choice.guide
                 for choice in self.catalog.values()]
-        directions = (
-            "You are planning automation for the person who wrote the last request. "
-            "Identify the deliverable the user requested. If this portable draft cannot supply it, state what is missing. "
-            "Ask one short question in the user's language only when a missing decision would change the plan. "
-            "Use answers already supplied. For a complete request, leave questions empty and provide every requested operation. "
-            "Choose capabilities and named parameters from the catalog. For each argument copy the exact user value. "
-            "String arguments can be copied directly, quote copies an exact phrase, and context is a JSON pointer "
-            "to a typed value in the supplied context. An ask argument requests a missing value. "
-            "Number steps from 1. A dependency points from the earlier prerequisite number to the dependent step number. "
-            "Express every requested ordering as a dependency between the relevant steps. Use an empty array for independent work. Copy each resource name exactly. Omit unspecified optional "
-            "parameters. "
-        )
-        request = self.inputs["request"]
-        context = {"context": request["context"], "previousResponse": self.inputs["previousResponse"],
-                   "compilerFeedback": self.inputs["compilerFeedback"]}
-        background = {k: v for k, v in context.items() if v}
-        goal = request["userText"]
-        if background:
-            goal = "Session data: " + json.dumps(background, ensure_ascii=False) + "\n\n" + goal
-        # Examples describe the wire format. Keep them outside user history and
-        # outside the compiler's capability vocabulary and argument evidence.
-        examples = (
-            '\nFormat examples only. A pending date can be represented by '
-            '{"summary":"A date needs to be selected.","questions":["Which date should be used?"]}. '
-            'A two-step graph has this form: '
-            '{"summary":"Perform the two requested operations in order.","questions":[],'
-            '"steps":[{"capability":"<operation>","params":{"<parameter>":"<first value>"}},'
-            '{"capability":"<operation>","params":{"<parameter>":"<second value>"}}],'
-            '"dependencies":[{"from":1,"to":2}]}. Choose actual operations from the catalog below.'
-        )
         if self.bindings:
             directions = (
                 "Design exactly the requested job using the supplied module actions. Each row lists the capability, "
@@ -253,8 +233,37 @@ class OperationDialogue:
                         '"systemType":"<type>","after":[],"params":{"<field>":"<user value>"}}. '
                         'For a second step depending on the first, write "after":[1].')
         else:
-            directions += ("Conditions, failure paths, produced values, schedules and module bindings need a richer "
-                           "document. Describe the limitation for such a request. Never execute work.")
+            directions = (
+                "You are planning automation for the person who wrote the last request. "
+                "Identify the deliverable the user requested. If this portable draft cannot supply it, state what is missing. "
+                "Ask one short question in the user's language only when a missing decision would change the plan. "
+                "Use answers already supplied. For a complete request, leave questions empty and provide every requested operation. "
+                "Choose capabilities and named parameters from the catalog. For each argument copy the exact user value. "
+                "String arguments can be copied directly, quote copies an exact phrase, and context is a JSON pointer "
+                "to a typed value in the supplied context. An ask argument requests a missing value. "
+                "Number steps from 1. A dependency points from the earlier prerequisite number to the dependent step number. "
+                "Express every requested ordering as a dependency between the relevant steps. Use an empty array for independent work. Copy each resource name exactly. Omit unspecified optional "
+                "parameters. Conditions, failure paths, produced values, schedules and module bindings need a richer "
+                "document. Describe the limitation for such a request. Never execute work."
+            )
+            # Examples describe the wire format. Keep them outside user history and
+            # outside the compiler's capability vocabulary and argument evidence.
+            examples = (
+                '\nFormat examples only. A pending date can be represented by '
+                '{"summary":"A date needs to be selected.","questions":["Which date should be used?"]}. '
+                'A two-step graph has this form: '
+                '{"summary":"Perform the two requested operations in order.","questions":[],'
+                '"steps":[{"capability":"<operation>","params":{"<parameter>":"<first value>"}},'
+                '{"capability":"<operation>","params":{"<parameter>":"<second value>"}}],'
+                '"dependencies":[{"from":1,"to":2}]}. Choose actual operations from the catalog below.'
+            )
+        request = self.inputs["request"]
+        context = {"context": request["context"], "previousResponse": self.inputs["previousResponse"],
+                   "compilerFeedback": self.inputs["compilerFeedback"]}
+        background = {k: v for k, v in context.items() if v}
+        goal = request["userText"]
+        if background:
+            goal = "Session data: " + json.dumps(background, ensure_ascii=False) + "\n\n" + goal
         messages = [{"role": "system", "content": directions + examples + "\nAvailable operations:\n" + "\n".join(rows)},
                     {"role": "user", "content": goal}]
         for answer in self.inputs["userAnswers"]:
@@ -282,22 +291,14 @@ class OperationDialogue:
             raise ValueError("A partial plan cannot accompany questions.")
         if set(result) == {"summary", "questions", "limitation"} and isinstance(result["limitation"], str) and result["limitation"].strip():
             return {"kind": "cannot-plan", "reason": result["limitation"]}
-        if self.bindings and set(result) == {"summary", "questions", "steps"} and isinstance(result["steps"], list):
-            steps, edges = [], []
-            for index, raw in enumerate(result["steps"], 1):
-                if not isinstance(raw, dict) or not isinstance(raw.get("after"), list):
-                    raise ValueError("Expected an explicit list of prerequisite step numbers.")
-                steps.append({key: value for key, value in raw.items() if key != "after"})
-                edges.extend({"from": before, "to": index} for before in raw["after"])
-            result = {**result, "steps": steps, "dependencies": edges}
-        elif self.bindings:
-            raise ValueError("Expected a bound graph with prerequisites on each step.")
-        if set(result) != {"summary", "questions", "steps", "dependencies"} or not isinstance(result["steps"], list) or not result["steps"]:
+        graph_fields = {"summary", "questions", "steps"} if self.bindings else {"summary", "questions", "steps", "dependencies"}
+        if set(result) != graph_fields or not isinstance(result["steps"], list) or not result["steps"]:
             raise ValueError("Expected questions, a limitation or a nonempty operation graph.")
         questions, steps, systems = [], [], []
         selectors = ("capability", "uses", "systemType") if self.bindings else ("capability",)
+        step_fields = {*selectors, "params", "after"} if self.bindings else {*selectors, "params"}
         for step in result["steps"]:
-            if (not isinstance(step, dict) or set(step) != {*selectors, "params"}
+            if (not isinstance(step, dict) or set(step) != step_fields
                     or not all(isinstance(step[k], str) for k in selectors)):
                 raise ValueError("Expected a catalog operation.")
             choice = self.catalog.get(tuple((k, step[k]) for k in selectors))
@@ -323,18 +324,20 @@ class OperationDialogue:
                 values["system"] = system["name"]
                 node["uses"] = step["uses"]
             steps.append(node)
+            if self.bindings:
+                if not isinstance(step["after"], list):
+                    raise ValueError("Expected an explicit list of prerequisite step numbers.")
+                for before in step["after"]:
+                    link_prerequisite(steps, before, len(steps))
         if questions:
             return self.clarification(questions[:1])
-        if not isinstance(result["dependencies"], list):
-            raise ValueError("Expected a dependency list.")
-        for edge in result["dependencies"]:
-            if not isinstance(edge, dict) or set(edge) != {"from", "to"}:
-                raise ValueError("Expected a prerequisite and dependent step number.")
-            before, after = edge["from"], edge["to"]
-            if (type(before) is not int or type(after) is not int or
-                    not 1 <= before < after <= len(steps) or steps[before - 1]["id"] in steps[after - 1]["requires"]):
-                raise ValueError("Expected an explicit dependency on a distinct earlier operation.")
-            steps[after - 1]["requires"].append(steps[before - 1]["id"])
+        if not self.bindings:
+            if not isinstance(result["dependencies"], list):
+                raise ValueError("Expected a dependency list.")
+            for edge in result["dependencies"]:
+                if not isinstance(edge, dict) or set(edge) != {"from", "to"}:
+                    raise ValueError("Expected a prerequisite and dependent step number.")
+                link_prerequisite(steps, edge["from"], edge["to"])
         return {"normalizedIntent": {"intentVersion": "2.0", "kind": "FlowIntentDocument", "name": "goal", "description": summary,
                                      **({"systems": systems} if systems else {}),
                                      "workflows": [{"name": "goal", "kind": "CUSTOM", "steps": steps}]},

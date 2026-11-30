@@ -4,6 +4,7 @@ status: candidate
 stream: architecture-recovery
 roadmapReference: .flow-agent/roadmap-architecture-recovery.yaml#AI-A3
 followupWorkPackages:
+- .flow-agent/work-packages/goal-module-bindings.yaml
 - .flow-agent/work-packages/authoring-target-readiness.yaml
 - .flow-agent/work-packages/evidence-driven-authoring.yaml
 - .flow-agent/work-packages/system-automation-direction.yaml

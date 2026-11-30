@@ -4,7 +4,7 @@ Run `flow-author chat`, describe the change you want, and answer any missing
 decisions in the terminal. Review the proposed operations and their dependencies
 with `flow-author check --only`. Use `flow-author export` to write a pipeline
 when the target adapter supports the reviewed plan. You can resume a saved conversation later.
-[First run and local model setup](docs/GOAL_AUTHORING.md#first-conversation)
+[First run and local model setup](docs/GOAL_AUTHORING.md#first-conversation) · [Generate a pipeline from a goal](docs/GOAL_AUTHORING.md#generate-a-pipeline-from-a-goal)
 
 Start with the [current architecture](docs/ARCHITECTURE.md) and the
 [active-roadmap route](.flow-agent/README.md#active-roadmap-route).
