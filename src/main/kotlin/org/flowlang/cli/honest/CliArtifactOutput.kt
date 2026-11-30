@@ -5,6 +5,7 @@ import org.flowlang.artifacts.ArtifactContent
 import org.flowlang.artifacts.AtomicArtifactWriter
 import org.flowlang.artifacts.FlowArtifactBundleReport
 import org.flowlang.artifacts.PublishedArtifactReceipt
+import org.flowlang.frontend.ai.RequestFidelityReview
 import org.flowlang.io.BoundedIo
 import org.flowlang.io.InputLimits
 import org.flowlang.io.IoBudget
@@ -27,6 +28,8 @@ internal object CliArtifactOutput {
             }
             val schema = when {
                 name == "proposal-review.json" && value is ProposalReviewReport && value.formatVersion == 2 -> "schemas/proposal-review-v2.schema.json"
+                value is RequestFidelityReview && value.formatVersion == 2 &&
+                    name in setOf("request-fidelity-review.json", "source-goal-review.json") -> "schemas/request-fidelity-review-v2.schema.json"
                 name == "operation-outcome-review.json" && value is org.flowlang.frontend.outcomes.OperationOutcomeReview && value.formatVersion in 2..3 ->
                     "schemas/operation-outcome-review-v${value.formatVersion}.schema.json"
                 else -> schemas[name] ?: standaloneSchemas[name].orEmpty()
