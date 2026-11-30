@@ -14,6 +14,8 @@ import org.flowlang.intent.CanonicalIntentMeaningAuthority
 import org.flowlang.intent.IntentSystemTypeAuthority
 import org.flowlang.modules.ContinuityContract
 import org.flowlang.modules.SchemaType
+import org.flowlang.modules.SchemaTypeCompatibility
+import org.flowlang.modules.SchemaValueKind
 import org.flowlang.modules.ModuleContractAnalyzer
 import org.flowlang.modules.ModuleRegistry
 import org.flowlang.preview.PlanPreview
@@ -92,6 +94,7 @@ internal object StandardCliCommands {
         val inputs: Map<String, String>,
         val requiredInputs: List<String>,
         val sensitiveInputs: List<String>,
+        val literalKinds: Map<String, List<String>>,
         val continuity: ContinuityContract,
         val additionalParams: Boolean
     )
@@ -118,6 +121,12 @@ internal object StandardCliCommands {
                         .mapValues { it.value.type.wireName }.toSortedMap(),
                     requiredInputs = action.input.filterValues { it.required && it.defaultValue == null }.keys.sorted(),
                     sensitiveInputs = action.input.filterValues { it.sensitive || it.type == SchemaType.SECRET }.keys.sorted(),
+                    literalKinds = (action.input.values.map { it.type } + SchemaType.ANY).distinct().associate { fieldType ->
+                        fieldType.wireName to SchemaValueKind.entries.filter { kind ->
+                            kind != SchemaValueKind.SECRET && kind != SchemaValueKind.DYNAMIC &&
+                                SchemaTypeCompatibility.accepts(fieldType, kind)
+                        }.map { it.wireName }
+                    },
                     continuity = action.continuity,
                     additionalParams = action.additionalParams
                 )

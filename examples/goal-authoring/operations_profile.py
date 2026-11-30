@@ -56,14 +56,14 @@ class GroundedArguments:
                 segment = str(key).replace("~", "~0").replace("/", "~1")
                 self._index(item, path + "/" + segment)
 
-    def schema(self):
+    def schema(self, missing=None):
         text = {"type": "string", "minLength": 1}
         # Exact phrases can always be copied, including when a long source makes
         # an enumeration too expensive for the native decoder.
         forms = []
         if self.atoms and sum(len(s) + 1 for s in self.atoms) <= 12000:
             forms.append({"enum": sorted(self.atoms)})
-        forms.extend([record({"quote": text}), record({"ask": text})])
+        forms.extend([record({"quote": text}), missing if missing is not None else record({"ask": text})])
         if self.context:
             forms.append(record({"context": text}))
         return {"oneOf": forms}
@@ -257,6 +257,9 @@ class OperationDialogue:
                 '{"capability":"<operation>","params":{"<parameter>":"<second value>"}}],'
                 '"dependencies":[{"from":1,"to":2}]}. Choose actual operations from the catalog below.'
             )
+        return self.conversation(directions + examples + "\nAvailable operations:\n" + "\n".join(rows))
+
+    def conversation(self, instructions):
         request = self.inputs["request"]
         context = {"context": request["context"], "previousResponse": self.inputs["previousResponse"],
                    "compilerFeedback": self.inputs["compilerFeedback"]}
@@ -264,7 +267,7 @@ class OperationDialogue:
         goal = request["userText"]
         if background:
             goal = "Session data: " + json.dumps(background, ensure_ascii=False) + "\n\n" + goal
-        messages = [{"role": "system", "content": directions + examples + "\nAvailable operations:\n" + "\n".join(rows)},
+        messages = [{"role": "system", "content": instructions},
                     {"role": "user", "content": goal}]
         for answer in self.inputs["userAnswers"]:
             messages.extend([{"role": "assistant", "content": answer["question"]},
@@ -278,6 +281,9 @@ class OperationDialogue:
             raise ValueError("Expected one clarification question.")
         return {"kind": "clarify", "questions": [
             {"id": f"decision-{i}", "question": q} for i, q in enumerate(questions, 1)]}
+
+    def argument_value(self, choice, key, ref):
+        return typed_literal(self.arguments.resolve(ref), choice.fields[key])
 
     def reply(self, result):
         if not isinstance(result, dict):
@@ -313,10 +319,9 @@ class OperationDialogue:
                     questions.append(ref["ask"])
                 else:
                     try:
-                        values[key] = typed_literal(self.arguments.resolve(ref), choice.fields[key])
-                    except ValueError:
-                        return {"kind": "cannot-plan", "reason": f"The argument for {step['capability']}.{key} "
-                                "cannot be copied as a literal from this request, context or its answers."}
+                        values[key] = self.argument_value(choice, key, ref)
+                    except ValueError as error:
+                        return {"kind": "cannot-plan", "reason": f"Cannot use the supplied argument for {step['capability']}.{key}: {error}."}
             node = {"id": f"step-{len(steps) + 1}", "capability": step["capability"], "params": values, "requires": []}
             if self.bindings:
                 system = {"name": f"binding-{len(systems) + 1}", "type": step["systemType"]}

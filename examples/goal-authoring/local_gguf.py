@@ -106,8 +106,8 @@ def configure(args):
     version_label = "llama-cpp-python/" + backend
     profile = args.profile or ("operations" if args.download_example else "full")
     if profile != "full":
-        argv.extend(["--profile", profile])
-        version_label += "/bindings-v2" if profile == "bindings" else "/operations-v2"
+        argv.extend(["--profile", "bindings-v3" if profile == "bindings" else profile])
+        version_label += "/bindings-v3" if profile == "bindings" else "/operations-v2"
     config = {"formatVersion": 1,
               "provider": {"id": "local-gguf", "model": model_id, "version": version_label,
                            "evidenceKind": "live", "credentialEnv": [],
@@ -150,8 +150,12 @@ def generate(model, profile):
         raise ValueError("Provider protocol or GGUF digest changed.")
     dialogue = None
     if profile != "full":
-        from operations_profile import OperationDialogue
-        dialogue = OperationDialogue(payload, bindings=profile == "bindings")
+        if profile == "bindings-v3":
+            from binding_profile import BindingDialogue
+            dialogue = BindingDialogue(payload)
+        else:
+            from operations_profile import OperationDialogue
+            dialogue = OperationDialogue(payload, bindings=profile == "bindings")
         decoding = {"grammar": LlamaGrammar.from_json_schema(json.dumps(dialogue.schema()), verbose=False)}
         messages = dialogue.messages()
     else:
@@ -187,7 +191,7 @@ def main():
     inference.add_argument("model", type=Path)
     setup.add_argument("--profile", choices=("full", "operations", "bindings"),
                        help="Defaults to operations for a downloaded example and full for an existing model file")
-    inference.add_argument("--profile", choices=("full", "operations", "bindings"), default="full")
+    inference.add_argument("--profile", choices=("full", "operations", "bindings", "bindings-v3"), default="full")
     args = parser.parse_args()
     try:
         if args.command == "configure":
