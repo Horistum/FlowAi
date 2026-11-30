@@ -92,7 +92,9 @@ object RequestFidelityEvaluator {
                 is SoleOperation -> {
                     val node = graph.nodes.singleOrNull()
                     boolean(node != null && capability(node) == check.capability.name &&
-                        graph.workflows.size == 1 && node.workflow in flatWorkflows)
+                        graph.workflows.size == 1 && node.workflow in flatWorkflows &&
+                        graph.triggers.all { it.kind == CanonicalTriggerKind.MANUAL } &&
+                        graph.inputs.none { it.required && it.defaultValue == null && it.defaultExpression == null })
                 }
                 is CapabilityCount -> {
                     val nodes = select(check.selector)

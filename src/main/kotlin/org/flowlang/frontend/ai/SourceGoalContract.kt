@@ -40,7 +40,7 @@ data class SourceGoalContract(val operation: RequirementSelector, val requiremen
             val url = match.groups["url"]!!.value
             val uri = runCatching { URI(url) }.getOrNull() ?: return null
             if (uri.host.isNullOrBlank() || uri.port > 65535 || uri.path.endsWith('/') || uri.path.endsWith('.') ||
-                branch.endsWith('.') || branch.contains("..") ||
+                branch == "HEAD" || branch.endsWith('.') || branch.contains("..") ||
                 branch.split('/').any { it.isEmpty() || it.startsWith('.') || it.endsWith(".lock") }) return null
 
             val target = when (match.groups["target"]?.value?.lowercase()) {

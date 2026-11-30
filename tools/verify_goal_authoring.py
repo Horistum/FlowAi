@@ -129,8 +129,11 @@ def verify_source_goal(run, work, config, root, author, sequence, counter):
     branch = "basalt-31"
     goal = f"Give me a Jenkinsfile containing one Git checkout. The source is {repo} and the branch is {branch}."
     example = loads(read(root / "examples/proposals/accepted.json"))
-    steps = example["response"]["normalizedIntent"]["workflows"][0]["steps"]
+    intent = example["response"]["normalizedIntent"]
+    del intent["inputs"]
+    steps = intent["workflows"][0]["steps"]
     extra = steps.pop()
+    extra["params"]["image"] = "example/reference:build"
     params = steps[0]["params"]
     params.update(url=repo, branch=branch)
     sequence([example])
@@ -160,7 +163,8 @@ def verify_source_goal(run, work, config, root, author, sequence, counter):
            expected=4, message="VIOLATED")
     original = loads(read(plan["proposalFile"]))
     for mutation, obligation in (("omitted", "checkout-branch"), ("replaced", "checkout-branch"),
-                                 ("other-url", "checkout-url"), ("extra-step", "checkout-scope")):
+                                 ("other-url", "checkout-url"), ("extra-step", "checkout-scope"),
+                                 ("scheduled", "checkout-scope"), ("required-input", "checkout-scope")):
         mutated = copy.deepcopy(original)
         changed = mutated["response"]["normalizedIntent"]["workflows"][0]["steps"]
         if mutation == "omitted":
@@ -169,8 +173,15 @@ def verify_source_goal(run, work, config, root, author, sequence, counter):
             changed[0]["params"]["branch"] = "main"
         elif mutation == "other-url":
             changed[0]["params"]["url"] = "https://github.com/stone-lab/other.git"
-        else:
+        elif mutation == "extra-step":
             changed.append(extra)
+        elif mutation == "scheduled":
+            workflow = mutated["response"]["normalizedIntent"]["workflows"][0]["name"]
+            mutated["response"]["normalizedIntent"]["triggers"] = [
+                {"id": "nightly", "type": "SCHEDULE", "workflows": [workflow],
+                 "schedule": {"kind": "CRON", "expression": "0 2 * * *", "timezone": "UTC"}}]
+        else:
+            mutated["response"]["normalizedIntent"]["inputs"] = [{"name": "ticket", "type": "text", "required": True}]
         proposal = work / f"{mutation}.json"
         proposal.write_bytes(canonical(mutated))
         export(work / f"blocked-{mutation}", "--proposal", proposal, "--expect", "CHECKOUT",
