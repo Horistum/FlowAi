@@ -28,7 +28,7 @@ class SourceGoalContractTests {
     @Test fun incompleteAmbiguousOrQualifiedGoalsRemainUnassessed() {
         for (text in listOf("$goal Then deploy to staging.", "Do not $goal", goal.replace(branch, "bad..ref"),
             goal.replace(branch, "stable/.lock"), goal.replace("example.org", "user@example.org"),
-            goal.replace("https:", "ssh:"), "Create a pipeline for AKS with Terraform", goal + " ".repeat(4096))) {
+            goal.replace("https:", "ssh:"), goal.replace("Jenkinsfile", "deployment report"), "Create a pipeline for AKS with Terraform", goal + " ".repeat(4096))) {
             assertNull(SourceGoalContract.parse(AiIntentRequest(text)), text)
         }
         assertNull(SourceGoalContract.parse(AiIntentRequest(goal, AiIntentContext(repositoryUrl = "other"))))
