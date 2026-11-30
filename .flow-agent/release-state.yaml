@@ -916,12 +916,14 @@ recoveryBoundedAuthoring:
     baselineMain: 8c08d6d05498bdb7c79db3380cfbf4ee7e078c3c
     predecessorPullRequest: 282
     profile: bindings-v2
+    experimentalProfile: bindings-v3
+    decisionReport: .flow-agent/reports/goal-module-binding-decisions.json
     workPackage: .flow-agent/work-packages/goal-module-bindings.yaml
     report: .flow-agent/reports/goal-module-bindings.json
     supplementalLiveRender: Jenkins checkout and ordered local Docker build with an explicit context
     heldOutRenderVerified: false
     recoveryClosure: false
-    nextSlice: S4-distinguish-missing-bindings-from-answerable-user-decisions
+    nextSlice: S4-preserve-requested-operations-and-arguments-before-bindings-profile-promotion
   goalAuthoringReview:
     selectedSlice: AI-A3-S4.4
     baselineMain: 2c0f5760fc169921d7ee47fe7fba4ba0545bebac
