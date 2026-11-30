@@ -33,7 +33,7 @@ class BindingDialogue(OperationDialogue):
             self.available[choice.selector["capability"]].add(choice.selector["uses"])
 
     def schema(self):
-        module = {"type": ["string", "null"]}
+        module = {"$ref": "#/$defs/requestedModule"}
         variants = []
         for choice in self.catalog.values():
             props = choice.schema()["properties"]
@@ -45,11 +45,13 @@ class BindingDialogue(OperationDialogue):
         text = {"type": "string", "minLength": 1}
         graph = record({"summary": text, "steps": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/step"}}})
         graph["$defs"] = {"argument": self.arguments.schema(missing=record({"missing": {"const": True}})),
+                          "requestedModule": {"oneOf": [{"type": "null"}, *self.arguments.source_text_forms()]},
                           "step": {"oneOf": variants}}
         return graph
 
     def messages(self):
-        semantic = [f"{name}: {entry['description']}" for name, entry in self.capabilities.items()]
+        semantic = [" ".join([f"{name}: {entry['description']}", *entry.get("requiredDesignQuestions", [])]).rstrip()
+                    for name, entry in self.capabilities.items()]
         actions = [choice.row() for choice in self.catalog.values()]
         return self.conversation(
             "Author a plan. If the user wants a pipeline, describe the work inside the pipeline. The exporter "
@@ -81,12 +83,13 @@ class BindingDialogue(OperationDialogue):
 
     def _resolve_action(self, step):
         capability = step["capability"]
-        module = step["requestedModule"]
-        if module is not None and (not isinstance(module, str) or not module.strip()):
-            raise ValueError("Expected a quoted module name or null")
-        if module is not None:
+        ref = step["requestedModule"]
+        module = None
+        if ref is not None:
             try:
-                self.arguments.resolve({"quote": module})
+                if not isinstance(ref, str) and not (isinstance(ref, dict) and set(ref) == {"quote"}):
+                    raise ValueError("Expected a module name copied from the source")
+                module = self.arguments.resolve(ref)
             except ValueError:
                 return f"The proposed module for {capability} cannot be traced to the request or its answers."
         available = self.available[capability]

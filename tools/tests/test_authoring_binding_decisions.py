@@ -42,6 +42,13 @@ class BindingDecisionTests(unittest.TestCase):
                                  ("Invented", "cannot be traced")):
             result = self.reply(dict(self.step, requestedModule=module))
             self.assertIn(fragment, result["reason"])
+        dialogue = BindingDialogue(self.payload)
+        forms = dialogue.schema()["$defs"]["requestedModule"]["oneOf"]
+        words = next(form["enum"] for form in forms if "enum" in form)
+        self.assertIn("Survey", words)
+        self.assertNotIn("survey.inspect", words)
+        result = self.reply(dict(self.step, requestedModule={"quote": "Survey"}))
+        self.assertIn("normalizedIntent", result)
         self.payload["input"]["moduleBindings"][0]["requiredSystemConfig"] = {"sensor": ["endpoint"]}
         result = self.reply({"capability": "INSPECT", "requestedModule": "Survey", "uses": None})
         self.assertIn("configuration", result["reason"])

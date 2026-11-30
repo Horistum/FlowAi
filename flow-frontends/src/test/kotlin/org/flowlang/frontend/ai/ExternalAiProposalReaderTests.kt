@@ -41,9 +41,11 @@ class ExternalAiProposalReaderTests {
     @Test fun checkoutDepthCannotChangeBetweenAuthoredJsonAndReview() {
         fun depth(literal: String) = valid.replace("\"branch\": \"main\"", "\"branch\": \"main\", \"depth\": $literal")
         for (literal in listOf("9007199254740993", "9007199254740993.0", "1.00000000000000001", "1e-800")) {
-            val failure = reject(depth(literal))
-            assertEquals("INTENT_NUMBER_PRECISION_LOSS", failure.code)
-            assertEquals("$.response.normalizedIntent.workflows[0].steps[0].params.*", failure.field)
+            withInput(depth(literal)) { file ->
+                val failure = assertFailsWith<ProposalInputException> { ExternalAiProposalReader.read(file) }
+                assertEquals("INTENT_NUMBER_PRECISION_LOSS", failure.code)
+                assertEquals("$.response.normalizedIntent.workflows[0].steps[0].params.*", failure.field)
+            }
         }
         withInput(depth("9007199254740994")) { file ->
             val workflow = ExternalAiProposalReader.read(file).proposal.response.normalizedIntent.workflows.single()

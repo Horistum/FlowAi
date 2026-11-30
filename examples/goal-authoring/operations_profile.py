@@ -56,14 +56,18 @@ class GroundedArguments:
                 segment = str(key).replace("~", "~0").replace("/", "~1")
                 self._index(item, path + "/" + segment)
 
-    def schema(self, missing=None):
-        text = {"type": "string", "minLength": 1}
+    def source_text_forms(self):
         # Exact phrases can always be copied, including when a long source makes
         # an enumeration too expensive for the native decoder.
         forms = []
         if self.atoms and sum(len(s) + 1 for s in self.atoms) <= 12000:
             forms.append({"enum": sorted(self.atoms)})
-        forms.extend([record({"quote": text}), missing if missing is not None else record({"ask": text})])
+        forms.append(record({"quote": {"type": "string", "minLength": 1}}))
+        return forms
+
+    def schema(self, missing=None):
+        forms = self.source_text_forms()
+        forms.append(missing if missing is not None else record({"ask": {"type": "string", "minLength": 1}}))
         if self.context:
             forms.append(record({"context": text}))
         return {"oneOf": forms}
