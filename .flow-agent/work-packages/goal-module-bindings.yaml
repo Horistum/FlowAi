@@ -51,3 +51,10 @@ reviewCorrection:
     - id: mixed-work
       goal: "First check out https://github.com/light-lab/fresnel.git on branch east-4 with Git. Then renew the certificate beacon.internal using the existing certificate service."
       expect: Name the missing certificate renewal binding and withhold the entire plan.
+  freshTrials:
+    - id: fresh-checkout
+      goal: "Give me a Jenkinsfile containing one Git checkout. The source is https://github.com/stone-lab/north-ridge.git and the branch is basalt-31."
+      expect: Export one git.checkout with the exact URL and branch, and no other work.
+    - id: fresh-provision
+      goal: "Use Terraform to provision the network for glacier-lab, then check out https://github.com/ice-lab/field.git with Git."
+      expect: Identify unavailable Terraform provisioning before asking for inputs or exporting any checkout.

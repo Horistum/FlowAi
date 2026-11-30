@@ -43,23 +43,23 @@ class BindingDialogue(OperationDialogue):
         variants.append(record({"capability": {"enum": list(self.capabilities)}, "requestedModule": module,
                                 "uses": {"type": "null"}}))
         text = {"type": "string", "minLength": 1}
-        return {"$defs": {"argument": self.arguments.schema(missing=record({"missing": {"const": True}})),
-                          "step": {"oneOf": variants}},
-                "oneOf": [record({"summary": text, "steps": {"type": "array", "minItems": 1,
-                                                              "items": {"$ref": "#/$defs/step"}}}),
-                          record({"limitation": text})]}
+        graph = record({"summary": text, "steps": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/step"}}})
+        graph["$defs"] = {"argument": self.arguments.schema(missing=record({"missing": {"const": True}})),
+                          "step": {"oneOf": variants}}
+        return graph
 
     def messages(self):
         semantic = [f"{name}: {entry['description']}" for name, entry in self.capabilities.items()]
         actions = [choice.row() for choice in self.catalog.values()]
         return self.conversation(
-            "Plan the work the user requested. First select its standard capability, including work without an "
+            "Author a plan. If the user wants a pipeline, describe the work inside the pipeline. The exporter "
+            "produces the requested target file after review. First select each standard capability, including work without an "
             "installed action. For each step, requestedModule copies an implementation tool the user explicitly "
             "requires for that operation, or is null. Pipeline targets are chosen during export. "
             "Select a matching uses and systemType from the action rows. If none can do that work with the "
             "requested tool, keep the capability and requestedModule and set uses to null. Never replace "
-            "unsupported work with a different operation. If the goal is outside the standard vocabulary, "
-            "return a limitation. Number steps from 1. On each bound step, after lists earlier prerequisite "
+            "unsupported work with a different operation. Use CUSTOM with uses null for unclassified work. "
+            "Number steps from 1. On each bound step, after lists earlier prerequisite "
             "step numbers; [] means independent. Supply the requested arguments from the user's text or prior "
             "answers. A context pointer selects a typed value and quote copies an exact phrase. Use "
             '{"missing":true} in the specific argument slot if a value needed to fulfill the goal is missing. '
@@ -82,6 +82,8 @@ class BindingDialogue(OperationDialogue):
     def _resolve_action(self, step):
         capability = step["capability"]
         module = step["requestedModule"]
+        if module is not None and (not isinstance(module, str) or not module.strip()):
+            raise ValueError("Expected a quoted module name or null")
         if module is not None:
             try:
                 self.arguments.resolve({"quote": module})
@@ -104,14 +106,10 @@ class BindingDialogue(OperationDialogue):
         return f"The proposal did not select an applicable action for {label}. Available: {', '.join(sorted(matches))}."
 
     def reply(self, result):
-        if isinstance(result, dict) and set(result) == {"limitation"}:
-            reason = result["limitation"]
-            if isinstance(reason, str) and reason.strip():
-                return {"kind": "cannot-plan", "reason": reason}
         if (not isinstance(result, dict) or set(result) != {"summary", "steps"} or
                 not isinstance(result["summary"], str) or not result["summary"].strip() or
                 not isinstance(result["steps"], list) or not result["steps"]):
-            raise ValueError("Expected requested operations or a limitation")
+            raise ValueError("Expected a nonempty graph of requested operations")
 
         steps, blockers = [], []
         for step in result["steps"]:

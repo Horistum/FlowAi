@@ -142,6 +142,29 @@ def verify_binding_draft(run, work, config, author, sequence, counter):
     require(result.returncode == 0 and f"git branch: '{branch}', url: '{url}'" in (destination / "Jenkinsfile").read_text()
             and counter.read_text() == "1", "Reviewed module selection did not reach the executable file")
 
+    case = work / "binding-missing-url"
+    step = {"capability": "CHECKOUT", "requestedModule": "Git", "uses": "git.checkout", "systemType": "git",
+            "after": [], "params": {"branch": branch, "url": {"missing": True}}}
+    def draft(*steps):
+        return {"response": {"semanticBindingDraft": {"summary": "Prepare the requested work.", "steps": list(steps)}}}
+
+    answered = copy.deepcopy(step)
+    answered["params"]["url"] = {"fromInput": ["userAnswers", 0, "answer"]}
+    sequence([draft(step), draft(answered)])
+    pending = run(3, "plan", f"Use Git to fetch branch {branch}.", "--out", case, "--config", config_file)
+    require(pending["status"] == "awaiting-user" and "git.checkout" in pending["questions"][0]["question"] and
+            "url" in pending["questions"][0]["question"], "The question did not identify the missing checkout field")
+    ready = run(3, "answer", "--run", case, "--reviewer", "operator", "--answer", pending["questions"][0]["id"], url)
+    require(ready["status"] == "plan-ready-for-review" and counter.read_text() == "2" and
+            ready["candidateIntent"]["workflows"][0]["steps"][0]["params"]["url"] == url,
+            "The answer did not reach the compiled candidate")
+    blocked_dir = work / "missing-module"
+    sequence([draft(step, {"capability": "PROVISION", "requestedModule": "Terraform", "uses": None})])
+    blocked = run(4, "plan", "Use Git and then provision a cluster with Terraform.", "--out", blocked_dir, "--config", config_file)
+    require(blocked["status"] == "provider-cannot-plan" and "Terraform" in blocked["reason"] and counter.read_text() == "1"
+            and not (blocked_dir / "attempt-000/proposal.json").exists(),
+            "A question or partial candidate escaped a missing implementation")
+
 
 def verify_export(run, work, config, root, author, sequence, counter):
     def export(session, target, output, flags, expected, message):

@@ -68,7 +68,8 @@ class LocalProviderSetupTests(unittest.TestCase):
                     self.assertEqual(operations, provider["argv"][-2:] == ["--profile", "operations"])
                     self.assertEqual(profile == "bindings", provider.get("includeModuleBindings", False))
                     if profile == "bindings":
-                        self.assertEqual(["--profile", "bindings"], provider["argv"][-2:])
+                        self.assertEqual(["--profile", "bindings-v3"], provider["argv"][-2:])
+                        self.assertTrue(provider["version"].endswith("/bindings-v3"))
                     with self.assertRaises(FileExistsError):
                         PROVIDER.configure(args)
                     self.assertEqual(original, args.out.read_bytes())

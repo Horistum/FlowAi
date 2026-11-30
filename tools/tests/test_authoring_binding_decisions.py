@@ -1,0 +1,87 @@
+"""Model decisions must remain grounded in the user's text and installed module contracts."""
+import copy
+from pathlib import Path
+import sys
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "examples/goal-authoring"))
+from binding_profile import BindingDialogue
+
+
+class BindingDecisionTests(unittest.TestCase):
+    def setUp(self):
+        action = {"uses": "survey.inspect", "capabilities": ["INSPECT"], "requiredSystemConfig": {"sensor": []},
+                  "inputs": {"object": "text", "labels": "map", "depth": "number"}, "requiredInputs": ["object"],
+                  "sensitiveInputs": [], "additionalParams": False, "continuity": {"requires": [], "provides": []},
+                  "literalKinds": {"text": ["text"], "map": ["map"], "number": ["number"]}}
+        caps = [{"capability": name, "description": name, "optionalParams": [], "requiredParams": [], "bindingOnlyParams": []}
+                for name in ("INSPECT", "RENEW")]
+        self.payload = {"output_schema": {"oneOf": [{"properties": {"kind": {"const": "clarify"}}}]},
+                        "input": {"request": {"mode": "DRAFT", "userText": "Use Survey for a-4. Use Paper for b-2.",
+                                              "context": {"values": {"label": "b-2"}}},
+                                  "capabilityCatalog": caps, "moduleBindings": [action], "userAnswers": [],
+                                  "compilerFeedback": None, "previousResponse": None}}
+        self.step = {"capability": "INSPECT", "requestedModule": "Survey", "uses": "survey.inspect", "systemType": "sensor",
+                     "params": {"object": "a-4"}, "after": []}
+
+    def reply(self, *steps):
+        return BindingDialogue(self.payload).reply({"summary": "Review sensors.", "steps": list(steps)})
+
+    def test_unavailable_work_wins_over_questions_even_when_it_follows_supported_work(self):
+        missing = dict(self.step, params={"object": {"missing": True}})
+        unsupported = {"capability": "RENEW", "requestedModule": None, "uses": None}
+        for steps in [(missing, unsupported), (unsupported, missing)]:
+            result = self.reply(*steps)
+            self.assertEqual("cannot-plan", result["kind"])
+            self.assertIn("RENEW", result["reason"])
+            self.assertNotIn("normalizedIntent", result)
+        self.assertEqual("clarify", self.reply(missing)["kind"])
+
+    def test_wrong_tool_invented_name_and_configuration_have_distinct_explanations(self):
+        for module, fragment in (("Paper", "No installed module action declares INSPECT with Paper"),
+                                 ("Invented", "cannot be traced")):
+            result = self.reply(dict(self.step, requestedModule=module))
+            self.assertIn(fragment, result["reason"])
+        self.payload["input"]["moduleBindings"][0]["requiredSystemConfig"] = {"sensor": ["endpoint"]}
+        result = self.reply({"capability": "INSPECT", "requestedModule": "Survey", "uses": None})
+        self.assertIn("configuration", result["reason"])
+
+    def test_questions_are_constrained_to_available_action_fields(self):
+        dialogue = BindingDialogue(self.payload)
+        question = dialogue.reply({"summary": "Inspect.", "steps": [dict(self.step, params={"object": {"missing": True}})]})
+        self.assertEqual("What value should survey.inspect use for object?", question["questions"][0]["question"])
+        with self.assertRaises(ValueError):
+            dialogue.reply({"limitation": "The target cannot generate pipelines."})
+        for params in ({"object": {"ask": "Which unrelated secret?"}}, {"other": {"missing": True}}):
+            with self.assertRaises(ValueError):
+                self.reply(dict(self.step, params=params))
+        with self.assertRaises(ValueError):
+            dialogue.reply({"summary": "Inspect.", "questions": ["Which application?"]})
+
+    def test_canonical_literal_types_and_nested_integer_precision(self):
+        ctx = self.payload["input"]["request"]["context"]
+        for field, value in (("labels", "a-4"), ("object", {"context": "/values"})):
+            self.assertEqual("cannot-plan", self.reply(dict(self.step, params={"object": "a-4", field: value}))["kind"])
+        for number in (2**53 + 1, 2**63, "1e-800", "1.00000000000000001"):
+            ctx["number"] = number
+            denied = self.reply(dict(self.step, params={"object": "a-4", "depth": {"context": "/number"}}))
+            self.assertEqual("cannot-plan", denied["kind"])
+        ctx["values"]["samples"] = [2**53 + 1]
+        step = dict(self.step, params={"object": "a-4", "labels": {"context": "/values"}})
+        self.assertEqual("cannot-plan", self.reply(step)["kind"])
+        ctx["values"]["samples"] = [2**53]
+        reply = self.reply(step)
+        self.assertEqual(ctx["values"], reply["normalizedIntent"]["workflows"][0]["steps"][0]["params"]["labels"])
+
+    def test_schema_uses_the_entire_semantic_inventory_and_validates_crossed_bindings(self):
+        dialogue = BindingDialogue(self.payload)
+        variants = dialogue.schema()["$defs"]["step"]["oneOf"]
+        self.assertIn("RENEW", variants[-1]["properties"]["capability"]["enum"])
+        self.assertEqual("null", variants[-1]["properties"]["uses"]["type"])
+        self.assertEqual("cannot-plan", self.reply(dict(self.step, uses="survey.renew"))["kind"])
+        with self.assertRaises(ValueError):
+            self.reply(dict(self.step, systemType="absent"))
+        other = copy.deepcopy(self.step)
+        other.update(params={"object": "b-2"}, after=[1])
+        first, second = self.reply(self.step, other)["normalizedIntent"]["workflows"][0]["steps"]
+        self.assertEqual([first["id"]], second["requires"])
