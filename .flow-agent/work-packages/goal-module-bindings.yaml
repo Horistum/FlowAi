@@ -25,3 +25,29 @@ followupTrials:
   newInput: "Make a Jenkins pipeline for https://github.com/meadow-lab/seed-index.git at branch atlas-52. After fetching those sources, build meadow-lab/seed-index:rc4 locally with Docker using the directory containers/seed as the build context. Do not push."
   accept: "One git.checkout and one directly dependent docker.build. The Jenkinsfile must use the given URL, branch, image and explicitly named directory, in order, with no push."
   repeat: Rerun all three initial cases at the revised profile settings and distinguish them from the new input.
+reviewCorrection:
+  baseline: 9ff5c07ef4f03f37b162563ccef0b51e85232991
+  defects:
+    - The binding grammar hides standard capabilities with no usable action. It accepts a free-form question with no link to an implementable step.
+    - Typed literal grounding admits a string for a map input and can change a large integer when the Intent number reader converts it to a double.
+  acceptance:
+    - Resolve a model-selected semantic capability and explicitly requested module against the installed inventory before accepting questions or a partial plan.
+    - Only a specific field of a usable action can request a missing value. Preserve literal types through the compiler boundary.
+    - Reuse the installed compiler, independent export gates and existing saved provider configurations.
+  trials:
+    - id: aks-replay
+      goal: create pipeline for aks with terraform
+      expect: A limitation for missing Terraform provisioning. No application-name question and no candidate.
+    - id: certificate-replay
+      requestFile: conformance/authoring/certificate-specified.requirements.json
+      expect: A limitation naming the unavailable renewal capability and no partial verification plan.
+    - id: context-replay
+      source: followupTrials.newInput
+      expect: The same native checkout and local image build, exact names and context, in order.
+    - id: missing-source
+      goal: "Prepare a Git checkout of branch reeds-67 for Jenkins. I have not supplied the repository URL."
+      answer: "https://github.com/wetland-lab/reed-count.git"
+      expect: Ask for the checkout URL, accept the answer, export the URL and branch in one native checkout.
+    - id: mixed-work
+      goal: "First check out https://github.com/light-lab/fresnel.git on branch east-4 with Git. Then renew the certificate beacon.internal using the existing certificate service."
+      expect: Name the missing certificate renewal binding and withhold the entire plan.
