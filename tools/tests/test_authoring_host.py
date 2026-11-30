@@ -45,6 +45,12 @@ class AuthoringHostTests(unittest.TestCase):
             self.responses.write_text(json.dumps(responses))
         return start(self.config, canonical(self.request), canonical(self.requirements), self.out)
 
+    def test_wire_decimal_round_trip_precedes_session_storage(self):
+        for token in (b"9007199254740993.0", b"1e-800", b"1.00000000000000001"):
+            with self.subTest(token=token), self.assertRaisesRegex(HostError, "lose precision"):
+                loads(b'{"context":{"depth":' + token + b'}}')
+        self.assertEqual([0.1, 7.0, 9_007_199_254_740_994], loads(b'[0.1,7.00,9007199254740994]'))
+
     def test_zero_provider_charges_keep_the_call_limit_and_reject_a_positive_rate(self):
         self.config["budget"].update(inputMicrousdPerMillionTokens=0, outputMicrousdPerMillionTokens=0,
                                      maxCostMicrousd=0, maxCalls=1)
