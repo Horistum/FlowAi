@@ -33,15 +33,22 @@ class BindingDialogue(OperationDialogue):
             self.available[choice.selector["capability"]].add(choice.selector["uses"])
 
     def schema(self):
-        module = {"$ref": "#/$defs/requestedModule"}
         variants = []
         for choice in self.catalog.values():
             props = choice.schema()["properties"]
-            variants.append(record({"capability": props.pop("capability"), "requestedModule": module, **props}))
+            capability = props.pop("capability")
+            uses = props.pop("uses")
+            # A bound tool can only be implicit or the caller's spelling of this
+            # installed module/action. URLs and resource names belong in params.
+            action = choice.selector["uses"].casefold()
+            names = {action, action.split(".", 1)[0]}
+            spellings = sorted(word for word in self.arguments.atoms if word.casefold() in names)
+            variants.append(record({"capability": capability, "uses": uses,
+                                    "requestedModule": {"enum": [None, *spellings]}, **props}))
         # A capability can exist in the standard even when no installed action
         # implements it, or when the caller expressly requested another module.
-        variants.append(record({"capability": {"enum": list(self.capabilities)}, "requestedModule": module,
-                                "uses": {"type": "null"}}))
+        variants.append(record({"capability": {"enum": list(self.capabilities)}, "uses": {"type": "null"},
+                                "requestedModule": {"$ref": "#/$defs/requestedModule"}}))
         text = {"type": "string", "minLength": 1}
         graph = record({"summary": text, "steps": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/step"}}})
         graph["$defs"] = {"argument": self.arguments.schema(missing=record({"missing": {"const": True}})),
@@ -58,7 +65,9 @@ class BindingDialogue(OperationDialogue):
             "produces the requested target file after review. First select each standard capability, including work without an "
             "installed action. For each step, requestedModule copies an implementation tool the user explicitly "
             "requires for that operation, or is null. Pipeline targets are chosen during export. "
-            "Select a matching uses and systemType from the action rows. If none can do that work with the "
+            "Select a matching uses and systemType from the action rows. The tool field is null when the user "
+            "specified no particular implementation. Source URLs, resource names and output targets are arguments "
+            "or export context. If no action can do that work with the "
             "requested tool, keep the capability and requestedModule and set uses to null. Never replace "
             "unsupported work with a different operation. Use CUSTOM with uses null for unclassified work. "
             "Number steps from 1. On each bound step, after lists earlier prerequisite "

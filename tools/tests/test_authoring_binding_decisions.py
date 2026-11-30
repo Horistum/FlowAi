@@ -53,6 +53,16 @@ class BindingDecisionTests(unittest.TestCase):
         result = self.reply({"capability": "INSPECT", "requestedModule": "Survey", "uses": None})
         self.assertIn("configuration", result["reason"])
 
+    def test_bound_tool_choice_excludes_resources_and_unrelated_implementations(self):
+        self.payload["input"]["request"]["userText"] = "Inspect https://example.invalid with Survey, then use Paper."
+        bound, unresolved = BindingDialogue(self.payload).schema()["$defs"]["step"]["oneOf"]
+        self.assertEqual([None, "Survey"], bound["properties"]["requestedModule"]["enum"])
+        self.assertEqual({"type": "null"}, unresolved["properties"]["uses"])
+        self.assertIn("requestedModule", unresolved["required"])
+        self.payload["input"]["request"]["userText"] = "Inspect https://example.invalid."
+        bound = BindingDialogue(self.payload).schema()["$defs"]["step"]["oneOf"][0]
+        self.assertEqual([None], bound["properties"]["requestedModule"]["enum"])
+
     def test_questions_are_constrained_to_available_action_fields(self):
         dialogue = BindingDialogue(self.payload)
         question = dialogue.reply({"summary": "Inspect.", "steps": [dict(self.step, params={"object": {"missing": True}})]})

@@ -62,3 +62,7 @@ reviewCorrection:
     id: fresh-backup
     goal: "Prepare an automation that backs up the tide-observations database to archive-bay. That backup is the entire job."
     expect: Acknowledge the missing BACKUP implementation, without inventing file access or asking for a credential.
+  bindingScopeTrial:
+    id: fresh-source
+    goal: "Write a Jenkinsfile to fetch branch juniper-44 from https://github.com/range-lab/canopy.git. Fetching this source is the only step."
+    expect: Export exactly one checkout with the requested branch and URL, without treating the URL as a module name.

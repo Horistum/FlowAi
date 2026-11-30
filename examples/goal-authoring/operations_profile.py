@@ -66,8 +66,9 @@ class GroundedArguments:
         return forms
 
     def schema(self, missing=None):
+        text = {"type": "string", "minLength": 1}
         forms = self.source_text_forms()
-        forms.append(missing if missing is not None else record({"ask": {"type": "string", "minLength": 1}}))
+        forms.append(missing if missing is not None else record({"ask": text}))
         if self.context:
             forms.append(record({"context": text}))
         return {"oneOf": forms}
