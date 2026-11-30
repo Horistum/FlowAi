@@ -33,10 +33,11 @@ authoringDevelopment:
   investigationFollowup: .flow-agent/work-packages/evidence-driven-authoring.yaml
   selectedFollowup: docs/GOAL_AUTHORING.md
   systemAutomationDirection: docs/SYSTEM_AUTOMATION_DIRECTION.md
-  selectedFollowupSlice: AI-A3-S4.5
-  selectedFollowupCorrection: Author module actions and predecessor edges from installed contracts and independently review the resulting executable file.
-  previousFollowupCorrection: Complete scope checks and executable export merged in PR 282 at 8c08d6d05498bdb7c79db3380cfbf4ee7e078c3c.
-  nextFollowupSlice: S4-distinguish-missing-bindings-from-answerable-user-decisions
+  selectedFollowupSlice: AI-A3-S4.6
+  selectedFollowupWorkPackage: .flow-agent/work-packages/source-goal-fidelity.yaml
+  selectedFollowupCorrection: Capture explicit source requirements before authoring and enforce them against the graph and requested target.
+  previousFollowupCorrection: S4.5 separated stable and experimental module binding profiles. A URL-only export still admitted the wrong branch.
+  nextFollowupSlice: S4.7-preserve-multiple-source-clauses-prohibitions-and-dependencies
   outcome: Whole environment changes across infrastructure, DevOps, identity, data, recovery and retirement; delivery is one use case.
   parentMilestone: AR-07
   status: active
