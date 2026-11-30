@@ -377,6 +377,7 @@ authorities:
     outputs: "Canonical semantic decision/model consumed by downstream planning, conformance or materialization."
     callers:
       - "src/main/kotlin/org/flowlang/adapters/binding/AdapterCapabilityBindingAuthority.kt"
+      - "src/main/kotlin/org/flowlang/cli/honest/StandardCliCommands.kt"
       - "src/main/kotlin/org/flowlang/conformance/AdapterBindingConformanceChecks.kt"
       - "src/main/kotlin/org/flowlang/conformance/StandardArchitectureNormalizationChecks.kt"
       - "src/main/kotlin/org/flowlang/intent/IntentBindingContracts.kt"
@@ -567,6 +568,7 @@ authorities:
     inputs: "Target-neutral authored/planned semantic state; production API: bindingType."
     outputs: "Canonical semantic decision/model consumed by downstream planning, conformance or materialization."
     callers:
+      - "src/main/kotlin/org/flowlang/cli/honest/StandardCliCommands.kt"
       - "src/main/kotlin/org/flowlang/intent/CanonicalIntentMeaning.kt"
       - "src/main/kotlin/org/flowlang/intent/IntentCapabilityValidator.kt"
       - "src/main/kotlin/org/flowlang/intent/IntentDesignAnalyzer.kt"
