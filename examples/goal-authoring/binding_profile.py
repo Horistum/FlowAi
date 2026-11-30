@@ -1,34 +1,14 @@
 """Choose the requested semantics before admitting a local module binding."""
-from decimal import Decimal
-import math
 import re
 
-from operations_profile import OperationDialogue, record, typed_literal
-
-
-def literal_kind(value):
-    return {str: "text", bool: "boolean", int: "number", float: "number", list: "list",
-            dict: "map", type(None): "null"}[type(value)]
-
-
-def check_numeric_representation(value):
-    # Intent 2.0 stores numbers as doubles and renders integral values as longs.
-    if type(value) is int:
-        if not -(2**63) <= value < 2**63 or int(float(value)) != value:
-            raise ValueError("Integer cannot be represented exactly in Intent 2.0")
-    elif type(value) is float:
-        if not math.isfinite(value) or value.is_integer() and not -(2**63) <= value < 2**63:
-            raise ValueError("Number cannot be represented in Intent 2.0")
-    elif isinstance(value, (dict, list)):
-        for child in value.values() if isinstance(value, dict) else value:
-            check_numeric_representation(child)
+from operations_profile import OperationDialogue, record
 
 
 class BindingDialogue(OperationDialogue):
     def __init__(self, payload):
         super().__init__(payload, bindings=True)
-        self.capabilities = {row["capability"]: row for row in self.inputs["capabilityCatalog"]}
-        self.actions = {item["uses"]: item for item in self.inputs["moduleBindings"]}
+        if any("literalKinds" not in row for row in self.actions.values()):
+            raise ValueError("bindings-v3 requires a compiler that reports accepted module literal kinds")
         self.available = {name: set() for name in self.capabilities}
         for choice in self.catalog.values():
             self.available[choice.selector["capability"]].add(choice.selector["uses"])
@@ -104,18 +84,6 @@ class BindingDialogue(OperationDialogue):
             "Omit irrelevant optional fields. Keep systems unconfigured. No actions are executed.\n"
             "Standard capabilities:\n" + "\n".join(semantic) + "\nAvailable action rows "
             "(capability, uses, systemType, parameters, continuity; ? denotes optional):\n" + "\n".join(actions))
-
-    def argument_value(self, choice, key, ref):
-        field_type = choice.fields[key]
-        raw = self.arguments.resolve(ref)
-        value = typed_literal(raw, field_type)
-        kinds = self.actions[choice.selector["uses"]]["literalKinds"][field_type]
-        if literal_kind(value) not in kinds:
-            raise ValueError(f"Expected one of the compiler's literal kinds {kinds}")
-        check_numeric_representation(value)
-        if field_type == "number" and isinstance(raw, str) and Decimal(raw) != Decimal(str(value)):
-            raise ValueError("Numeric conversion would change the supplied value")
-        return value
 
     def _resolve_action(self, step):
         capability = step["capability"]

@@ -6,6 +6,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "examples/goal-authoring"))
 from binding_profile import BindingDialogue
+from operations_profile import OperationDialogue
 
 
 class BindingDecisionTests(unittest.TestCase):
@@ -98,6 +99,19 @@ class BindingDecisionTests(unittest.TestCase):
         ctx["values"]["samples"] = [2**53]
         reply = self.reply(step)
         self.assertEqual(ctx["values"], reply["normalizedIntent"]["workflows"][0]["steps"][0]["params"]["labels"])
+
+    def test_stable_profile_checks_the_current_inventory_and_can_read_a_saved_v2_inventory(self):
+        step = {k: v for k, v in self.step.items() if k != "requestedModule"}
+        def reply(params):
+            graph = {"summary": "Inspect.", "questions": [], "steps": [dict(step, params=params)]}
+            return OperationDialogue(self.payload, bindings=True).reply(graph)
+        self.assertEqual("cannot-plan", reply({"object": "a-4", "labels": "b-2"})["kind"])
+        del self.payload["input"]["moduleBindings"][0]["literalKinds"]
+        self.assertIn("normalizedIntent", reply({"object": "a-4"}))
+        self.payload["input"]["request"]["context"]["depth"] = 2**53 + 1
+        self.assertEqual("cannot-plan", reply({"object": "a-4", "depth": {"context": "/depth"}})["kind"])
+        with self.assertRaisesRegex(ValueError, "compiler"):
+            BindingDialogue(self.payload)
 
     def test_schema_uses_the_entire_semantic_inventory_and_validates_crossed_bindings(self):
         dialogue = BindingDialogue(self.payload)

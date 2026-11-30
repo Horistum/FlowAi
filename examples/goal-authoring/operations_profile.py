@@ -1,5 +1,6 @@
 """Author operation graphs using compiler declarations and user-supplied literals."""
 from dataclasses import dataclass
+from decimal import Decimal
 import json
 import math
 import re
@@ -149,6 +150,24 @@ def typed_literal(value, field_type):
     return value
 
 
+def literal_kind(value):
+    return {str: "text", bool: "boolean", int: "number", float: "number", list: "list",
+            dict: "map", type(None): "null"}[type(value)]
+
+
+def check_numeric_representation(value):
+    # Intent 2.0 stores numbers as doubles and renders integral values as longs.
+    if type(value) is int:
+        if not -(2**63) <= value < 2**63 or int(float(value)) != value:
+            raise ValueError("Integer cannot be represented exactly in Intent 2.0")
+    elif type(value) is float:
+        if not math.isfinite(value) or value.is_integer() and not -(2**63) <= value < 2**63:
+            raise ValueError("Number cannot be represented in Intent 2.0")
+    elif isinstance(value, (dict, list)):
+        for child in value.values() if isinstance(value, dict) else value:
+            check_numeric_representation(child)
+
+
 def link_prerequisite(steps, before, after):
     if type(before) is not int or type(after) is not int or not 1 <= before < after <= len(steps):
         raise ValueError("Expected an explicit dependency on a distinct earlier operation.")
@@ -169,8 +188,10 @@ class OperationDialogue:
         self.arguments = GroundedArguments(self.inputs)
         self.bindings = bindings
         catalog = {entry["capability"]: entry for entry in self.inputs["capabilityCatalog"]}
+        self.capabilities = catalog
         if bindings:
-            choices = list(bound_choices(catalog, self.inputs["moduleBindings"]))
+            self.actions = {action["uses"]: action for action in self.inputs["moduleBindings"]}
+            choices = list(bound_choices(catalog, self.actions.values()))
         else:
             choices = []
             for name, entry in catalog.items():
@@ -283,7 +304,19 @@ class OperationDialogue:
             {"id": f"decision-{i}", "question": q} for i, q in enumerate(questions, 1)]}
 
     def argument_value(self, choice, key, ref):
-        return typed_literal(self.arguments.resolve(ref), choice.fields[key])
+        field_type = choice.fields[key]
+        raw = self.arguments.resolve(ref)
+        value = typed_literal(raw, field_type)
+        if self.bindings:
+            # Older saved v2 inventories predate literalKinds. Their compiler
+            # still reviews the candidate with the contracts pinned to the run.
+            kinds = self.actions[choice.selector["uses"]].get("literalKinds")
+            if kinds is not None and literal_kind(value) not in kinds[field_type]:
+                raise ValueError(f"Expected one of the compiler's literal kinds {kinds[field_type]}")
+            check_numeric_representation(value)
+            if field_type == "number" and isinstance(raw, str) and Decimal(raw) != Decimal(str(value)):
+                raise ValueError("Numeric conversion would change the supplied value")
+        return value
 
     def reply(self, result):
         if not isinstance(result, dict):
