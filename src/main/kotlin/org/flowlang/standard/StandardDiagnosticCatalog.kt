@@ -31,6 +31,7 @@ object StandardDiagnosticCatalog {
         code("UNSUPPORTED_INTENT_VERSION", "intent-source", "error", "intent-source-diagnostic.json", "Intent source declares an unsupported intent contract version."),
         code("MISSING_REQUIRED_INTENT_FIELD", "intent-source", "error", "intent-source-diagnostic.json", "Intent source is missing a required field."),
         code("NON_STRING_OBJECT_KEY", "intent-source", "error", "intent-source-diagnostic.json", "Intent source object contains a non-string key."),
+        code("INTENT_NUMBER_PRECISION_LOSS", "intent-source", "error", "intent-source-diagnostic.json", "The authored numeric literal cannot be represented without changing its value."),
         code("UNSUPPORTED_INTENT_VALUE_TYPE", "intent-source", "error", "intent-source-diagnostic.json", "Intent source contains a value type outside the normalized value model."),
         code("UNKNOWN_TRIGGER_TYPE", "intent-source", "error", "intent-source-diagnostic.json", "Intent source trigger type is unknown."),
         code("UNKNOWN_SCHEDULE_KIND", "intent-source", "error", "intent-source-diagnostic.json", "Intent source schedule kind is unknown."),

@@ -106,8 +106,9 @@ def configure(args):
     version_label = "llama-cpp-python/" + backend
     profile = args.profile or ("operations" if args.download_example else "full")
     if profile != "full":
-        argv.extend(["--profile", "bindings-v3" if profile == "bindings" else profile])
-        version_label += "/bindings-v3" if profile == "bindings" else "/operations-v2"
+        argv.extend(["--profile", profile])
+        version_label += "/" + {"operations": "operations-v2", "bindings": "bindings-v2",
+                                "bindings-v3": "bindings-v3"}[profile]
     config = {"formatVersion": 1,
               "provider": {"id": "local-gguf", "model": model_id, "version": version_label,
                            "evidenceKind": "live", "credentialEnv": [],
@@ -117,7 +118,7 @@ def configure(args):
                          "maxCalls": 3, "maxRepairs": 1, "maxTotalTokens": 456144,
                          "inputMicrousdPerMillionTokens": 0, "outputMicrousdPerMillionTokens": 0,
                          "maxCostMicrousd": 0, "timeoutSeconds": 900}}
-    if profile == "bindings":
+    if profile in ("bindings", "bindings-v3"):
         config["provider"]["includeModuleBindings"] = True
     payload = json.dumps(config, indent=2) + "\n"
     args.out.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -189,7 +190,7 @@ def main():
     setup.add_argument("--out", type=Path, default=default_config)
     inference = commands.add_parser("generate")
     inference.add_argument("model", type=Path)
-    setup.add_argument("--profile", choices=("full", "operations", "bindings"),
+    setup.add_argument("--profile", choices=("full", "operations", "bindings", "bindings-v3"),
                        help="Defaults to operations for a downloaded example and full for an existing model file")
     inference.add_argument("--profile", choices=("full", "operations", "bindings", "bindings-v3"), default="full")
     args = parser.parse_args()
