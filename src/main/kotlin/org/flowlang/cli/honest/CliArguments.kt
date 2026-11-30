@@ -13,7 +13,7 @@ enum class CliValueOption(val token: String) {
 enum class CliFlagOption(val token: String) {
     STRICT("--strict"), FAIL_ON_UNSUPPORTED("--fail-on-unsupported"), RENDER("--render"),
     LOWER("--lower"), PIPELINE("--pipeline"), EXPLAIN("--explain"), REPAIR("--repair"),
-    SCENARIO_PACK("--scenario-pack"), MARKDOWN("--markdown"), EXAMPLES("--examples")
+    SCENARIO_PACK("--scenario-pack"), MARKDOWN("--markdown"), BINDINGS("--bindings"), EXAMPLES("--examples")
 }
 
 /** A detached parse result. Raw argv is never searched again by command implementations. */
@@ -129,7 +129,7 @@ internal object ProductCliArguments {
         "catalog" to CliArgumentSchema(flags = setOf(CliFlagOption.MARKDOWN)),
         "targets" to CliArgumentSchema(setOf(CliValueOption.CONTRACTS)),
         "resources" to CliArgumentSchema(setOf(CliValueOption.CONTRACTS)),
-        "modules" to CliArgumentSchema(setOf(CliValueOption.CONTRACTS)),
+        "modules" to CliArgumentSchema(setOf(CliValueOption.CONTRACTS), setOf(CliFlagOption.BINDINGS)),
         "scenarios" to CliArgumentSchema(flags = setOf(CliFlagOption.MARKDOWN)),
         "scenario" to CliArgumentSchema(flags = setOf(CliFlagOption.EXAMPLES), minPositionals = 1, maxPositionals = 1)
     )

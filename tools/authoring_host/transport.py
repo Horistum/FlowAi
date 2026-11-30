@@ -97,10 +97,22 @@ def capability_catalog(config):
 
 
 def read_capability_catalog(command, timeout):
-    result = invoke(command + ["catalog"], b"", timeout, compiler_environment())
-    marker = b"===== FLOW STANDARD INTENT CATALOG =====\n"
+    value = _compiler_list(command + ["catalog"], b"FLOW STANDARD INTENT CATALOG", timeout)
+    require(bool(value), "Empty capability catalog")
+    return value
+
+
+def module_bindings(config):
+    compiler = config["compiler"]
+    return _compiler_list([*compiler["argv"], "modules", "--bindings"],
+                          b"FLOW MODULE BINDING CHOICES", config["budget"]["timeoutSeconds"])
+
+
+def _compiler_list(command, title, timeout):
+    result = invoke(command, b"", timeout, compiler_environment())
+    marker = b"===== " + title + b" =====\n"
     require(result["returncode"] == 0 and not result["failure"] and result["stdout"].startswith(marker),
-            "Compiler did not publish the capability catalog")
+            f"Compiler did not publish {title.decode()}")
     value = loads(result["stdout"][len(marker):])
-    require(isinstance(value, list) and bool(value), "Empty capability catalog")
+    require(isinstance(value, list), f"Invalid compiler response for {title.decode()}")
     return value

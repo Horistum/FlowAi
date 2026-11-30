@@ -119,7 +119,8 @@ def validate_config(config):
     keys(config, ("formatVersion", "provider", "compiler", "budget"), ("investigation",))
     require(type(config["formatVersion"]) is int and config["formatVersion"] == 1, "Unsupported host configuration")
     provider, compiler, budget = (config[k] for k in ("provider", "compiler", "budget"))
-    keys(provider, ("id", "model", "version", "argv", "credentialEnv", "evidenceKind"))
+    keys(provider, ("id", "model", "version", "argv", "credentialEnv", "evidenceKind"), ("includeModuleBindings",))
+    require(type(provider.get("includeModuleBindings", False)) is bool, "includeModuleBindings must be boolean")
     for key in ("id", "model", "version"):
         nonblank(provider[key])
     require(provider["evidenceKind"] in ("live", "deterministic-test"), "Explicit evidence kind required")

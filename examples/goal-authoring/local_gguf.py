@@ -105,9 +105,9 @@ def configure(args):
     argv = [sys.executable, str(source), "generate", str(model)]
     version_label = "llama-cpp-python/" + backend
     profile = args.profile or ("operations" if args.download_example else "full")
-    if profile == "operations":
-        argv.extend(["--profile", "operations"])
-        version_label += "/operations-v2"
+    if profile != "full":
+        argv.extend(["--profile", profile])
+        version_label += "/bindings-v1" if profile == "bindings" else "/operations-v2"
     config = {"formatVersion": 1,
               "provider": {"id": "local-gguf", "model": model_id, "version": version_label,
                            "evidenceKind": "live", "credentialEnv": [],
@@ -117,6 +117,8 @@ def configure(args):
                          "maxCalls": 3, "maxRepairs": 1, "maxTotalTokens": 456144,
                          "inputMicrousdPerMillionTokens": 0, "outputMicrousdPerMillionTokens": 0,
                          "maxCostMicrousd": 0, "timeoutSeconds": 900}}
+    if profile == "bindings":
+        config["provider"]["includeModuleBindings"] = True
     payload = json.dumps(config, indent=2) + "\n"
     args.out.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=args.out.parent, mode="w", encoding="utf-8") as out:
@@ -147,9 +149,9 @@ def generate(model, profile):
     if payload["schema"] != "command-reasoning/v2" or payload["model"] != model_id:
         raise ValueError("Provider protocol or GGUF digest changed.")
     dialogue = None
-    if profile == "operations":
+    if profile != "full":
         from operations_profile import OperationDialogue
-        dialogue = OperationDialogue(payload)
+        dialogue = OperationDialogue(payload, bindings=profile == "bindings")
         decoding = {"grammar": LlamaGrammar.from_json_schema(json.dumps(dialogue.schema()), verbose=False)}
         messages = dialogue.messages()
     else:
@@ -183,9 +185,9 @@ def main():
     setup.add_argument("--out", type=Path, default=default_config)
     inference = commands.add_parser("generate")
     inference.add_argument("model", type=Path)
-    setup.add_argument("--profile", choices=("full", "operations"),
+    setup.add_argument("--profile", choices=("full", "operations", "bindings"),
                        help="Defaults to operations for a downloaded example and full for an existing model file")
-    inference.add_argument("--profile", choices=("full", "operations"), default="full")
+    inference.add_argument("--profile", choices=("full", "operations", "bindings"), default="full")
     args = parser.parse_args()
     try:
         if args.command == "configure":

@@ -10,7 +10,7 @@ import uuid
 from .contracts import (HostError, INSTRUCTIONS, PROMPT_VERSION, canonical, checkpoint, contains_credential, digest,
                         integer, keys, loads, nonblank, preserve_requirements, priced_usage, public_contracts, read,
                         require, requirements, reservation, save, validate_config, validate_goal_context, verify_inventory)
-from .transport import capability_catalog, compiler_environment, compiler_fingerprint, credentials, invoke
+from .transport import capability_catalog, compiler_environment, compiler_fingerprint, credentials, invoke, module_bindings
 from . import dialogue, investigation
 
 
@@ -53,6 +53,8 @@ def start(config, request_data, requirements_data, directory, *, target=None, re
     contracts = public_contracts(config["compiler"]["contracts"])
     compiler_digest = compiler_fingerprint(config)
     contracts["capabilityCatalog"] = capability_catalog(config)
+    if config["provider"].get("includeModuleBindings"):
+        contracts["moduleBindings"] = module_bindings(config)
     if investigation_config is not None and investigation_config["formatVersion"] == 2:
         from . import discovery_bindings
         discovery_bindings.validate_context(investigation_config["bindingRequirements"], loads(requirements_data), contracts["capabilityCatalog"])
@@ -454,6 +456,8 @@ def _advance(root, state, config, environment, kind):
                                    k: {"type": "string"} for k in ("id", "model", "request_id")}}}}}
         if investigation_config is not None:
             payload["input"]["investigation"] = investigation.public(investigation.load(root, state))
+        if "moduleBindings" in contracts:
+            payload["input"]["moduleBindings"] = contracts["moduleBindings"]
         data = canonical(payload)
         # Conservative byte bound; token caps must additionally be enforced by the configured adapter.
         if len(data) > budget["maxInputTokensPerCall"]:

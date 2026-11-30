@@ -33,7 +33,7 @@ internal object StandardCliCommands {
             "flow" -> runFlow(args, output, requireNotNull(contractRoot))
             "catalog" -> runCatalog(args, output)
             "targets" -> runTargets(output, requireNotNull(contractRoot))
-            "modules" -> runModules(output, requireNotNull(contractRoot))
+            "modules" -> runModules(args, output, requireNotNull(contractRoot))
             "scenarios" -> runScenarios(args, output)
             "scenario" -> runScenario(args, output)
             else -> error("Unsupported explicit standard command '$command'.")
@@ -80,8 +80,41 @@ internal object StandardCliCommands {
         )
     }
 
-    private fun runModules(output: CliOutputCollector, contractRoot: File) {
-        output.section("FLOW CAPABILITY MODULE CONTRACT REPORT", ModuleContractAnalyzer.analyze(moduleRegistry(contractRoot)))
+    /** Declared action inputs; adapter support is assessed separately on an actual plan. */
+    private data class ModuleBindingChoice(
+        val uses: String,
+        val capabilities: List<String>,
+        val requiredSystemConfig: Map<String, List<String>>,
+        val inputs: Map<String, String>,
+        val requiredInputs: List<String>,
+        val sensitiveInputs: List<String>,
+        val additionalParams: Boolean
+    )
+
+    private fun runModules(args: CliArguments, output: CliOutputCollector, contractRoot: File) {
+        val registry = moduleRegistry(contractRoot)
+        if (!args.has(CliFlagOption.BINDINGS)) {
+            output.section("FLOW CAPABILITY MODULE CONTRACT REPORT", ModuleContractAnalyzer.analyze(registry))
+            return
+        }
+        val bindings = registry.allModules().sortedBy { it.name }.flatMap { module ->
+            module.actions.toSortedMap().values.filter { it.implementedCapabilities.isNotEmpty() }.map { action ->
+                val systems = action.targetTypes.sorted().associateWith { type ->
+                    val system = requireNotNull(registry.findSystemType(type)) { "Unknown system type '$type'." }.second
+                    system.input.filterValues { it.required }.keys.sorted()
+                }
+                ModuleBindingChoice(
+                    uses = "${module.name}.${action.name}",
+                    capabilities = action.implementedCapabilities.sorted(),
+                    requiredSystemConfig = systems,
+                    inputs = action.input.mapValues { it.value.type.wireName }.toSortedMap(),
+                    requiredInputs = action.input.filterValues { it.required && it.defaultValue == null }.keys.sorted(),
+                    sensitiveInputs = action.input.filterValues { it.sensitive || it.type.wireName == "secret" }.keys.sorted(),
+                    additionalParams = action.additionalParams
+                )
+            }
+        }
+        output.section("FLOW MODULE BINDING CHOICES", bindings)
     }
 
     private fun runScenarios(args: CliArguments, output: CliOutputCollector) {
