@@ -111,8 +111,13 @@ def module_bindings(config):
 def _compiler_list(command, title, timeout):
     result = invoke(command, b"", timeout, compiler_environment())
     marker = b"===== " + title + b" =====\n"
-    require(result["returncode"] == 0 and not result["failure"] and result["stdout"].startswith(marker),
+    output = result["stdout"]
+    if output.startswith(b"===== FLOW CONTRACT RESOURCE PROVENANCE =====\n"):
+        _, _, output = output.partition(b"\n" + marker)
+    else:
+        output = output.removeprefix(marker) if output.startswith(marker) else b""
+    require(result["returncode"] == 0 and not result["failure"] and output,
             f"Compiler did not publish {title.decode()}")
-    value = loads(result["stdout"][len(marker):])
+    value = loads(output)
     require(isinstance(value, list), f"Invalid compiler response for {title.decode()}")
     return value
