@@ -172,7 +172,9 @@ def run(args, compiler):
                 "The compiler reviewed a different proposal")
         require(inputs.saved_graph is None or graph == inputs.saved_graph, "The installed compiler could not reproduce the saved graph")
         report = loads(read(out / "request-fidelity-review.json"))
-        require(report["graphDigest"] == graph and report["requirementsSource"]["sha256"] == digest(inputs.criteria) and
+        rejected = review["semanticAcceptance"] == "rejected" and report["state"] == "NOT_EVALUATED"
+        require((graph is not None or rejected) and report.get("graphDigest") == graph and
+                report["requirementsSource"]["sha256"] == digest(inputs.criteria) and
                 [r["id"] for r in report["requirements"]] == [r["id"] for r in rules], "Incomplete operation review")
         if inputs.session_status:
             print("Saved session status:", json.dumps(inputs.session_status))

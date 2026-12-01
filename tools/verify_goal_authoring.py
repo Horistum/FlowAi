@@ -246,6 +246,12 @@ def verify_source_goal(run, work, config, root, author, sequence, counter):
         candidate.write_bytes(canonical(changed))
         export(work / f"blocked-{mutation}", "--proposal", candidate, "--expect", "CHECKOUT", "--expect", "BUILD_IMAGE",
                expected=4, message="VIOLATED source requirement: " + obligation)
+    rejected = copy.deepcopy(combined)
+    rejected["response"]["normalizedIntent"].setdefault("failure", {})["stopOnError"] = False
+    candidate = work / "continue-after-failure.json"
+    candidate.write_bytes(canonical(rejected))
+    export(work / "continue-after-failure", "--proposal", candidate, expected=4, message="STOP_ON_ERROR_FALSE_UNSUPPORTED")
+
     # A model previously returned just the build for this kind of ticket. Running it
     # would use a fresh runner without the requested checkout or its workspace.
     missed_source = copy.deepcopy(combined)
