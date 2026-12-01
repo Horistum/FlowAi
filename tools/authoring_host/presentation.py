@@ -1,7 +1,7 @@
 """Public session view for interactive clients. Only published artifacts are linked."""
 import json
 
-from . import release_reference
+from . import infrastructure, release_reference
 from .contracts import loads, read, verify_inventory
 
 
@@ -45,7 +45,7 @@ def load_session(directory):
 def session_exit(status):
     if status == "accepted":
         return 0
-    return 3 if status in ("plan-ready-for-review", "awaiting-user", "awaiting-discovery-review", release_reference.STATUS) else 4
+    return 3 if status in ("plan-ready-for-review", "awaiting-user", "awaiting-discovery-review", release_reference.STATUS, infrastructure.READY) else 4
 
 
 def session_view(directory, state):
@@ -54,6 +54,12 @@ def session_view(directory, state):
         return release_reference.view(directory, request)
     result = {"goal": request["userText"], "status": state["status"], "provider": state["provider"],
               "evidenceKind": state["evidenceKind"]}
+    if review := state.get("infrastructureReview"):
+        result["infrastructureScope"] = review["scope"]
+        if state["status"] == infrastructure.READY:
+            result["continueWith"] = ["flow-author", "plan", "--from-scope", str(directory), "--config", "CONFIG", "--out", "NEW_DIRECTORY"]
+        if review["reason"]:
+            result["reason"] = review["reason"]
     unconsumed = loads(read(directory / "contracts.json")).get("unconsumedSourceClauses")
     if unconsumed:
         result["unconsumedSourceClauses"] = unconsumed
@@ -91,7 +97,7 @@ def session_view(directory, state):
             result["sourceGoalReview"] = {"state": fidelity["state"], "unmet": [
                 r["id"] for r in fidelity["requirements"] if r["state"] != "SATISFIED"]}
             break
-    if review["semanticAcceptance"] == "accepted":
+    if review["semanticAcceptance"] == "accepted" and state["status"] != "scope-mismatch":
         proposal = folder / "proposal.json"
         response = loads(read(proposal))["response"]
         result.update(proposalFile=str(proposal), candidateIntent=response["normalizedIntent"],

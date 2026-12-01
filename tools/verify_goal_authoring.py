@@ -20,6 +20,10 @@ def verify(root, cli, work, config, sequence, counter):
                 f"Goal command returned {outcome.returncode}, expected {expected}: {outcome.stderr} {outcome.stdout[:1200]}")
         return json.loads(outcome.stdout) if expected in (0, 3, 4) else None
 
+    from verify_infrastructure_goals import verify as verify_infrastructure
+    scope_work = work / "infrastructure-goals"
+    scope_work.mkdir()
+    verify_infrastructure(root, cli, scope_work, config, sequence, counter)
     deployment = loads(read(root / "examples/proposals/faithful.json"))
     retirement = loads(read(root / "examples/system-automation/environment-retirement.proposal.json"))
     structured = root / "conformance/structured-authoring/maintenance-window.proposal.json"

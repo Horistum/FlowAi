@@ -80,7 +80,7 @@ def _expected_criteria(args, compiler, request, folder=None):
 
 
 def _criteria(args, compiler, request, folder=None):
-    source, unresolved = source_goal_coverage([str(compiler)], request, 120)
+    source, unresolved, _ = source_goal_coverage([str(compiler)], request, 120)
     supplied = args.expect or args.forbid or args.in_order
     if unresolved and (args.command == "export" or not supplied):
         detail = ", ".join(display_value(text) for text in unresolved)
@@ -98,6 +98,7 @@ def _saved_inputs(args, compiler):
     folder = args.run.absolute()
     require((folder / "state.json").is_file(), "Specify a saved flow-author session with --run")
     state = load_session(folder)
+    require(state["status"] != "scope-mismatch", "The compiled operation differs from the retained infrastructure decisions")
     attempt = state["attempts"][-1] if state["attempts"] else {}
     graph = attempt.get("review", {}).get("graphDigest")
     require(graph and attempt["review"].get("semanticAcceptance") == "accepted",

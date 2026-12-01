@@ -204,9 +204,14 @@ class OperationDialogue:
         self.arguments = GroundedArguments(self.inputs)
         self.bindings = bindings
         catalog = {entry["capability"]: entry for entry in self.inputs["capabilityCatalog"]}
+        scope = self.inputs.get("infrastructureScope")
+        if scope:
+            catalog = {key: entry for key, entry in catalog.items() if key == scope["requiredCapability"]}
         self.capabilities = catalog
         if bindings:
             self.actions = {action["uses"]: action for action in self.inputs["moduleBindings"]}
+            if scope:
+                self.actions = {k: v for k, v in self.actions.items() if k == scope["selectedBinding"]}
             choices = list(bound_choices(catalog, self.actions.values()))
         else:
             choices = []
@@ -302,6 +307,8 @@ class OperationDialogue:
         request = self.inputs["request"]
         context = {"context": request["context"], "previousResponse": self.inputs["previousResponse"],
                    "compilerFeedback": self.inputs["compilerFeedback"]}
+        if "infrastructureScope" in self.inputs:
+            context["infrastructureScope"] = self.inputs["infrastructureScope"]
         background = {k: v for k, v in context.items() if v}
         goal = request["userText"]
         if background:
@@ -409,7 +416,10 @@ class SourceOperationDialogue(OperationDialogue):
     def __init__(self, payload):
         super().__init__(payload, bindings=True)
         self.sequence = "sourceSequence" in self.inputs
-        operations = self.inputs["sourceSequence"] if self.sequence else [self.inputs["sourceOperation"]]
+        if scope := self.inputs.get("infrastructureScope"):
+            operations = [{"capability": scope["requiredCapability"], "parameters": scope["parameters"]}]
+        else:
+            operations = self.inputs["sourceSequence"] if self.sequence else [self.inputs["sourceOperation"]]
         self.steps = {}
         for index, operation in enumerate(operations, 1):
             params = operation["parameters"]
@@ -430,7 +440,7 @@ class SourceOperationDialogue(OperationDialogue):
         if not self.sequence:
             operation, choices = self.steps["step1"]
             return self.conversation(
-                "The original request specifies " + operation["capability"] + " with " + json.dumps(operation["parameters"]) +
+                "The captured goal and operator decisions specify " + operation["capability"] + " with " + json.dumps(operation["parameters"]) +
                 ". Choose a declared action and system type for that operation. Available actions:\n" +
                 "\n".join(choice.row() for choice in choices.values()))
         rows = [f"{key}: {operation['capability']} {json.dumps(operation['parameters'])}\n" +
@@ -458,6 +468,6 @@ class SourceOperationDialogue(OperationDialogue):
             steps.append({**choice.selector, "params": params, "after": [len(steps)] if steps else []})
         reply = super().reply({"summary": self.inputs["request"]["userText"], "questions": [], "steps": steps})
         if "report" in reply:
-            reply["report"]["explanation"] = ["The source reader supplied the operations, literal arguments and order. "
+            reply["report"]["explanation"] = ["The captured source and operator decisions supplied the operations, literal arguments and order. "
                                               "The model selected the module action and system type for each operation."]
         return reply

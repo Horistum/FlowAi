@@ -8,7 +8,12 @@ import org.flowlang.intent.StandardCapability
 import org.flowlang.io.BoundedIo
 import org.flowlang.serialization.FlowJson
 
-data class SourceGoalCoverage(val contract: SourceGoalContract?, val unconsumedClauses: List<String>, val partial: Boolean = false)
+data class SourceGoalCoverage(
+    val contract: SourceGoalContract?,
+    val unconsumedClauses: List<String>,
+    val partial: Boolean = false,
+    val infrastructure: InfrastructureGoal? = null
+)
 
 /** Only complete readings of the original request can become compiler-owned obligations. */
 sealed interface SourceGoalContract {
@@ -93,6 +98,7 @@ sealed interface SourceGoalContract {
         }
 
         private fun inspectText(request: AiIntentRequest): SourceGoalCoverage {
+            InfrastructureGoalReader.inspect(request.userText)?.let { return it }
             singleCheckout(request)?.let { return SourceGoalCoverage(it, emptyList()) }
             val coverage = SourceGoalClauses.inspect(request)
             if (coverage.contract != null || coverage.partial) return coverage

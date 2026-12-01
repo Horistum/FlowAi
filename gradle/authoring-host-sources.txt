@@ -5,6 +5,7 @@ authoring_host/dialogue.py
 authoring_host/discovery.py
 authoring_host/discovery_bindings.py
 authoring_host/discovery_review.py
+authoring_host/infrastructure.py
 authoring_host/inventory_provenance.py
 authoring_host/investigation.py
 authoring_host/operation_check.py

@@ -1,5 +1,5 @@
 project: Flow
-stateVersion: 160
+stateVersion: 161
 
 currentVersion: "0.9.5"
 currentPackage: "flow-core-prod-v0_9_5_universal_model_completion.zip"
@@ -912,9 +912,9 @@ recoveryBoundedAuthoring:
   workPackage: .flow-agent/work-packages/bounded-authoring-host.yaml
   report: .flow-agent/reports/bounded-authoring-host.md
   sourceGoalFidelity:
-    selectedSlice: AI-A3-S4.7
+    selectedSlice: AI-A3-S4.8
     workPackage: .flow-agent/work-packages/source-goal-fidelity.yaml
-    nextSlice: S4.8-distinguish-managed-resources-from-execution-environments
+    nextSlice: S4 independent evidence for workload destination and tool execution environment before infrastructure export
     recoveryClosure: false
   goalAuthoringBindings:
     selectedSlice: AI-A3-S4.5

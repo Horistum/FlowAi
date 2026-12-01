@@ -8,7 +8,7 @@ import uuid
 from .contracts import canonical, loads, read, require
 from .presentation import child_blocks, display_value as _display, load_session, session_exit, session_view
 from .session import resume, start
-from . import release_reference
+from . import infrastructure, release_reference
 
 
 def add_command(commands):
@@ -56,6 +56,16 @@ def _statements(statements, indent):
 
 def show_result(view):
     print(f"Session status: {view['status']}")
+    if scope := view.get("infrastructureScope"):
+        print("Cluster:", _display(scope["cluster"]), "  Role:", _display(scope["clusterRole"]))
+        print("Managed resource:", _display(scope["managedResource"]), "  Operation:", _display(scope["operation"]))
+        print("Workload destination:", _display(scope["workloadEnvironment"]))
+        print("Execution environment:", _display(scope["executionEnvironment"]), "  Implementation:", _display(scope["implementation"]))
+        print("Orchestration target:", _display(scope["targetSelection"] or "unspecified"))
+        for field, value in scope["parameters"].items():
+            print("  " + _display(field) + ":", _display(value))
+        if scope["candidateBindings"]:
+            print("Candidate bindings:", ", ".join(scope["candidateBindings"]))
     if view.get("failure"):
         if view.get("failurePhase") == "provider" or view["status"] == "provider-error":
             print("The provider did not return a usable reply for this turn. No new plan was compiled.")
@@ -69,7 +79,8 @@ def show_result(view):
     if view.get("reason"):
         if view["status"] == "provider-cannot-plan":
             print("The model stopped before proposing a plan for the compiler.")
-        print("Provider explanation:", _display(view["reason"]))
+        label = "Provider explanation:" if view["status"] == "provider-cannot-plan" else "Reason:"
+        print(label, _display(view["reason"]))
     if "candidateIntent" in view:
         intent = view["candidateIntent"]
         if view["requestFidelity"] == "unassessed":
@@ -120,8 +131,8 @@ def chat(args):
         goal = args.goal if args.goal else _input("What would you like to automate? ")
         if goal is None:
             return 3
-        if config is None:
-            require(not (args.config or os.environ.get("FLOW_AUTHOR_CONFIG")) and release_reference.covers({"userText": goal}),
+        if args.config or os.environ.get("FLOW_AUTHOR_CONFIG"):
+            require(config is not None,
                     f"Provider configuration missing at {_display(str(config_file))}. "
                     "Follow docs/GOAL_AUTHORING.md or select an existing provider JSON with --config.")
         if args.out is not None:
@@ -151,7 +162,7 @@ def chat(args):
             for question in state["pending"]:
                 print(_display(question))
             return 3
-        print("The provider needs a decision. Type :pause to leave the questions pending.")
+        print("A decision is needed. Type :pause to leave the questions pending.")
         answers = []
         for question in state["pending"]:
             answer = _input(_display(question["question"]) + " ")
@@ -161,10 +172,15 @@ def chat(args):
                 return 3
             answers.append({"id": question["id"], "answer": answer})
         print("Submitting this round of answers…", flush=True)
-        state = resume(folder, canonical({"runId": state["runId"], "reviewerId": args.reviewer or getpass.getuser(),
-                                          "answers": answers}))
+        try:
+            state = resume(folder, canonical({"runId": state["runId"], "reviewerId": args.reviewer or getpass.getuser(),
+                                              "answers": answers}))
+        except infrastructure.InvalidScopeAnswer as error:
+            print(_display(str(error)))
     view = session_view(folder, state)
     show_result(view)
+    if state["status"] == "scope-ready":
+        print("Continue this scope without repeating the answers:", shlex.join(view["continueWith"]))
     if view.get("candidateIntent") and view.get("requestFidelity") == "unassessed":
         print("To check the complete list of operations you expected, use",
               shlex.join(["flow-author", "check", "--run", str(folder), "--only"]), "--expect CAPABILITY [name=value ...]")
