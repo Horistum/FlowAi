@@ -1447,7 +1447,7 @@ jobs:
           java-version: '25'
       - uses: gradle/actions/setup-gradle@v5
       - name: Build Current Compiler And Verification Entrypoints
-        run: ./gradlew --no-daemon --build-cache :flow-conformance-kit:installDist --stacktrace
+        run: ./gradlew --no-daemon --build-cache :flow-conformance-kit:installDist :flow-cli:installDist --stacktrace
       - name: Download Same-Run Control Compositions
         uses: actions/download-artifact@v4
         with:

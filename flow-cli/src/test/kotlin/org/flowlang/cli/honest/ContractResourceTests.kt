@@ -160,16 +160,12 @@ class ContractResourceTests {
         assertFalse(report["executionAuthorized"].booleanValue())
         assertFalse(report.toString().contains("BEHAVIORALLY_CERTIFIED"))
         ContractResourceResolver().open().use { resources ->
-            for (target in listOf("jenkins", "github-actions")) {
+            for ((target, fileName) in mapOf("jenkins" to "Jenkinsfile", "github-actions" to "github-actions.yml")) {
                 val input = File(resources.root, "examples/intent/checkout-build-image.intent.yaml")
                 val result = assertIs<CliExecutionResult.Targeted>(executeCli(arrayOf("intent", input.path, "--target", target, "--render")))
-                val executable = target == "jenkins"
-                assertEquals(if (executable) 0 else 3, result.exitCode, Json.mapper.writeValueAsString(result.presentation))
-                assertEquals(if (executable) CliTargetEvidenceOutcome.EXECUTABLE else CliTargetEvidenceOutcome.REVIEW_ONLY, result.evidence.outcome)
-                val expected = if (executable) "Jenkinsfile" else "flow-github-actions-review.yaml"
-                val role = if (executable) CliArtifactRole.RENDERED_TARGET else CliArtifactRole.REVIEW_DOCUMENT
-                assertTrue(result.artifacts.any { it.name == expected && it.role == role })
-                if (!executable) assertTrue(result.artifacts.none { it.role == CliArtifactRole.RENDERED_TARGET || it.name == "github-actions.yml" })
+                assertEquals(0, result.exitCode)
+                assertEquals(CliTargetEvidenceOutcome.EXECUTABLE, result.evidence.outcome)
+                assertTrue(result.artifacts.any { it.name == fileName && it.role == CliArtifactRole.RENDERED_TARGET })
             }
         }
     }

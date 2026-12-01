@@ -8,7 +8,7 @@ import sys
 sys.dont_write_bytecode = True
 
 from authoring_host.contracts import HostError, canonical, loads, read
-from authoring_host import conversation, operation_check
+from authoring_host import conversation, operation_check, release_reference
 from authoring_host.presentation import load_session, session_exit, session_view
 from authoring_host.session import resume, review_discovery, start
 
@@ -22,7 +22,7 @@ def main():
     source = plan.add_mutually_exclusive_group(required=True)
     source.add_argument("goal", nargs="?", help="Original goal in natural language")
     source.add_argument("--request", type=Path, help="Original Flow request JSON including optional context and mode")
-    plan.add_argument("--config", required=True, help="Reusable provider, compiler and budget configuration")
+    plan.add_argument("--config", help="Reusable provider, compiler and budget configuration")
     plan.add_argument("--out", required=True, type=Path, help="New session directory")
     plan.add_argument("--requirements", help="Independent criteria bound to the original goal")
     plan.add_argument("--target", help="Explicit target for an independently checked plan")
@@ -37,8 +37,15 @@ def main():
     discovery = commands.add_parser("review-discovery", help="Review a captured discovery candidate")
     discovery.add_argument("--run", required=True, type=Path)
     discovery.add_argument("--review", required=True, type=Path)
+    kit = commands.add_parser("materialize", help="Write the reviewed release kit offered for a saved goal")
+    kit.add_argument("--run", required=True, type=Path)
+    kit.add_argument("--target", required=True, choices=["jenkins"])
+    kit.add_argument("--out", required=True, type=Path)
     args = parser.parse_args()
     try:
+        if args.command == "materialize":
+            release_reference.materialize(args.run, args.target, args.out)
+            return 0
         if args.command in ("check", "export"):
             return operation_check.run(args, Path(__file__).resolve().with_name("flow-core"))
         if args.command == "chat":
@@ -47,7 +54,7 @@ def main():
             directory = args.out.absolute()
             request = (read(args.request) if args.request else
                        canonical({"userText": args.goal, "context": {}, "mode": "DRAFT"}))
-            state = start(loads(read(args.config)), request, read(args.requirements) if args.requirements else None,
+            state = start(loads(read(args.config)) if args.config else None, request, read(args.requirements) if args.requirements else None,
                           directory, target=args.target, render=args.render, interactive=True)
         else:
             directory = args.run.absolute()

@@ -95,8 +95,19 @@ class ProposalCommandTests {
         assertFalse(File(root, "review/proposal-review.json").readText().contains("credential-do-not-echo"))
     }
 
+    @Test fun githubWorkspaceTransferUsesTheCertifiedCheckoutAndBuildPath() = workspace { root ->
+        val out = File(root, "workflow")
+        val result = run(root, valid, "--target", "github-actions", "--render", "--out", out.path)
+        assertEquals(0, result.exitCode)
+        assertTrue(result.review.renderAuthorized)
+        val workflow = File(out, "github-actions.yml").readText()
+        for (action in listOf("actions/checkout@", "actions/upload-artifact@", "actions/download-artifact@", "docker/build-push-action@"))
+            assertTrue(action in workflow, action)
+        assertTrue("push: false" in workflow)
+    }
+
     @Test fun unsupportedTargetKeepsReviewEvidenceWithoutClaimingExecutableRendering() = workspace { root ->
-        val result = run(root, valid, "--target", "github-actions", "--render")
+        val result = run(root, valid, "--target", "tekton", "--render")
         assertEquals(3, result.exitCode)
         assertEquals("review_only", result.review.targetDisposition)
         assertFalse(result.review.renderAuthorized)

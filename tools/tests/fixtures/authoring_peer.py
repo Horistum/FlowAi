@@ -9,7 +9,10 @@ import time
 
 def compiler():
     if sys.argv[2:3] == ["goal-contract"]:
-        print('===== FLOW SOURCE GOAL CONTRACT =====\n[]')
+        if "--explain" in sys.argv:
+            print('===== FLOW SOURCE GOAL COVERAGE =====\n[{"unconsumedClauses": [], "partial": false}]')
+        else:
+            print('===== FLOW SOURCE GOAL CONTRACT =====\n[]')
         return 0
     if sys.argv[2:] == ["catalog"]:
         print('===== FLOW STANDARD INTENT CATALOG =====\n[{"capability":"VERIFY"}]')

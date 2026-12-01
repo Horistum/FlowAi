@@ -10,8 +10,8 @@ import uuid
 from .contracts import (HostError, INSTRUCTIONS, PROMPT_VERSION, canonical, checkpoint, contains_credential, digest,
                         integer, keys, loads, nonblank, preserve_requirements, priced_usage, public_contracts, read,
                         require, requirements, reservation, save, validate_config, validate_goal_context, verify_inventory)
-from .transport import capability_catalog, compiler_environment, compiler_fingerprint, credentials, invoke, module_bindings, source_goal
-from . import dialogue, investigation
+from .transport import capability_catalog, compiler_environment, compiler_fingerprint, credentials, invoke, module_bindings, source_goal_coverage
+from . import dialogue, investigation, release_reference
 
 
 def _now():
@@ -19,10 +19,15 @@ def _now():
 
 
 def start(config, request_data, requirements_data, directory, *, target=None, render=False, expected_settings=None, interactive=False):
-    config = validate_config(loads(canonical(config)))
     request = loads(request_data)
     keys(request, ("userText",), ("context", "mode"))
     require(isinstance(request["userText"], str) and bool(request["userText"].strip()), "Empty original request")
+    eligible_reference = (interactive and requirements_data is None and not render and target in (None, "jenkins")
+                          and release_reference.covers(request))
+    if config is None:
+        require(eligible_reference, "This goal requires a provider configuration. Use --config or configure flow-author chat.")
+        return release_reference.offer(directory, request_data)
+    config = validate_config(loads(canonical(config)))
     original_requirements = requirements(requirements_data, request) if requirements_data is not None else None
     context = request.get("context", {})
     require(isinstance(context, dict), "Request context must be an object")
@@ -34,6 +39,8 @@ def start(config, request_data, requirements_data, directory, *, target=None, re
         require(not target or not requested_target or target == requested_target, "Conflicting target selections")
     if target is not None:
         nonblank(target)
+    if eligible_reference and not config.get("investigation"):
+        return release_reference.offer(directory, request_data)
     environment = credentials(config)
     investigation_config = config.get("investigation")
     require(investigation_config is None or original_requirements is not None, "Investigation sessions require independent requirements")
@@ -51,7 +58,9 @@ def start(config, request_data, requirements_data, directory, *, target=None, re
     contracts["capabilityCatalog"] = capability_catalog(config)
     source_target = None
     if investigation_config is None and (interactive or requirements_data is None):
-        source = source_goal(config["compiler"]["argv"], request, config["budget"]["timeoutSeconds"])
+        source, unconsumed = source_goal_coverage(config["compiler"]["argv"], request, config["budget"]["timeoutSeconds"])
+        if unconsumed:
+            contracts["unconsumedSourceClauses"] = unconsumed
         if source is not None:
             source_target = source.get("target")
             selected = target or requested_target
@@ -60,7 +69,10 @@ def start(config, request_data, requirements_data, directory, *, target=None, re
             if requirements_data is None:
                 requirements_data = canonical(source["requirements"])
                 original_requirements = requirements(requirements_data, request)
-            contracts["sourceOperation"] = source["operation"]
+            if "operations" in source:
+                contracts["sourceSequence"] = source["operations"]
+            else:
+                contracts["sourceOperation"] = source["operation"]
     require(not render or target or requested_target or source_target, "Rendering requires an explicitly selected target")
     if original_requirements is None:
         require(target is None and not render and not requested_target,
@@ -468,9 +480,10 @@ def _advance(root, state, config, environment, kind):
                                    k: {"type": "string"} for k in ("id", "model", "request_id")}}}}}
         if investigation_config is not None:
             payload["input"]["investigation"] = investigation.public(investigation.load(root, state))
-        if "sourceOperation" in contracts:
-            # Only public facts parsed from the original text. Reviewer criteria stay private.
-            payload["input"]["sourceOperation"] = contracts["sourceOperation"]
+        # Only public operation facts travel to the provider. The reviewer keeps the checks.
+        for key in ("sourceOperation", "sourceSequence"):
+            if key in contracts:
+                payload["input"][key] = contracts[key]
         if "moduleBindings" in contracts:
             payload["input"]["moduleBindings"] = contracts["moduleBindings"]
         data = canonical(payload)

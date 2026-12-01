@@ -5,11 +5,11 @@ import json
 from pathlib import Path
 import tempfile
 
-from .contracts import canonical, digest, loads, read, require
+from .contracts import HostError, canonical, digest, loads, read, require
 from .operation_expectations import expected_checks
 from .presentation import describe_selector, display_value, load_session, proposed_arguments
 from .target_output import export_result
-from .transport import compiler_environment, invoke, read_capability_catalog, source_goal
+from .transport import compiler_environment, invoke, read_capability_catalog, source_goal_coverage
 
 
 def add_command(commands):
@@ -43,7 +43,7 @@ def _show_findings(rules, results, mode, intent):
             if check["kind"] == "literal-parameter":
                 print(state, "source requirement:", display_value(check["parameter"]), "=", display_value(check["expected"]))
             else:
-                print(state, "source requirement:", display_value(rule["id"]))
+                print(state, "source requirement:", display_value(rule["id"]), display_value(rule["sourceQuote"]))
         elif mode == "retained":
             print(state, "requirement:", display_value(rule["id"]), display_value(check["kind"]))
         elif check["kind"] == "before":
@@ -80,10 +80,16 @@ def _expected_criteria(args, compiler, request, folder=None):
 
 
 def _criteria(args, compiler, request, folder=None):
-    if not (args.expect or args.forbid or args.in_order):
-        source = source_goal([str(compiler)], request, 120)
-        require(source is not None,
-                "Automatic review does not cover this whole goal. Supply independent expectations with --expect.")
+    source, unresolved = source_goal_coverage([str(compiler)], request, 120)
+    supplied = args.expect or args.forbid or args.in_order
+    if unresolved and (args.command == "export" or not supplied):
+        detail = ", ".join(display_value(text) for text in unresolved)
+        raise HostError("Automatic review does not cover this whole goal. Unconsumed: " + detail +
+                        ". Revise the goal before exporting. Use check --expect to inspect individual operations.")
+    if unresolved:
+        print("Source clauses outside this check:", ", ".join(display_value(text) for text in unresolved))
+    if not supplied:
+        require(source is not None, "Automatic review does not cover this whole goal. Supply independent expectations with --expect.")
         return canonical(source["requirements"]), "source"
     return _expected_criteria(args, compiler, request, folder), "complete" if args.only else "listed"
 
@@ -135,6 +141,8 @@ def run(args, compiler):
     require(compiler.is_file(), "Use the installed flow-author beside flow-core")
     exporting = args.command == "export"
     if args.run is not None:
+        if loads(read(args.run / "state.json")).get("hostVersion") == "release-reference/1":
+            raise HostError("This goal has a release reference. Use the materialize command from flow-author status.")
         inputs = _saved_inputs(args, compiler)
     else:
         proposal = read(args.proposal)
@@ -166,7 +174,9 @@ def run(args, compiler):
                 "The compiler reviewed a different proposal")
         require(inputs.saved_graph is None or graph == inputs.saved_graph, "The installed compiler could not reproduce the saved graph")
         report = loads(read(out / "request-fidelity-review.json"))
-        require(report["graphDigest"] == graph and report["requirementsSource"]["sha256"] == digest(inputs.criteria) and
+        rejected = review["semanticAcceptance"] == "rejected" and report["state"] == "NOT_EVALUATED"
+        require((graph is not None or rejected) and report.get("graphDigest") == graph and
+                report["requirementsSource"]["sha256"] == digest(inputs.criteria) and
                 [r["id"] for r in report["requirements"]] == [r["id"] for r in rules], "Incomplete operation review")
         if inputs.session_status:
             print("Saved session status:", json.dumps(inputs.session_status))
@@ -175,13 +185,14 @@ def run(args, compiler):
         if "source-goal-review.json" in review["artifacts"]:
             floor = loads(read(out / "source-goal-review.json"))
             require(floor["graphDigest"] == graph and floor["origin"] == "SOURCE_DECLARED", "Invalid source-goal review")
+            print("Original goal review:", display_value(floor["state"]))
             for item in floor["requirements"]:
                 if item["state"] != "SATISFIED":
                     print(display_value(item["state"]), "source requirement:", display_value(item["id"]))
         if graph and inputs.mode == "source":
-            print("Checked the operation and literal arguments from the original goal.")
+            print("Checked the requirements from the original goal.")
         elif graph:
-            print("Checked the complete list of catalog operations." if inputs.mode == "complete"
+            print("Checked the caller's operation counts against the catalog." if inputs.mode == "complete"
                   else "Checked the listed expectations on the saved plan.")
         else:
             print("The compiler rejected the proposal before operation review.")

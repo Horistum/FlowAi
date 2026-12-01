@@ -1,0 +1,149 @@
+package org.flowlang.frontend.ai
+
+import org.flowlang.ai.normalization.AiIntentRequest
+import org.flowlang.intent.StandardCapability
+
+/** Linear instructions. Evidence uses slices of the original request, including the ordering marker. */
+internal object SourceGoalClauses {
+    private const val NAME = """([A-Za-z0-9][A-Za-z0-9_-]{0,99})"""
+    private val whitespace = Regex("""\s+""")
+    private val separator = Regex("""(?:(?:\s*[,.;]\s*|\s+)then\s+)|[.;]\s+""", RegexOption.IGNORE_CASE)
+    private val listItem = Regex("""(?m)^[ \t]*(\d{1,4})[.)][ \t]+""")
+    private val verify = Regex("""verify resource $NAME""", RegexOption.IGNORE_CASE)
+    private val backup = Regex("""back up $NAME to $NAME""", RegexOption.IGNORE_CASE)
+    private val prohibition = Regex("""(?:do not|never) (deploy|push(?: the image)?)""", RegexOption.IGNORE_CASE)
+    private const val MAX_CLAUSES = 12
+
+    private fun operation(text: String): RequirementSelector? {
+        SourceGoalContract.checkoutClause(text)?.let { return it }
+        SourceImageBuild.operation(text)?.let { return it }
+        verify.matchEntire(text)?.let {
+            return RequirementSelector(StandardCapability.VERIFY, parameters = mapOf("resource" to it.groupValues[1]))
+        }
+        backup.matchEntire(text)?.let {
+            return RequirementSelector(StandardCapability.BACKUP, parameters = mapOf("subject" to it.groupValues[1], "destination" to it.groupValues[2]))
+        }
+        return null
+    }
+
+    private data class Clause(val text: String, val marker: String, val ordered: Boolean) {
+        val words get() = text.trim().replace(whitespace, " ")
+    }
+
+    fun inspect(request: AiIntentRequest): SourceGoalCoverage {
+        val text = request.userText.trim()
+        val items = listItem.findAll(text).take(MAX_CLAUSES + 1).toList()
+        if (items.isEmpty()) {
+            val clauses = sentences(withoutSentencePeriod(text))
+            val target = SourceGoalContract.sentenceTarget(clauses.first().words)
+            return if (target == null) readClauses(request, clauses, null)
+                else readClauses(request, clauses.drop(1), target)
+        }
+        val heading = text.take(items.first().range.first).trim()
+        val target = SourceGoalContract.listTarget(heading)
+        if (items.size > MAX_CLAUSES || (heading.isNotEmpty() && target == null) ||
+            items.withIndex().any { (index, item) -> item.groupValues[1] != (index + 1).toString() })
+            return SourceGoalCoverage(null, listOf(text), partial = true)
+        val clauses = items.mapIndexed { index, item ->
+            val end = items.getOrNull(index + 1)?.range?.first ?: text.length
+            Clause(withoutSentencePeriod(text.substring(item.range.last + 1, end).trimEnd()), item.value, true)
+        }
+        return readClauses(request, clauses, target)
+    }
+
+    private val dotComponent = Regex("""(?:^|[\s/])\.{1,2}$""")
+
+    private fun withoutSentencePeriod(text: String): String =
+        if (dotComponent.containsMatchIn(text)) text else text.removeSuffix(".")
+
+    private fun sentences(text: String): List<Clause> {
+        val clauses = mutableListOf<Clause>()
+        var start = 0
+        var marker = ""
+        fun append(end: Int) {
+            clauses += Clause(text.substring(start, end), marker, start == 0 || marker.trimEnd().endsWith("then", true))
+        }
+        for (link in separator.findAll(text).take(MAX_CLAUSES)) {
+            val end = link.range.first
+            // A standalone "." or ".." before the next sentence still names a path.
+            val keepDot = link.value.startsWith('.') && dotComponent.containsMatchIn(text.substring(start, end + 1))
+            append(if (keepDot) end + 1 else end)
+            start = link.range.last + 1
+            marker = link.value
+        }
+        append(text.length)
+        return clauses
+    }
+
+    private fun excludedCapability(action: String, operations: List<RequirementSelector>): StandardCapability? {
+        prohibition.matchEntire(action)?.let {
+            return if (it.groupValues[1].equals("deploy", true)) StandardCapability.DEPLOY else StandardCapability.PUSH_IMAGE
+        }
+        if (SourceImageBuild.localOnly(action) && operations.lastOrNull()?.capability == StandardCapability.BUILD_IMAGE &&
+            operations.count { it.capability == StandardCapability.BUILD_IMAGE } == 1)
+            return StandardCapability.PUSH_IMAGE
+        return null
+    }
+
+    private fun readClauses(request: AiIntentRequest, clauses: List<Clause>, headingTarget: String?): SourceGoalCoverage {
+        if (clauses.isEmpty() || clauses.size > MAX_CLAUSES) return SourceGoalCoverage(null, listOf(request.userText.trim()), partial = true)
+        val operations = mutableListOf<RequirementSelector>()
+        val checks = mutableListOf<RequestRequirement>()
+        val uncovered = mutableListOf<String>()
+        val forbidden = mutableSetOf<StandardCapability>()
+        var target = headingTarget
+        var recognized = false
+        var workspaceIndex: Int? = null
+        for ((index, clause) in clauses.withIndex()) {
+            val quote = clause.text
+            val words = clause.words
+            val action = if (index == 0 && headingTarget == null) SourceGoalContract.stripDeliverable(words).let {
+                target = it.second
+                it.first
+            } else words
+            val capability = excludedCapability(action, operations)
+            if (capability != null) {
+                if (forbidden.add(capability)) {
+                    checks += RequestRequirement("forbid-${capability.name.lowercase().replace('_', '-')}", quote, ForbiddenCapability(capability))
+                    if (capability == StandardCapability.PUSH_IMAGE)
+                        checks += RequestRequirement("forbid-build-push", quote, DisabledOption(StandardCapability.BUILD_IMAGE, "push"))
+                }
+                recognized = true
+                continue
+            }
+            val source = SourceGoalContract.workspaceSource(action)
+            // "Use URL at REF" names a source, not an unconditional extra checkout.
+            // A following build with a workspace path is its consumer.
+            val suppliesWorkspace = source != null && clauses.getOrNull(index + 1)?.let {
+                SourceImageBuild.operation(it.words)?.parameters?.containsKey("path")
+            } == true
+            val selector = if (suppliesWorkspace) source else operation(action)
+            if (selector != null || source != null) recognized = true
+            val consumesWorkspace = workspaceIndex == index - 1
+            val ordered = index == 0 || clause.ordered || consumesWorkspace
+            val overlaps = selector != null && operations.any { other ->
+                other.capability == selector.capability && other.parameters.none { (key, value) ->
+                    selector.parameters[key]?.let { it != value } == true
+                }
+            }
+            if (selector == null || !ordered || overlaps || forbidden.isNotEmpty()) {
+                uncovered += quote
+                continue
+            }
+            val number = operations.size + 1
+            checks += RequestRequirement("operation-$number", quote, CapabilityCount(selector, 1, 1))
+            operations.lastOrNull()?.let { before ->
+                val relation = if (consumesWorkspace && !clause.ordered) clauses[index - 1].text + clause.marker + quote else clause.marker + quote
+                checks += RequestRequirement("order-${number - 1}-$number", relation, RequiredOrdering(before, selector))
+            }
+            if (suppliesWorkspace) workspaceIndex = index
+            operations += selector
+        }
+        if (uncovered.isNotEmpty() || operations.isEmpty())
+            return SourceGoalCoverage(null, uncovered.ifEmpty { clauses.map { it.text } }, recognized || target != null)
+        checks.add(0, RequestRequirement("operation-scope", request.userText.trim(), ExactOperations(operations)))
+        val document = RequestRequirementsDocument(7, request, RequirementOrigin.SOURCE_DECLARED,
+            RequirementConfirmation.SOURCE_DEFINED, null, checks)
+        return SourceGoalCoverage(SourceGoalContract.Sequence(operations, document, target), emptyList())
+    }
+}

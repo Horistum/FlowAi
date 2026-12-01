@@ -912,9 +912,9 @@ recoveryBoundedAuthoring:
   workPackage: .flow-agent/work-packages/bounded-authoring-host.yaml
   report: .flow-agent/reports/bounded-authoring-host.md
   sourceGoalFidelity:
-    selectedSlice: AI-A3-S4.6
+    selectedSlice: AI-A3-S4.7
     workPackage: .flow-agent/work-packages/source-goal-fidelity.yaml
-    nextSlice: S4.7-preserve-multiple-source-clauses-prohibitions-and-dependencies
+    nextSlice: S4.8-distinguish-managed-resources-from-execution-environments
     recoveryClosure: false
   goalAuthoringBindings:
     selectedSlice: AI-A3-S4.5

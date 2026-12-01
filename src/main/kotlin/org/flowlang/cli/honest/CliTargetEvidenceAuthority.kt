@@ -1,6 +1,7 @@
 package org.flowlang.cli.honest
 
 import org.flowlang.distribution.reference.ReferenceAdapterEvidence
+import org.flowlang.distribution.reference.ReferenceTargetProjections
 import org.flowlang.materialization.CompatibilityMaterializationBoundary
 import java.io.File
 import org.flowlang.adapters.continuity.AdapterContinuitySatisfactionAuthority
@@ -32,7 +33,6 @@ import org.flowlang.capabilities.TargetSelectionReport
 import org.flowlang.compiler.CompilationUnit
 import org.flowlang.generators.manifest.TargetCompatibilityReadinessAnalyzer
 import org.flowlang.generators.manifest.TargetManifest
-import org.flowlang.generators.manifest.TargetManifestGenerationPipeline
 import org.flowlang.generators.manifest.TargetProjectionRegistry
 import org.flowlang.generators.manifest.TargetRenderMode
 import org.flowlang.generators.manifest.TargetRenderPolicy
@@ -40,6 +40,7 @@ import org.flowlang.generators.manifest.TargetRenderReadiness
 import org.flowlang.generators.manifest.UnresolvedExecutionTopologyException
 import org.flowlang.generators.manifest.UnresolvedPlanningContinuityException
 import org.flowlang.generators.manifest.UnresolvedPlanningControlException
+import org.flowlang.modules.ModuleRegistry
 import org.flowlang.planner.ExecutionPlan
 import org.flowlang.materialization.ExplicitTargetSelection
 import org.flowlang.materialization.TargetDiagnosticMaterializationRequest
@@ -100,7 +101,8 @@ class CliTargetEvidenceAuthority(
     private val projections: TargetProjectionRegistry,
     rootDir: File = File(".")
 ) {
-    private val pipeline = TargetManifestGenerationPipeline(targets, projections, modules = org.flowlang.modules.ModuleRegistry.fromDirectory(File(rootDir, "modules")))
+    private val pipeline = ReferenceTargetProjections.pipeline(targets, rootDir, projections,
+        ModuleRegistry.fromDirectory(File(rootDir, "modules")))
     private val controlAuthority = ReferenceAdapterEvidence.control(rootDir, targets, projections)
     private val continuityAuthority = ReferenceAdapterEvidence.continuity(rootDir, targets, projections)
     private val triggerAuthority = ReferenceAdapterEvidence.trigger(rootDir, targets, projections)

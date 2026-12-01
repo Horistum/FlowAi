@@ -317,8 +317,11 @@ def verify_relocated_product(isolated: Path, install: Path, report_dir: Path) ->
                          ("limit-normalize", ["normalize", "--file", str(oversized), "--out", "forbidden"], 2),
                          ("limit-contracts", ["resources", "--contracts", str(oversized_contracts)], 2),
                          ("malformed-normalize", ["normalize", "--file", str(malformed), "--out", "forbidden"], 2)]
-                for target in ("jenkins", "github-actions"):
-                    cases.append((target, ["intent", str(authored), "--target", target, "--render", "--out", target], 0 if target == "jenkins" else 3))
+                rendered_files = {"jenkins": "Jenkinsfile", "github-actions": "github-actions.yml",
+                                  "tekton": "flow-tekton-review.yaml"}
+                for target in rendered_files:
+                    cases.append((target, ["intent", str(authored), "--target", target, "--render", "--out", target],
+                                  3 if target == "tekton" else 0))
                 cases.append(("existing-output", ["diagnostics", "--out", "jenkins"], 2))
                 previous_output = None
                 for name, args, exit_code in cases:
@@ -353,22 +356,22 @@ def verify_relocated_product(isolated: Path, install: Path, report_dir: Path) ->
                             raise ValueError("Relocated CLI lost the action-handler rejection diagnostic.")
                         if "EXECUTION PLAN" in sections(result.stdout):
                             raise ValueError("Rejected action handler produced a plan.")
-                    if name in ("jenkins", "github-actions"):
+                    if name in rendered_files:
                         publications[key] = verify_publication(cwd / name, resources)
                         if (cwd / name / "execution-plan.json").read_bytes() != (cwd / name / "canonical-execution-plan.json").read_bytes():
                             raise ValueError("Public execution-plan export differs from the schema-owned canonical model.")
                         if name == "jenkins":
                             previous_output = contents(cwd / name)
-                        executable = name == "jenkins"
-                        artifact = cwd / name / ("Jenkinsfile" if executable else "flow-github-actions-review.yaml")
+                        executable = name != "tekton"
+                        artifact = cwd / name / rendered_files[name]
                         if not artifact.is_file():
                             raise ValueError(f"Relocated {name} did not produce its executable artifact.")
                         title = "RENDERED EXECUTABLE TARGET OUTPUT" if executable else "RENDERED NON-EXECUTABLE REVIEW EVIDENCE"
                         outcome = document["CLI TARGET OUTCOME"]
                         if outcome["outcome"] != ("EXECUTABLE" if executable else "REVIEW_ONLY") or outcome["renderAuthorized"] != executable:
                             raise ValueError("Relocation changed target authorization.")
-                        if not executable and (cwd / name / "github-actions.yml").exists():
-                            raise ValueError("Review-only evidence was mislabeled as executable GitHub Actions syntax.")
+                        if not executable and (cwd / name / "tekton-pipeline.yaml").exists():
+                            raise ValueError("Review-only evidence was mislabeled as an executable Tekton pipeline.")
                         displayed = document[f"{title}: {artifact.name}"].removesuffix("\n")
                         if artifact.read_text() != displayed + ("" if displayed.endswith("\n") else "\n"):
                             raise ValueError(f"Relocated {name} wrote different artifact bytes from its presentation.")

@@ -102,20 +102,24 @@ def read_capability_catalog(command, timeout):
     return value
 
 
-def source_goal(command, request, timeout):
+def source_goal_coverage(command, request, timeout):
     with tempfile.TemporaryDirectory(prefix="flow-source-goal-") as work:
         path = Path(work) / "request.json"
         path.write_bytes(canonical(request))
-        matches = _compiler_list([*command, "goal-contract", str(path)], b"FLOW SOURCE GOAL CONTRACT", timeout)
-    if not matches:
-        return None
-    require(len(matches) == 1 and isinstance(matches[0], dict), "Invalid compiler source-goal contract")
-    result = matches[0]
-    doc = result["requirements"]
-    require(doc["formatVersion"] == 6 and doc["origin"] == "SOURCE_DECLARED", "Invalid source-goal provenance")
-    # Preserve the precise wire shape (including omitted defaults). The native
-    # reader derives and compares every obligation again from these source bytes.
-    return {**result, "requirements": {**doc, "request": request}}
+        results = _compiler_list([*command, "goal-contract", str(path), "--explain"], b"FLOW SOURCE GOAL COVERAGE", timeout)
+    require(len(results) == 1 and isinstance(results[0], dict), "Invalid compiler source-goal coverage")
+    coverage = results[0]
+    clauses = coverage.get("unconsumedClauses")
+    require(isinstance(clauses, list) and all(isinstance(item, str) for item in clauses)
+            and type(coverage.get("partial")) is bool, "Invalid compiler clause inventory")
+    source = coverage.get("contract")
+    if source is None:
+        return None, clauses if coverage["partial"] else []
+    doc = source["requirements"]
+    require(not clauses and not coverage["partial"] and doc["formatVersion"] in (6, 7)
+            and doc["origin"] == "SOURCE_DECLARED", "Invalid source-goal provenance")
+    # Keep omitted defaults identical to the caller's original request bytes.
+    return {**source, "requirements": {**doc, "request": request}}, []
 
 
 def module_bindings(config):

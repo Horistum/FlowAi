@@ -179,9 +179,9 @@ def reservation(config):
 def requirements(data, request):
     value = loads(data)
     keys(value, ("formatVersion", "request", "origin", "confirmation", "requirements"), ("reviewerId",))
-    require(type(value["formatVersion"]) is int and value["formatVersion"] in (1, 2, 3, 4, 5, 6) and value["request"] == request,
+    require(type(value["formatVersion"]) is int and value["formatVersion"] in (1, 2, 3, 4, 5, 6, 7) and value["request"] == request,
             "Requirements must retain the complete original request")
-    if value["formatVersion"] == 6:
+    if value["formatVersion"] in (6, 7):
         require(value["origin"] == "SOURCE_DECLARED" and value["confirmation"] == "SOURCE_DEFINED" and
                 value.get("reviewerId") is None, "Invalid source-goal provenance")
     else:

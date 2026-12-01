@@ -172,12 +172,14 @@ schemas/reference-corpus-index.schema.json
 schemas/reference-intent-corpus.schema.json
 schemas/release-metadata-honesty-report.schema.json
 schemas/request-fidelity-review-v2.schema.json
+schemas/request-fidelity-review-v3.schema.json
 schemas/request-fidelity-review.schema.json
 schemas/request-requirements-v2.schema.json
 schemas/request-requirements-v3.schema.json
 schemas/request-requirements-v4.schema.json
 schemas/request-requirements-v5.schema.json
 schemas/request-requirements-v6.schema.json
+schemas/request-requirements-v7.schema.json
 schemas/request-requirements.schema.json
 schemas/scenario-pack.schema.json
 schemas/standard-bundle-verification.schema.json

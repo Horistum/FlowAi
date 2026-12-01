@@ -30,11 +30,11 @@ jobs:
           WORKFLOW_REVISION: ${{ github.sha }}
         run: |
           test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
-          ./gradlew --no-daemon --build-cache :flow-conformance-kit:test --tests '*GitHubWorkspaceCompositionTests*' --tests '*GitHubActionsWorkspaceContinuityTests*' --tests '*AdapterContinuityProviderBehaviorTests*' --tests '*NativeImageBuildProjectionTests*' --tests '*AdapterExecutableReferencePromotionTests*' :flow-conformance-kit:installDist --stacktrace
+          ./gradlew --no-daemon --build-cache :flow-conformance-kit:test --tests '*GitHubWorkspaceCompositionTests*' --tests '*GitHubActionsWorkspaceContinuityTests*' --tests '*AdapterContinuityProviderBehaviorTests*' --tests '*NativeImageBuildProjectionTests*' --tests '*AdapterExecutableReferencePromotionTests*' :flow-conformance-kit:installDist :flow-cli:installDist --stacktrace
           git fetch --no-tags origin "$WORKFLOW_REVISION"
           git show "$WORKFLOW_REVISION:.github/workflows/github-workspace-composition.yml" > "$RUNNER_TEMP/workspace-envelope.yml"
           cmp .github/workflows/github-workspace-composition.yml "$RUNNER_TEMP/workspace-envelope.yml"
-          java -cp 'flow-conformance-kit/build/install/flow-conformance/lib/*' org.flowlang.conformance.GitHubWorkspaceCompositionCli "$GITHUB_WORKSPACE" "$RUNNER_TEMP/workspace-envelope.yml" "$RUNNER_TEMP/workspace-evidence" "$EXPECTED_SHA"
+          python3 tools/verify_source_workspace_export.py "$RUNNER_TEMP/workspace-envelope.yml" "$RUNNER_TEMP/workspace-evidence" "$EXPECTED_SHA"
           python3 tools/verify_github_workspace_composition.py prepare "$RUNNER_TEMP/workspace-evidence"
           printf 'revision=%s\n' "$EXPECTED_SHA" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4

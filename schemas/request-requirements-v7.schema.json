@@ -1,0 +1,251 @@
+{
+  "type": "object",
+  "properties": {
+    "formatVersion": {
+      "const": 7
+    },
+    "request": {
+      "type": "object",
+      "required": [
+        "userText"
+      ],
+      "properties": {
+        "userText": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "context": {
+          "type": "object",
+          "required": [],
+          "properties": {
+            "target": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "defaultApplication": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "defaultEnvironment": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "repositoryUrl": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "notificationChannel": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "knownSystems": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "mode": {
+          "const": "DRAFT"
+        }
+      },
+      "additionalProperties": false
+    },
+    "origin": {
+      "const": "SOURCE_DECLARED"
+    },
+    "confirmation": {
+      "const": "SOURCE_DEFINED"
+    },
+    "reviewerId": {
+      "type": "null"
+    },
+    "requirements": {
+      "type": "array",
+      "minItems": 2,
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]{0,63}$"
+          },
+          "sourceQuote": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "check": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "const": "exact-operations"
+                  },
+                  "operations": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 12,
+                    "items": {
+                      "$ref": "#/$defs/selector"
+                    }
+                  }
+                },
+                "required": [
+                  "kind",
+                  "operations"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "const": "capability-count"
+                  },
+                  "selector": {
+                    "$ref": "#/$defs/selector"
+                  },
+                  "minimum": {
+                    "const": 1
+                  },
+                  "maximum": {
+                    "const": 1
+                  }
+                },
+                "required": [
+                  "kind",
+                  "selector",
+                  "minimum",
+                  "maximum"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "const": "before"
+                  },
+                  "before": {
+                    "$ref": "#/$defs/selector"
+                  },
+                  "after": {
+                    "$ref": "#/$defs/selector"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "before",
+                  "after"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "const": "forbid-capability"
+                  },
+                  "capability": {
+                    "enum": [
+                      "DEPLOY",
+                      "PUSH_IMAGE"
+                    ]
+                  }
+                },
+                "required": [
+                  "kind",
+                  "capability"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "const": "disabled-option"
+                  },
+                  "capability": {
+                    "const": "BUILD_IMAGE"
+                  },
+                  "parameter": {
+                    "const": "push"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "capability",
+                  "parameter"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "sourceQuote",
+          "check"
+        ],
+        "additionalProperties": false
+      },
+      "maxItems": 36
+    }
+  },
+  "required": [
+    "formatVersion",
+    "request",
+    "origin",
+    "confirmation",
+    "requirements"
+  ],
+  "additionalProperties": false,
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://flowlang.org/schemas/request-requirements-v7.schema.json",
+  "title": "Source-declared operation clauses",
+  "$defs": {
+    "selector": {
+      "type": "object",
+      "properties": {
+        "capability": {
+          "enum": [
+            "CHECKOUT",
+            "BUILD_IMAGE",
+            "VERIFY",
+            "BACKUP"
+          ]
+        },
+        "workflow": {
+          "type": "null"
+        },
+        "parameters": {
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 2,
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "required": [
+        "capability"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "description": "The reader reconstructs the complete scope, literal selectors, dependencies and prohibitions from the original request."
+}
