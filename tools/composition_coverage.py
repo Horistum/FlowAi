@@ -288,6 +288,19 @@ def publish(output, report, signed_files):
             shutil.rmtree(stage)
 
 
+def compile_composition(root, prefix, compiled, revision):
+    if prefix == "GitHubWorkspace":
+        from verify_source_workspace_export import compile_workspace
+        compile_workspace(root, root / ".github/workflows/github-workspace-composition.yml", compiled, revision)
+        return
+    arguments = [str(root)]
+    if prefix == "GitHubCondition":
+        arguments.append(str(root / ".github/workflows/github-condition-composition.yml"))
+    arguments.append(str(compiled))
+    subprocess.run(["java", "-cp", str(root / "flow-conformance-kit/build/install/flow-conformance/lib/*"),
+                    f"org.flowlang.conformance.{prefix}CompositionCli", *arguments], cwd=root, check=True, timeout=180)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -321,15 +334,7 @@ def main():
             workspace = scratch / artifact
             workspace.mkdir()
             compiled = workspace / "current"
-            arguments = [str(root)]
-            if prefix in ("GitHubCondition", "GitHubWorkspace"):
-                name = "github-workspace-composition.yml" if prefix == "GitHubWorkspace" else "github-condition-composition.yml"
-                arguments.append(str(root / ".github/workflows" / name))
-            arguments.append(str(compiled))
-            if prefix == "GitHubWorkspace":
-                arguments.append(expected["sourceRevision"])
-            subprocess.run(["java", "-cp", str(root / "flow-conformance-kit/build/install/flow-conformance/lib/*"),
-                            f"org.flowlang.conformance.{prefix}CompositionCli", *arguments], cwd=root, check=True, timeout=180)
+            compile_composition(root, prefix, compiled, expected["sourceRevision"])
             results.append(replay(artifact, admitted[artifact], snapshot(compiled), workspace, expected, fetch_jobs, root))
         report = derive(admitted[PORTFOLIO], results, pinned, expected)
         publish(args.output.absolute(), report, admitted[PORTFOLIO])

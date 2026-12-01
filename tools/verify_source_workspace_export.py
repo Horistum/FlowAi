@@ -6,8 +6,7 @@ import subprocess
 import tempfile
 
 
-def export(root, author, output):
-    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+def export(root, author, output, revision):
     url = "https://github.com/Horistum/FlowAi.git"
     context = "conformance/fixtures/workspace-bytes"
     image = "flow-workspace:consumer1"
@@ -25,12 +24,27 @@ def export(root, author, output):
     with tempfile.TemporaryDirectory() as work:
         candidate = Path(work) / "proposal.json"
         candidate.write_text(json.dumps(proposal))
-        subprocess.run([author, "export", "--proposal", candidate, "--out", output], cwd=work, check=True)
+        subprocess.run([author, "export", "--proposal", candidate, "--out", output], cwd=work, check=True, timeout=180)
+
+
+def compile_workspace(root, envelope, evidence, revision):
+    """Use the same installed export and comparison for the native run and independent replay."""
+    actual = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+    if actual != revision:
+        raise ValueError("The workspace source revision differs from the checked-out compiler.")
+    author = root / "flow-cli/build/install/flow-core/bin/flow-author"
+    with tempfile.TemporaryDirectory(prefix="flow-workspace-ticket-") as work:
+        ticket = Path(work) / "export"
+        export(root, author, ticket, revision)
+        subprocess.run(["java", "-cp", str(root / "flow-conformance-kit/build/install/flow-conformance/lib/*"),
+                        "org.flowlang.conformance.GitHubWorkspaceCompositionCli", root, envelope, evidence, revision,
+                        ticket / "github-actions.yml"], cwd=root, check=True, timeout=180)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("author", type=Path)
-    parser.add_argument("output", type=Path)
+    parser.add_argument("envelope", type=Path)
+    parser.add_argument("evidence", type=Path)
+    parser.add_argument("revision")
     args = parser.parse_args()
-    export(Path(__file__).resolve().parents[1], args.author.resolve(), args.output.resolve())
+    compile_workspace(Path(__file__).resolve().parents[1], args.envelope.resolve(), args.evidence.resolve(), args.revision)
