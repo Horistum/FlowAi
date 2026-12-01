@@ -1,0 +1,11 @@
+{
+  "subscription": "00000000-0000-0000-0000-000000000000",
+  "resourceGroup": "payments-platform",
+  "cluster": "payments-aks",
+  "namespace": "payments",
+  "stable": "payments-api",
+  "canary": "payments-api-canary",
+  "container": "api",
+  "image": "example.azurecr.io/payments/api@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+  "probe": {"port": 8080, "path": "/ready", "expectedBody": "ready\n"}
+}

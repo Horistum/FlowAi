@@ -8,6 +8,7 @@ import uuid
 from .contracts import canonical, loads, read, require
 from .presentation import child_blocks, display_value as _display, load_session, session_exit, session_view
 from .session import resume, start
+from . import release_reference
 
 
 def add_command(commands):
@@ -115,13 +116,14 @@ def chat(args):
     else:
         config_file = args.config or os.environ.get("FLOW_AUTHOR_CONFIG") or (
             _xdg("XDG_CONFIG_HOME", ".config") / "horistum/authoring.json")
-        require(Path(config_file).is_file(),
-                f"Provider configuration missing at {_display(str(config_file))}. From your FlowAi checkout, "
-                "follow docs/GOAL_AUTHORING.md for local model setup, or select an existing provider JSON with --config.")
-        config = loads(read(config_file))
+        config = loads(read(config_file)) if Path(config_file).is_file() else None
         goal = args.goal if args.goal else _input("What would you like to automate? ")
         if goal is None:
             return 3
+        if config is None:
+            require(not (args.config or os.environ.get("FLOW_AUTHOR_CONFIG")) and release_reference.covers({"userText": goal}),
+                    f"Provider configuration missing at {_display(str(config_file))}. "
+                    "Follow docs/GOAL_AUTHORING.md or select an existing provider JSON with --config.")
         if args.out is not None:
             folder = args.out.absolute()
         else:
@@ -129,11 +131,19 @@ def chat(args):
             parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             folder = parent / uuid.uuid4().hex
         print("Session:", _display(str(folder)), flush=True)
-        print("Waiting for the provider to review your goal…", flush=True)
         state = start(config, canonical({"userText": goal, "context": {}, "mode": "DRAFT"}), None,
                       folder, interactive=True)
 
     print("Goal:", _display(loads(read(folder / "request.json"))["userText"]))
+    if state["status"] == release_reference.STATUS:
+        reference = release_reference.view(folder, loads(read(folder / "request.json")))
+        print(reference["description"])
+        print("You can also select the reference later with", reference["materializeCommand"])
+        selection = _input("Type jenkins to write the release kit here, or :pause to leave: ")
+        if selection != "jenkins":
+            return 3
+        release_reference.materialize(folder, selection, folder / "release")
+        return 0
     while state["status"] == "awaiting-user":
         # Independent criteria must be supplied through the explicit review interface.
         if state["requirementsFile"] and state["attempts"][-1]["status"] != "clarification-requested":

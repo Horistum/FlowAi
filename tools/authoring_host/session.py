@@ -11,7 +11,7 @@ from .contracts import (HostError, INSTRUCTIONS, PROMPT_VERSION, canonical, chec
                         integer, keys, loads, nonblank, preserve_requirements, priced_usage, public_contracts, read,
                         require, requirements, reservation, save, validate_config, validate_goal_context, verify_inventory)
 from .transport import capability_catalog, compiler_environment, compiler_fingerprint, credentials, invoke, module_bindings, source_goal_coverage
-from . import dialogue, investigation
+from . import dialogue, investigation, release_reference
 
 
 def _now():
@@ -19,10 +19,15 @@ def _now():
 
 
 def start(config, request_data, requirements_data, directory, *, target=None, render=False, expected_settings=None, interactive=False):
-    config = validate_config(loads(canonical(config)))
     request = loads(request_data)
     keys(request, ("userText",), ("context", "mode"))
     require(isinstance(request["userText"], str) and bool(request["userText"].strip()), "Empty original request")
+    eligible_reference = (interactive and requirements_data is None and not render and target in (None, "jenkins")
+                          and release_reference.covers(request))
+    if config is None:
+        require(eligible_reference, "This goal requires a provider configuration. Use --config or configure flow-author chat.")
+        return release_reference.offer(directory, request_data)
+    config = validate_config(loads(canonical(config)))
     original_requirements = requirements(requirements_data, request) if requirements_data is not None else None
     context = request.get("context", {})
     require(isinstance(context, dict), "Request context must be an object")
@@ -34,6 +39,8 @@ def start(config, request_data, requirements_data, directory, *, target=None, re
         require(not target or not requested_target or target == requested_target, "Conflicting target selections")
     if target is not None:
         nonblank(target)
+    if eligible_reference and not config.get("investigation"):
+        return release_reference.offer(directory, request_data)
     environment = credentials(config)
     investigation_config = config.get("investigation")
     require(investigation_config is None or original_requirements is not None, "Investigation sessions require independent requirements")

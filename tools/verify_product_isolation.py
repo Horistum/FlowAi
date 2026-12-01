@@ -92,7 +92,8 @@ def prepare_isolated_project(root: Path, destination: Path) -> dict[str, str]:
     if not host_sources or host_sources != sorted(set(host_sources)):
         raise ValueError("Packaged authoring host sources must be nonempty, unique and sorted")
     for name in host_sources:
-        if not re.fullmatch(r"authoring_host/[a-z_]+\.py", name):
+        if not (re.fullmatch(r"authoring_host/[a-z_]+\.py", name) or re.fullmatch(
+                r"release_kits/aks-canary/(Jenkinsfile|release\.py|release\.example\.json|README\.md)", name)):
             raise ValueError("Invalid packaged authoring host source")
         inputs.append(Path("tools") / name)
     for test_root in [Path(module) / "src/test" for module in TEST_MODULES] + [Path("test-support/kotlin")]:

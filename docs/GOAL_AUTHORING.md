@@ -8,6 +8,20 @@ Run the following from the FlowAi checkout on Linux (including WSL) or macOS, wi
 ./gradlew :flow-cli:installDist && export PATH="$PWD/flow-cli/build/install/flow-core/bin:$PATH"
 ```
 
+### Release to an existing AKS cluster
+
+For “Give me an AKS release pipeline. Reuse an existing cluster, sign the SBOM,
+and roll out only after a human approves the canary results”, `flow-author chat`
+offers a packaged release workflow and asks you to select Jenkins. In a scripted
+session use `flow-author plan` with the complete goal, then run the
+`materializeCommand` in its JSON output. This copies a Jenkinsfile, release
+driver, example configuration and setup instructions to a new directory. No
+Azure connection or model inference is needed to review these files. The kit
+uses an existing stable/canary Deployment pair and an image-bound build SBOM.
+Configured reviewer access, an acceptance probe and a trusted release agent
+are deployment inputs. The kit is a maintained target-specific reference,
+separate from compiler export of a model-authored graph. [Release setup](../tools/release_kits/aks-canary/README.md)
+
 For a local model, install the Python inference backend once:
 
 ```sh

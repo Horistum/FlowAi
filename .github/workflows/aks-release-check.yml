@@ -1,0 +1,49 @@
+name: Existing AKS Release
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - '.github/workflows/aks-release-check.yml'
+      - 'tools/authoring_host/**'
+      - 'tools/flow-author'
+      - 'tools/release_kits/**'
+      - 'gradle/authoring-host-sources.txt'
+      - 'flow-cli/build.gradle.kts'
+      - 'verification/aks-release/**'
+      - 'flow-adapter-jenkins/src/runtimeTest/Dockerfile'
+      - 'flow-adapter-jenkins/src/runtimeTest/install-plugins.sh'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  aks-release:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: gradle/actions/setup-gradle@v5
+      - run: ./gradlew --build-cache :flow-cli:installDist
+      - name: Exercise installed release workflow on Jenkins and Kubernetes
+        run: bash verification/aks-release/run.sh
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: aks-release-observations
+          path: ${{ runner.temp }}/aks-release-results/
+          if-no-files-found: warn
+          retention-days: 7

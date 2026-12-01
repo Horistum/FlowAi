@@ -1,0 +1,78 @@
+pipeline {
+    agent none
+    options {
+        disableConcurrentBuilds()
+        skipDefaultCheckout(true)
+        timestamps()
+    }
+    stages {
+        stage('Sign SBOM and evaluate canary') {
+            agent { label 'aks-release' }
+            steps {
+                deleteDir()
+                checkout scm
+                script {
+                    if (!env.AKS_RELEASE_APPROVERS?.trim() || !env.SBOM_PUBLIC_KEY?.trim()) {
+                        error('Configure the Jenkins reviewer group and trusted SBOM public key on the release job.')
+                    }
+                    if (fileExists('evidence')) {
+                        error('The release checkout must have a fresh evidence directory.')
+                    }
+                }
+                withCredentials([file(credentialsId: 'aks-sbom-signing-key', variable: 'SBOM_SIGNING_KEY')]) {
+                    sh 'python3 release.py sign'
+                }
+                script {
+                    try {
+                        sh 'python3 release.py prepare'
+                        archiveArtifacts artifacts: 'sbom.intoto.json,evidence/*', fingerprint: true
+                        env.REPORT_SHA256 = sh(script: 'sha256sum evidence/canary.json | cut -d " " -f 1',
+                                              returnStdout: true).trim()
+                        env.RELEASE_IMAGE = sh(script: '''python3 -c 'import json; print(json.load(open("release.json"))["image"])' ''',
+                                              returnStdout: true).trim()
+                        stash name: 'reviewed-release', includes: 'release.py,release.json,sbom.intoto.json,evidence/*'
+                        env.CANARY_STASHED = 'yes'
+                    } catch (Exception failure) {
+                        sh 'python3 release.py revert-canary'
+                        throw failure
+                    }
+                }
+            }
+        }
+        stage('Review canary results') {
+            steps {
+                script {
+                    timeout(time: 60, unit: 'MINUTES') {
+                        def reviewer = input message: "Promote ${env.RELEASE_IMAGE}?\nCanary report: ${env.BUILD_URL}artifact/evidence/canary.json\nSHA-256: ${env.REPORT_SHA256}",
+                            ok: 'Promote this release', submitter: env.AKS_RELEASE_APPROVERS, submitterParameter: 'REVIEWER'
+                        echo "Approved report ${env.REPORT_SHA256} by ${reviewer}"
+                    }
+                }
+            }
+        }
+        stage('Promote reviewed release') {
+            agent { label 'aks-release' }
+            steps {
+                deleteDir()
+                unstash 'reviewed-release'
+                withEnv(["APPROVED_REPORT_SHA256=${env.REPORT_SHA256}"]) {
+                    sh 'python3 release.py promote'
+                }
+                archiveArtifacts artifacts: 'evidence/promotion.json', fingerprint: true
+            }
+        }
+    }
+    post {
+        unsuccessful {
+            script {
+                if (env.CANARY_STASHED == 'yes') {
+                    node('aks-release') {
+                        deleteDir()
+                        unstash 'reviewed-release'
+                        sh 'python3 release.py revert-canary'
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,6 +1,7 @@
 """Public session view for interactive clients. Only published artifacts are linked."""
 import json
 
+from . import release_reference
 from .contracts import loads, read, verify_inventory
 
 
@@ -44,11 +45,13 @@ def load_session(directory):
 def session_exit(status):
     if status == "accepted":
         return 0
-    return 3 if status in ("plan-ready-for-review", "awaiting-user", "awaiting-discovery-review") else 4
+    return 3 if status in ("plan-ready-for-review", "awaiting-user", "awaiting-discovery-review", release_reference.STATUS) else 4
 
 
 def session_view(directory, state):
     request = loads(read(directory / "request.json"))
+    if state["status"] == release_reference.STATUS:
+        return release_reference.view(directory, request)
     result = {"goal": request["userText"], "status": state["status"], "provider": state["provider"],
               "evidenceKind": state["evidenceKind"]}
     unconsumed = loads(read(directory / "contracts.json")).get("unconsumedSourceClauses")

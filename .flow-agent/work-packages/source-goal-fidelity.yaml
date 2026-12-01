@@ -33,3 +33,8 @@ multiClauseAcceptance:
     - Run the GitHub checkout, workspace transfer and Docker build jobs whose complete definitions match an installed export pinned to the CI revision.
     - Append an approval instruction and supply only operation counts. Both the installed author and the native compiler must withhold executable output.
     - Submit a free-form ticket to the local model and inspect the actual source revision, build arguments, dependency and publication behavior across clarification turns.
+existingClusterRelease:
+  managedResource: Two pre-existing Kubernetes Deployments on an existing AKS cluster.
+  targetSelection: The operator selects the packaged Jenkins reference explicitly.
+  scope: Preserve the build SBOM, immutable release image, application canary evidence and human decision across promotion.
+  evidence: Compare stable and canary revisions before and after acceptance, rejection and concurrent changes.

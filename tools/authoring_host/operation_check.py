@@ -141,6 +141,8 @@ def run(args, compiler):
     require(compiler.is_file(), "Use the installed flow-author beside flow-core")
     exporting = args.command == "export"
     if args.run is not None:
+        if loads(read(args.run / "state.json")).get("hostVersion") == "release-reference/1":
+            raise HostError("This goal has a release reference. Use the materialize command from flow-author status.")
         inputs = _saved_inputs(args, compiler)
     else:
         proposal = read(args.proposal)

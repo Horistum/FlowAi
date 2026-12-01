@@ -1,0 +1,113 @@
+"""Prepare trusted SCM jobs, drive Jenkins decisions and independently observe Kubernetes."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import time
+
+CASES = ("approve", "reject", "drift", "probe")
+GOAL = ("Give me an AKS release pipeline. Reuse an existing cluster, sign the SBOM, "
+        "and roll out only after a human approves the canary results.")
+
+
+def kubectl(*args, data=None):
+    return subprocess.check_output(["kubectl", *args], input=data)
+
+
+def build_inputs(root, kit, old, image):
+    repo, digest = image.split("@sha256:")
+    binary = hashlib.sha256((root / "image/probe").read_bytes()).hexdigest()
+    predicate = {
+        "bomFormat": "CycloneDX", "specVersion": "1.5", "version": 1,
+        "components": [{"type": "file", "name": "/probe", "hashes": [{"alg": "SHA-256", "content": binary}]}]}
+    statement = {"_type": "https://in-toto.io/Statement/v1", "subject": [{"name": repo, "digest": {"sha256": digest}}],
+                 "predicateType": "https://cyclonedx.org/bom", "predicate": predicate}
+    for case in CASES:
+        work = root / case
+        shutil.copytree(kit, work)
+        config = json.loads((work / "release.example.json").read_bytes())
+        config.update(namespace=case, stable="stable", canary="canary", container="app", image=image)
+        config["probe"] = {"port": 8080, "path": "/ready", "expectedBody": "broken" if case == "probe" else "ready\n"}
+        (work / "sbom.intoto.json").write_text(json.dumps(statement))
+        (work / "release.json").write_text(json.dumps(config))
+        for args in (["init", "-b", "master"], ["add", "."], ["-c", "user.name=CI", "-c",
+                     "user.email=ci@example.invalid", "commit", "-m", "Build release inputs"]):
+            subprocess.run(["git", "-C", work, *args], check=True, stdout=subprocess.DEVNULL)
+        kubectl("create", "namespace", case)
+        for name in ("canary", "stable"):
+            obj = {"apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": name, "namespace": case},
+                   "spec": {"replicas": 1, "selector": {"matchLabels": {"track": name}},
+                            "template": {"metadata": {"labels": {"track": name}}, "spec": {"containers": [
+                                {"name": "app", "image": old, "ports": [{"containerPort": 8080}]}]}}}}
+            kubectl("create", "-f", "-", data=json.dumps(obj).encode())
+
+
+def observe(root, old, new):
+    evidence = root / "results"
+
+    def wait(path, case=None):
+        deadline = time.monotonic() + 350
+        while not path.exists():
+            for blocker in (evidence / "error", evidence / f"{case}.result"):
+                if blocker.exists():
+                    log = evidence / f"{case}.log"
+                    raise RuntimeError(blocker.read_text() + (log.read_text()[-5000:] if log.exists() else ""))
+            assert time.monotonic() < deadline, f"Timed out waiting for {path.name}"
+            time.sleep(.5)
+
+    def image(case, deployment):
+        data = json.loads(kubectl("-n", case, "get", "deployment", deployment, "-o", "json"))
+        return data["spec"]["template"]["spec"]["containers"][0]["image"]
+
+    for case, expected in zip(CASES, ("SUCCESS", "ABORTED", "FAILURE", "FAILURE")):
+        pending, result = evidence / f"{case}.pending", evidence / f"{case}.result"
+        if case != "probe":
+            wait(pending, case)
+            assert new in pending.read_text() and image(case, "canary") == new and image(case, "stable") == old
+            if case == "drift":
+                kubectl("-n", case, "set", "env", "deployment/stable", "EXTERNAL_CHANGE=1")
+            (evidence / f"{case}.decision").write_text("reject" if case == "reject" else "approve")
+        wait(result)
+        assert result.read_text() == expected, (case, (evidence / f"{case}.log").read_text()[-5000:])
+        assert image(case, "stable") == (new if case == "approve" else old), case
+        assert image(case, "canary") == (new if case == "approve" else old), case
+        assert pending.exists() == (case != "probe")
+        if pending.exists():
+            report = evidence / f"{case}-canary.json"
+            fingerprint = hashlib.sha256(report.read_bytes()).hexdigest()
+            assert fingerprint in pending.read_text()
+            samples = json.loads(report.read_bytes())["samples"]
+            assert len(samples) == 2 and samples[1]["time"] - samples[0]["time"] >= 10
+            assert all(sample["pods"] for sample in samples)
+            subprocess.run(["openssl", "dgst", "-sha256", "-verify", root / "public.pem", "-signature",
+                            evidence / f"{case}-sbom.sig", root / case / "sbom.intoto.json"], check=True)
+            if case == "approve":
+                promoted = json.loads((evidence / "approve-promotion.json").read_bytes())
+                assert promoted["approvedReportSha256"] == fingerprint
+        print(f"{case}: {expected}; stable and canary verified via Kubernetes", flush=True)
+    wait(evidence / "complete")
+
+
+def export(root, author):
+    run = root / "plan"
+    offered = subprocess.run([author, "plan", GOAL, "--out", run],
+                             capture_output=True, text=True)
+    assert offered.returncode == 3 and json.loads(offered.stdout)["targetOptions"] == ["jenkins"], offered
+    subprocess.run([author, "materialize", "--run", run, "--target", "jenkins", "--out", root / "kit"], check=True)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("phase", choices=["export", "prepare", "observe"])
+    parser.add_argument("work", type=Path)
+    parser.add_argument("images", nargs="*")
+    args = parser.parse_args()
+    if args.phase == "export":
+        repo = Path.cwd()
+        export(args.work, repo / "flow-cli/build/install/flow-core/bin/flow-author")
+    elif args.phase == "prepare":
+        build_inputs(args.work, args.work / "kit", *args.images)
+    else:
+        observe(args.work, *args.images)
