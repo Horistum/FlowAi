@@ -1,4 +1,4 @@
-version: AI-A3-S4.6
+version: AI-A3-S4.7
 baseline: 980a6023af5352123719df7e55ac93e99721479f
 objective: Carry explicit requirements from the original goal through authoring, independent graph review and target export.
 decision: Prioritize fidelity to the source before promoting another model profile or adding an orchestration adapter.
@@ -13,3 +13,18 @@ acceptance:
   mutations: Withhold export for an omitted branch, a replaced branch, a different repository, an extra operation or a different target. Recheck historical sessions and standalone proposals with weaker CLI expectations.
   scope: Full-input recognition only. An unrecognized goal requires independent review. Keep parser-generated evidence distinct from human confirmation.
   evidence: Exercise the installed host, mutated proposals and a fresh local-model session. Report live outcomes separately from controlled compiler tests.
+multiClauseAcceptance:
+  baseline: f96c947afb3ca66f7a4a8973cc44c455ac3ea57a
+  scope: Explicit linear dependencies, literal operation arguments and terminal prohibitions. Preserve v6 single-checkout replay.
+  freshTrials:
+    - goal: "Write a Jenkinsfile to fetch branch Frost/27 from https://github.com/lichen-lab/alpine.git, then build image lichen/atlas:rc7 from directory packaging. Do not push the image."
+      expected: One checkout of the exact ref before one local build in packaging, with no push.
+    - goal: "Prepare a Jenkinsfile to fetch branch Never-Deploy from https://github.com/ice-lab/then.git, then fetch branch Upper/Then from https://github.com/snow-lab/never.git. Do not deploy."
+      expected: Two distinct checkout commands in prerequisite order, no implicit checkout, no deployment.
+  independentMutations:
+    - Reverse or remove a prerequisite while preserving both step IDs and declaration order where possible.
+    - Enable publication inside the build action without adding a push operation.
+    - Append an unrecognized conditional clause between otherwise supported steps.
+    - Replace one checkout with a duplicate having the same capability and different case-sensitive literals.
+    - Introduce an extra schedule, required input, parameter or structural node.
+  portableTrial: "Verify resource basin-6, then back up basin-6 to vault-82. Never deploy."

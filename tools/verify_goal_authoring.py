@@ -211,6 +211,55 @@ def verify_source_goal(run, work, config, root, author, sequence, counter):
     export(work / "partial-output", "--proposal", proposal, "--target", "jenkins", expected=2,
            message="does not cover this whole goal")
 
+    goal = (f"Prepare a Jenkinsfile to fetch branch {branch} from {repo}, then build image "
+            "field/gauge:r70 from directory sensor. Do not push the image.")
+    combined = copy.deepcopy(original)
+    combined["request"]["userText"] = goal
+    combined_steps = combined["response"]["normalizedIntent"]["workflows"][0]["steps"]
+    combined_steps.append(copy.deepcopy(extra))
+    combined_steps[1]["params"].update(image="field/gauge:r70", path="sensor", push=False)
+    sequence([combined])
+    session = work / "ordered-source"
+    plan = run(0, "plan", goal, "--config", config, "--out", session)
+    require(plan["sourceGoalReview"]["state"] == "REQUIREMENTS_SATISFIED", "Failed source sequence review")
+    output = work / "ordered-target"
+    export(output, "--run", session, expected=0, message="Target file:")
+    artifact = (output / "Jenkinsfile").read_text()
+    checkout = f"git branch: '{branch}', url: '{repo}'"
+    build = "docker.build('field/gauge:r70', 'sensor')"
+    require(artifact.count(checkout) == artifact.count(build) == 1 and artifact.index(checkout) < artifact.index(build)
+            and "skipDefaultCheckout()" in artifact and ".push()" not in artifact, "Incorrect executable sequence")
+    # Weaker caller-owned expectations still have to pass the compiler's independent source checks.
+    for mutation, obligation in (("no-order", "order-1-2"), ("embedded-push", "forbid-build-push"),
+                                 ("changed-directory", "operation-2"), ("extra-argument", "operation-scope")):
+        changed = copy.deepcopy(combined)
+        first, second = changed["response"]["normalizedIntent"]["workflows"][0]["steps"]
+        if mutation == "no-order":
+            second["requires"] = []
+        elif mutation == "embedded-push":
+            second["params"]["push"] = True
+        elif mutation == "changed-directory":
+            second["params"]["path"] = "elsewhere"
+        else:
+            first["params"]["depth"] = 1
+        candidate = work / f"{mutation}.json"
+        candidate.write_bytes(canonical(changed))
+        export(work / f"blocked-{mutation}", "--proposal", candidate, "--expect", "CHECKOUT", "--expect", "BUILD_IMAGE",
+               expected=4, message="VIOLATED source requirement: " + obligation)
+    partial = copy.deepcopy(combined)
+    partial_goal = goal.replace("then build", "then wait for daylight, then build")
+    partial["request"]["userText"] = partial_goal
+    sequence([partial])
+    session = work / "partial-clause"
+    plan = run(3, "plan", partial_goal, "--config", config, "--out", session)
+    require(plan["unconsumedSourceClauses"] == ["wait for daylight"], "Missing clause text in the saved plan")
+    export(work / "partial-clause-output", "--run", session, "--target", "jenkins", expected=2, message="wait for daylight")
+    direct = work / "partial-native"
+    result = subprocess.run([str(author.with_name("flow-core")), "proposal", plan["proposalFile"], "--render",
+                             "--target", "jenkins", "--out", str(direct)], cwd=work, capture_output=True, timeout=120)
+    require(result.returncode == 2 and b"PROPOSAL_SOURCE_CLAUSE_UNREVIEWED" in result.stdout and
+            not (direct / "Jenkinsfile").exists(), "Direct rendering skipped unconsumed source text")
+
 
 def verify_binding_draft(run, work, config, author, sequence, counter):
     settings = copy.deepcopy(config)

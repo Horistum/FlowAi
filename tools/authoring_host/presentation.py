@@ -51,6 +51,9 @@ def session_view(directory, state):
     request = loads(read(directory / "request.json"))
     result = {"goal": request["userText"], "status": state["status"], "provider": state["provider"],
               "evidenceKind": state["evidenceKind"]}
+    unconsumed = loads(read(directory / "contracts.json")).get("unconsumedSourceClauses")
+    if unconsumed:
+        result["unconsumedSourceClauses"] = unconsumed
     if state["pending"]:
         result["questions"] = state["pending"]
     if not state["attempts"]:

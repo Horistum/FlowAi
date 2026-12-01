@@ -78,6 +78,7 @@ object RequestFidelityEvaluator {
                 else result(FidelityRequirementState.VIOLATED, "FIDELITY_VIOLATED")
             fun review() = result(FidelityRequirementState.REVIEW_REQUIRED, "FIDELITY_UNCHECKABLE_GRAPH")
             val selectors = when (check) {
+                is ExactOperations -> check.operations
                 is CapabilityCount -> listOf(check.selector)
                 is RequiredEffect -> listOf(check.selector)
                 is LiteralParameter -> listOf(check.selector)
@@ -89,6 +90,22 @@ object RequestFidelityEvaluator {
             if (selectors.any { selection(it).uncertain })
                 return result(FidelityRequirementState.REVIEW_REQUIRED, "FIDELITY_DYNAMIC_SELECTION")
             return when (check) {
+                is DisabledOption -> boolean(graph.nodes.filter { capability(it) == check.capability.name }.all {
+                    it.semantics.parameters[check.parameter].let { value -> value == null || value == "false" }
+                })
+                is ExactOperations -> {
+                    val nodes = check.operations.map { select(it).singleOrNull() }
+                    boolean(graph.workflows.size == 1 && graph.nodes.size == nodes.size &&
+                        nodes.filterNotNull().toSet().size == graph.nodes.size && flat(graph.nodes) &&
+                        graph.triggers.all { it.kind == CanonicalTriggerKind.MANUAL } && graph.inputs.isEmpty() &&
+                        check.operations.zip(nodes).all { (selector, node) ->
+                            node is CanonicalTaskNode && node.semantics.parameters.all { (key, value) ->
+                                key == "system" || key in selector.parameters ||
+                                    selector.capability == StandardCapability.BUILD_IMAGE &&
+                                    (key == "push" && value == "false" || key == "path" && value == "\".\"")
+                            }
+                        })
+                }
                 is SoleOperation -> {
                     val node = graph.nodes.singleOrNull()
                     boolean(node != null && capability(node) == check.capability.name &&
@@ -190,7 +207,7 @@ object RequestFidelityEvaluator {
         unit.authorization.requireIntegrity()
         requireReviewedProposalSnapshot(unit)
         return RequestFidelityReview(state = state, confirmation = document.confirmation, origin = document.origin,
-            requirementsSource = captured.source, compilationSource = unit.source, graphDigest = unit.graphDigest.value, requirements = results).withProvenance()
+            requirementsSource = captured.source, compilationSource = unit.source, graphDigest = unit.graphDigest.value, requirements = results).withProvenance(document.formatVersion)
     }
 
     fun rejected(captured: CapturedRequestRequirements, source: CompilationSource): RequestFidelityReview {
@@ -199,10 +216,12 @@ object RequestFidelityEvaluator {
             requirementsSource = captured.source, compilationSource = source, graphDigest = null,
             requirements = document.requirements.mapIndexed { index, requirement ->
                 FidelityRequirementResult(requirement.id, "$.requirements[$index]", FidelityRequirementState.NOT_EVALUATED, "FIDELITY_COMPILER_REJECTED")
-            }).withProvenance()
+            }).withProvenance(document.formatVersion)
     }
 
-    private fun RequestFidelityReview.withProvenance(): RequestFidelityReview =
-        if (origin == RequirementOrigin.SOURCE_DECLARED) copy(formatVersion = 2, scope = "source-declared-checkout",
-            reviewerAttribution = "source-grammar-v1") else this
+    private fun RequestFidelityReview.withProvenance(requirementsVersion: Int): RequestFidelityReview = when (requirementsVersion) {
+        6 -> copy(formatVersion = 2, scope = "source-declared-checkout", reviewerAttribution = "source-grammar-v1")
+        7 -> copy(formatVersion = 3, scope = "source-declared-clauses", reviewerAttribution = "source-grammar-v2")
+        else -> this
+    }
 }

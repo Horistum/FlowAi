@@ -87,6 +87,8 @@ def show_result(view):
         for key, value in view.get("reviewNotes", {}).items():
             print(f"{key}: {_display(value)}")
         print("Portable plan:", _display(view["planFile"]))
+    for clause in view.get("unconsumedSourceClauses", []):
+        print("Source clause requiring independent review:", _display(clause))
     if "sourceGoalReview" in view:
         for identifier in view["sourceGoalReview"]["unmet"]:
             print("Unmet source requirement:", _display(identifier))

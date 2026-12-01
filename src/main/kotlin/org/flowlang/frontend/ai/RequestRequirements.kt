@@ -30,6 +30,8 @@ data class RequirementSelector(
 
 @JsonTypeInfo(use = JsonTypeInfo.Id.NAME, include = JsonTypeInfo.As.PROPERTY, property = "kind")
 @JsonSubTypes(
+    JsonSubTypes.Type(ExactOperations::class, name = "exact-operations"),
+    JsonSubTypes.Type(DisabledOption::class, name = "disabled-option"),
     JsonSubTypes.Type(SoleOperation::class, name = "sole-operation"),
     JsonSubTypes.Type(CapabilityCount::class, name = "capability-count"),
     JsonSubTypes.Type(ForbiddenCapability::class, name = "forbid-capability"),
@@ -49,6 +51,9 @@ data class RequirementSelector(
 sealed interface FidelityCheck
 /** One unconditional node in the entire graph, including structural nodes and failure handlers. */
 data class SoleOperation(val capability: StandardCapability) : FidelityCheck
+/** A closed, flat task inventory. Prerequisite relations have separate, source-quoted checks. */
+data class ExactOperations(val operations: List<RequirementSelector>) : FidelityCheck
+data class DisabledOption(val capability: StandardCapability, val parameter: String) : FidelityCheck
 data class CapabilityCount(val selector: RequirementSelector, val minimum: Int = 1, val maximum: Int? = null) : FidelityCheck
 data class ForbiddenCapability(val capability: StandardCapability) : FidelityCheck
 data class ForbiddenEffect(val domain: EffectDomain, val operation: EffectOperation, val resource: String? = null) : FidelityCheck

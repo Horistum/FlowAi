@@ -39,6 +39,23 @@ class BindingDecisionTests(unittest.TestCase):
         empty = SourceOperationDialogue(self.payload)
         self.assertEqual("cannot-plan", empty.reply({"unavailable": True})["kind"])
 
+    def test_source_sequence_pins_occurrences_and_requires_every_implementation(self):
+        operations = [{"capability": "INSPECT", "parameters": {"object": value}} for value in ("a-4", "b-2")]
+        self.payload["input"]["sourceSequence"] = operations
+        dialogue = SourceOperationDialogue(self.payload)
+        action = {"uses": "survey.inspect", "systemType": "sensor"}
+        selected = {"step1": action, "step2": action}
+        steps = dialogue.reply(selected)["normalizedIntent"]["workflows"][0]["steps"]
+        self.assertEqual(["a-4", "b-2"], [step["params"]["object"] for step in steps])
+        self.assertEqual([[], [steps[0]["id"]]], [step["requires"] for step in steps])
+        for incomplete in ({"step2": action}, dict(selected, step3=action), dict(selected, step1=dict(action, after=[]))):
+            with self.assertRaises(ValueError):
+                dialogue.reply(incomplete)
+        operations[1]["capability"] = "RENEW"
+        result = SourceOperationDialogue(self.payload).reply({"unavailable": True})
+        self.assertEqual("cannot-plan", result["kind"])
+        self.assertIn("RENEW", result["reason"])
+
     def reply(self, *steps):
         return BindingDialogue(self.payload).reply({"summary": "Review sensors.", "steps": list(steps)})
 

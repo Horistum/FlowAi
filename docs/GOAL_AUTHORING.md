@@ -160,9 +160,29 @@ flow-author check --run checkout-review
 flow-author export --run checkout-review --out checkout-output
 ```
 
-The installed compiler recognizes a bounded set of complete English checkout requests. It records the exact branch, HTTPS repository URL and sole operation before the provider runs. The binding profile receives those public values and chooses an installed implementation. The compiler then compares the authorized graph against the original request. The target named in the goal is used at export. For an explicit native Git checkout, the Jenkins adapter emits `skipDefaultCheckout()` to suppress the additional workspace checkout in an SCM-backed job. A conflicting target returns 2. A missing or different branch, a changed repository an extra operation, an unsolicited automatic trigger or an additional mandatory input returns 4 and withholds the executable. Supplemental checks can add obligations. The original obligations also apply to a standalone proposal when its request contains a recognized goal.
+The installed compiler recognizes a bounded set of complete English checkout requests. It records the exact branch, HTTPS repository URL and sole operation before the provider runs. The binding profile receives those public values and chooses an installed implementation. The compiler then compares the authorized graph against the original request. The target named in the goal is used at export. For an explicit native Git checkout, the Jenkins adapter emits `skipDefaultCheckout()` to suppress the additional workspace checkout in an SCM-backed job. A conflicting target returns 2. A missing or different branch, a changed repository, an extra operation, an unsolicited automatic trigger or an additional mandatory input returns 4 and withholds the executable. Supplemental checks can add obligations. The original obligations also apply to a standalone proposal when its request contains a recognized goal.
 
-Other supported forms include `Check out URL on branch BRANCH.` (supply `--target` at export) and `Give me a Jenkinsfile containing one Git checkout. The source is URL and the branch is BRANCH.` The compiler also recognizes a GitHub Actions workflow as a named deliverable. Additional instructions, other operations and structured context such as `knownSystems` require separate review. `flow-core goal-contract request.json` displays the source facts and requirements, or an empty list when the full request is outside the grammar. A source review records `SOURCE_DECLARED` and carries its own receipt. It makes no claim of human review.
+Other supported forms include `Check out URL on branch BRANCH.` (supply `--target` at export) and `Give me a Jenkinsfile containing one Git checkout. The source is URL and the branch is BRANCH.` The compiler also recognizes a GitHub Actions workflow as a named deliverable. Structured context such as `knownSystems` requires separate review. `flow-core goal-contract request.json` displays the source facts and requirements, or an empty list when the full request is outside the grammar. A source review records `SOURCE_DECLARED` and carries its own receipt. It makes no claim of human review.
+
+## Export an ordered goal
+
+```bash
+flow-author plan --config local-bindings.json --out atlas-review \
+  'Write a Jenkinsfile to fetch branch Frost/27 from https://github.com/lichen-lab/alpine.git, then build image lichen/atlas:rc7 from directory packaging. Do not push the image.'
+flow-author check --run atlas-review
+flow-author export --run atlas-review --out atlas-output
+```
+
+The source reader recognizes four bounded English operation forms. Join operations with `then` and finish with any applicable prohibitions. The binding profile selects an installed action for each occurrence. The compiler compares the exact literal arguments, task count and prerequisite edges against the saved proposal before export. The target must also support the complete sequence.
+
+| Operation | Source form |
+| --- | --- |
+| Checkout | `fetch branch BRANCH from HTTPS_URL` or `check out HTTPS_URL on branch BRANCH` |
+| Build an image | `build image NAME:TAG`, optionally followed by `from directory PATH` |
+| Verify a resource | `verify resource NAME` |
+| Back up a resource | `back up NAME to DESTINATION` |
+
+`Do not deploy.` and `Never deploy.` forbid deployment. `Do not push the image.` excludes both a publication step and publication enabled inside the build. Two checkouts can name different repositories or branches. The reader needs distinct literal selectors for repeated operations and accepts up to twelve clauses. Conditional instructions, implicit ordering and ambiguous repetitions require independent review. Use `flow-core goal-contract request.json --explain` to see which clauses need review. A saved plan and automatic export also report the unconsumed text for a partially recognized sequence. A portable graph can pass source review even when the requested target cannot render it.
 
 ## Check what the proposed plan would do
 

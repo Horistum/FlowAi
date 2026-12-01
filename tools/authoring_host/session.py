@@ -10,7 +10,7 @@ import uuid
 from .contracts import (HostError, INSTRUCTIONS, PROMPT_VERSION, canonical, checkpoint, contains_credential, digest,
                         integer, keys, loads, nonblank, preserve_requirements, priced_usage, public_contracts, read,
                         require, requirements, reservation, save, validate_config, validate_goal_context, verify_inventory)
-from .transport import capability_catalog, compiler_environment, compiler_fingerprint, credentials, invoke, module_bindings, source_goal
+from .transport import capability_catalog, compiler_environment, compiler_fingerprint, credentials, invoke, module_bindings, source_goal_coverage
 from . import dialogue, investigation
 
 
@@ -51,7 +51,9 @@ def start(config, request_data, requirements_data, directory, *, target=None, re
     contracts["capabilityCatalog"] = capability_catalog(config)
     source_target = None
     if investigation_config is None and (interactive or requirements_data is None):
-        source = source_goal(config["compiler"]["argv"], request, config["budget"]["timeoutSeconds"])
+        source, unconsumed = source_goal_coverage(config["compiler"]["argv"], request, config["budget"]["timeoutSeconds"])
+        if unconsumed:
+            contracts["unconsumedSourceClauses"] = unconsumed
         if source is not None:
             source_target = source.get("target")
             selected = target or requested_target
@@ -60,7 +62,10 @@ def start(config, request_data, requirements_data, directory, *, target=None, re
             if requirements_data is None:
                 requirements_data = canonical(source["requirements"])
                 original_requirements = requirements(requirements_data, request)
-            contracts["sourceOperation"] = source["operation"]
+            if "operations" in source:
+                contracts["sourceSequence"] = source["operations"]
+            else:
+                contracts["sourceOperation"] = source["operation"]
     require(not render or target or requested_target or source_target, "Rendering requires an explicitly selected target")
     if original_requirements is None:
         require(target is None and not render and not requested_target,
@@ -468,9 +473,10 @@ def _advance(root, state, config, environment, kind):
                                    k: {"type": "string"} for k in ("id", "model", "request_id")}}}}}
         if investigation_config is not None:
             payload["input"]["investigation"] = investigation.public(investigation.load(root, state))
-        if "sourceOperation" in contracts:
-            # Only public facts parsed from the original text. Reviewer criteria stay private.
-            payload["input"]["sourceOperation"] = contracts["sourceOperation"]
+        # Only public operation facts travel to the provider. The reviewer keeps the checks.
+        for key in ("sourceOperation", "sourceSequence"):
+            if key in contracts:
+                payload["input"][key] = contracts[key]
         if "moduleBindings" in contracts:
             payload["input"]["moduleBindings"] = contracts["moduleBindings"]
         data = canonical(payload)

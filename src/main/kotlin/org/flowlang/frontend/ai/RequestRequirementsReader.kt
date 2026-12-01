@@ -30,13 +30,13 @@ object RequestRequirementsReader {
     ))
     private val idPattern = Regex("[a-z][a-z0-9-]{0,63}")
 
-    fun readSourceGoal(file: File): SourceGoalContract? = guarded {
-        SourceGoalContract.parse(mapper.treeToValue(FlowJson.readTree(file), AiIntentRequest::class.java))
+    fun readSourceGoalCoverage(file: File): SourceGoalCoverage = guarded {
+        SourceGoalContract.inspect(mapper.treeToValue(FlowJson.readTree(file), AiIntentRequest::class.java))
     }
 
     fun fromSource(contract: SourceGoalContract): CapturedRequestRequirements {
         val bytes = mapper.writeValueAsBytes(contract.requirements)
-        return capture(bytes, "source-goal/v1")
+        return capture(bytes, if (contract is SourceGoalContract.Sequence) "source-goal/v2" else "source-goal/v1")
     }
 
     private fun capture(bytes: ByteArray, identity: String): CapturedRequestRequirements =
@@ -52,7 +52,7 @@ object RequestRequirementsReader {
     internal fun decode(bytes: ByteArray): RequestRequirementsDocument = guarded {
         val tree = FlowJson.readTree(BoundedIo.decodeUtf8(bytes), "<request-requirements>")
         val document = mapper.treeToValue(tree, RequestRequirementsDocument::class.java)
-        if (document.formatVersion == 6) {
+        if (document.formatVersion in 6..7) {
             val source = SourceGoalContract.parse(document.request)
             require(source != null && document == source.requirements)
             return@guarded document
@@ -83,7 +83,7 @@ object RequestRequirementsReader {
         }
         fun validate(check: FidelityCheck, nested: Boolean = false) {
             when (check) {
-                is SoleOperation -> error("Sole operations require a source-defined contract")
+                is SoleOperation, is ExactOperations, is DisabledOption -> error("This check requires a source-defined contract")
                 is CapabilityCount -> {
                     selector(check.selector)
                     val lowerBound = if (document.formatVersion >= 2) 0 else 1

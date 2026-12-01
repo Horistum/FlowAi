@@ -17,7 +17,7 @@ class SourceGoalContractTests {
             "Create a GitHub Actions workflow containing one Git checkout. The branch is $branch and the source is $url." to "github-actions",
             "Check out $url on branch $branch." to null
         )) {
-            val contract = assertNotNull(SourceGoalContract.parse(AiIntentRequest(text)))
+            val contract = assertIs<SourceGoalContract.Checkout>(SourceGoalContract.parse(AiIntentRequest(text)))
             assertEquals(target, contract.target)
             assertEquals(mapOf("branch" to branch, "url" to url), contract.operation.parameters)
             assertEquals(listOf("checkout-scope", "checkout-url", "checkout-branch"), contract.requirements.requirements.map { it.id })
@@ -33,6 +33,42 @@ class SourceGoalContractTests {
         }
         assertNull(SourceGoalContract.parse(AiIntentRequest(goal, AiIntentContext(repositoryUrl = "other"))))
         assertNull(SourceGoalContract.parse(AiIntentRequest(goal, mode = NormalizationMode.EXPLAIN)))
+    }
+
+    @Test fun repeatedCapabilitiesAreIdentifiedByLiteralsAndEdgesAreIndependentOfCandidateIds() {
+        val text = "Prepare a Jenkinsfile to fetch branch Canary-8 from $url, then fetch branch Upper/Then from $url. Never deploy."
+        val sequence = assertIs<SourceGoalContract.Sequence>(SourceGoalContract.parse(AiIntentRequest(text)))
+        val (first, second) = sequence.operations
+        assertEquals("Canary-8", first.parameters["branch"])
+        assertEquals("Upper/Then", second.parameters["branch"])
+        val requirements = sequence.requirements
+        assertEquals(7, requirements.formatVersion)
+        assertTrue(requirements.requirements.all { it.sourceQuote in text })
+        assertEquals(RequiredOrdering(first, second), requirements.requirements.single { it.id == "order-1-2" }.check)
+        assertIs<ForbiddenCapability>(requirements.requirements.last().check)
+        fun decode(doc: RequestRequirementsDocument) = RequestRequirementsReader.decode(Json.mapper.writeValueAsBytes(doc))
+        assertEquals(requirements, decode(requirements))
+        assertFailsWith<RequestRequirementsException> { decode(requirements.copy(requirements = requirements.requirements.dropLast(1))) }
+        assertFailsWith<RequestRequirementsException> { decode(requirements.copy(formatVersion = 6)) }
+    }
+
+    @Test fun coveragePreservesUnconsumedTextAndNeverQuotesNormalizedWhitespace() {
+        val prefix = "Verify  resource Basin-8"
+        val backup = "back up Basin-8 to Vault-9"
+        val request = AiIntentRequest("$prefix, then $backup. Do not deploy.")
+        val sequence = assertIs<SourceGoalContract.Sequence>(SourceGoalContract.parse(request))
+        assertEquals(listOf("VERIFY", "BACKUP"), sequence.operations.map { it.capability.name })
+        assertTrue(sequence.requirements.requirements.all { it.sourceQuote in request.userText })
+        for (unknown in listOf("unless the owner objects", "only if the backup fails", "do not deploy except on Fridays")) {
+            val coverage = SourceGoalContract.inspect(AiIntentRequest("$prefix, then $unknown, then $backup."))
+            assertNull(coverage.contract)
+            assertTrue(coverage.partial)
+            assertEquals(listOf(unknown), coverage.unconsumedClauses)
+        }
+        for (text in listOf("$prefix, then $prefix.", "$prefix. Never deploy, then $backup.",
+                "$prefix or $backup.", "$prefix, then build image test:rc from directory ../outside.")) {
+            assertNull(SourceGoalContract.parse(AiIntentRequest(text)), text)
+        }
     }
 
     @Test fun sourceProvenanceRequiresTheExactObligationsDerivedFromTheOriginalRequest() {

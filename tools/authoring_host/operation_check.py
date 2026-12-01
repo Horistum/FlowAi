@@ -9,7 +9,7 @@ from .contracts import canonical, digest, loads, read, require
 from .operation_expectations import expected_checks
 from .presentation import describe_selector, display_value, load_session, proposed_arguments
 from .target_output import export_result
-from .transport import compiler_environment, invoke, read_capability_catalog, source_goal
+from .transport import compiler_environment, invoke, read_capability_catalog, source_goal_coverage
 
 
 def add_command(commands):
@@ -43,7 +43,7 @@ def _show_findings(rules, results, mode, intent):
             if check["kind"] == "literal-parameter":
                 print(state, "source requirement:", display_value(check["parameter"]), "=", display_value(check["expected"]))
             else:
-                print(state, "source requirement:", display_value(rule["id"]))
+                print(state, "source requirement:", display_value(rule["id"]), display_value(rule["sourceQuote"]))
         elif mode == "retained":
             print(state, "requirement:", display_value(rule["id"]), display_value(check["kind"]))
         elif check["kind"] == "before":
@@ -81,9 +81,10 @@ def _expected_criteria(args, compiler, request, folder=None):
 
 def _criteria(args, compiler, request, folder=None):
     if not (args.expect or args.forbid or args.in_order):
-        source = source_goal([str(compiler)], request, 120)
-        require(source is not None,
-                "Automatic review does not cover this whole goal. Supply independent expectations with --expect.")
+        source, unconsumed = source_goal_coverage([str(compiler)], request, 120)
+        detail = "Unconsumed: " + ", ".join(display_value(text) for text in unconsumed) + ". " if unconsumed else ""
+        require(source is not None, "Automatic review does not cover this whole goal. " + detail +
+                "Supply independent expectations with --expect.")
         return canonical(source["requirements"]), "source"
     return _expected_criteria(args, compiler, request, folder), "complete" if args.only else "listed"
 
@@ -179,7 +180,7 @@ def run(args, compiler):
                 if item["state"] != "SATISFIED":
                     print(display_value(item["state"]), "source requirement:", display_value(item["id"]))
         if graph and inputs.mode == "source":
-            print("Checked the operation and literal arguments from the original goal.")
+            print("Checked the requirements from the original goal.")
         elif graph:
             print("Checked the complete list of catalog operations." if inputs.mode == "complete"
                   else "Checked the listed expectations on the saved plan.")

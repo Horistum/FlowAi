@@ -92,7 +92,8 @@ internal object ProposalCommand {
             providerReport.risks.any { it.severity == RiskSeverity.HIGH && !it.mitigated } || providerReport.missingDecisions.isNotEmpty()
         val requestedTarget = proposal.request.context.target
         val cliTarget = args.value(CliValueOption.TARGET)
-        val sourceGoal = SourceGoalContract.parse(proposal.request)
+        val coverage = SourceGoalContract.inspect(proposal.request)
+        val sourceGoal = coverage.contract
         val target = cliTarget ?: requestedTarget ?: sourceGoal?.target?.takeIf { render }
         val base = ProposalReviewReport(
             formatVersion = if (sourceGoal != null) 2 else reviewVersion,
@@ -116,6 +117,8 @@ internal object ProposalCommand {
             return invalid("PROPOSAL_TARGET_CONFLICT", "$.request.userText")
         if (requestedTarget != null && cliTarget != null && requestedTarget != cliTarget)
             return invalid("PROPOSAL_TARGET_CONFLICT", "$.request.context.target")
+        if (render && coverage.partial && suppliedRequirements == null)
+            return invalid("PROPOSAL_SOURCE_CLAUSE_UNREVIEWED", "$.request.userText", "withheld-for-fidelity")
         if (render && target == null) return invalid("CLI_TARGET_REQUIRED_FOR_RENDER", "$.request.context.target")
         val targets = TargetRegistryYamlLoader.loadDirectory(File(contractRoot, "targets")) { file ->
             "contract:${file.relativeTo(contractRoot).invariantSeparatorsPath}"

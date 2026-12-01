@@ -386,40 +386,60 @@ class OperationDialogue:
 
 
 class SourceOperationDialogue(OperationDialogue):
-    """The source reader owns the operation and its literals. Select a compatible implementation."""
+    """Bind the complete source-defined sequence without letting the provider replace arguments or edges."""
 
     def __init__(self, payload):
         super().__init__(payload, bindings=True)
-        operation = self.inputs["sourceOperation"]
-        self.capability = operation["capability"]
-        self.params = operation["parameters"]
-        self.choices = {(c.selector["uses"], c.selector["systemType"]): c for c in self.catalog.values()
-                        if c.selector["capability"] == self.capability and
-                        set(c.required) <= self.params.keys() <= c.fields.keys()}
+        self.sequence = "sourceSequence" in self.inputs
+        operations = self.inputs["sourceSequence"] if self.sequence else [self.inputs["sourceOperation"]]
+        self.steps = {}
+        for index, operation in enumerate(operations, 1):
+            params = operation["parameters"]
+            choices = {(c.selector["uses"], c.selector["systemType"]): c for c in self.catalog.values()
+                       if c.selector["capability"] == operation["capability"] and set(c.required) <= params.keys() <= c.fields.keys()}
+            self.steps[f"step{index}"] = (operation, choices)
 
     def schema(self):
-        if not self.choices:
-            return record({"unavailable": {"const": True}})
-        return {"oneOf": [record({"uses": {"const": uses}, "systemType": {"const": system}})
-                          for uses, system in self.choices]}
+        fields = {}
+        for key, (_, choices) in self.steps.items():
+            if not choices:
+                return record({"unavailable": {"const": True}})
+            fields[key] = {"oneOf": [record({"uses": {"const": uses}, "systemType": {"const": system}})
+                                     for uses, system in choices]}
+        return record(fields) if self.sequence else fields["step1"]
 
     def messages(self):
-        return self.conversation(
-            "The original request specifies " + self.capability + " with " + json.dumps(self.params) +
-            ". Choose a declared action and system type for that operation. Available actions:\n" +
-            "\n".join(choice.row() for choice in self.choices.values()))
+        if not self.sequence:
+            operation, choices = self.steps["step1"]
+            return self.conversation(
+                "The original request specifies " + operation["capability"] + " with " + json.dumps(operation["parameters"]) +
+                ". Choose a declared action and system type for that operation. Available actions:\n" +
+                "\n".join(choice.row() for choice in choices.values()))
+        rows = [f"{key}: {operation['capability']} {json.dumps(operation['parameters'])}\n" +
+                "\n".join(choice.row() for choice in choices.values())
+                for key, (operation, choices) in self.steps.items()]
+        return self.conversation("Choose one installed action and system type for each named step, in order. "
+                                 "If any step has no choice, return unavailable.\n" + "\n".join(rows))
 
     def reply(self, result):
-        if not self.choices and result == {"unavailable": True}:
-            return {"kind": "cannot-plan", "reason": f"No eligible installed literal binding for {self.capability}."}
-        if not isinstance(result, dict) or set(result) != {"uses", "systemType"}:
-            raise ValueError("Expected an implementation selection for the source operation")
-        choice = self.choices.get((result["uses"], result["systemType"]))
-        if choice is None:
-            raise ValueError("Unknown implementation selection for the source operation")
-        step = {**choice.selector, "params": {key: {"quote": value} for key, value in self.params.items()}, "after": []}
-        reply = super().reply({"summary": self.inputs["request"]["userText"], "questions": [], "steps": [step]})
+        missing = [operation["capability"] for operation, choices in self.steps.values() if not choices]
+        if missing and result == {"unavailable": True}:
+            return {"kind": "cannot-plan", "reason": "No eligible installed literal binding for " + ", ".join(missing) + "."}
+        selections = result if self.sequence else {"step1": result}
+        if not isinstance(selections, dict) or selections.keys() != self.steps.keys():
+            raise ValueError("Expected one implementation selection per source operation")
+        steps = []
+        for key, (operation, choices) in self.steps.items():
+            selection = selections[key]
+            if not isinstance(selection, dict) or set(selection) != {"uses", "systemType"}:
+                raise ValueError("Expected an implementation selection for the source operation")
+            choice = choices.get((selection["uses"], selection["systemType"]))
+            if choice is None:
+                raise ValueError("Unknown implementation selection for the source operation")
+            params = {name: {"quote": value} for name, value in operation["parameters"].items()}
+            steps.append({**choice.selector, "params": params, "after": [len(steps)] if steps else []})
+        reply = super().reply({"summary": self.inputs["request"]["userText"], "questions": [], "steps": steps})
         if "report" in reply:
-            reply["report"]["explanation"] = ["The source reader supplied the operation and its literal arguments. "
-                                              "The model selected the module action and system type."]
+            reply["report"]["explanation"] = ["The source reader supplied the operations, literal arguments and order. "
+                                              "The model selected the module action and system type for each operation."]
         return reply
