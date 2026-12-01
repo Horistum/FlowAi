@@ -30,7 +30,9 @@ class ReleaseReferenceTests(unittest.TestCase):
                      GOAL.replace("sign the SBOM", "do not sign the SBOM"), GOAL.replace("only after", "before"),
                      GOAL.replace("release pipeline", "Tekton release pipeline")):
             self.assertFalse(release_reference.covers({"userText": goal}))
-        self.assertFalse(release_reference.covers({"userText": GOAL, "context": {"target": "github-actions"}}))
+        self.assertTrue(release_reference.covers({"userText": GOAL, "context": {"target": "jenkins"}}))
+        for context in ({"target": "github-actions"}, {"target": "jenkins", "environment": "prod"}):
+            self.assertFalse(release_reference.covers({"userText": GOAL, "context": context}))
         with tempfile.TemporaryDirectory() as work:
             folder, out = Path(work) / "session", Path(work) / "release"
             release_reference.offer(folder, json.dumps({"userText": GOAL}).encode())
@@ -71,8 +73,10 @@ class ReleaseReferenceTests(unittest.TestCase):
 
             self.assertEqual(phase("sign").returncode, 0)
             sbom.write_text(sbom.read_text() + "\n")
-            self.assertNotEqual(phase("prepare").returncode, 0)
-            self.assertNotEqual(phase("sign", "untrusted").returncode, 0)
+            self.assertIn("SBOM signature does not verify", phase("prepare").stderr)
+            self.assertIn("SBOM signature does not verify", phase("sign", "untrusted").stderr)
+            sbom.write_text('{"subject":[],' + json.dumps(doc)[1:])
+            self.assertIn("Duplicate JSON field", phase("sign").stderr)
             doc["predicate"]["components"] = []
             sbom.write_text(json.dumps(doc))
             self.assertIn("missing components", phase("sign").stderr)
@@ -85,4 +89,4 @@ class ReleaseReferenceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as work, patch.object(driver, "RECEIPT", Path(work) / "report"):
             driver.RECEIPT.write_text('{"substituted":true}')
             with self.assertRaisesRegex(driver.ReleaseError, "Approval does not identify"):
-                driver.promote(None, {}, "a" * 64)
+                driver.promote(None, {}, "a" * 64, "reviewer")

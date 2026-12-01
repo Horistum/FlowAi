@@ -4,6 +4,13 @@ import com.cloudbees.plugins.credentials.SystemCredentialsProvider
 import com.cloudbees.plugins.credentials.domains.Domain
 import hudson.init.InitMilestone
 import hudson.plugins.git.GitSCM
+import hudson.model.Failure
+import hudson.security.ACL
+import hudson.security.HudsonPrivateSecurityRealm
+import hudson.security.LegacyAuthorizationStrategy
+import jenkins.model.JenkinsLocationConfiguration
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken
+import org.springframework.security.core.authority.SimpleGrantedAuthority
 import jenkins.model.Jenkins
 import org.jenkinsci.plugins.plaincredentials.impl.FileCredentialsImpl
 import org.jenkinsci.plugins.workflow.cps.CpsScmFlowDefinition
@@ -23,11 +30,24 @@ Thread.start("release-observer") {
             }
         }
         waitFor { j.initLevel == InitMilestone.COMPLETED }
-        j.setLabelString('aks-release')
+        j.setSecurityRealm(new HudsonPrivateSecurityRealm(false))
+        j.setAuthorizationStrategy(new LegacyAuthorizationStrategy())
+        JenkinsLocationConfiguration.get().setUrl('http://127.0.0.1:8080/')
+        j.setLabelString('aks-release-canary aks-release-promote')
         j.save()
         SystemCredentialsProvider.getInstance().getStore().addCredentials(Domain.global(),
             new FileCredentialsImpl(CredentialsScope.GLOBAL, 'aks-sbom-signing-key', 'fixture only',
                 'sign.pem', SecretBytes.fromBytes(new File('/fixture/sign.pem').bytes)))
+        def asMember = { name, group, action ->
+            def auth = new UsernamePasswordAuthenticationToken(name, '', [new SimpleGrantedAuthority(group)])
+            def context = ACL.as2(auth)
+            try {
+                assert !j.hasPermission(Jenkins.ADMINISTER)
+                action()
+            } finally {
+                context.close()
+            }
+        }
         ['approve', 'reject', 'drift', 'probe'].each { id ->
             def job = j.createProject(WorkflowJob, id)
             job.setDefinition(new CpsScmFlowDefinition(new GitSCM("file:///fixture/" + id), 'Jenkinsfile'))
@@ -39,10 +59,20 @@ Thread.start("release-observer") {
             if (pending) {
                 assert pending.size() == 1
                 def step = pending[0]
+                asMember('reader', 'observers') {
+                    try {
+                        step.doProceedEmpty()
+                        throw new IllegalStateException('Unauthorized review was accepted')
+                    } catch (Failure expected) {
+                        assert !step.isSettled()
+                    }
+                }
                 new File(evidence, id + '.pending').text = step.input.message
                 def decision = new File(evidence, id + '.decision')
                 waitFor { decision.exists() }
-                if (decision.text.trim() == 'approve') step.doProceedEmpty() else step.doAbort()
+                asMember('engineer', 'release-reviewers') {
+                    if (decision.text.trim() == 'approve') step.doProceedEmpty() else step.doAbort()
+                }
             }
             waitFor { task.isDone() }
             new File(evidence, id + '.log').text = build.getLog(2000).join('\n')

@@ -7,13 +7,13 @@ pipeline {
     }
     stages {
         stage('Sign SBOM and evaluate canary') {
-            agent { label 'aks-release' }
+            agent { label 'aks-release-canary' }
             steps {
                 deleteDir()
                 checkout scm
                 script {
-                    if (!env.AKS_RELEASE_APPROVERS?.trim() || !env.SBOM_PUBLIC_KEY?.trim()) {
-                        error('Configure the Jenkins reviewer group and trusted SBOM public key on the release job.')
+                    if (!env.BUILD_URL || !env.AKS_RELEASE_APPROVERS?.trim() || !env.SBOM_PUBLIC_KEY?.trim()) {
+                        error('Configure the Jenkins URL, reviewer group and trusted SBOM public key.')
                     }
                     if (fileExists('evidence')) {
                         error('The release checkout must have a fresh evidence directory.')
@@ -45,13 +45,17 @@ pipeline {
                     timeout(time: 60, unit: 'MINUTES') {
                         def reviewer = input message: "Promote ${env.RELEASE_IMAGE}?\nCanary report: ${env.BUILD_URL}artifact/evidence/canary.json\nSHA-256: ${env.REPORT_SHA256}",
                             ok: 'Promote this release', submitter: env.AKS_RELEASE_APPROVERS, submitterParameter: 'REVIEWER'
+                        if (!reviewer?.trim()) {
+                            error('Jenkins did not return the approving user.')
+                        }
+                        env.APPROVED_BY = reviewer
                         echo "Approved report ${env.REPORT_SHA256} by ${reviewer}"
                     }
                 }
             }
         }
         stage('Promote reviewed release') {
-            agent { label 'aks-release' }
+            agent { label 'aks-release-promote' }
             steps {
                 deleteDir()
                 unstash 'reviewed-release'
@@ -66,7 +70,7 @@ pipeline {
         unsuccessful {
             script {
                 if (env.CANARY_STASHED == 'yes') {
-                    node('aks-release') {
+                    node('aks-release-canary') {
                         deleteDir()
                         unstash 'reviewed-release'
                         sh 'python3 release.py revert-canary'

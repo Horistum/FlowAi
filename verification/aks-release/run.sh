@@ -48,7 +48,7 @@ done
 openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:prime256v1 -out "$work/sign.pem"
 openssl pkey -in "$work/sign.pem" -pubout -out "$work/public.pem"
 # Only ephemeral fixture credentials are exposed to the disposable controller.
-chmod 644 "$work/sign.pem" "$work/kubeconfig"
+chmod 644 "$work/sign.pem"
 python3 verification/aks-release/fixture.py prepare "$work" "${images[@]}"
 cp "$(command -v kubectl)" "$work/bin/kubectl"
 cat > "$work/bin/az" <<'SH'
@@ -56,7 +56,11 @@ cat > "$work/bin/az" <<'SH'
 set -eu
 [ "$#" = 12 ] && [ "$1 $2 $3 $4 $5 $6 $7 $8 $9" = 'aks get-credentials --subscription 00000000-0000-0000-0000-000000000000 --resource-group payments-platform --name payments-aks --format' ] &&
 [ "${10} ${11} ${12}" = "exec --file $KUBECONFIG" ] || exit 1
-cp /fixture/kubeconfig "$KUBECONFIG"
+case "${STAGE_NAME:-}" in
+  'Promote reviewed release') role=promote ;;
+  *) role=canary ;;
+esac
+cp "/fixture/$role.kubeconfig" "$KUBECONFIG"
 SH
 cat > "$work/bin/kubelogin" <<'SH'
 #!/bin/sh

@@ -22,7 +22,7 @@ APPROVAL = (
 )
 SCOPE = (
     (PIPELINE + AKS + " " + RELEASE, {"pipeline", "aks"}),
-    (PIPELINE + RELEASE + " for " + EXISTING + " " + AKS + " cluster", {"pipeline", "aks", "reuse"}),
+    (PIPELINE + r"(?:jenkins )?" + RELEASE + " for " + EXISTING + " " + AKS + " cluster", {"pipeline", "aks", "reuse"}),
     (r"(?:reuse|use|target|deploy to) " + EXISTING + r" (?:aks )?cluster", {"reuse"}),
     (SIGN, {"sbom"}),
     (APPROVAL, {"approval"}),
@@ -31,7 +31,7 @@ SCOPE = (
 
 def covers(request):
     if (not isinstance(request.get("userText"), str) or set(request) - {"userText", "context", "mode"} or
-            request.get("context", {}) != {} or request.get("mode", "DRAFT") != "DRAFT"):
+            request.get("context", {}) not in ({}, {"target": "jenkins"}) or request.get("mode", "DRAFT") != "DRAFT"):
         return False
     goal = " ".join(request["userText"].lower().split()).rstrip(".")
     meanings = set()

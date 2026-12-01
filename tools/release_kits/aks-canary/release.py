@@ -36,11 +36,26 @@ def write_json(path, value):
 
 
 def sha(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    result = hashlib.sha256()
+    with path.open("rb") as source:
+        for chunk in iter(lambda: source.read(1024 * 1024), b""):
+            result.update(chunk)
+    return result.hexdigest()
+
+
+def document(path):
+    def unique(pairs):
+        values = {}
+        for key, value in pairs:
+            check(key not in values, f"Duplicate JSON field in {path.name}")
+            values[key] = value
+        return values
+
+    return json.loads(path.read_bytes(), object_pairs_hook=unique)
 
 
 def configuration():
-    data = json.loads(CONFIG.read_bytes())
+    data = document(CONFIG)
     for name in ("namespace", "container", "stable", "canary"):
         check(re.fullmatch(DNS, data[name]), f"Invalid {name}")
     check(data["canary"] != data["stable"], "Use distinct stable and canary Deployments")
@@ -58,10 +73,12 @@ def configuration():
 
 
 def verify_subject(image):
-    statement = json.loads(SBOM.read_bytes())
+    statement = document(SBOM)
     repo, digest = image.split("@sha256:")
+    subjects = statement.get("subject")
     check(statement.get("_type") == "https://in-toto.io/Statement/v1" and
-          statement.get("subject") == [{"name": repo, "digest": {"sha256": digest}}],
+          isinstance(subjects, list) and len(subjects) == 1 and subjects[0].get("name") == repo and
+          subjects[0].get("digest", {}).get("sha256") == digest,
           "Build SBOM subject differs from the release image")
     predicate = statement.get("predicate", {})
     kind = statement.get("predicateType")
@@ -82,10 +99,11 @@ def verify_subject(image):
 
 
 def signature(key, signing=False):
-    if signing:
-        subprocess.run(["openssl", "dgst", "-sha256", "-sign", key, "-out", SIGNATURE, SBOM], check=True)
-    else:
-        subprocess.run(["openssl", "dgst", "-sha256", "-verify", key, "-signature", SIGNATURE, SBOM], check=True)
+    args = (["-sign", key, "-out", SIGNATURE] if signing else ["-verify", key, "-signature", SIGNATURE])
+    result = subprocess.run(["openssl", "dgst", "-sha256", *args, SBOM], stdin=subprocess.DEVNULL, timeout=60)
+    check(result.returncode == 0, "Could not sign the build SBOM" if signing else
+          "SBOM signature does not verify with the trusted public key")
+
 
 
 @contextmanager
@@ -203,22 +221,23 @@ def prepare(cluster, config):
 
 def revert_canary(cluster):
     if OWNERSHIP.is_file():
-        record = json.loads(OWNERSHIP.read_bytes())
+        record = document(OWNERSHIP)
         check(record["configSha256"] == sha(CONFIG), "Release configuration changed")
         before, after = record["before"], record["after"]
         cluster.wait(cluster.update(after, before["image"]))
 
 
-def promote(cluster, config, approved):
+def promote(cluster, config, approved, reviewer):
     check(re.fullmatch(r"[0-9a-f]{64}", approved or "") and sha(RECEIPT) == approved,
           "Approval does not identify this canary report")
-    receipt = json.loads(RECEIPT.read_bytes())
+    check(isinstance(reviewer, str) and reviewer.strip(), "Missing Jenkins approval identity")
+    receipt = document(RECEIPT)
     check(receipt["configSha256"] == sha(CONFIG) and receipt["sbomSha256"] == sha(SBOM)
           and receipt["image"] == config["image"], "Approval refers to different release inputs")
     cluster.probe(receipt["canary"])
     stable = cluster.update(receipt["stable"], config["image"])
     cluster.wait(stable)
-    write_json(EVIDENCE / "promotion.json", {"approvedReportSha256": approved, "stable": stable})
+    write_json(EVIDENCE / "promotion.json", {"approvedReportSha256": approved, "reviewer": reviewer, "stable": stable})
 
 
 def main():
@@ -240,7 +259,7 @@ def main():
         if args.phase == "prepare":
             prepare(cluster, config)
         elif args.phase == "promote":
-            promote(cluster, config, os.environ.get("APPROVED_REPORT_SHA256"))
+            promote(cluster, config, os.environ.get("APPROVED_REPORT_SHA256"), os.environ.get("APPROVED_BY"))
         else:
             revert_canary(cluster)
 

@@ -20,21 +20,22 @@ Use build provenance and protected release revisions to establish the origin of 
 unsigned build output. The release step signs those exact statement bytes. It does
 not inventory the image again or independently certify the build's inventory.
 
-Configure a Pipeline from SCM job for the trusted release revision and a dedicated
-Linux agent labelled `aks-release` with Python 3, OpenSSL, sha256sum, kubectl,
+Configure a Pipeline from SCM job for the trusted release revision, a Jenkins root URL and dedicated
+Linux agents labelled `aks-release-canary` and `aks-release-promote` with Python 3, OpenSSL, sha256sum, kubectl,
 kubelogin, Azure CLI and network access to AKS. Install Pipeline: Declarative,
 Pipeline: Input Step, Credentials Binding, Git and Timestamper. Provide:
 
 - A Jenkins secret-file credential named `aks-sbom-signing-key` containing a PEM
-  signing key compatible with OpenSSL SHA-256 (RSA or ECDSA). Set `SBOM_PUBLIC_KEY`
+  signing key without an interactive passphrase, compatible with OpenSSL SHA-256 (RSA or ECDSA). Set `SBOM_PUBLIC_KEY`
   to the path of its independently provisioned public key on every release agent.
 - A job-level environment variable `AKS_RELEASE_APPROVERS` with the Jenkins user or
   group allowed to approve. Configure a human-only group and restrict job configure,
   replay and administrator privileges. Jenkins administrators can also approve.
 - An authenticated, agent-isolated Azure CLI identity with cluster-user credential
-  access to the named cluster. Grant Kubernetes get/patch on the two Deployments,
-  watch on Deployments for rollout status, list on ReplicaSets and Pods, and get on
-  pods/proxy in this namespace. Scope pod proxy permissions to a dedicated release
+  access to the named cluster for each agent role. Both identities need get/list/watch
+  on the named Deployments, list on ReplicaSets and Pods, and get on pods/proxy.
+  Grant the canary identity patch only on the canary Deployment and the promotion
+  identity patch only on stable. Scope pod proxy permissions to a dedicated release
   namespace. The job obtains a temporary user kubeconfig for each phase.
 - A release retention policy for the archived SBOM, detached signature, observed
   pod identities, response hashes, approval log and promotion receipt.

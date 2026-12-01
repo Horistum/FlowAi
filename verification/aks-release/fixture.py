@@ -27,6 +27,7 @@ def build_inputs(root, kit, old, image):
     for case in CASES:
         work = root / case
         shutil.copytree(kit, work)
+        work.chmod(0o755)  # The fixture SCM is read by the separate Jenkins UID.
         config = json.loads((work / "release.example.json").read_bytes())
         config.update(namespace=case, stable="stable", canary="canary", container="app", image=image)
         config["probe"] = {"port": 8080, "path": "/ready", "expectedBody": "broken" if case == "probe" else "ready\n"}
@@ -42,6 +43,39 @@ def build_inputs(root, kit, old, image):
                             "template": {"metadata": {"labels": {"track": name}}, "spec": {"containers": [
                                 {"name": "app", "image": old, "ports": [{"containerPort": 8080}]}]}}}}
             kubectl("create", "-f", "-", data=json.dumps(obj).encode())
+
+
+def configure_access(root):
+    # The simulated Azure credential boundary returns real restricted Kubernetes identities.
+    security_ns = "release-operators"
+    kubectl("create", "namespace", security_ns)
+    server = json.loads(kubectl("config", "view", "--minify", "--raw", "-o", "json"))["clusters"][0]["cluster"]
+    for role, writable in (("canary", "canary"), ("promote", "stable")):
+        account = "release-" + role
+        kubectl("-n", security_ns, "create", "serviceaccount", account)
+        rules = [
+            {"apiGroups": ["apps"], "resources": ["deployments"], "resourceNames": ["canary", "stable"],
+             "verbs": ["get", "list", "watch"]},
+            {"apiGroups": ["apps"], "resources": ["deployments"], "resourceNames": [writable], "verbs": ["patch"]},
+            {"apiGroups": ["apps"], "resources": ["replicasets"], "verbs": ["list"]},
+            {"apiGroups": [""], "resources": ["pods"], "verbs": ["list"]},
+            {"apiGroups": [""], "resources": ["pods/proxy"], "verbs": ["get"]}]
+        obj = {"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "ClusterRole",
+               "metadata": {"name": account}, "rules": rules}
+        kubectl("create", "-f", "-", data=json.dumps(obj).encode())
+        token = kubectl("-n", security_ns, "create", "token", account, "--duration=30m").decode().strip()
+        cfg = {"apiVersion": "v1", "kind": "Config", "current-context": "fixture",
+               "clusters": [{"name": "kind", "cluster": server}], "users": [{"name": account, "user": {"token": token}}],
+               "contexts": [{"name": "fixture", "context": {"cluster": "kind", "user": account}}]}
+        file = root / (role + ".kubeconfig")
+        file.write_text(json.dumps(cfg))
+        for case in CASES:
+            kubectl("-n", case, "create", "rolebinding", account, "--clusterrole=" + account,
+                    "--serviceaccount=" + security_ns + ":" + account)
+            for name in ("canary", "stable"):
+                result = subprocess.run(["kubectl", "--kubeconfig", file, "-n", case, "auth", "can-i",
+                                         "patch", "deployment/" + name], capture_output=True, text=True)
+                assert result.stdout.strip() == ("yes" if name == writable else "no"), result.stderr
 
 
 def observe(root, old, new):
@@ -85,7 +119,7 @@ def observe(root, old, new):
                             evidence / f"{case}-sbom.sig", root / case / "sbom.intoto.json"], check=True)
             if case == "approve":
                 promoted = json.loads((evidence / "approve-promotion.json").read_bytes())
-                assert promoted["approvedReportSha256"] == fingerprint
+                assert promoted["approvedReportSha256"] == fingerprint and promoted["reviewer"] == "engineer"
         print(f"{case}: {expected}; stable and canary verified via Kubernetes", flush=True)
     wait(evidence / "complete")
 
@@ -109,5 +143,6 @@ if __name__ == "__main__":
         export(args.work, repo / "flow-cli/build/install/flow-core/bin/flow-author")
     elif args.phase == "prepare":
         build_inputs(args.work, args.work / "kit", *args.images)
+        configure_access(args.work)
     else:
         observe(args.work, *args.images)
