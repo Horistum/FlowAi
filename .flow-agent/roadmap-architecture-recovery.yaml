@@ -1,5 +1,5 @@
 roadmap: "ARCHITECTURE-RECOVERY"
-revision: 100
+revision: 101
 status: "active"
 purpose: "Restore Flow to one target-neutral compiler architecture, move concrete target implementations behind enforced adapter boundaries, and close all 22 findings from the project-wide production-code audit without turning them into 22 disconnected roadmap items."
 
@@ -33,11 +33,11 @@ authoringDevelopment:
   investigationFollowup: .flow-agent/work-packages/evidence-driven-authoring.yaml
   selectedFollowup: docs/GOAL_AUTHORING.md
   systemAutomationDirection: docs/SYSTEM_AUTOMATION_DIRECTION.md
-  selectedFollowupSlice: AI-A3-S4.7
+  selectedFollowupSlice: AI-A3-S4.8
   selectedFollowupWorkPackage: .flow-agent/work-packages/source-goal-fidelity.yaml
-  selectedFollowupCorrection: Preserve every recognized operation, literal, explicit order and prohibition through graph review and target export.
-  previousFollowupCorrection: S4.6 bound the repository, branch and target of a single checkout to the original request.
-  nextFollowupSlice: S4.8-distinguish-managed-resources-from-execution-environments
+  selectedFollowupCorrection: Resolve infrastructure roles before selecting an installed binding and check the compiled input values against the operator decisions.
+  previousFollowupCorrection: S4.7 preserved recognized operations, literal values, dependencies and prohibitions through target export.
+  nextFollowupSlice: S4 independent evidence for workload destination and tool execution environment before infrastructure export
   outcome: Whole environment changes across infrastructure, DevOps, identity, data, recovery and retirement; delivery is one use case.
   parentMilestone: AR-07
   status: active

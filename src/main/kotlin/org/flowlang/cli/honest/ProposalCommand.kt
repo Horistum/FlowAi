@@ -113,7 +113,8 @@ internal object ProposalCommand {
         val sourceRequirements = sourceGoal?.takeUnless { suppliedRequirements?.isSourceDefined() == true }
             ?.let(RequestRequirementsReader::fromSource)
         val requirements = suppliedRequirements ?: sourceRequirements
-        if (sourceGoal?.target != null && target != null && target != sourceGoal.target)
+        val sourceTarget = sourceGoal?.target ?: coverage.infrastructure?.orchestrationTarget
+        if (sourceTarget != null && target != null && target != sourceTarget)
             return invalid("PROPOSAL_TARGET_CONFLICT", "$.request.userText")
         if (requestedTarget != null && cliTarget != null && requestedTarget != cliTarget)
             return invalid("PROPOSAL_TARGET_CONFLICT", "$.request.context.target")

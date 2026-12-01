@@ -114,12 +114,15 @@ def source_goal_coverage(command, request, timeout):
             and type(coverage.get("partial")) is bool, "Invalid compiler clause inventory")
     source = coverage.get("contract")
     if source is None:
-        return None, clauses if coverage["partial"] else []
+        scope = coverage.get("infrastructure")
+        require(scope is None or (coverage["partial"] and clauses and isinstance(scope, dict)),
+                "Invalid infrastructure scope in compiler coverage")
+        return None, clauses if coverage["partial"] else [], scope
     doc = source["requirements"]
     require(not clauses and not coverage["partial"] and doc["formatVersion"] in (6, 7)
             and doc["origin"] == "SOURCE_DECLARED", "Invalid source-goal provenance")
     # Keep omitted defaults identical to the caller's original request bytes.
-    return {**source, "requirements": {**doc, "request": request}}, []
+    return {**source, "requirements": {**doc, "request": request}}, [], None
 
 
 def module_bindings(config):

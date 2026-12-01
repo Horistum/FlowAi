@@ -74,6 +74,25 @@ handlers are indented separately. Keep the printed plan and review paths for
 machine-readable evidence. Provider limitations and compiler rejection are possible
 outcomes. Conversation mode performs no deployment or resource changes.
 
+## Infrastructure scope and installed bindings
+
+Run `flow-author chat 'create pipeline for aks with terraform'`. A pipeline names a deliverable. The first question asks whether AKS should be created, managed as an existing cluster, receive workloads, or host the implementation tool. Answering `provision` on a distribution without a Terraform binding ends the session with `implementation-unavailable` before a provider call. The same check applies to OpenTofu, Helm and the other tools recognized by the source reader.
+
+To review a Helm workload on an existing cluster, start with the actual release and destination:
+
+```sh
+flow-author chat 'Create a Jenkins pipeline to deploy release Ledger to the existing AKS cluster named Alpine-9 using Helm' --out scope
+```
+
+With no provider configured, the installed compiler supplies the action inventory. Enter the exact chart reference when asked (for example `oci://registry.example.org/charts/ledger`). The session reaches `scope-ready`. Continue with the same request and decisions in a new draft directory:
+
+```sh
+flow-author plan --from-scope scope --config provider.json --out ledger-review
+flow-author status --run ledger-review
+```
+
+With a provider configured at the start, the same decisions lead directly to draft review. The host checks the compiled action and its complete literal input map. A substituted release, chart or additional namespace yields `scope-mismatch`. The named destination, tool runner and orchestration target remain in the scope record. Executable export requires independent evidence for those roles. For the separately maintained Jenkins release kit for two existing AKS Deployments, see the existing-cluster release reference below.
+
 ## Generate a pipeline from a goal
 
 From the repository checkout, use the installed CLI and the local environment from

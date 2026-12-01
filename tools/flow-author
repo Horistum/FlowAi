@@ -22,6 +22,7 @@ def main():
     source = plan.add_mutually_exclusive_group(required=True)
     source.add_argument("goal", nargs="?", help="Original goal in natural language")
     source.add_argument("--request", type=Path, help="Original Flow request JSON including optional context and mode")
+    source.add_argument("--from-scope", type=Path, help="Continue a resolved infrastructure scope with a provider")
     plan.add_argument("--config", help="Reusable provider, compiler and budget configuration")
     plan.add_argument("--out", required=True, type=Path, help="New session directory")
     plan.add_argument("--requirements", help="Independent criteria bound to the original goal")
@@ -52,10 +53,12 @@ def main():
             return conversation.chat(args)
         if args.command == "plan":
             directory = args.out.absolute()
-            request = (read(args.request) if args.request else
+            if args.from_scope and (not args.config or args.requirements or args.render):
+                raise HostError("--from-scope requires --config and creates a review-only draft in a new directory")
+            request = (read(args.from_scope / "request.json") if args.from_scope else read(args.request) if args.request else
                        canonical({"userText": args.goal, "context": {}, "mode": "DRAFT"}))
             state = start(loads(read(args.config)) if args.config else None, request, read(args.requirements) if args.requirements else None,
-                          directory, target=args.target, render=args.render, interactive=True)
+                          directory, target=args.target, render=args.render, interactive=True, from_scope=args.from_scope)
         else:
             directory = args.run.absolute()
             if args.command == "answer":

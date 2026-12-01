@@ -1,4 +1,4 @@
-version: AI-A3-S4.7
+version: AI-A3-S4.8
 baseline: 980a6023af5352123719df7e55ac93e99721479f
 objective: Carry explicit requirements from the original goal through authoring, independent graph review and target export.
 decision: Prioritize fidelity to the source before promoting another model profile or adding an orchestration adapter.
@@ -38,3 +38,10 @@ existingClusterRelease:
   targetSelection: The operator selects the packaged Jenkins reference explicitly.
   scope: Preserve the build SBOM, immutable release image, application canary evidence and human decision across promotion.
   evidence: Compare stable and canary revisions before and after acceptance, rejection and concurrent changes.
+infrastructureAcceptance:
+  source: create pipeline for aks with terraform
+  decisions: Separate cluster lifecycle, managed resource, workload destination, tool execution environment and orchestration target.
+  missingImplementation: Resolve the cluster role, then report missing installed implementations before dispatching a provider.
+  availableImplementation: Resolve the Helm release, chart and orchestration target, resume in a fresh provider session and compare the compiled module, operation and exact inputs.
+  mutations: Reject conflicting targets, creation of a declared existing cluster, substituted release, added namespace and detached rendering under weaker expectations.
+  open: The workload destination and tool runner still need independent graph and target evidence before executable infrastructure export.

@@ -11,22 +11,27 @@ from .contracts import (HostError, INSTRUCTIONS, PROMPT_VERSION, canonical, chec
                         integer, keys, loads, nonblank, preserve_requirements, priced_usage, public_contracts, read,
                         require, requirements, reservation, save, validate_config, validate_goal_context, verify_inventory)
 from .transport import capability_catalog, compiler_environment, compiler_fingerprint, credentials, invoke, module_bindings, source_goal_coverage
-from . import dialogue, investigation, release_reference
+from . import dialogue, infrastructure, investigation, release_reference
 
 
 def _now():
     return datetime.now(timezone.utc).isoformat()
 
 
-def start(config, request_data, requirements_data, directory, *, target=None, render=False, expected_settings=None, interactive=False):
+def start(config, request_data, requirements_data, directory, *, target=None, render=False, expected_settings=None, interactive=False, from_scope=None):
     request = loads(request_data)
     keys(request, ("userText",), ("context", "mode"))
     require(isinstance(request["userText"], str) and bool(request["userText"].strip()), "Empty original request")
     eligible_reference = (interactive and requirements_data is None and not render and target in (None, "jenkins")
                           and release_reference.covers(request))
+    if from_scope is not None:
+        require(config and interactive and not (eligible_reference or config.get("investigation") or requirements_data or render),
+                "Scope continuation requires an infrastructure draft and a planning provider")
     if config is None:
-        require(eligible_reference, "This goal requires a provider configuration. Use --config or configure flow-author chat.")
-        return release_reference.offer(directory, request_data)
+        if eligible_reference:
+            return release_reference.offer(directory, request_data)
+        require(interactive and requirements_data is None, "This goal requires a provider configuration")
+        return _start_scope_only(request, request_data, directory, target, render)
     config = validate_config(loads(canonical(config)))
     original_requirements = requirements(requirements_data, request) if requirements_data is not None else None
     context = request.get("context", {})
@@ -57,9 +62,14 @@ def start(config, request_data, requirements_data, directory, *, target=None, re
     compiler_digest = compiler_fingerprint(config)
     contracts["capabilityCatalog"] = capability_catalog(config)
     source_target = None
+    scope = None
     if investigation_config is None and (interactive or requirements_data is None):
-        source, unconsumed = source_goal_coverage(config["compiler"]["argv"], request, config["budget"]["timeoutSeconds"])
-        if unconsumed:
+        source, unconsumed, infrastructure_goal = source_goal_coverage(config["compiler"]["argv"], request, config["budget"]["timeoutSeconds"])
+        if infrastructure_goal and interactive and requirements_data is None:
+            require(not render, "Infrastructure scope requires independent review before target export")
+            scope = infrastructure.capture(infrastructure_goal, target, requested_target)
+            contracts["infrastructureGoal"] = scope
+        if unconsumed and not scope:
             contracts["unconsumedSourceClauses"] = unconsumed
         if source is not None:
             source_target = source.get("target")
@@ -74,14 +84,19 @@ def start(config, request_data, requirements_data, directory, *, target=None, re
             else:
                 contracts["sourceOperation"] = source["operation"]
     require(not render or target or requested_target or source_target, "Rendering requires an explicitly selected target")
-    if original_requirements is None:
+    if original_requirements is None and not scope:
         require(target is None and not render and not requested_target,
                 "Target selection requires independently reviewed requirements")
-    if config["provider"].get("includeModuleBindings"):
+    if scope or config["provider"].get("includeModuleBindings"):
         contracts["moduleBindings"] = module_bindings(config)
     if investigation_config is not None and investigation_config["formatVersion"] == 2:
         from . import discovery_bindings
         discovery_bindings.validate_context(investigation_config["bindingRequirements"], loads(requirements_data), contracts["capabilityCatalog"])
+    history = []
+    restored = []
+    if from_scope is not None:
+        require(scope and not render, "A reviewed infrastructure scope is required for continuation")
+        history, restored = _restore_scope(from_scope, request_data, scope, contracts["moduleBindings"])
     require(compiler_fingerprint(config) == compiler_digest, "Compiler distribution changed")
     root = Path(directory).absolute()
     # All retained inputs are checked before creating the evidence directory or spending quota.
@@ -102,6 +117,8 @@ def start(config, request_data, requirements_data, directory, *, target=None, re
                 "instructionsSha256": digest(snapshots["instructions.txt"]), "compilerDigest": compiler_digest,
                 "promptVersion": PROMPT_VERSION}
     require(expected_settings is None or settings == expected_settings, "Evaluation inputs changed before dispatch")
+    for number, packet in enumerate(history, 1):
+        snapshots[f"scope-answer-{number}.json"] = canonical(packet)
     for data in snapshots.values():
         require(not contains_credential(data, environment),
                 "A credential appears in retained inputs")
@@ -122,6 +139,10 @@ def start(config, request_data, requirements_data, directory, *, target=None, re
              "target": target, "render": render, "requirementsFile": "requirements-0.json" if requirements_data is not None else None,
              "attempts": [], "repairCount": 0, "clarificationCount": 0, "answers": [],
              "reservedTokens": 0, "reservedCostMicrousd": 0, "reportedUsage": [], "pending": []}
+    if scope:
+        state["hostVersion"] = "bounded-authoring-host/6"
+        state["answers"] = restored
+        state["target"] = None  # The selected orchestrator belongs to the design, not an export authorization.
     if use_dialogue:
         state["dialogueProtocol"] = dialogue.VERSION
     for name, data in snapshots.items():
@@ -137,6 +158,109 @@ def start(config, request_data, requirements_data, directory, *, target=None, re
         investigation.persist(root, state, investigation.initial(investigation_config, environment), "investigation-initial.json")
     checkpoint(root, state)
     return _locked_advance(root, state, config, environment, "initial")
+
+
+def _installed_compiler():
+    return {"compiler": {"argv": [str(Path(__file__).resolve().parents[1] / "flow-core")]},
+            "budget": {"timeoutSeconds": 120}}
+
+
+def _start_scope_only(request, request_data, directory, target, render):
+    compiler = _installed_compiler()
+    missing = "This goal requires a provider configuration. Use --config or configure flow-author chat."
+    require(Path(compiler["compiler"]["argv"][0]).is_file(), missing)
+    context = request.get("context", {})
+    require(isinstance(context, dict), "Request context must be an object")
+    require(request.get("mode", "DRAFT") == "DRAFT" and set(context) <= {"target"}, missing)
+    if context.get("target") is not None:
+        nonblank(context["target"])
+    before = compiler_fingerprint(compiler)
+    _, _, source = source_goal_coverage(compiler["compiler"]["argv"], request, 120)
+    require(source is not None, missing)
+    require(not render, "Infrastructure scope requires independent review before target export")
+    contracts = {"infrastructureGoal": infrastructure.capture(source, target, context.get("target")),
+                 "moduleBindings": module_bindings(compiler)}
+    require(compiler_fingerprint(compiler) == before, "Compiler distribution changed")
+    root = Path(directory).absolute()
+    root.mkdir(mode=0o700, exist_ok=False)
+    state = {"formatVersion": 1, "hostVersion": "bounded-authoring-host/6", "runId": uuid.uuid4().hex,
+             "provider": None, "evidenceKind": "installed-binding-inventory", "compilerDigest": before,
+             "status": "ready", "requirementsFile": None, "attempts": [], "answers": [], "files": {}, "pending": []}
+    save(root, "request.json", request_data, state["files"])
+    save(root, "contracts.json", canonical(contracts), state["files"])
+    checkpoint(root, state)
+    return _locked_advance(root, state, None, {}, "initial")
+
+
+def _scope_packets(state):
+    names = [name for name in state["files"] if name.startswith("scope-answer-")]
+    return sorted(names, key=lambda name: int(name.removeprefix("scope-answer-").removesuffix(".json")))
+
+
+def _scope_review(root, state, extra=()):
+    contracts = loads(read(root / "contracts.json"))
+    decisions = []
+    for name in _scope_packets(state):
+        decisions.extend(loads(read(root / name))["answers"])
+    return infrastructure.assess(contracts["infrastructureGoal"], contracts["moduleBindings"], [*decisions, *extra])
+
+
+def _restore_scope(root, request_data, source, bindings):
+    state = loads(read(root / "state.json"))
+    verify_inventory(root, state)
+    require(state.get("hostVersion") == "bounded-authoring-host/6" and state.get("status") == infrastructure.READY
+            and state.get("provider") is None, "Select a completed infrastructure scope without a provider")
+    require(read(root / "request.json") == request_data, "The original request changed during continuation")
+    previous = _scope_review(root, state)
+    require(previous == state["infrastructureReview"], "The retained scope differs from its decisions")
+    # Carry the explicitly selected target from the old CLI invocation across a new installation.
+    old = loads(read(root / "contracts.json"))["infrastructureGoal"]
+    if source["orchestrationTarget"] is None:
+        source["orchestrationTarget"] = old["orchestrationTarget"]
+    require(source == old, "The original source interpretation or selected target has changed")
+    history = [loads(read(root / n)) for n in _scope_packets(state)]
+    restored = []
+    for packet in history:
+        require(packet["runId"] == state["runId"], "Scope decisions belong to a different run")
+        pending = infrastructure.assess(source, bindings, restored)["questions"]
+        require(pending and pending[0]["id"] == packet["answers"][0]["id"], "The binding inventory changed the outstanding decision")
+        restored.extend(dialogue.answered_questions(pending, packet["answers"]))
+    require(infrastructure.assess(source, bindings, restored) == previous, "The installed scope or binding inventory has changed")
+    return history, restored
+
+
+def _apply_scope(root, state, config, environment, review):
+    state.update(infrastructureReview=review, pending=review["questions"])
+    if review["status"] == infrastructure.READY and config is not None:
+        state["status"] = "ready"
+        checkpoint(root, state)
+        return _advance(root, state, config, environment, "initial")
+    return _finish(root, state, review["status"])
+
+
+def _answer_scope(root, state, answers_data, requirements_data):
+    require(requirements_data is None, "A scope clarification cannot replace reviewed requirements")
+    prior = _scope_review(root, state)
+    require(prior == state["infrastructureReview"] and prior["status"] == "awaiting-user"
+            and state["pending"] == prior["questions"], "Infrastructure decision changed")
+    packet = loads(answers_data)
+    keys(packet, ("runId", "reviewerId", "answers"))
+    nonblank(packet["reviewerId"])
+    require(packet["runId"] == state["runId"] and isinstance(packet["answers"], list)
+            and len(packet["answers"]) == 1, "Answer the pending decision for this run")
+    answer = packet["answers"][0]
+    keys(answer, ("id", "answer"))
+    require(answer["id"] == prior["questions"][0]["id"], "Answer the pending infrastructure decision")
+    nonblank(answer["answer"])
+    review = _scope_review(root, state, [answer])
+    config = validate_config(loads(read(root / "config.json"))) if "config.json" in state["files"] else None
+    require(compiler_fingerprint(config or _installed_compiler()) == state["compilerDigest"], "Compiler distribution changed")
+    environment = credentials(config) if config is not None else {}
+    require(not contains_credential(answers_data, environment), "A credential appears in the scope answer")
+    name = f"scope-answer-{len(state['answers']) + 1}.json"
+    save(root, name, answers_data, state["files"])
+    state["answers"].extend(dialogue.answered_questions(prior["questions"], [answer]))
+    return _apply_scope(root, state, config, environment, review)
 
 
 def _captured_questions(root, state, reviewed_requirements):
@@ -160,10 +284,12 @@ def resume(directory, answers_data, requirements_data=None):
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         state = loads(read(root / "state.json"))
         require(state.get("formatVersion") == 1 and state.get("hostVersion") in
-                ("bounded-authoring-host/1", "bounded-authoring-host/2", "bounded-authoring-host/3", "bounded-authoring-host/4", "bounded-authoring-host/5"),
+                ("bounded-authoring-host/1", "bounded-authoring-host/2", "bounded-authoring-host/3", "bounded-authoring-host/4", "bounded-authoring-host/5", "bounded-authoring-host/6"),
                 "Unsupported captured host version")
         verify_inventory(root, state)
         require(state["status"] == "awaiting-user", "Only an explicit clarification can resume; interrupted calls never replay")
+        if state["hostVersion"] == "bounded-authoring-host/6" and not state["attempts"]:
+            return _answer_scope(root, state, answers_data, requirements_data)
         last = state["attempts"][-1]
         prior_requirements = loads(read(root / state["requirementsFile"])) if state["requirementsFile"] else None
         investigation_pending = last.get("status") == "investigation-awaiting-user"
@@ -315,6 +441,8 @@ def _locked_advance(root, state, config, environment, kind):
     with (root / "lock").open("a+b") as lock:
         os.chmod(root / "lock", 0o600)
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if state["hostVersion"] == "bounded-authoring-host/6":
+            return _apply_scope(root, state, config, environment, _scope_review(root, state))
         return _advance(root, state, config, environment, kind)
 
 
@@ -484,7 +612,9 @@ def _advance(root, state, config, environment, kind):
         for key in ("sourceOperation", "sourceSequence"):
             if key in contracts:
                 payload["input"][key] = contracts[key]
-        if "moduleBindings" in contracts:
+        if "infrastructureGoal" in contracts:
+            payload["input"]["infrastructureScope"] = _scope_review(root, state)["scope"]
+        if "moduleBindings" in contracts and config["provider"].get("includeModuleBindings"):
             payload["input"]["moduleBindings"] = contracts["moduleBindings"]
         data = canonical(payload)
         # Conservative byte bound; token caps must additionally be enforced by the configured adapter.
@@ -615,6 +745,12 @@ def _advance(root, state, config, environment, kind):
                                        binding_assessment if "discoveryBindingAssessment" in attempt else None)
             attempt["status"] = "reviewed"
             outcome = _reviewed_status(review, state)
+            if "infrastructureGoal" in contracts and review["semanticAcceptance"] == "accepted" and review.get("graphDigest"):
+                plans = loads(read(root / attempt["directory"] / "review/workflow-execution-plan-set.json"))
+                mismatch = infrastructure.candidate_mismatch(payload["input"]["infrastructureScope"], plans)
+                if mismatch:
+                    attempt["reason"] = mismatch
+                    return _finish(root, state, "scope-mismatch")
             if outcome is not None:
                 return _finish(root, state, outcome)
             reviewed_requirements = loads(read(root / state["requirementsFile"])) if state["requirementsFile"] else None
@@ -675,8 +811,11 @@ def _reviewed_status(review, state):
                 not any(i["severity"] in ("REQUIRED", "HIGH") for i in review["reviewItems"]))
     if review["exitCode"] == 0:
         if state["requirementsFile"] is None:
+            disposition = review.get("targetDisposition")
+            scope = state.get("infrastructureReview", {}).get("scope", {})
+            preview = disposition == "review_only" and scope.get("orchestrationTarget") == review.get("target") and bool(review.get("target"))
             ready = (review["semanticAcceptance"] == "accepted" and fidelity == "unassessed" and
-                     review.get("graphDigest") and review.get("targetDisposition") == "not-requested" and
+                     review.get("graphDigest") and (disposition == "not-requested" or preview) and
                      not review.get("renderAuthorized") and not review.get("renderRequested") and
                      not any(i["severity"] in ("REQUIRED", "HIGH") for i in review["reviewItems"]))
             return "plan-ready-for-review" if ready else "compiler-error"

@@ -1,0 +1,53 @@
+package org.flowlang.frontend.ai
+
+import org.flowlang.ai.normalization.AiIntentContext
+import org.flowlang.ai.normalization.AiIntentRequest
+import kotlin.test.*
+
+class InfrastructureGoalTests {
+    private fun scope(text: String): InfrastructureGoal {
+        val coverage = SourceGoalContract.inspect(AiIntentRequest(text))
+        assertTrue(coverage.partial)
+        assertNull(coverage.contract)
+        assertEquals(listOf(text), coverage.unconsumedClauses)
+        return assertNotNull(coverage.infrastructure)
+    }
+
+    @Test fun aPipelineForAClusterDoesNotImplyProvisioningOrAnOrchestrator() {
+        val goal = scope("create pipeline for aks with terraform")
+        assertNull(goal.clusterRole)
+        assertNull(goal.managedResource)
+        assertNull(goal.orchestrationTarget)
+        assertEquals("terraform", goal.implementation)
+        assertEquals("existing", scope("Build a Helm workflow for our existing AKS cluster named West-02").clusterState)
+        val new = scope("Create a Jenkins pipeline for a new EKS cluster named Research using OpenTofu")
+        assertEquals("provision", new.operation)
+        assertEquals("EKS cluster named Research", new.managedResource)
+        assertEquals("jenkins", new.orchestrationTarget)
+    }
+
+    @Test fun theToolRunnerAndWorkloadDestinationAreDifferentRoles() {
+        val runner = scope("Create a GitHub Actions workflow to run OpenTofu on the existing EKS cluster named West-3 to provision database Finance.")
+        assertEquals("runner", runner.clusterRole)
+        assertEquals("EKS cluster named West-3", runner.cluster)
+        assertEquals("database Finance", runner.managedResource)
+        val workload = scope("Create a Jenkins pipeline to deploy release Finance.v2 to the existing AKS cluster named West-3 using Helm.")
+        assertEquals("reuse", workload.clusterRole)
+        assertEquals("release Finance.v2", workload.managedResource)
+        val verify = scope("Prepare a Tekton pipeline to verify the existing GKE cluster named North using Pulumi.")
+        assertEquals("manage-existing", verify.clusterRole)
+        assertEquals("verify", verify.operation)
+        assertEquals("tekton", verify.orchestrationTarget)
+    }
+
+    @Test fun qualifiersCannotBeDiscardedToAdmitAnInfrastructureScope() {
+        val goal = "Create a pipeline for AKS using Terraform"
+        for (request in listOf(AiIntentRequest("$goal, but only after approval."),
+            AiIntentRequest(goal, AiIntentContext(repositoryUrl = "other")))) {
+            val coverage = SourceGoalContract.inspect(request)
+            assertNull(coverage.infrastructure)
+            assertTrue(coverage.partial)
+            assertEquals(listOf(request.userText), coverage.unconsumedClauses)
+        }
+    }
+}
