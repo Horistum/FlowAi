@@ -44,7 +44,9 @@ class SourceGoalContractTests {
         val requirements = sequence.requirements
         assertEquals(7, requirements.formatVersion)
         assertTrue(requirements.requirements.all { it.sourceQuote in text })
-        assertEquals(RequiredOrdering(first, second), requirements.requirements.single { it.id == "order-1-2" }.check)
+        val edge = requirements.requirements.single { it.id == "order-1-2" }
+        assertEquals(RequiredOrdering(first, second), edge.check)
+        assertTrue(edge.sourceQuote.startsWith(", then "))
         assertIs<ForbiddenCapability>(requirements.requirements.last().check)
         fun decode(doc: RequestRequirementsDocument) = RequestRequirementsReader.decode(Json.mapper.writeValueAsBytes(doc))
         assertEquals(requirements, decode(requirements))
@@ -66,7 +68,8 @@ class SourceGoalContractTests {
             assertEquals(listOf(unknown), coverage.unconsumedClauses)
         }
         for (text in listOf("$prefix, then $prefix.", "$prefix. Never deploy, then $backup.",
-                "$prefix or $backup.", "$prefix, then build image test:rc from directory ../outside.")) {
+                "$prefix or $backup.", "$prefix, then build image test:rc from directory ../outside.",
+                "$prefix, then build image invalid/../name:rc.", "$prefix, then build image Upper/Image:rc.")) {
             assertNull(SourceGoalContract.parse(AiIntentRequest(text)), text)
         }
     }

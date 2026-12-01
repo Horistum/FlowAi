@@ -96,7 +96,7 @@ internal object ProposalCommand {
         val sourceGoal = coverage.contract
         val target = cliTarget ?: requestedTarget ?: sourceGoal?.target?.takeIf { render }
         val base = ProposalReviewReport(
-            formatVersion = if (sourceGoal != null) 2 else reviewVersion,
+            formatVersion = if (sourceGoal != null || render && coverage.partial) 2 else reviewVersion,
             outcome = CliProcessExit.SUCCESS, stage = "INPUT", semanticAcceptance = "not-assessed",
             inputSource = input.inputSource, providerId = proposal.providerId, reviewItems = items,
             target = target, renderRequested = render
