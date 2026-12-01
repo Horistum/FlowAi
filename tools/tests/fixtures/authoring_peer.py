@@ -8,6 +8,9 @@ import time
 
 
 def compiler():
+    if sys.argv[2:3] == ["goal-contract"]:
+        print('===== FLOW SOURCE GOAL CONTRACT =====\n[]')
+        return 0
     if sys.argv[2:] == ["catalog"]:
         print('===== FLOW STANDARD INTENT CATALOG =====\n[{"capability":"VERIFY"}]')
         return 0
@@ -116,6 +119,14 @@ def provider():
     result = value.get("response", {"normalizedIntent": value, "report": {"openQuestions": []}})
     if "response" in value:
         result = from_input(result, request["input"])
+    if set(result) == {"semanticBindingDraft"}:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "examples/goal-authoring"))
+        from binding_profile import BindingDialogue
+        result = BindingDialogue(request).reply(result["semanticBindingDraft"])
+    elif set(result) == {"bindingDraft"}:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "examples/goal-authoring"))
+        from operations_profile import OperationDialogue
+        result = OperationDialogue(request, bindings=True).reply(result["bindingDraft"])
     if "observationTemplate" in value:
         # Generic deterministic test agent: fill a response from delivered JSON facts.
         # No domain names, target adapters, requirements or filesystem reads are involved.

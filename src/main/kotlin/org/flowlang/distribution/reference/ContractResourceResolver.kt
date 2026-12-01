@@ -35,7 +35,8 @@ class ContractResourceResolver(
     private val loader: ClassLoader = ContractResourceResolver::class.java.classLoader
 ) {
     fun open(externalRoot: File? = null): ContractResourceSnapshot {
-        val entries = BoundedIo.decodeUtf8(resource(INDEX)).lineSequence().filter { it.isNotEmpty() }.take(InputLimits.MAX_FILES + 1).map { line ->
+        // Only paths enumerated by the packaged release index enter this snapshot.
+        val entries = BoundedIo.decodeUtf8(resource(INDEX)).lineSequence().filter { it.isNotEmpty() }.take(InputLimits.MAX_RELEASE_FILES + 1).map { line ->
             val fields = line.split('\t', limit = 3)
             check(fields.size == 2 && fields[0].matches(Regex("[0-9a-f]{64}")) && validPath(fields[1])) {
                 "Invalid packaged contract resource index entry."
@@ -45,8 +46,8 @@ class ContractResourceResolver(
         check(entries.isNotEmpty() && entries.map { it.first } == entries.map { it.first }.distinct().sorted()) {
             "Contract resource index must be non-empty, sorted and unique."
         }
-        BoundedIo.requireWithin(entries.size.toLong(), InputLimits.MAX_FILES, "INPUT_FILE_COUNT_LIMIT")
-        val budget = IoBudget(InputLimits.MAX_TOTAL_INPUT_BYTES, code = "INPUT")
+        BoundedIo.requireWithin(entries.size.toLong(), InputLimits.MAX_RELEASE_FILES, "INPUT_FILE_COUNT_LIMIT")
+        val budget = IoBudget(InputLimits.MAX_TOTAL_INPUT_BYTES, InputLimits.MAX_RELEASE_FILES, code = "INPUT")
         val external = externalRoot?.absoluteFile?.toPath()?.normalize()?.also {
             require(Files.isDirectory(it) && !Files.isSymbolicLink(it)) { "External contract root must be a directory: $it" }
         }

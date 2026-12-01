@@ -40,7 +40,7 @@ The quickstart selects the `operations` profile for goals about named resources 
   flow-author chat --config local-2b.json
 ```
 
-An existing model file uses `full` by default. Use `--profile full` with either downloaded model for proposals involving conditions, schedules, failure handlers or module bindings. Local inference speed depends on your hardware, model size and prompt. Each call starts a fresh inference process. [2B GGUF](https://huggingface.co/unsloth/Qwen3.5-2B-GGUF) · [4B GGUF](https://huggingface.co/unsloth/Qwen3.5-4B-GGUF)
+An existing model file uses `full` by default. Use `--profile full` for conditions, schedules, failure handlers or configured systems. The optional `bindings` profile can author explicit module actions for simple goals. Local inference speed depends on your hardware, model size and prompt. Each call starts a fresh inference process. [2B GGUF](https://huggingface.co/unsloth/Qwen3.5-2B-GGUF) · [4B GGUF](https://huggingface.co/unsloth/Qwen3.5-4B-GGUF)
 
 A missing argument can produce a question before a draft. Plain-text argument
 values are copied from the goal or answers. Structured values, including
@@ -73,6 +73,96 @@ compiler's decision and the reviewed operations. Conditional branches and failur
 handlers are indented separately. Keep the printed plan and review paths for
 machine-readable evidence. Provider limitations and compiler rejection are possible
 outcomes. Conversation mode performs no deployment or resource changes.
+
+## Generate a pipeline from a goal
+
+From the repository checkout, use the installed CLI and the local environment from
+the first conversation setup. Create a separate configuration for bound actions.
+The download command reuses verified model weights already present in the cache.
+
+```sh
+.venv-author/bin/python examples/goal-authoring/local_gguf.py configure \
+  --download-example --profile bindings --out local-bindings.json
+flow-author chat --config local-bindings.json --out seed-review \
+  'Make a Jenkins pipeline for https://github.com/meadow-lab/seed-index.git at branch atlas-52. After fetching those sources, build meadow-lab/seed-index:rc4 locally with Docker using the directory containers/seed as the build context. Do not push.'
+```
+
+When the chat returns a candidate, check its scope and export it:
+
+```sh
+flow-author export --run seed-review --target jenkins --out seed-pipeline \
+  --expect CHECKOUT branch=atlas-52 url=https://github.com/meadow-lab/seed-index.git \
+  --expect BUILD_IMAGE image=meadow-lab/seed-index:rc4 path=containers/seed --in-order
+```
+
+On the recorded first turn for this goal, the model selected `git.checkout` and
+`docker.build`. The exported `seed-pipeline/Jenkinsfile` fetched the requested
+branch and built the named image from `containers/seed`. Inspect the file for
+requirements outside the literal string checks, including the absence of a
+push on the build action. This illustrative repository URL was used as input
+to generation. The workflow was not executed.
+
+`flow-core modules --bindings` lists each action's capabilities, system types,
+input types, accepted literal kinds and continuity requirements. The example above uses `bindings` (v2). To try the experimental
+decision profile, create a separate configuration:
+
+```sh
+.venv-author/bin/python examples/goal-authoring/local_gguf.py configure \
+  --download-example --profile bindings-v3 --out local-decisions.json
+flow-author chat --config local-decisions.json
+```
+
+Both binding profiles check argument types against the installed compiler's
+literal kinds. Intent retains numbers as doubles and renders whole numbers as
+signed integers. An authored value that would change during conversion, such
+as `9007199254740993`, raises `INTENT_NUMBER_PRECISION_LOSS` in a native proposal
+review. `9007199254740994` is exactly representable and survives export to the
+canonical plan.
+
+In v3, for each step the model selects a standard capability, copies any explicitly
+requested tool from the goal or an answer, and chooses an installed action.
+A capability may exist without an implementation. For example, the standard
+defines `PROVISION`, while the shipped inventory has no Terraform action. A
+selected but unavailable operation stops the whole proposal, including any
+supported steps in the same request. A question identifies a missing field
+of an available action. Answer it in the same session so the compiler reviews
+the resulting arguments. Configured systems and credentials require a richer
+profile. The compiler and target adapter review the actual graph at export.
+
+The earlier `bindings-v2` profile met the predeclared first-turn criteria on two of four inputs.
+The fresh named-directory build and a replayed checkout produced Jenkinsfiles.
+A different local image build received an unnecessary question about Jenkins
+format. On the frozen certificate case the model asked “renew” instead of
+identifying the missing binding. Neither produced a target file. The original
+AI-A3 corpus render remains open.
+[Inputs and acceptance criteria](../.flow-agent/work-packages/goal-module-bindings.yaml) ·
+[Model replies, compiler graph digests and rendered statements](../.flow-agent/reports/goal-module-bindings.json)
+
+In the v3 trial, Qwen3.5-4B met four of nine preregistered criteria. Eight
+requests were replays. The one fresh request produced an exact checkout of
+branch `juniper-44` in a Jenkinsfile. Certificate renewal, mixed checkout and
+renewal, and database backup correctly stopped before a partial plan. On a
+different checkout the compiler admitted a candidate that omitted the branch,
+and the exact-scope export withheld the file. The model also rejected a
+supported checkout/build and failed to ask for a missing URL. For AKS it
+withheld the candidate and identified missing provisioning, but associated
+Terraform with deployment. These results keep v3 experimental.
+[Per-request outcomes, model identity and artifact digests](../.flow-agent/reports/goal-module-binding-decisions.json)
+
+## Export a checkout from its original goal
+
+With the local binding configuration above, supply the repository, branch and deliverable once.
+
+```sh
+flow-author plan --config local-bindings.json --out checkout-review \
+  'Write a Jenkinsfile to fetch branch moraine-86 from https://github.com/peak-lab/watershed.git.'
+flow-author check --run checkout-review
+flow-author export --run checkout-review --out checkout-output
+```
+
+The installed compiler recognizes a bounded set of complete English checkout requests. It records the exact branch, HTTPS repository URL and sole operation before the provider runs. The binding profile receives those public values and chooses an installed implementation. The compiler then compares the authorized graph against the original request. The target named in the goal is used at export. For an explicit native Git checkout, the Jenkins adapter emits `skipDefaultCheckout()` to suppress the additional workspace checkout in an SCM-backed job. A conflicting target returns 2. A missing or different branch, a changed repository an extra operation, an unsolicited automatic trigger or an additional mandatory input returns 4 and withholds the executable. Supplemental checks can add obligations. The original obligations also apply to a standalone proposal when its request contains a recognized goal.
+
+Other supported forms include `Check out URL on branch BRANCH.` (supply `--target` at export) and `Give me a Jenkinsfile containing one Git checkout. The source is URL and the branch is BRANCH.` The compiler also recognizes a GitHub Actions workflow as a named deliverable. Additional instructions, other operations and structured context such as `knownSystems` require separate review. `flow-core goal-contract request.json` displays the source facts and requirements, or an empty list when the full request is outside the grammar. A source review records `SOURCE_DECLARED` and carries its own receipt. It makes no claim of human review.
 
 ## Check what the proposed plan would do
 
@@ -167,7 +257,7 @@ command, answer or configuration returns 2.
 
 After inspecting the candidate, select the printed `proposalFile` for a target
 review. This reuses the exact candidate without calling the model again. The
-compiler reports request fidelity as `unassessed` on this route. To check an
+compiler evaluates recognized source goals on this route. Other goals report request fidelity as `unassessed`. To check an
 independent contract as well, add `--requirements "$REVIEWED_REQUIREMENTS"` with
 confirmed criteria bound to the original goal.
 

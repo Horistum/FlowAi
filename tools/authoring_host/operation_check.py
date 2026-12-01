@@ -9,7 +9,7 @@ from .contracts import canonical, digest, loads, read, require
 from .operation_expectations import expected_checks
 from .presentation import describe_selector, display_value, load_session, proposed_arguments
 from .target_output import export_result
-from .transport import compiler_environment, invoke, read_capability_catalog
+from .transport import compiler_environment, invoke, read_capability_catalog, source_goal
 
 
 def add_command(commands):
@@ -22,7 +22,7 @@ def add_command(commands):
     source = export.add_mutually_exclusive_group(required=True)
     source.add_argument("--run", type=Path, help="Existing flow-author session directory")
     source.add_argument("--proposal", type=Path, help="Proposal JSON file, including its original request")
-    export.add_argument("--target", required=True, help="Compiler target identifier")
+    export.add_argument("--target", help="Compiler target identifier, required if the request does not name one")
     export.add_argument("--out", type=Path, required=True, help="Directory for the target file")
     _review_arguments(export)
 
@@ -39,7 +39,12 @@ def _show_findings(rules, results, mode, intent):
     mismatched = set()
     for rule, result in zip(rules, results):
         check, state = rule["check"], result["state"]
-        if mode == "retained":
+        if mode == "source":
+            if check["kind"] == "literal-parameter":
+                print(state, "source requirement:", display_value(check["parameter"]), "=", display_value(check["expected"]))
+            else:
+                print(state, "source requirement:", display_value(rule["id"]))
+        elif mode == "retained":
             print(state, "requirement:", display_value(rule["id"]), display_value(check["kind"]))
         elif check["kind"] == "before":
             print(state, "order:", describe_selector(check["before"]), "before", describe_selector(check["after"]))
@@ -74,6 +79,15 @@ def _expected_criteria(args, compiler, request, folder=None):
                       "reviewerId": getpass.getuser(), "confirmation": "CONFIRMED", "requirements": rules})
 
 
+def _criteria(args, compiler, request, folder=None):
+    if not (args.expect or args.forbid or args.in_order):
+        source = source_goal([str(compiler)], request, 120)
+        require(source is not None,
+                "Automatic review does not cover this whole goal. Supply independent expectations with --expect.")
+        return canonical(source["requirements"]), "source"
+    return _expected_criteria(args, compiler, request, folder), "complete" if args.only else "listed"
+
+
 def _saved_inputs(args, compiler):
     folder = args.run.absolute()
     require((folder / "state.json").is_file(), "Specify a saved flow-author session with --run")
@@ -91,24 +105,30 @@ def _saved_inputs(args, compiler):
     candidate = loads(proposal)
     require(candidate["request"] == request, "Retained proposal and session refer to different requests")
     exporting = args.command == "export"
+    supplied = bool(args.expect or args.forbid or args.in_order)
+    retained = attempt.get("requirementsFile")
+    source = retained in state["files"] and loads(read(folder / retained))["origin"] == "SOURCE_DECLARED"
     if exporting:
-        require(state["status"] in ("accepted", "plan-ready-for-review", "target-blocked"),
-                "Resolve the outstanding session review before exporting a target file")
+        # Source-derived failures can be replayed to show exactly which clause
+        # blocked export. The native gate still runs on the original request.
+        statuses = {"accepted", "plan-ready-for-review", "target-blocked"}
+        if source:
+            statuses.add("fidelity-violation")
+        require(state["status"] in statuses, "Resolve the outstanding session review before exporting a target file")
         require(not args.out.resolve().is_relative_to(folder.resolve()), "Choose an output directory outside the session")
-    retained = attempt.get("requirementsFile") if exporting else None
-    if retained:
-        require(not (args.expect or args.forbid or args.in_order),
-                "This session already has independent criteria. Export it without replacing the saved requirements")
+    if retained and (exporting or not supplied):
         receipt_name = attempt["directory"] + "/review/request-fidelity-review.json"
         require(retained in state["files"] and receipt_name in state["files"], "Missing original requirements or receipt")
         criteria = read(folder / retained)
         original = loads(read(folder / receipt_name))
         require(digest(criteria) == state["files"][retained] == original["requirementsSource"]["sha256"]
                 and original["graphDigest"] == graph, "Retained requirements changed")
-        return ReviewInputs(proposal, criteria, "retained", graph, state["status"])
-    require(not exporting or not state["requirementsFile"], "Missing the criteria for this attempt")
-    criteria = _expected_criteria(args, compiler, request, folder)
-    return ReviewInputs(proposal, criteria, "complete" if args.only else "listed", graph, state["status"])
+        if not supplied:
+            return ReviewInputs(proposal, criteria, "source" if source else "retained", graph, state["status"])
+        require(source, "This session already has independent criteria. Export it without replacing the saved requirements")
+    require(not exporting or retained or not state["requirementsFile"], "Missing the criteria for this attempt")
+    criteria, mode = _criteria(args, compiler, request, folder)
+    return ReviewInputs(proposal, criteria, mode, graph, state["status"])
 
 
 def run(args, compiler):
@@ -118,8 +138,8 @@ def run(args, compiler):
         inputs = _saved_inputs(args, compiler)
     else:
         proposal = read(args.proposal)
-        criteria = _expected_criteria(args, compiler, loads(proposal)["request"])
-        inputs = ReviewInputs(proposal, criteria, "complete")
+        criteria, mode = _criteria(args, compiler, loads(proposal)["request"])
+        inputs = ReviewInputs(proposal, criteria, mode)
     rules = loads(inputs.criteria)["requirements"]
     # The current installation supplies the executable. Session data only supplies inputs.
     with tempfile.TemporaryDirectory(prefix="flow-check-") as work:
@@ -129,7 +149,9 @@ def run(args, compiler):
         criteria.write_bytes(inputs.criteria)
         command = [str(compiler), "proposal", str(source), "--requirements", str(criteria), "--out", str(out)]
         if exporting:
-            command.extend(["--target", args.target, "--render"])
+            command.append("--render")
+            if args.target:
+                command.extend(["--target", args.target])
         process = invoke(command, b"", 120, compiler_environment())
         require(not process["failure"] and (out / "proposal-review.json").is_file(),
                 "The installed compiler did not complete the review")
@@ -150,11 +172,19 @@ def run(args, compiler):
             print("Saved session status:", json.dumps(inputs.session_status))
         intent = loads(inputs.proposal)["response"]["normalizedIntent"] if graph else None
         _show_findings(rules, report["requirements"], inputs.mode, intent)
-        if graph:
+        if "source-goal-review.json" in review["artifacts"]:
+            floor = loads(read(out / "source-goal-review.json"))
+            require(floor["graphDigest"] == graph and floor["origin"] == "SOURCE_DECLARED", "Invalid source-goal review")
+            for item in floor["requirements"]:
+                if item["state"] != "SATISFIED":
+                    print(display_value(item["state"]), "source requirement:", display_value(item["id"]))
+        if graph and inputs.mode == "source":
+            print("Checked the operation and literal arguments from the original goal.")
+        elif graph:
             print("Checked the complete list of catalog operations." if inputs.mode == "complete"
                   else "Checked the listed expectations on the saved plan.")
         else:
             print("The compiler rejected the proposal before operation review.")
         if exporting:
-            export_result(args.target, args.out, out, review, report)
+            export_result(args.target or review["target"], args.out, out, review, report)
         return process["returncode"]

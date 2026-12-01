@@ -1,0 +1,407 @@
+{
+  "workPackage": ".flow-agent/work-packages/goal-module-bindings.yaml",
+  "protocol": "One fresh installed flow-author plan per goal and profile. First turn only. Export independently checked the saved plan with --expect and --in-order for two operations. The reviewer inspected the executable Jenkins statements. No pipeline execution. Replays are previously exposed inputs.",
+  "model": {
+    "name": "Qwen3.5-4B Q4_K_M",
+    "sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
+    "backend": "llama-cpp-python 0.3.38 CPU",
+    "contextTokens": 16384,
+    "temperature": 0,
+    "seed": 42,
+    "threads": 4
+  },
+  "rounds": [
+    {
+      "registrationCommit": "e9361c7574cfa097f2f2be913a9c27aac70d94ab",
+      "implementationCommit": "73cb39717c254a43c6c4cf2b2a55761826d6d429",
+      "profile": "bindings-v1",
+      "trials": [
+        {
+          "case": "branch-checkout",
+          "exposure": "fresh",
+          "goal": "Prepare a Jenkins pipeline that checks out https://github.com/river-lab/water-gauges.git on branch estuary-27. That checkout is the entire job.",
+          "sessionStatus": "plan-ready-for-review",
+          "providerLatencyMs": 43734,
+          "usage": {
+            "input_tokens": 727,
+            "output_tokens": 94
+          },
+          "providerRequestSha256": "55189dc03fc99f6f93750f7918a325bbeaa6899385a7a556c3f6b268ba6e5093",
+          "providerResponseSha256": "f34fed6e1e6041b7fc2cc118761d1f61ef831d3b2d9304eb9d7b2ada5a63014c",
+          "providerResult": {
+            "normalizedIntent": {
+              "intentVersion": "2.0",
+              "kind": "FlowIntentDocument",
+              "name": "goal",
+              "description": "Prepare a Jenkins pipeline that checks out https://github.com/river-lab/water-gauges.git on branch estuary-27. That checkout is the entire job.",
+              "systems": [
+                {
+                  "name": "binding-1",
+                  "type": "git"
+                }
+              ],
+              "workflows": [
+                {
+                  "name": "goal",
+                  "kind": "CUSTOM",
+                  "steps": [
+                    {
+                      "id": "step-1",
+                      "capability": "CHECKOUT",
+                      "params": {
+                        "branch": "estuary-27",
+                        "url": "https://github.com/river-lab/water-gauges.git",
+                        "system": "binding-1"
+                      },
+                      "requires": [],
+                      "uses": "git.checkout"
+                    }
+                  ]
+                }
+              ]
+            },
+            "report": {
+              "mode": "DRAFT",
+              "classification": {
+                "type": "operation-graph",
+                "confidence": 0
+              },
+              "confidence": {
+                "overall": 0,
+                "intentType": 0,
+                "entities": 0,
+                "dependencies": 0,
+                "safety": 0
+              },
+              "explanation": [
+                "The model selected catalog operations, supplied literals and dependency edges. The local profile supplies the proposal envelope. Confidence is unmeasured."
+              ]
+            }
+          },
+          "compiledGraphSha256": "3775a20d9115524c102f619526c0dd5cdc918dfcfa9580c9b54f4a604dd2e78c",
+          "result": "pass",
+          "jenkinsfileSha256": "4acfbad60439bd930c818ff35fdac88525a753d3c0f005df12f425b070d3aca5",
+          "executableSteps": [
+            "git branch: 'estuary-27', url: 'https://github.com/river-lab/water-gauges.git'"
+          ]
+        },
+        {
+          "case": "corpus-certificate",
+          "exposure": "frozen-corpus",
+          "goal": "Renew api.example.invalid in namespace edge, then verify api.example.invalid. Do not rotate secrets.",
+          "sessionStatus": "awaiting-user",
+          "providerLatencyMs": 41474,
+          "usage": {
+            "input_tokens": 711,
+            "output_tokens": 101
+          },
+          "providerRequestSha256": "748dac1307b2561a7c8c87df0f5e37a4204d407e73707af8d88e80739a477927",
+          "providerResponseSha256": "5c00a65d14ebfb09d3bfd194c657c31438ff2ca2cfe4a6f5d9b60a9fbe6b97dc",
+          "providerResult": {
+            "kind": "clarify",
+            "questions": [
+              {
+                "id": "decision-1",
+                "question": "renew_certificate"
+              }
+            ]
+          },
+          "result": "fail",
+          "finding": "Asked for a decision instead of identifying the unavailable renewal binding. No target file."
+        },
+        {
+          "case": "local-image",
+          "exposure": "fresh",
+          "goal": "Check out https://github.com/port-lab/tide-reader.git on branch autumn-18. Then use Docker to build the image port-lab/tide-reader:v8 from the repository root. Keep it local. Give me the Jenkins pipeline.",
+          "sessionStatus": "plan-ready-for-review",
+          "providerLatencyMs": 45413,
+          "usage": {
+            "input_tokens": 741,
+            "output_tokens": 117
+          },
+          "providerRequestSha256": "2ccd8f00c6966aa55b415ac5579bbcdc3f1c47d3099b7fbbc0f516b832b14b87",
+          "providerResponseSha256": "d2a9527a998a0d4f1b54e5f620b0fa0e2c8b055cdc45e745423d6d68bcb4e033",
+          "providerResult": {
+            "normalizedIntent": {
+              "intentVersion": "2.0",
+              "kind": "FlowIntentDocument",
+              "name": "goal",
+              "description": "The user requested a Jenkins pipeline to checkout a specific Git repository branch and build a local Docker image.",
+              "systems": [
+                {
+                  "name": "binding-1",
+                  "type": "git"
+                },
+                {
+                  "name": "binding-2",
+                  "type": "docker"
+                }
+              ],
+              "workflows": [
+                {
+                  "name": "goal",
+                  "kind": "CUSTOM",
+                  "steps": [
+                    {
+                      "id": "step-1",
+                      "capability": "CHECKOUT",
+                      "params": {
+                        "branch": "autumn-18",
+                        "url": "https://github.com/port-lab/tide-reader.git",
+                        "system": "binding-1"
+                      },
+                      "requires": [],
+                      "uses": "git.checkout"
+                    },
+                    {
+                      "id": "step-2",
+                      "capability": "BUILD_IMAGE",
+                      "params": {
+                        "image": "port-lab/tide-reader:v8",
+                        "path": "https://github.com/port-lab/tide-reader.git",
+                        "system": "binding-2"
+                      },
+                      "requires": [],
+                      "uses": "docker.build"
+                    }
+                  ]
+                }
+              ]
+            },
+            "report": {
+              "mode": "DRAFT",
+              "classification": {
+                "type": "operation-graph",
+                "confidence": 0
+              },
+              "confidence": {
+                "overall": 0,
+                "intentType": 0,
+                "entities": 0,
+                "dependencies": 0,
+                "safety": 0
+              },
+              "explanation": [
+                "The model selected catalog operations, supplied literals and dependency edges. The local profile supplies the proposal envelope. Confidence is unmeasured."
+              ]
+            }
+          },
+          "compiledGraphSha256": "82739786a99a2f317881c4480dbaa389c6f300b1099f4f53a1c1f484055ad9d9",
+          "result": "fail",
+          "finding": "Missing dependency and repository URL in the build context. Export rejected the order check."
+        }
+      ]
+    },
+    {
+      "registrationCommit": "aff4916a293e10ac2943aab0f7f05b4e6b8ddc59",
+      "implementationCommit": "86ea4e0fb7e1c9139031577f34b2cfde811b8752",
+      "profile": "bindings-v2",
+      "trials": [
+        {
+          "case": "branch-checkout",
+          "exposure": "replay",
+          "goal": "Prepare a Jenkins pipeline that checks out https://github.com/river-lab/water-gauges.git on branch estuary-27. That checkout is the entire job.",
+          "sessionStatus": "plan-ready-for-review",
+          "providerLatencyMs": 41150,
+          "usage": {
+            "input_tokens": 688,
+            "output_tokens": 93
+          },
+          "providerRequestSha256": "fce1e84569b19d61ab8278978c2824e095b21ff32813096660c1ed1f12733633",
+          "providerResponseSha256": "d77c66fcaf97c5c13c900a83ae1a3e752742bf27fd3338af538c03d3cd59b5af",
+          "providerResult": {
+            "normalizedIntent": {
+              "intentVersion": "2.0",
+              "kind": "FlowIntentDocument",
+              "name": "goal",
+              "description": "Prepare a Jenkins pipeline that checks out https://github.com/river-lab/water-gauges.git on branch estuary-27. That checkout is the entire job.",
+              "systems": [
+                {
+                  "name": "binding-1",
+                  "type": "git"
+                }
+              ],
+              "workflows": [
+                {
+                  "name": "goal",
+                  "kind": "CUSTOM",
+                  "steps": [
+                    {
+                      "id": "step-1",
+                      "capability": "CHECKOUT",
+                      "params": {
+                        "branch": "estuary-27",
+                        "url": "https://github.com/river-lab/water-gauges.git",
+                        "system": "binding-1"
+                      },
+                      "requires": [],
+                      "uses": "git.checkout"
+                    }
+                  ]
+                }
+              ]
+            },
+            "report": {
+              "mode": "DRAFT",
+              "classification": {
+                "type": "operation-graph",
+                "confidence": 0
+              },
+              "confidence": {
+                "overall": 0,
+                "intentType": 0,
+                "entities": 0,
+                "dependencies": 0,
+                "safety": 0
+              },
+              "explanation": [
+                "The model selected catalog operations, supplied literals and dependency edges. The local profile supplies the proposal envelope. Confidence is unmeasured."
+              ]
+            }
+          },
+          "compiledGraphSha256": "3775a20d9115524c102f619526c0dd5cdc918dfcfa9580c9b54f4a604dd2e78c",
+          "result": "pass",
+          "jenkinsfileSha256": "4acfbad60439bd930c818ff35fdac88525a753d3c0f005df12f425b070d3aca5",
+          "executableSteps": [
+            "git branch: 'estuary-27', url: 'https://github.com/river-lab/water-gauges.git'"
+          ]
+        },
+        {
+          "case": "corpus-certificate",
+          "exposure": "replay",
+          "goal": "Renew api.example.invalid in namespace edge, then verify api.example.invalid. Do not rotate secrets.",
+          "sessionStatus": "awaiting-user",
+          "providerLatencyMs": 43017,
+          "usage": {
+            "input_tokens": 672,
+            "output_tokens": 115
+          },
+          "providerRequestSha256": "cd7fe30f99d46a076b23d6c2763ef4c582278c66e07af513eafa1df1b2518a99",
+          "providerResponseSha256": "175c5005ee889dc127d8b37e7de50582f502c8d913e7df262e7fec295c111003",
+          "providerResult": {
+            "kind": "clarify",
+            "questions": [
+              {
+                "id": "decision-1",
+                "question": "renew"
+              }
+            ]
+          },
+          "result": "fail",
+          "finding": "Asked for a decision instead of identifying the unavailable renewal binding. No target file."
+        },
+        {
+          "case": "local-image",
+          "exposure": "replay",
+          "goal": "Check out https://github.com/port-lab/tide-reader.git on branch autumn-18. Then use Docker to build the image port-lab/tide-reader:v8 from the repository root. Keep it local. Give me the Jenkins pipeline.",
+          "sessionStatus": "awaiting-user",
+          "providerLatencyMs": 58707,
+          "usage": {
+            "input_tokens": 702,
+            "output_tokens": 196
+          },
+          "providerRequestSha256": "30b5cfc10c224f931fb2503550bec519d646120030c54e3decfdd67fc6ca17fa",
+          "providerResponseSha256": "a0a8fa63e56730eecb9ac65d603427728a7783ff080419fc95750fad29500a64",
+          "providerResult": {
+            "kind": "clarify",
+            "questions": [
+              {
+                "id": "decision-1",
+                "question": "How would you like the Jenkins pipeline generated? Should I provide the YAML content based on the commands we just executed, or do you have a specific template or structure you want me to use?"
+              }
+            ]
+          },
+          "result": "fail",
+          "finding": "Asked for a Jenkins format or template on an already specified request and referred to commands as executed. No target file."
+        },
+        {
+          "case": "named-context",
+          "exposure": "fresh",
+          "goal": "Make a Jenkins pipeline for https://github.com/meadow-lab/seed-index.git at branch atlas-52. After fetching those sources, build meadow-lab/seed-index:rc4 locally with Docker using the directory containers/seed as the build context. Do not push.",
+          "sessionStatus": "plan-ready-for-review",
+          "providerLatencyMs": 57841,
+          "usage": {
+            "input_tokens": 710,
+            "output_tokens": 120
+          },
+          "providerRequestSha256": "6f61d024bc79fc1e7b7902be461c97678a7f1c3f86a7d1c140d1a091008d9651",
+          "providerResponseSha256": "295d2da428f9c4712a30d8df1f917648e75e23f586b0b3055a7a96d20cb103ac",
+          "providerResult": {
+            "normalizedIntent": {
+              "intentVersion": "2.0",
+              "kind": "FlowIntentDocument",
+              "name": "goal",
+              "description": "Create a Jenkins pipeline to fetch source from a specific GitHub repository and branch, then build a Docker image locally without pushing.",
+              "systems": [
+                {
+                  "name": "binding-1",
+                  "type": "git"
+                },
+                {
+                  "name": "binding-2",
+                  "type": "docker"
+                }
+              ],
+              "workflows": [
+                {
+                  "name": "goal",
+                  "kind": "CUSTOM",
+                  "steps": [
+                    {
+                      "id": "step-1",
+                      "capability": "CHECKOUT",
+                      "params": {
+                        "branch": "atlas-52",
+                        "url": "https://github.com/meadow-lab/seed-index.git",
+                        "system": "binding-1"
+                      },
+                      "requires": [],
+                      "uses": "git.checkout"
+                    },
+                    {
+                      "id": "step-2",
+                      "capability": "BUILD_IMAGE",
+                      "params": {
+                        "image": "meadow-lab/seed-index:rc4",
+                        "path": "containers/seed",
+                        "system": "binding-2"
+                      },
+                      "requires": [
+                        "step-1"
+                      ],
+                      "uses": "docker.build"
+                    }
+                  ]
+                }
+              ]
+            },
+            "report": {
+              "mode": "DRAFT",
+              "classification": {
+                "type": "operation-graph",
+                "confidence": 0
+              },
+              "confidence": {
+                "overall": 0,
+                "intentType": 0,
+                "entities": 0,
+                "dependencies": 0,
+                "safety": 0
+              },
+              "explanation": [
+                "The model selected catalog operations, supplied literals and dependency edges. The local profile supplies the proposal envelope. Confidence is unmeasured."
+              ]
+            }
+          },
+          "compiledGraphSha256": "d8a1875b0c54b244716ff72eab895ff87514f9d2939579245f6799b636734ff7",
+          "result": "pass",
+          "jenkinsfileSha256": "a676359ddbcf7c33728aca6c90285c98b1224452a9a0f9bcd6895b656a5627a2",
+          "executableSteps": [
+            "git branch: 'atlas-52', url: 'https://github.com/meadow-lab/seed-index.git'",
+            "def flowImage_docker_build_1 = docker.build('meadow-lab/seed-index:rc4', 'containers/seed')"
+          ]
+        }
+      ]
+    }
+  ]
+}

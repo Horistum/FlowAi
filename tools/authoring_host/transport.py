@@ -97,10 +97,42 @@ def capability_catalog(config):
 
 
 def read_capability_catalog(command, timeout):
-    result = invoke(command + ["catalog"], b"", timeout, compiler_environment())
-    marker = b"===== FLOW STANDARD INTENT CATALOG =====\n"
-    require(result["returncode"] == 0 and not result["failure"] and result["stdout"].startswith(marker),
-            "Compiler did not publish the capability catalog")
-    value = loads(result["stdout"][len(marker):])
-    require(isinstance(value, list) and bool(value), "Empty capability catalog")
+    value = _compiler_list(command + ["catalog"], b"FLOW STANDARD INTENT CATALOG", timeout)
+    require(bool(value), "Empty capability catalog")
+    return value
+
+
+def source_goal(command, request, timeout):
+    with tempfile.TemporaryDirectory(prefix="flow-source-goal-") as work:
+        path = Path(work) / "request.json"
+        path.write_bytes(canonical(request))
+        matches = _compiler_list([*command, "goal-contract", str(path)], b"FLOW SOURCE GOAL CONTRACT", timeout)
+    if not matches:
+        return None
+    require(len(matches) == 1 and isinstance(matches[0], dict), "Invalid compiler source-goal contract")
+    result = matches[0]
+    doc = result["requirements"]
+    require(doc["formatVersion"] == 6 and doc["origin"] == "SOURCE_DECLARED", "Invalid source-goal provenance")
+    # Preserve the precise wire shape (including omitted defaults). The native
+    # reader derives and compares every obligation again from these source bytes.
+    return {**result, "requirements": {**doc, "request": request}}
+
+
+def module_bindings(config):
+    compiler = config["compiler"]
+    return _compiler_list([*compiler["argv"], "modules", "--bindings"],
+                          b"FLOW MODULE BINDING CHOICES", config["budget"]["timeoutSeconds"])
+
+
+def _compiler_list(command, title, timeout):
+    result = invoke(command, b"", timeout, compiler_environment())
+    # The JVM may emit startup notices before the CLI sections. Require one
+    # complete section header and parse its entire payload as a single document.
+    marker = b"\n===== " + title + b" =====\n"
+    sections = (b"\n" + result["stdout"]).split(marker, 2)
+    require(result["returncode"] == 0 and not result["failure"] and len(sections) == 2,
+            f"Compiler did not publish {title.decode()}")
+    output = sections[1]
+    value = loads(output)
+    require(isinstance(value, list), f"Invalid compiler response for {title.decode()}")
     return value

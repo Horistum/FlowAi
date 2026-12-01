@@ -76,6 +76,15 @@ def session_view(directory, state):
     result["graphDigest"] = review.get("graphDigest")
     folder = directory / attempt["directory"]
     result["reviewFile"] = str(folder / "review/proposal-review.json")
+    for name in ("source-goal-review.json", "request-fidelity-review.json"):
+        receipt = folder / "review" / name
+        if str(receipt.relative_to(directory)) not in state["files"]:
+            continue
+        fidelity = loads(read(receipt))
+        if fidelity.get("origin") == "SOURCE_DECLARED":
+            result["sourceGoalReview"] = {"state": fidelity["state"], "unmet": [
+                r["id"] for r in fidelity["requirements"] if r["state"] != "SATISFIED"]}
+            break
     if review["semanticAcceptance"] == "accepted":
         proposal = folder / "proposal.json"
         response = loads(read(proposal))["response"]

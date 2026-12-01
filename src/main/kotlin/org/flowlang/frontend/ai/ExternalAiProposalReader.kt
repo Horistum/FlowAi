@@ -51,7 +51,7 @@ object ExternalAiProposalReader {
                 CompilationFrontend.REVIEWED_AI_PROPOSAL,
                 file.absoluteFile.toPath().normalize().toString(), bytes
             )
-            val tree = FlowJson.readTree(BoundedIo.decodeUtf8(bytes), "<proposal>")
+            val tree = FlowJson.readTree(BoundedIo.decodeUtf8(bytes), "<proposal>", preserveDecimals = true)
             val envelope = mapper.treeToValue(tree, ProposalEnvelope::class.java)
             if (envelope.formatVersion != 1) throw ProposalInputException("PROPOSAL_VERSION_UNSUPPORTED", "$.formatVersion", source)
             if (envelope.providerId.isBlank()) throw ProposalInputException("PROPOSAL_REQUIRED_FIELD", "$.providerId", source)

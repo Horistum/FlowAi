@@ -6,6 +6,7 @@ import org.flowlang.io.InputLimits
 import com.fasterxml.jackson.core.JsonProcessingException
 import com.fasterxml.jackson.core.StreamReadFeature
 import com.fasterxml.jackson.core.type.TypeReference
+import com.fasterxml.jackson.databind.DeserializationFeature
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.dataformat.yaml.YAMLFactory
 import java.io.File
@@ -38,11 +39,19 @@ object FlowYaml {
 
     private val mapType = object : TypeReference<LinkedHashMap<String, Any?>>() {}
 
-    fun readMap(file: File): Map<String, Any?> = guarded(file.path) { readMap(ContractReadPolicy.readText(file), file.path) }
+    private val decimalMapper = strictMapper.copy().enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
 
-    fun readMap(text: String, sourceName: String = "<yaml>"): Map<String, Any?> {
-        return readWith(strictMapper, text, mapType, sourceName)
+    fun readMap(file: File): Map<String, Any?> = readMap(file, preserveDecimals = false)
+
+    fun readMap(file: File, preserveDecimals: Boolean): Map<String, Any?> = guarded(file.path) {
+        readMap(ContractReadPolicy.readText(file), file.path, preserveDecimals)
     }
+
+    fun readMap(text: String, sourceName: String = "<yaml>"): Map<String, Any?> =
+        readMap(text, sourceName, preserveDecimals = false)
+
+    fun readMap(text: String, sourceName: String, preserveDecimals: Boolean): Map<String, Any?> =
+        readWith(if (preserveDecimals) decimalMapper else strictMapper, text, mapType, sourceName)
 
     fun <T> read(file: File, type: Class<T>): T = readStrict(file, type)
 

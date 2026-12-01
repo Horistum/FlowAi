@@ -9,6 +9,8 @@ import kotlin.test.*
 import org.flowlang.cli.Json
 import org.flowlang.intent.*
 import org.flowlang.serialization.FlowYaml
+import org.flowlang.modules.SchemaType
+import org.flowlang.modules.SchemaTypeCompatibility
 import org.flowlang.adapters.yaml.IntentYamlLoader as AdapterIntentLoader
 
 class IntentSourceTypeIntegrityTests {
@@ -121,6 +123,35 @@ class IntentSourceTypeIntegrityTests {
         rejection("failure.stopOnError", "INVALID_INTENT_BOOLEAN", "boolean.yaml") {
             IntentYamlLoader.loadText("name: demo\nfailure: {stopOnError: 'false'}", "boolean.yaml")
         }
+    }
+
+    @Test fun authoredAndDefaultIntegersPreserveTheirValueOrRejectAtTheField() {
+        val exact = listOf("0", "9007199254740992", "9007199254740994", "-9223372036854775808")
+        val lossy = listOf("9007199254740993", "-9007199254740993", "9223372036854775807", "9223372036854775808")
+        fun document(literal: String) = "name: survey\nsystems: [{name: sample, type: probe, config: {depth: $literal}}]"
+        for (literal in exact) {
+            val value = IntentYamlLoader.loadText(document(literal)).systems.single().config.getValue("depth")
+            assertEquals(literal, value.asTextOrNull())
+            assertNull(SchemaTypeCompatibility.defaultValidationError(
+                SchemaType.LIST, listOf(literal.toBigInteger())))
+        }
+        for (literal in lossy) {
+            rejection("systems.0.config.depth", "INTENT_NUMBER_PRECISION_LOSS", "survey.yaml") {
+                IntentYamlLoader.loadText(document(literal), "survey.yaml")
+            }
+            assertNotNull(SchemaTypeCompatibility.defaultValidationError(
+                SchemaType.LIST, listOf(literal.toBigInteger())))
+        }
+    }
+
+    @Test fun decimalSourceKeepsItsDigitsUntilTheIntentBoundary() {
+        fun number(literal: String) =
+            IntentYamlLoader.loadText("name: survey\ninputs: [{name: depth, default: $literal}]", "survey.yaml").inputs.single().default
+        for (literal in listOf("9007199254740993.0", "1.00000000000000001", "1e-800")) {
+            rejection("inputs.0.default", "INTENT_NUMBER_PRECISION_LOSS", "survey.yaml") { number(literal) }
+        }
+        assertEquals("0.1", number("0.1").asTextOrNull())
+        assertEquals("7", number("7.0").asTextOrNull())
     }
 
     @Test fun omittedFieldsRetainDocumentedDefaultsAndEmptyCollectionsRemainValid() {

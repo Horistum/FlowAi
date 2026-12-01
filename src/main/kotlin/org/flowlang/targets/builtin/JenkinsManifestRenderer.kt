@@ -45,7 +45,18 @@ class JenkinsManifestRenderer : TargetManifestRenderer {
         }
         sb.appendLine("pipeline {")
         sb.appendLine("  agent any")
-        sb.appendLine("  options { timestamps() }")
+        val ownsCheckout = manifest.jobs.any { job -> job.steps.any { root -> root.flatten().any { step ->
+            val payload = step.rendererPayload
+            payload?.kind == JenkinsProjectionPayloadKinds.JENKINS_STEP && payload.reference == "git"
+        } } }
+        if (ownsCheckout) {
+            sb.appendLine("  options {")
+            sb.appendLine("    timestamps()")
+            sb.appendLine("    skipDefaultCheckout()")
+            sb.appendLine("  }")
+        } else {
+            sb.appendLine("  options { timestamps() }")
+        }
         renderJenkinsParameters(manifest, sb)
         renderJenkinsTriggers(manifest, sb)
         renderJenkinsOpaqueEnvironment(manifest, sb)

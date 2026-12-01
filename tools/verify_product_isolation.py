@@ -47,6 +47,7 @@ BUILD_INPUTS = (
     Path("tools/flow-author"), AUTHORING_MANIFEST,
     Path("gradle/production-source-ownership.gradle.kts"),
     Path("gradle/production-module.gradle.kts"), Path("gradle/cli-application.gradle.kts"),
+    Path("targets/authoring/checkout-deliverables-v1.json"),
     Path("src/main/resources/standard/compatibility/capability-aliases.yaml"), RESOURCE_INVENTORY,
 ) + tuple(MODULES.values()) + tuple(Path(module) / "build.gradle.kts" for module in MODULES)
 OWNERSHIP_REPORT = Path("build/reports/module-ownership/source-ownership.json")

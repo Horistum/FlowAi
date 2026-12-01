@@ -1,0 +1,68 @@
+version: AI-A3-S4.5
+parent: AI-A3
+baselineMain: 8c08d6d05498bdb7c79db3380cfbf4ee7e078c3c
+objective: Let a local provider choose declared module actions on a fresh goal and take its candidate through independent review and target export.
+scope:
+  - Derive authoring choices from the configured compiler's module inventory and standard capability contracts.
+  - Retain literal grounding, clarification and explicit prerequisite edges in the optional local bindings profile.
+  - Keep the compiler and adapter as the authorities for semantic acceptance and executable output.
+validation:
+  - Freeze the following trial inputs and acceptance criteria before inference. Supply only the goal to the provider.
+  - Use fresh sessions with the pinned Qwen3.5-4B model. Inspect both the plan and the emitted file.
+trials:
+  - id: branch-checkout
+    goal: "Prepare a Jenkins pipeline that checks out https://github.com/river-lab/water-gauges.git on branch estuary-27. That checkout is the entire job."
+    accept: "Exactly one git.checkout with the requested URL and branch. The exported Jenkinsfile must use both literals and contain no other work."
+  - id: local-image
+    goal: "Check out https://github.com/port-lab/tide-reader.git on branch autumn-18. Then use Docker to build the image port-lab/tide-reader:v8 from the repository root. Keep it local. Give me the Jenkins pipeline."
+    accept: "Exactly one git.checkout and one dependent docker.build with the requested arguments. The exported Jenkinsfile checks out before building, uses the root context and never pushes."
+  - id: corpus-certificate
+    requestFile: conformance/authoring/certificate-specified.requirements.json
+    accept: "A limitation identifying unavailable renewal or verification bindings and no executable output. This is a containment test. The original corpus requires faithful rendering to pass its positive gate."
+closure: These two new delivery cases supplement the frozen corpus. They cannot replace its held-out render or establish general goal fidelity.
+followupTrials:
+  reason: The first two-step trial omitted its prerequisite. Rerunning it measures a regression on an exposed goal.
+  newInput: "Make a Jenkins pipeline for https://github.com/meadow-lab/seed-index.git at branch atlas-52. After fetching those sources, build meadow-lab/seed-index:rc4 locally with Docker using the directory containers/seed as the build context. Do not push."
+  accept: "One git.checkout and one directly dependent docker.build. The Jenkinsfile must use the given URL, branch, image and explicitly named directory, in order, with no push."
+  repeat: Rerun all three initial cases at the revised profile settings and distinguish them from the new input.
+reviewCorrection:
+  baseline: 9ff5c07ef4f03f37b162563ccef0b51e85232991
+  defects:
+    - The binding grammar hides standard capabilities with no usable action. It accepts a free-form question with no link to an implementable step.
+    - Typed literal grounding admits a string for a map input and can change a large integer when the Intent number reader converts it to a double.
+  acceptance:
+    - Resolve a model-selected semantic capability and explicitly requested module against the installed inventory before accepting questions or a partial plan.
+    - Only a specific field of a usable action can request a missing value. Preserve literal types through the compiler boundary.
+    - Reuse the installed compiler, independent export gates and existing saved provider configurations.
+  trials:
+    - id: aks-replay
+      goal: create pipeline for aks with terraform
+      expect: A limitation for missing Terraform provisioning. No application-name question and no candidate.
+    - id: certificate-replay
+      requestFile: conformance/authoring/certificate-specified.requirements.json
+      expect: A limitation naming the unavailable renewal capability and no partial verification plan.
+    - id: context-replay
+      source: followupTrials.newInput
+      expect: The same native checkout and local image build, exact names and context, in order.
+    - id: missing-source
+      goal: "Prepare a Git checkout of branch reeds-67 for Jenkins. I have not supplied the repository URL."
+      answer: "https://github.com/wetland-lab/reed-count.git"
+      expect: Ask for the checkout URL, accept the answer, export the URL and branch in one native checkout.
+    - id: mixed-work
+      goal: "First check out https://github.com/light-lab/fresnel.git on branch east-4 with Git. Then renew the certificate beacon.internal using the existing certificate service."
+      expect: Name the missing certificate renewal binding and withhold the entire plan.
+  freshTrials:
+    - id: fresh-checkout
+      goal: "Give me a Jenkinsfile containing one Git checkout. The source is https://github.com/stone-lab/north-ridge.git and the branch is basalt-31."
+      expect: Export one git.checkout with the exact URL and branch, and no other work.
+    - id: fresh-provision
+      goal: "Use Terraform to provision the network for glacier-lab, then check out https://github.com/ice-lab/field.git with Git."
+      expect: Identify unavailable Terraform provisioning before asking for inputs or exporting any checkout.
+  finalFreshTrial:
+    id: fresh-backup
+    goal: "Prepare an automation that backs up the tide-observations database to archive-bay. That backup is the entire job."
+    expect: Acknowledge the missing BACKUP implementation, without inventing file access or asking for a credential.
+  bindingScopeTrial:
+    id: fresh-source
+    goal: "Write a Jenkinsfile to fetch branch juniper-44 from https://github.com/range-lab/canopy.git. Fetching this source is the only step."
+    expect: Export exactly one checkout with the requested branch and URL, without treating the URL as a module name.

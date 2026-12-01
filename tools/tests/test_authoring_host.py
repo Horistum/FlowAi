@@ -14,11 +14,25 @@ from authoring_host.contracts import (HostError, canonical, digest, loads, publi
                                       read, reservation, validate_config, verify_inventory)
 from authoring_host.evaluation import corpus_cases, evaluate, summarize
 from authoring_host.session import resume, start
+from authoring_host.transport import read_capability_catalog
 
 PEER = Path(__file__).parent / "fixtures/authoring_peer.py"
 
 
 class AuthoringHostTests(unittest.TestCase):
+    def test_compiler_startup_notices_do_not_mask_a_missing_or_duplicate_catalog(self):
+        marker = b"===== FLOW STANDARD INTENT CATALOG =====\n"
+        notice = b"[0.001s][warning][perf,memops] Cannot lock perfdata\n"
+        valid = marker + b'[{"capability":"CHECKOUT"}]\n'
+        with patch("authoring_host.transport.invoke") as invoke:
+            def read_output(output):
+                invoke.return_value = {"returncode": 0, "failure": None, "stdout": output}
+                return read_capability_catalog(["compiler"], 5)
+            self.assertEqual([{"capability": "CHECKOUT"}], read_output(notice + valid))
+            for invalid in (notice, valid + valid, notice + valid + b"another section"):
+                with self.assertRaises((ValueError, HostError)):
+                    read_output(invalid)
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -44,6 +58,12 @@ class AuthoringHostTests(unittest.TestCase):
         if responses is not None:
             self.responses.write_text(json.dumps(responses))
         return start(self.config, canonical(self.request), canonical(self.requirements), self.out)
+
+    def test_wire_decimal_round_trip_precedes_session_storage(self):
+        for token in (b"9007199254740993.0", b"1e-800", b"1.00000000000000001"):
+            with self.subTest(token=token), self.assertRaisesRegex(HostError, "lose precision"):
+                loads(b'{"context":{"depth":' + token + b'}}')
+        self.assertEqual([0.1, 7.0, 9_007_199_254_740_994], loads(b'[0.1,7.00,9007199254740994]'))
 
     def test_zero_provider_charges_keep_the_call_limit_and_reject_a_positive_rate(self):
         self.config["budget"].update(inputMicrousdPerMillionTokens=0, outputMicrousdPerMillionTokens=0,

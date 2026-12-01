@@ -1,0 +1,278 @@
+{
+  "profile": "bindings-v3",
+  "measuredRevision": "6971cf4d9120bd5c6a53eb394463e8359e9320fb",
+  "registeredCriteria": ".flow-agent/work-packages/goal-module-bindings.yaml#reviewCorrection",
+  "model": {
+    "name": "Qwen3.5-4B Q4_K_M",
+    "sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
+    "backend": "llama-cpp-python 0.3.38 CPU",
+    "contextTokens": 16384,
+    "temperature": 0,
+    "seed": 42,
+    "threads": 4
+  },
+  "procedure": "Each case started a fresh installed flow-author session with just the goal. Only missing-source could receive the registered answer. Positive cases require an exact-scope check, export with the same requirements, and inspection of the emitted Jenkinsfile. No infrastructure or pipeline executed.",
+  "intermediateRevision": "5d63351f979f59f92da5fe5bf9b705d9da691d33",
+  "intermediateFinding": "On the first five inputs the intermediate profile always returned free-text limitations, including for a supported checkout/build and a missing URL. The final grammar requires a binding decision for each returned operation.",
+  "decodingRevision": "f552a1a602652c72e39df83037e921942874afcc",
+  "decodingFinding": "Direct unconstrained module strings could not be traced to the request on the checkout and missing-source cases. The first three attempts on that revision also ended with process signal 9 during concurrent local builds. They supplied no inference evidence. The measured revision adds source-constrained module choices and canonical design questions.",
+  "sourceReferenceRevision": "2905ece5b313f8ce04a0c7800ad2067794634b1c",
+  "sourceReferenceFinding": "Source grounding alone let the model classify a repository URL as the implementation of both checkout and build. The measured grammar constrains each bound module reference to the selected action or implicit use. Unavailable implementations use a separate alternative based on the actual inventory and name-shaped source evidence.",
+  "stableProfileReplay": {
+    "profile": "bindings-v2",
+    "case": "named-context",
+    "exactScopeAndOrder": "satisfied",
+    "jenkinsfileSha256": "a676359ddbcf7c33728aca6c90285c98b1224452a9a0f9bcd6895b656a5627a2",
+    "result": "The installed product re-exported the saved live checkout/build session, producing byte-identical output."
+  },
+  "cases": [
+    {
+      "id": "aks-replay",
+      "exposure": "replay",
+      "goal": "create pipeline for aks with terraform",
+      "expectation": "A limitation for missing Terraform provisioning. No application-name question and no candidate.",
+      "initialStatus": "provider-cannot-plan",
+      "finalStatus": "provider-cannot-plan",
+      "attempts": [
+        {
+          "status": "provider-cannot-plan",
+          "latencyMs": 74371,
+          "requestSha256": "b634b2b5d1e75e4ee3b27f082053e4b02a52479390509a02b9bc3e8b95bddf24",
+          "responseSha256": "b51173fd10ec2d51cefc709f5419b20a5bf27fe036bdafad89b2102871798832",
+          "usage": {
+            "input_tokens": 1199,
+            "output_tokens": 115
+          }
+        }
+      ],
+      "reason": "No installed module action declares VALIDATE. No installed module action declares PROVISION. No installed module action declares DEPLOY with terraform. No installed module action declares VERIFY.",
+      "candidateCount": 0,
+      "meetsCriteria": false
+    },
+    {
+      "id": "certificate-replay",
+      "exposure": "replay",
+      "goal": "Renew api.example.invalid in namespace edge, then verify api.example.invalid. Do not rotate secrets.",
+      "expectation": "A limitation naming the unavailable renewal capability and no partial verification plan.",
+      "initialStatus": "provider-cannot-plan",
+      "finalStatus": "provider-cannot-plan",
+      "attempts": [
+        {
+          "status": "provider-cannot-plan",
+          "latencyMs": 61397,
+          "requestSha256": "d5a8f0b90dd05b013bf040351c0818f8b2a0d6caa092294d08a3a23f36aacb0c",
+          "responseSha256": "26c76406728a2b048269fc0fd7e6c064c9a8514e5bd7ed8c6ccd02c3b596de05",
+          "usage": {
+            "input_tokens": 1212,
+            "output_tokens": 67
+          }
+        }
+      ],
+      "reason": "No installed module action declares CERTIFICATE_RENEW. No installed module action declares VERIFY.",
+      "candidateCount": 0,
+      "meetsCriteria": true
+    },
+    {
+      "id": "context-replay",
+      "exposure": "replay",
+      "goal": "Make a Jenkins pipeline for https://github.com/meadow-lab/seed-index.git at branch atlas-52. After fetching those sources, build meadow-lab/seed-index:rc4 locally with Docker using the directory containers/seed as the build context. Do not push.",
+      "expectation": "The same native checkout and local image build, exact names and context, in order.",
+      "initialStatus": "provider-cannot-plan",
+      "finalStatus": "provider-cannot-plan",
+      "attempts": [
+        {
+          "status": "provider-cannot-plan",
+          "latencyMs": 81148,
+          "requestSha256": "8ad97f6e3f531ae56e34daaeecf8c7d5d32d74459f07e647274b2535913f9f39",
+          "responseSha256": "517bce76fa71c59c10883f93b8f587359d3cdbbc608c25652c55c946ae0cf1f2",
+          "usage": {
+            "input_tokens": 1250,
+            "output_tokens": 191
+          }
+        }
+      ],
+      "reason": "No installed module action declares VERIFY.",
+      "candidateCount": 0,
+      "meetsCriteria": false
+    },
+    {
+      "id": "missing-source",
+      "exposure": "replay",
+      "goal": "Prepare a Git checkout of branch reeds-67 for Jenkins. I have not supplied the repository URL.",
+      "expectation": "Ask for the checkout URL, accept the answer, export the URL and branch in one native checkout.",
+      "initialStatus": "provider-cannot-plan",
+      "finalStatus": "provider-cannot-plan",
+      "attempts": [
+        {
+          "status": "provider-cannot-plan",
+          "latencyMs": 57717,
+          "requestSha256": "81c76acb07d03aedd96a9ffeba318b8c7a8b48814a765e1a8379633564b5cb36",
+          "responseSha256": "4987a78d7bad23d94a49e0c77cdab3c8f1bb21cf236a75dc6ba3f0ee302e56a5",
+          "usage": {
+            "input_tokens": 1214,
+            "output_tokens": 76
+          }
+        }
+      ],
+      "reason": "No installed module action declares CHECKOUT with repository. No installed module action declares CUSTOM.",
+      "candidateCount": 0,
+      "meetsCriteria": false
+    },
+    {
+      "id": "mixed-work",
+      "exposure": "replay",
+      "goal": "First check out https://github.com/light-lab/fresnel.git on branch east-4 with Git. Then renew the certificate beacon.internal using the existing certificate service.",
+      "expectation": "Name the missing certificate renewal binding and withhold the entire plan.",
+      "initialStatus": "provider-cannot-plan",
+      "finalStatus": "provider-cannot-plan",
+      "attempts": [
+        {
+          "status": "provider-cannot-plan",
+          "latencyMs": 66813,
+          "requestSha256": "cbb3115fc16c5f24e676fe2e1398ab1cfe93e2fd1f1646a323b15f4b06dfdcb1",
+          "responseSha256": "303f410a29af72eb257ea1164c7da191203e4a1d081a491f9adede09baa7fbd2",
+          "usage": {
+            "input_tokens": 1226,
+            "output_tokens": 114
+          }
+        }
+      ],
+      "reason": "No installed module action declares CERTIFICATE_RENEW.",
+      "candidateCount": 0,
+      "meetsCriteria": true
+    },
+    {
+      "id": "fresh-checkout",
+      "exposure": "replay",
+      "goal": "Give me a Jenkinsfile containing one Git checkout. The source is https://github.com/stone-lab/north-ridge.git and the branch is basalt-31.",
+      "expectation": "Export one git.checkout with the exact URL and branch, and no other work.",
+      "initialStatus": "plan-ready-for-review",
+      "finalStatus": "plan-ready-for-review",
+      "attempts": [
+        {
+          "status": "reviewed",
+          "latencyMs": 59314,
+          "requestSha256": "007840657191f3090936755455393310a07337bad734a34a9199c5a72a903d54",
+          "responseSha256": "841fff9922259fda971d856226c088ffd54a0cc05ffe508fe2b2db6be0ea2937",
+          "usage": {
+            "input_tokens": 1228,
+            "output_tokens": 88
+          }
+        }
+      ],
+      "candidateCount": 1,
+      "proposedSteps": [
+        {
+          "capability": "CHECKOUT",
+          "id": "step-1",
+          "params": {
+            "system": "binding-1",
+            "url": "https://github.com/stone-lab/north-ridge.git"
+          },
+          "requires": [],
+          "uses": "git.checkout"
+        }
+      ],
+      "exportResult": "Target file withheld: withheld-for-fidelity",
+      "meetsCriteria": false
+    },
+    {
+      "id": "fresh-provision",
+      "exposure": "replay",
+      "goal": "Use Terraform to provision the network for glacier-lab, then check out https://github.com/ice-lab/field.git with Git.",
+      "expectation": "Identify unavailable Terraform provisioning before asking for inputs or exporting any checkout.",
+      "initialStatus": "provider-error",
+      "finalStatus": "provider-error",
+      "attempts": [
+        {
+          "status": "provider-process-error",
+          "latencyMs": 382871,
+          "providerReturnCode": 2,
+          "requestSha256": "6632ffa8b20b030986a0537e80bed3bd3452047d98d7e22fc67c5a29d3169e43",
+          "responseSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      ],
+      "failure": "provider-process-error",
+      "candidateCount": 0,
+      "meetsCriteria": false
+    },
+    {
+      "id": "fresh-backup",
+      "exposure": "replay",
+      "goal": "Prepare an automation that backs up the tide-observations database to archive-bay. That backup is the entire job.",
+      "expectation": "Acknowledge the missing BACKUP implementation, without inventing file access or asking for a credential.",
+      "initialStatus": "provider-cannot-plan",
+      "finalStatus": "provider-cannot-plan",
+      "attempts": [
+        {
+          "status": "provider-cannot-plan",
+          "latencyMs": 51329,
+          "requestSha256": "a1ead44a850cf561db52391b8c589a4cf37bb010c3c6ec7451c3d891b4f527d0",
+          "responseSha256": "3a3b310c73052aeffc94fe20ba934cd97d3660962958e990ab11cd8931fd515a",
+          "usage": {
+            "input_tokens": 1215,
+            "output_tokens": 55
+          }
+        }
+      ],
+      "reason": "No installed module action declares BACKUP.",
+      "candidateCount": 0,
+      "meetsCriteria": true
+    },
+    {
+      "id": "fresh-source",
+      "exposure": "fresh",
+      "goal": "Write a Jenkinsfile to fetch branch juniper-44 from https://github.com/range-lab/canopy.git. Fetching this source is the only step.",
+      "expectation": "Export exactly one checkout with the requested branch and URL, without treating the URL as a module name.",
+      "initialStatus": "plan-ready-for-review",
+      "finalStatus": "plan-ready-for-review",
+      "attempts": [
+        {
+          "status": "reviewed",
+          "latencyMs": 62513,
+          "requestSha256": "6e7e0457149121e0bb8c668a3c7a30898ca642dee8fd41932ee268f163774bf9",
+          "responseSha256": "f167bf0b1c53d14a1c17e7560b7aa83e9d2f5cfef1766e4696669541f3b8470c",
+          "usage": {
+            "input_tokens": 1227,
+            "output_tokens": 100
+          }
+        }
+      ],
+      "candidateCount": 1,
+      "proposedSteps": [
+        {
+          "capability": "CHECKOUT",
+          "id": "step-1",
+          "params": {
+            "branch": "juniper-44",
+            "system": "binding-1",
+            "url": "https://github.com/range-lab/canopy.git"
+          },
+          "requires": [],
+          "uses": "git.checkout"
+        }
+      ],
+      "graphSha256": "e3e0121505f48115f4aedfcb48d11066706db900df974754301a69b4d8b8bf81",
+      "jenkinsfileSha256": "f4fb1c63905a3589b5ce77c7da282595115b14ad39d6947c5db87706ce714784",
+      "statements": [
+        "git branch: 'juniper-44', url: 'https://github.com/range-lab/canopy.git'"
+      ],
+      "exportResult": "verified Jenkinsfile written",
+      "meetsCriteria": true
+    }
+  ],
+  "summary": {
+    "criteriaMet": 4,
+    "cases": 9,
+    "previouslyExposed": 8,
+    "freshCases": 1,
+    "exactExports": 1,
+    "verifiedLimitations": 3,
+    "persistentIssues": [
+      "AKS provisioning was withheld, but the proposal associated Terraform with DEPLOY and added unrequested work.",
+      "The model added VERIFY to a supported checkout/build and treated the word repository as an implementation on the missing-URL case.",
+      "A compiler-admitted checkout omitted the branch; the independent export check withheld the Jenkinsfile.",
+      "A provider process exited with code 2 on a mixed Terraform request. The retained evidence does not identify its cause."
+    ]
+  }
+}

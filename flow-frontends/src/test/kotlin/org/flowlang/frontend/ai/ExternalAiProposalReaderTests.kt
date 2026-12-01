@@ -7,6 +7,7 @@ import kotlin.test.*
 import org.flowlang.compiler.CompilationResult
 import org.flowlang.frontend.FrontendCompilerComposition
 import org.flowlang.frontend.intent.IntentYamlFrontend
+import org.flowlang.intent.asTextOrNull
 import org.flowlang.io.InputLimits
 import org.flowlang.modules.ModuleRegistry
 
@@ -35,6 +36,21 @@ class ExternalAiProposalReaderTests {
         val revised = assertIs<CompilationResult.Accepted>(ReviewedAiProposalFrontend(compiler).compile(changed)).unit
         assertEquals(unit.graphDigest, revised.graphDigest)
         assertNotEquals(unit.source.sha256, revised.source.sha256)
+    }
+
+    @Test fun checkoutDepthCannotChangeBetweenAuthoredJsonAndReview() {
+        fun depth(literal: String) = valid.replace("\"branch\": \"main\"", "\"branch\": \"main\", \"depth\": $literal")
+        for (literal in listOf("9007199254740993", "9007199254740993.0", "1.00000000000000001", "1e-800")) {
+            withInput(depth(literal)) { file ->
+                val failure = assertFailsWith<ProposalInputException> { ExternalAiProposalReader.read(file) }
+                assertEquals("INTENT_NUMBER_PRECISION_LOSS", failure.code)
+                assertEquals("$.response.normalizedIntent.workflows[0].steps[0].params.*", failure.field)
+            }
+        }
+        withInput(depth("9007199254740994")) { file ->
+            val workflow = ExternalAiProposalReader.read(file).proposal.response.normalizedIntent.workflows.single()
+            assertEquals("9007199254740994", workflow.steps.first().params["depth"].asTextOrNull())
+        }
     }
 
     @Test fun rejectsDuplicateKeysTrailingContentAndUnknownFieldsAtEveryBoundary() {

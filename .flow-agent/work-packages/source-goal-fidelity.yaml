@@ -1,0 +1,15 @@
+version: AI-A3-S4.6
+baseline: 980a6023af5352123719df7e55ac93e99721479f
+objective: Carry explicit requirements from the original goal through authoring, independent graph review and target export.
+decision: Prioritize fidelity to the source before promoting another model profile or adding an orchestration adapter.
+sequence:
+  - S4.6 captures a completely recognized single checkout goal before provider dispatch. Validate the repository, branch, operation scope and requested target independently of the proposed steps.
+  - S4.7 extends clause coverage to multiple operations, prohibitions and dependency relations. Track unconsumed clauses and use independent unseen goals before widening automatic admission.
+  - S4.8 separates managed resource, requested implementation and orchestration target for ambiguous infrastructure goals. Ask a focused question where the interpretations change the deliverable.
+acceptance:
+  original: Give me a Jenkinsfile containing one Git checkout. The source is https://github.com/stone-lab/north-ridge.git and the branch is basalt-31.
+  fresh: Write a Jenkinsfile to fetch branch moraine-86 from https://github.com/peak-lab/watershed.git. Fetching this source is the only step.
+  positive: Export exactly one native checkout of the supplied URL and branch without --expect.
+  mutations: Withhold export for an omitted branch, a replaced branch, a different repository, an extra operation or a different target. Recheck historical sessions and standalone proposals with weaker CLI expectations.
+  scope: Full-input recognition only. An unrecognized goal requires independent review. Keep parser-generated evidence distinct from human confirmation.
+  evidence: Exercise the installed host, mutated proposals and a fresh local-model session. Report live outcomes separately from controlled compiler tests.

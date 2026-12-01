@@ -4,12 +4,19 @@ import org.flowlang.safety.StandardEnvironmentSafetyPolicyNotes
 import org.flowlang.frontend.FrontendCompilerComposition
 
 import java.io.File
+import org.flowlang.frontend.ai.RequestRequirementsReader
 import org.flowlang.adapters.maturity.AdapterTargetMaturityPublisher
 import org.flowlang.adapters.yaml.TargetRegistryYamlLoader
 import org.flowlang.capabilities.CompatibilityAnalyzer
 import org.flowlang.compiler.FlowCompilationService
 import org.flowlang.compiler.requireAccepted
 import org.flowlang.frontend.source.FlowSourceFrontend
+import org.flowlang.intent.CanonicalIntentMeaningAuthority
+import org.flowlang.intent.IntentSystemTypeAuthority
+import org.flowlang.modules.ContinuityContract
+import org.flowlang.modules.SchemaType
+import org.flowlang.modules.SchemaTypeCompatibility
+import org.flowlang.modules.SchemaValueKind
 import org.flowlang.modules.ModuleContractAnalyzer
 import org.flowlang.modules.ModuleRegistry
 import org.flowlang.preview.PlanPreview
@@ -22,6 +29,7 @@ internal object StandardCliCommands {
     val names: Set<String> = setOf(
         "flow",
         "catalog",
+        "goal-contract",
         "targets",
         "modules",
         "scenarios",
@@ -32,8 +40,12 @@ internal object StandardCliCommands {
         when (command) {
             "flow" -> runFlow(args, output, requireNotNull(contractRoot))
             "catalog" -> runCatalog(args, output)
+            "goal-contract" -> {
+                val contract = RequestRequirementsReader.readSourceGoal(File(args.positionals.single()))
+                output.section("FLOW SOURCE GOAL CONTRACT", listOfNotNull(contract))
+            }
             "targets" -> runTargets(output, requireNotNull(contractRoot))
-            "modules" -> runModules(output, requireNotNull(contractRoot))
+            "modules" -> runModules(args, output, requireNotNull(contractRoot))
             "scenarios" -> runScenarios(args, output)
             "scenario" -> runScenario(args, output)
             else -> error("Unsupported explicit standard command '$command'.")
@@ -80,8 +92,53 @@ internal object StandardCliCommands {
         )
     }
 
-    private fun runModules(output: CliOutputCollector, contractRoot: File) {
-        output.section("FLOW CAPABILITY MODULE CONTRACT REPORT", ModuleContractAnalyzer.analyze(moduleRegistry(contractRoot)))
+    /** Declared action inputs; adapter support is assessed separately on an actual plan. */
+    private data class ModuleBindingChoice(
+        val uses: String,
+        val capabilities: List<String>,
+        val requiredSystemConfig: Map<String, List<String>>,
+        val inputs: Map<String, String>,
+        val requiredInputs: List<String>,
+        val sensitiveInputs: List<String>,
+        val literalKinds: Map<String, List<String>>,
+        val continuity: ContinuityContract,
+        val additionalParams: Boolean
+    )
+
+    private fun runModules(args: CliArguments, output: CliOutputCollector, contractRoot: File) {
+        val registry = moduleRegistry(contractRoot)
+        if (!args.has(CliFlagOption.BINDINGS)) {
+            output.section("FLOW CAPABILITY MODULE CONTRACT REPORT", ModuleContractAnalyzer.analyze(registry))
+            return
+        }
+        val bindings = registry.allModules().sortedBy { it.name }.flatMap { module ->
+            module.actions.toSortedMap().values.filter { it.implementedCapabilities.isNotEmpty() }.map { action ->
+                val systems = action.targetTypes.sorted().filter {
+                    IntentSystemTypeAuthority.bindingType(it) in action.targetTypes
+                }.associateWith { type ->
+                    val system = module.systemTypes.getValue(IntentSystemTypeAuthority.bindingType(type))
+                    system.input.filterValues { it.required }.keys.sorted()
+                }
+                ModuleBindingChoice(
+                    uses = "${module.name}.${action.name}",
+                    capabilities = action.implementedCapabilities.sorted(),
+                    requiredSystemConfig = systems,
+                    inputs = (action.input - CanonicalIntentMeaningAuthority.BINDING_METADATA_PARAMS)
+                        .mapValues { it.value.type.wireName }.toSortedMap(),
+                    requiredInputs = action.input.filterValues { it.required && it.defaultValue == null }.keys.sorted(),
+                    sensitiveInputs = action.input.filterValues { it.sensitive || it.type == SchemaType.SECRET }.keys.sorted(),
+                    literalKinds = (action.input.values.map { it.type } + SchemaType.ANY).distinct().associate { fieldType ->
+                        fieldType.wireName to SchemaValueKind.entries.filter { kind ->
+                            kind != SchemaValueKind.SECRET && kind != SchemaValueKind.DYNAMIC &&
+                                SchemaTypeCompatibility.accepts(fieldType, kind)
+                        }.map { it.wireName }
+                    },
+                    continuity = action.continuity,
+                    additionalParams = action.additionalParams
+                )
+            }
+        }
+        output.section("FLOW MODULE BINDING CHOICES", bindings)
     }
 
     private fun runScenarios(args: CliArguments, output: CliOutputCollector) {

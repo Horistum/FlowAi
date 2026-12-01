@@ -38,6 +38,7 @@ BUILD_INPUTS = (
     Path("gradle/wrapper/gradle-wrapper.properties"),
     Path("gradle/production-source-ownership.gradle.kts"),
     Path("gradle/production-module.gradle.kts"),
+    Path("targets/authoring/checkout-deliverables-v1.json"),
     Path("src/main/resources/standard/compatibility/capability-aliases.yaml"),
 ) + tuple(MODULES.values()) + tuple(Path(module) / "build.gradle.kts" for module in MODULES)
 

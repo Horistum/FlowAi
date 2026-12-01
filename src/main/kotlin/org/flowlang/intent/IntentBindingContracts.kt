@@ -115,8 +115,7 @@ object IntentBindingContractAuthority {
         null -> IntentNull()
         is String -> IntentString(value)
         is Boolean -> IntentBoolean(value)
-        is Byte, is Short, is Int, is Long -> IntentNumber((value as Number).toDouble(), isInteger = true)
-        is Float, is Double -> IntentNumber((value as Number).toDouble(), isInteger = false)
+        is Number -> requireNotNull(IntentNumber.fromLiteral(value)) { "Binding default '$path' cannot represent this number." }
         is List<*> -> IntentList(value.mapIndexed { index, item -> defaultIntentValue(item, "$path[$index]") })
         is Map<*, *> -> IntentObject(value.entries.associate { (key, item) ->
             val name = key as? String ?: error("Binding default '$path' contains a non-text object key.")

@@ -1,5 +1,5 @@
 project: Flow
-stateVersion: 159
+stateVersion: 160
 
 currentVersion: "0.9.5"
 currentPackage: "flow-core-prod-v0_9_5_universal_model_completion.zip"
@@ -911,6 +911,24 @@ recoveryBoundedAuthoring:
   status: candidate
   workPackage: .flow-agent/work-packages/bounded-authoring-host.yaml
   report: .flow-agent/reports/bounded-authoring-host.md
+  sourceGoalFidelity:
+    selectedSlice: AI-A3-S4.6
+    workPackage: .flow-agent/work-packages/source-goal-fidelity.yaml
+    nextSlice: S4.7-preserve-multiple-source-clauses-prohibitions-and-dependencies
+    recoveryClosure: false
+  goalAuthoringBindings:
+    selectedSlice: AI-A3-S4.5
+    baselineMain: 8c08d6d05498bdb7c79db3380cfbf4ee7e078c3c
+    predecessorPullRequest: 282
+    profile: bindings-v2
+    experimentalProfile: bindings-v3
+    decisionReport: .flow-agent/reports/goal-module-binding-decisions.json
+    workPackage: .flow-agent/work-packages/goal-module-bindings.yaml
+    report: .flow-agent/reports/goal-module-bindings.json
+    supplementalLiveRender: Jenkins checkout and ordered local Docker build with an explicit context
+    heldOutRenderVerified: false
+    recoveryClosure: false
+    nextSlice: S4-preserve-requested-operations-and-arguments-before-bindings-profile-promotion
   goalAuthoringReview:
     selectedSlice: AI-A3-S4.4
     baselineMain: 2c0f5760fc169921d7ee47fe7fba4ba0545bebac

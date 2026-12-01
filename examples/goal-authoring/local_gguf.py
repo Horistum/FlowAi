@@ -105,9 +105,10 @@ def configure(args):
     argv = [sys.executable, str(source), "generate", str(model)]
     version_label = "llama-cpp-python/" + backend
     profile = args.profile or ("operations" if args.download_example else "full")
-    if profile == "operations":
-        argv.extend(["--profile", "operations"])
-        version_label += "/operations-v2"
+    if profile != "full":
+        argv.extend(["--profile", profile])
+        version_label += "/" + {"operations": "operations-v2", "bindings": "bindings-v2",
+                                "bindings-v3": "bindings-v3"}[profile]
     config = {"formatVersion": 1,
               "provider": {"id": "local-gguf", "model": model_id, "version": version_label,
                            "evidenceKind": "live", "credentialEnv": [],
@@ -117,6 +118,8 @@ def configure(args):
                          "maxCalls": 3, "maxRepairs": 1, "maxTotalTokens": 456144,
                          "inputMicrousdPerMillionTokens": 0, "outputMicrousdPerMillionTokens": 0,
                          "maxCostMicrousd": 0, "timeoutSeconds": 900}}
+    if profile in ("bindings", "bindings-v3"):
+        config["provider"]["includeModuleBindings"] = True
     payload = json.dumps(config, indent=2) + "\n"
     args.out.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=args.out.parent, mode="w", encoding="utf-8") as out:
@@ -140,6 +143,13 @@ def model_messages(payload):
             {"role": "user", "content": compact({**inputs, "request": request})}]
 
 
+def completion_result(choice, dialogue):
+    if dialogue is not None and choice["finish_reason"] == "length":
+        return {"kind": "cannot-plan", "reason": "The local model reached its output token limit before completing the plan."}
+    value = json.loads(choice["message"]["content"])
+    return dialogue.reply(value) if dialogue is not None else value
+
+
 def generate(model, profile):
     from llama_cpp import Llama, LlamaGrammar
     payload = json.load(sys.stdin)
@@ -147,9 +157,16 @@ def generate(model, profile):
     if payload["schema"] != "command-reasoning/v2" or payload["model"] != model_id:
         raise ValueError("Provider protocol or GGUF digest changed.")
     dialogue = None
-    if profile == "operations":
-        from operations_profile import OperationDialogue
-        dialogue = OperationDialogue(payload)
+    if profile != "full":
+        if profile in ("bindings", "bindings-v3") and "sourceOperation" in payload["input"]:
+            from operations_profile import SourceOperationDialogue
+            dialogue = SourceOperationDialogue(payload)
+        elif profile == "bindings-v3":
+            from binding_profile import BindingDialogue
+            dialogue = BindingDialogue(payload)
+        else:
+            from operations_profile import OperationDialogue
+            dialogue = OperationDialogue(payload, bindings=profile == "bindings")
         decoding = {"grammar": LlamaGrammar.from_json_schema(json.dumps(dialogue.schema()), verbose=False)}
         messages = dialogue.messages()
     else:
@@ -159,11 +176,7 @@ def generate(model, profile):
                 n_threads_batch=min(4, os.cpu_count() or 1), verbose=False)
     answer = llm.create_chat_completion(messages, **decoding,
                                         temperature=0, seed=42, max_tokens=2048)
-    result = json.loads(answer["choices"][0]["message"]["content"])
-    if dialogue is not None:
-        if answer["choices"][0]["finish_reason"] == "length":
-            raise ValueError("Incomplete operation reply.")
-        result = dialogue.reply(result)
+    result = completion_result(answer["choices"][0], dialogue)
     usage = answer["usage"]
     print(json.dumps({"schema": "command-reasoning/v2", "result": result,
                       "usage": {"input_tokens": usage["prompt_tokens"], "output_tokens": usage["completion_tokens"]},
@@ -183,9 +196,9 @@ def main():
     setup.add_argument("--out", type=Path, default=default_config)
     inference = commands.add_parser("generate")
     inference.add_argument("model", type=Path)
-    setup.add_argument("--profile", choices=("full", "operations"),
+    setup.add_argument("--profile", choices=("full", "operations", "bindings", "bindings-v3"),
                        help="Defaults to operations for a downloaded example and full for an existing model file")
-    inference.add_argument("--profile", choices=("full", "operations"), default="full")
+    inference.add_argument("--profile", choices=("full", "operations", "bindings", "bindings-v3"), default="full")
     args = parser.parse_args()
     try:
         if args.command == "configure":

@@ -14,6 +14,7 @@ import org.flowlang.serialization.FlowJson
 class CapturedRequestRequirements internal constructor(bytes: ByteArray, val source: RequestRequirementsSource) {
     private val captured = bytes.copyOf()
     internal fun document(): RequestRequirementsDocument = RequestRequirementsReader.decode(captured)
+    fun isSourceDefined(): Boolean = document().origin == RequirementOrigin.SOURCE_DECLARED
     fun requireRequest(request: AiIntentRequest) {
         if (document().request != request) throw RequestRequirementsException("FIDELITY_REQUEST_MISMATCH")
     }
@@ -29,18 +30,34 @@ object RequestRequirementsReader {
     ))
     private val idPattern = Regex("[a-z][a-z0-9-]{0,63}")
 
+    fun readSourceGoal(file: File): SourceGoalContract? = guarded {
+        SourceGoalContract.parse(mapper.treeToValue(FlowJson.readTree(file), AiIntentRequest::class.java))
+    }
+
+    fun fromSource(contract: SourceGoalContract): CapturedRequestRequirements {
+        val bytes = mapper.writeValueAsBytes(contract.requirements)
+        return capture(bytes, "source-goal/v1")
+    }
+
+    private fun capture(bytes: ByteArray, identity: String): CapturedRequestRequirements =
+        CapturedRequestRequirements(bytes, RequestRequirementsSource(identity,
+            MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }, bytes.size))
+
     fun read(file: File): CapturedRequestRequirements = guarded {
         val bytes = BoundedIo.readBytes(file)
         decode(bytes)
-        CapturedRequestRequirements(bytes, RequestRequirementsSource(
-            file.absoluteFile.toPath().normalize().toString(),
-            MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it.toInt() and 255) }, bytes.size
-        ))
+        capture(bytes, file.absoluteFile.toPath().normalize().toString())
     }
 
     internal fun decode(bytes: ByteArray): RequestRequirementsDocument = guarded {
         val tree = FlowJson.readTree(BoundedIo.decodeUtf8(bytes), "<request-requirements>")
         val document = mapper.treeToValue(tree, RequestRequirementsDocument::class.java)
+        if (document.formatVersion == 6) {
+            val source = SourceGoalContract.parse(document.request)
+            require(source != null && document == source.requirements)
+            return@guarded document
+        }
+        require(document.origin != RequirementOrigin.SOURCE_DECLARED && document.confirmation != RequirementConfirmation.SOURCE_DEFINED)
         require(document.formatVersion in 1..5 && document.request.userText.isNotBlank())
         // Presence is forbidden in frozen versions, even when it spells the legacy default.
         if (document.formatVersion < 5) require(tree.path("requirements").all { item ->
@@ -66,6 +83,7 @@ object RequestRequirementsReader {
         }
         fun validate(check: FidelityCheck, nested: Boolean = false) {
             when (check) {
+                is SoleOperation -> error("Sole operations require a source-defined contract")
                 is CapabilityCount -> {
                     selector(check.selector)
                     val lowerBound = if (document.formatVersion >= 2) 0 else 1

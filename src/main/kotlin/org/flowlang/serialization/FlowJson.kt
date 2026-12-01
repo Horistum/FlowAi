@@ -5,6 +5,7 @@ import org.flowlang.io.BoundedIo
 import com.fasterxml.jackson.core.JsonFactory
 import com.fasterxml.jackson.core.JsonProcessingException
 import com.fasterxml.jackson.core.StreamReadFeature
+import com.fasterxml.jackson.databind.DeserializationFeature
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import java.io.File
@@ -33,9 +34,12 @@ object FlowJson {
         readTree(ContractReadPolicy.readText(file), file.path)
     }
 
-    fun readTree(text: String, sourceName: String = "<json>"): JsonNode = guarded(sourceName) {
+    fun readTree(text: String, sourceName: String = "<json>"): JsonNode = readTree(text, sourceName, preserveDecimals = false)
+
+    fun readTree(text: String, sourceName: String, preserveDecimals: Boolean): JsonNode = guarded(sourceName) {
         ContractReadPolicy.validate(text, mapper.factory)
-        mapper.readTree(text)
+        val reader = mapper.reader()
+        (if (preserveDecimals) reader.with(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS) else reader).readTree(text)
     }
 
     private inline fun <T> guarded(source: String, block: () -> T): T = try {

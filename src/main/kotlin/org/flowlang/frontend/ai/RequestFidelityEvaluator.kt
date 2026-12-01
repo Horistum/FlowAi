@@ -89,6 +89,13 @@ object RequestFidelityEvaluator {
             if (selectors.any { selection(it).uncertain })
                 return result(FidelityRequirementState.REVIEW_REQUIRED, "FIDELITY_DYNAMIC_SELECTION")
             return when (check) {
+                is SoleOperation -> {
+                    val node = graph.nodes.singleOrNull()
+                    boolean(node != null && capability(node) == check.capability.name &&
+                        graph.workflows.size == 1 && node.workflow in flatWorkflows &&
+                        graph.triggers.all { it.kind == CanonicalTriggerKind.MANUAL } &&
+                        graph.inputs.none { it.required && it.defaultValue == null && it.defaultExpression == null })
+                }
                 is CapabilityCount -> {
                     val nodes = select(check.selector)
                     if (nodes.size < check.minimum || (check.maximum != null && nodes.size > check.maximum)) boolean(false)
@@ -177,13 +184,13 @@ object RequestFidelityEvaluator {
         val state = when {
             results.any { it.state == FidelityRequirementState.VIOLATED } -> RequestFidelityState.VIOLATED
             results.any { it.state == FidelityRequirementState.UNSUPPORTED } -> RequestFidelityState.UNSUPPORTED
-            document.confirmation != RequirementConfirmation.CONFIRMED || results.any { it.state == FidelityRequirementState.REVIEW_REQUIRED } -> RequestFidelityState.REVIEW_REQUIRED
+            document.confirmation == RequirementConfirmation.PROVISIONAL || results.any { it.state == FidelityRequirementState.REVIEW_REQUIRED } -> RequestFidelityState.REVIEW_REQUIRED
             else -> RequestFidelityState.REQUIREMENTS_SATISFIED
         }
         unit.authorization.requireIntegrity()
         requireReviewedProposalSnapshot(unit)
         return RequestFidelityReview(state = state, confirmation = document.confirmation, origin = document.origin,
-            requirementsSource = captured.source, compilationSource = unit.source, graphDigest = unit.graphDigest.value, requirements = results)
+            requirementsSource = captured.source, compilationSource = unit.source, graphDigest = unit.graphDigest.value, requirements = results).withProvenance()
     }
 
     fun rejected(captured: CapturedRequestRequirements, source: CompilationSource): RequestFidelityReview {
@@ -192,6 +199,10 @@ object RequestFidelityEvaluator {
             requirementsSource = captured.source, compilationSource = source, graphDigest = null,
             requirements = document.requirements.mapIndexed { index, requirement ->
                 FidelityRequirementResult(requirement.id, "$.requirements[$index]", FidelityRequirementState.NOT_EVALUATED, "FIDELITY_COMPILER_REJECTED")
-            })
+            }).withProvenance()
     }
+
+    private fun RequestFidelityReview.withProvenance(): RequestFidelityReview =
+        if (origin == RequirementOrigin.SOURCE_DECLARED) copy(formatVersion = 2, scope = "source-declared-checkout",
+            reviewerAttribution = "source-grammar-v1") else this
 }

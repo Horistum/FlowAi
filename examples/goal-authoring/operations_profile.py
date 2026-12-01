@@ -1,5 +1,8 @@
-"""Author unbound operation graphs using the installed catalog and user-supplied literals."""
+"""Author operation graphs using compiler declarations and user-supplied literals."""
+from dataclasses import dataclass
+from decimal import Decimal
 import json
+import math
 import re
 
 
@@ -54,14 +57,14 @@ class GroundedArguments:
                 segment = str(key).replace("~", "~0").replace("/", "~1")
                 self._index(item, path + "/" + segment)
 
-    def schema(self):
+    def schema(self, missing=None):
         text = {"type": "string", "minLength": 1}
         # Exact phrases can always be copied, including when a long source makes
         # an enumeration too expensive for the native decoder.
         forms = []
         if self.atoms and sum(len(s) + 1 for s in self.atoms) <= 12000:
             forms.append({"enum": sorted(self.atoms)})
-        forms.extend([record({"quote": text}), record({"ask": text})])
+        forms.extend([record({"quote": text}), missing if missing is not None else record({"ask": text})])
         if self.context:
             forms.append(record({"context": text}))
         return {"oneOf": forms}
@@ -83,28 +86,133 @@ class GroundedArguments:
         raise ValueError("The generated argument does not reference a supplied literal.")
 
 
+@dataclass
+class StepChoice:
+    selector: dict
+    required: list
+    fields: dict
+    guide: str
+
+    def schema(self):
+        props = {k: {"const": v} for k, v in self.selector.items()}
+        if "uses" in props:
+            props["after"] = {"type": "array", "items": {"type": "integer", "minimum": 1}}
+        params = record({k: {"$ref": "#/$defs/argument"} for k in self.fields}, self.required)
+        return record({**props, "params": params})
+
+    def row(self):
+        params = [f"{k}{'' if k in self.required else '?'}:{t}" for k, t in self.fields.items()]
+        return " | ".join([*self.selector.values(), ", ".join(params), self.guide])
+
+
+def bound_choices(catalog, bindings):
+    for binding in bindings:
+        for name in binding["capabilities"]:
+            if name not in catalog:
+                continue
+            entry = catalog[name]
+            fields = dict(binding["inputs"])
+            if binding["additionalParams"]:
+                for key in entry["requiredParams"] + entry["optionalParams"]:
+                    fields.setdefault(key, "any")
+            for key in binding["sensitiveInputs"] + entry["bindingOnlyParams"]:
+                fields.pop(key, None)
+            required = sorted(set(binding["requiredInputs"]) | (set(entry["requiredParams"]) - {"system"}))
+            if not set(required) <= fields.keys():
+                continue
+            details = [entry["description"]]
+            for relation in ("requires", "provides"):
+                channels = binding["continuity"][relation]
+                if channels:
+                    labels = [f"{c['kind'].lower()}:{c['name']}" for c in channels]
+                    details.append(relation + " " + ", ".join(labels))
+            for system, required_config in binding["requiredSystemConfig"].items():
+                if not required_config:
+                    yield StepChoice({"capability": name, "uses": binding["uses"], "systemType": system},
+                                     required, fields, " | ".join(details))
+
+
+def typed_literal(value, field_type):
+    # The wire reader distinguishes strings from numbers and booleans. Only
+    # parse a scalar already copied from the request for a field of that type.
+    if field_type == "boolean":
+        if type(value) is bool:
+            return value
+        if isinstance(value, str) and value in ("true", "false"):
+            return value == "true"
+        raise ValueError("Expected a supplied boolean")
+    if field_type == "number":
+        if isinstance(value, str) and re.fullmatch(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[Ee][+-]?[0-9]+)?", value):
+            value = json.loads(value)
+        if type(value) is int or type(value) is float and math.isfinite(value):
+            return value
+        raise ValueError("Expected a supplied number")
+    return value
+
+
+def literal_kind(value):
+    return {str: "text", bool: "boolean", int: "number", float: "number", list: "list",
+            dict: "map", type(None): "null"}[type(value)]
+
+
+def check_numeric_representation(value):
+    # Intent 2.0 stores numbers as doubles and renders integral values as longs.
+    if type(value) is int:
+        if not -(2**63) <= value < 2**63 or int(float(value)) != value:
+            raise ValueError("Integer cannot be represented exactly in Intent 2.0")
+    elif type(value) is float:
+        if not math.isfinite(value) or value.is_integer() and not -(2**63) <= value < 2**63:
+            raise ValueError("Number cannot be represented in Intent 2.0")
+    elif isinstance(value, (dict, list)):
+        for child in value.values() if isinstance(value, dict) else value:
+            check_numeric_representation(child)
+
+
+def link_prerequisite(steps, before, after):
+    if type(before) is not int or type(after) is not int or not 1 <= before < after <= len(steps):
+        raise ValueError("Expected an explicit dependency on a distinct earlier operation.")
+    source = steps[before - 1]["id"]
+    required = steps[after - 1]["requires"]
+    if source in required:
+        raise ValueError("Duplicate prerequisite.")
+    required.append(source)
+
+
 class OperationDialogue:
-    def __init__(self, payload):
+    def __init__(self, payload, *, bindings=False):
         self.inputs = payload["input"]
         dialogue = any(option.get("properties", {}).get("kind", {}).get("const") == "clarify"
                        for option in payload["output_schema"].get("oneOf", []))
         if not dialogue or self.inputs["request"]["mode"] != "DRAFT":
             raise ValueError("The operations profile requires a draft goal dialogue.")
         self.arguments = GroundedArguments(self.inputs)
-        self.catalog = {}
-        for entry in self.inputs["capabilityCatalog"]:
-            bound = set(entry["bindingOnlyParams"])
-            required = entry["requiredParams"]
-            if not bound.intersection(required):
-                optional = [key for key in entry["optionalParams"] if key not in bound]
-                self.catalog[entry["capability"]] = (entry, required, optional)
+        self.bindings = bindings
+        catalog = {entry["capability"]: entry for entry in self.inputs["capabilityCatalog"]}
+        self.capabilities = catalog
+        if bindings:
+            self.actions = {action["uses"]: action for action in self.inputs["moduleBindings"]}
+            choices = list(bound_choices(catalog, self.actions.values()))
+        else:
+            choices = []
+            for name, entry in catalog.items():
+                bound = set(entry["bindingOnlyParams"])
+                required = entry["requiredParams"]
+                if not bound.intersection(required):
+                    fields = {k: "any" for k in required + entry["optionalParams"] if k not in bound}
+                    details = [entry["description"]]
+                    if required:
+                        details.append("required: " + ", ".join(required))
+                    optional = [k for k in entry["optionalParams"] if k not in bound]
+                    if optional:
+                        details.append("optional: " + ", ".join(optional))
+                    if entry["requiredDesignQuestions"]:
+                        details.append("design decisions: " + " ".join(entry["requiredDesignQuestions"]))
+                    choices.append(StepChoice({"capability": name}, required, fields, " | ".join(details)))
+        self.catalog = {tuple(choice.selector.items()): choice for choice in choices}
 
     def schema(self):
-        steps = []
+        steps = [choice.schema() for choice in self.catalog.values()]
         text = {"type": "string", "minLength": 1}
-        for name, (_, required, optional) in self.catalog.items():
-            params = record({k: {"$ref": "#/$defs/argument"} for k in [*required, *optional]}, required)
-            steps.append(record({"capability": {"const": name}, "params": params}))
         step = {"$ref": "#/$defs/step"}
         index = {"type": "integer", "minimum": 1}
         edge = record({"from": index, "to": index})
@@ -113,37 +221,66 @@ class OperationDialogue:
         definitions = {}
         if steps:
             definitions = {"argument": self.arguments.schema(), "step": {"oneOf": steps}}
-            forms.extend([record({**answered, "steps": {"type": "array", "minItems": 1, "maxItems": 1, "items": step},
-                                  "dependencies": {"const": []}}),
-                          record({**answered, "steps": {"type": "array", "minItems": 2, "items": step},
-                                  "dependencies": {"type": "array", "items": edge}})])
+            if self.bindings:
+                forms.append(record({**answered, "steps": {"type": "array", "minItems": 1, "items": step}}))
+            else:
+                forms.extend([record({**answered, "steps": {"type": "array", "minItems": 1, "maxItems": 1, "items": step},
+                                      "dependencies": {"const": []}}),
+                              record({**answered, "steps": {"type": "array", "minItems": 2, "items": step},
+                                      "dependencies": {"type": "array", "items": edge}})])
         forms.append(record({**answered, "limitation": text}))
         return {"$defs": definitions, "oneOf": forms}
 
     def messages(self):
-        rows = []
-        for name, (entry, required, optional) in self.catalog.items():
-            fields = [name, entry["description"]]
-            if required:
-                fields.append("required: " + ", ".join(required))
-            if optional:
-                fields.append("optional: " + ", ".join(optional))
-            if entry["requiredDesignQuestions"]:
-                fields.append("design decisions: " + " ".join(entry["requiredDesignQuestions"]))
-            rows.append(" | ".join(fields))
-        directions = (
-            "You are planning automation for the person who wrote the last request. "
-            "Identify the deliverable the user requested. If this portable draft cannot supply it, state what is missing. "
-            "Ask one short question in the user's language only when a missing decision would change the plan. "
-            "Use answers already supplied. For a complete request, leave questions empty and provide every requested operation. "
-            "Choose capabilities and named parameters from the catalog. For each argument copy the exact user value. "
-            "String arguments can be copied directly, quote copies an exact phrase, and context is a JSON pointer "
-            "to a typed value in the supplied context. An ask argument requests a missing value. "
-            "Number steps from 1. A dependency points from the earlier prerequisite number to the dependent step number. "
-            "Express every requested ordering as a dependency between the relevant steps. Use an empty array for independent work. Copy each resource name exactly. Omit unspecified optional "
-            "parameters. Conditions, failure paths, produced values, schedules and module bindings need a richer "
-            "document. Describe the limitation for such a request. Never execute work."
-        )
+        rows = [choice.row() if self.bindings else choice.selector["capability"] + " | " + choice.guide
+                for choice in self.catalog.values()]
+        if self.bindings:
+            directions = (
+                "Design exactly the requested job using the supplied module actions. Each row lists the capability, "
+                "uses, systemType, parameters (? means optional), and any required or provided resources. "
+                "If a requested operation is unavailable, reply with an empty questions array and a limitation "
+                "identifying the unavailable operation. Asking the user to name or implement a missing action "
+                "cannot make it available. Ask one meaningful question only if an answer could complete this plan. "
+                "For a plan, number the steps from 1. On each step, list the numbers of the earlier steps it "
+                "depends on in after. Include user-requested ordering and dependencies on another step's output. "
+                "Use [] for an independent step. Copy capability, uses and systemType from one row. A system "
+                "has no configuration. Credentials, system configuration, conditions and schedules require a "
+                "richer profile. Copy arguments from the request or previous answers. A quote copies an exact "
+                "phrase and a context pointer supplies a typed value. Use an optional argument only when the "
+                "supplied value has the right meaning for that field. Omit it otherwise. Pipeline export "
+                "follows independent review. Never execute work."
+            )
+            examples = (' A step has this shape: {"capability":"<operation>","uses":"<module.action>",'
+                        '"systemType":"<type>","after":[],"params":{"<field>":"<user value>"}}. '
+                        'For a second step depending on the first, write "after":[1].')
+        else:
+            directions = (
+                "You are planning automation for the person who wrote the last request. "
+                "Identify the deliverable the user requested. If this portable draft cannot supply it, state what is missing. "
+                "Ask one short question in the user's language only when a missing decision would change the plan. "
+                "Use answers already supplied. For a complete request, leave questions empty and provide every requested operation. "
+                "Choose capabilities and named parameters from the catalog. For each argument copy the exact user value. "
+                "String arguments can be copied directly, quote copies an exact phrase, and context is a JSON pointer "
+                "to a typed value in the supplied context. An ask argument requests a missing value. "
+                "Number steps from 1. A dependency points from the earlier prerequisite number to the dependent step number. "
+                "Express every requested ordering as a dependency between the relevant steps. Use an empty array for independent work. Copy each resource name exactly. Omit unspecified optional "
+                "parameters. Conditions, failure paths, produced values, schedules and module bindings need a richer "
+                "document. Describe the limitation for such a request. Never execute work."
+            )
+            # Examples describe the wire format. Keep them outside user history and
+            # outside the compiler's capability vocabulary and argument evidence.
+            examples = (
+                '\nFormat examples only. A pending date can be represented by '
+                '{"summary":"A date needs to be selected.","questions":["Which date should be used?"]}. '
+                'A two-step graph has this form: '
+                '{"summary":"Perform the two requested operations in order.","questions":[],'
+                '"steps":[{"capability":"<operation>","params":{"<parameter>":"<first value>"}},'
+                '{"capability":"<operation>","params":{"<parameter>":"<second value>"}}],'
+                '"dependencies":[{"from":1,"to":2}]}. Choose actual operations from the catalog below.'
+            )
+        return self.conversation(directions + examples + "\nAvailable operations:\n" + "\n".join(rows))
+
+    def conversation(self, instructions):
         request = self.inputs["request"]
         context = {"context": request["context"], "previousResponse": self.inputs["previousResponse"],
                    "compilerFeedback": self.inputs["compilerFeedback"]}
@@ -151,18 +288,7 @@ class OperationDialogue:
         goal = request["userText"]
         if background:
             goal = "Session data: " + json.dumps(background, ensure_ascii=False) + "\n\n" + goal
-        # Examples describe the wire format. Keep them outside user history and
-        # outside the compiler's capability vocabulary and argument evidence.
-        examples = (
-            '\nFormat examples only. A pending date can be represented by '
-            '{"summary":"A date needs to be selected.","questions":["Which date should be used?"]}. '
-            'A two-step graph has this form: '
-            '{"summary":"Perform the two requested operations in order.","questions":[],'
-            '"steps":[{"capability":"<operation>","params":{"<parameter>":"<first value>"}},'
-            '{"capability":"<operation>","params":{"<parameter>":"<second value>"}}],'
-            '"dependencies":[{"from":1,"to":2}]}. Choose actual operations from the catalog below.'
-        )
-        messages = [{"role": "system", "content": directions + examples + "\nAvailable operations:\n" + "\n".join(rows)},
+        messages = [{"role": "system", "content": instructions},
                     {"role": "user", "content": goal}]
         for answer in self.inputs["userAnswers"]:
             messages.extend([{"role": "assistant", "content": answer["question"]},
@@ -177,6 +303,21 @@ class OperationDialogue:
         return {"kind": "clarify", "questions": [
             {"id": f"decision-{i}", "question": q} for i, q in enumerate(questions, 1)]}
 
+    def argument_value(self, choice, key, ref):
+        field_type = choice.fields[key]
+        raw = self.arguments.resolve(ref)
+        value = typed_literal(raw, field_type)
+        if self.bindings:
+            # Older saved v2 inventories predate literalKinds. Their compiler
+            # still reviews the candidate with the contracts pinned to the run.
+            kinds = self.actions[choice.selector["uses"]].get("literalKinds")
+            if kinds is not None and literal_kind(value) not in kinds[field_type]:
+                raise ValueError(f"Expected one of the compiler's literal kinds {kinds[field_type]}")
+            check_numeric_representation(value)
+            if field_type == "number" and isinstance(raw, str) and Decimal(raw) != Decimal(str(value)):
+                raise ValueError("Numeric conversion would change the supplied value")
+        return value
+
     def reply(self, result):
         if not isinstance(result, dict):
             raise ValueError("Expected an operation dialogue reply.")
@@ -189,16 +330,21 @@ class OperationDialogue:
             raise ValueError("A partial plan cannot accompany questions.")
         if set(result) == {"summary", "questions", "limitation"} and isinstance(result["limitation"], str) and result["limitation"].strip():
             return {"kind": "cannot-plan", "reason": result["limitation"]}
-        if set(result) != {"summary", "questions", "steps", "dependencies"} or not isinstance(result["steps"], list) or not result["steps"]:
+        graph_fields = {"summary", "questions", "steps"} if self.bindings else {"summary", "questions", "steps", "dependencies"}
+        if set(result) != graph_fields or not isinstance(result["steps"], list) or not result["steps"]:
             raise ValueError("Expected questions, a limitation or a nonempty operation graph.")
-        questions, steps = [], []
+        questions, steps, systems = [], [], []
+        selectors = ("capability", "uses", "systemType") if self.bindings else ("capability",)
+        step_fields = {*selectors, "params", "after"} if self.bindings else {*selectors, "params"}
         for step in result["steps"]:
-            if (not isinstance(step, dict) or set(step) != {"capability", "params"}
-                    or not isinstance(step["capability"], str) or step["capability"] not in self.catalog):
+            if (not isinstance(step, dict) or set(step) != step_fields
+                    or not all(isinstance(step[k], str) for k in selectors)):
                 raise ValueError("Expected a catalog operation.")
-            _, required, optional = self.catalog[step["capability"]]
+            choice = self.catalog.get(tuple((k, step[k]) for k in selectors))
+            if choice is None:
+                raise ValueError("Unknown operation or module binding.")
             params = step["params"]
-            if not isinstance(params, dict) or set(required) - params.keys() or params.keys() - set(required + optional):
+            if not isinstance(params, dict) or set(choice.required) - params.keys() or params.keys() - choice.fields.keys():
                 raise ValueError("Unexpected or missing catalog parameter.")
             values = {}
             for key, ref in params.items():
@@ -206,26 +352,74 @@ class OperationDialogue:
                     questions.append(ref["ask"])
                 else:
                     try:
-                        values[key] = self.arguments.resolve(ref)
-                    except ValueError:
-                        return {"kind": "cannot-plan", "reason": f"The argument for {step['capability']}.{key} "
-                                "cannot be copied as a literal from this request, context or its answers."}
-            steps.append({"id": f"step-{len(steps) + 1}", "capability": step["capability"], "params": values, "requires": []})
+                        values[key] = self.argument_value(choice, key, ref)
+                    except ValueError as error:
+                        return {"kind": "cannot-plan", "reason": f"Cannot use the supplied argument for {step['capability']}.{key}: {error}."}
+            node = {"id": f"step-{len(steps) + 1}", "capability": step["capability"], "params": values, "requires": []}
+            if self.bindings:
+                system = {"name": f"binding-{len(systems) + 1}", "type": step["systemType"]}
+                systems.append(system)
+                values["system"] = system["name"]
+                node["uses"] = step["uses"]
+            steps.append(node)
+            if self.bindings:
+                if not isinstance(step["after"], list):
+                    raise ValueError("Expected an explicit list of prerequisite step numbers.")
+                for before in step["after"]:
+                    link_prerequisite(steps, before, len(steps))
         if questions:
             return self.clarification(questions[:1])
-        if not isinstance(result["dependencies"], list):
-            raise ValueError("Expected a dependency list.")
-        for edge in result["dependencies"]:
-            if not isinstance(edge, dict) or set(edge) != {"from", "to"}:
-                raise ValueError("Expected a prerequisite and dependent step number.")
-            before, after = edge["from"], edge["to"]
-            if (type(before) is not int or type(after) is not int or
-                    not 1 <= before < after <= len(steps) or steps[before - 1]["id"] in steps[after - 1]["requires"]):
-                raise ValueError("Expected an explicit dependency on a distinct earlier operation.")
-            steps[after - 1]["requires"].append(steps[before - 1]["id"])
+        if not self.bindings:
+            if not isinstance(result["dependencies"], list):
+                raise ValueError("Expected a dependency list.")
+            for edge in result["dependencies"]:
+                if not isinstance(edge, dict) or set(edge) != {"from", "to"}:
+                    raise ValueError("Expected a prerequisite and dependent step number.")
+                link_prerequisite(steps, edge["from"], edge["to"])
         return {"normalizedIntent": {"intentVersion": "2.0", "kind": "FlowIntentDocument", "name": "goal", "description": summary,
+                                     **({"systems": systems} if systems else {}),
                                      "workflows": [{"name": "goal", "kind": "CUSTOM", "steps": steps}]},
                 "report": {"mode": "DRAFT", "classification": {"type": "operation-graph", "confidence": 0},
                            "confidence": {k: 0 for k in ("overall", "intentType", "entities", "dependencies", "safety")},
                            "explanation": ["The model selected catalog operations, supplied literals and dependency edges. "
                                            "The local profile supplies the proposal envelope. Confidence is unmeasured."]}}
+
+
+class SourceOperationDialogue(OperationDialogue):
+    """The source reader owns the operation and its literals. Select a compatible implementation."""
+
+    def __init__(self, payload):
+        super().__init__(payload, bindings=True)
+        operation = self.inputs["sourceOperation"]
+        self.capability = operation["capability"]
+        self.params = operation["parameters"]
+        self.choices = {(c.selector["uses"], c.selector["systemType"]): c for c in self.catalog.values()
+                        if c.selector["capability"] == self.capability and
+                        set(c.required) <= self.params.keys() <= c.fields.keys()}
+
+    def schema(self):
+        if not self.choices:
+            return record({"unavailable": {"const": True}})
+        return {"oneOf": [record({"uses": {"const": uses}, "systemType": {"const": system}})
+                          for uses, system in self.choices]}
+
+    def messages(self):
+        return self.conversation(
+            "The original request specifies " + self.capability + " with " + json.dumps(self.params) +
+            ". Choose a declared action and system type for that operation. Available actions:\n" +
+            "\n".join(choice.row() for choice in self.choices.values()))
+
+    def reply(self, result):
+        if not self.choices and result == {"unavailable": True}:
+            return {"kind": "cannot-plan", "reason": f"No eligible installed literal binding for {self.capability}."}
+        if not isinstance(result, dict) or set(result) != {"uses", "systemType"}:
+            raise ValueError("Expected an implementation selection for the source operation")
+        choice = self.choices.get((result["uses"], result["systemType"]))
+        if choice is None:
+            raise ValueError("Unknown implementation selection for the source operation")
+        step = {**choice.selector, "params": {key: {"quote": value} for key, value in self.params.items()}, "after": []}
+        reply = super().reply({"summary": self.inputs["request"]["userText"], "questions": [], "steps": [step]})
+        if "report" in reply:
+            reply["report"]["explanation"] = ["The source reader supplied the operation and its literal arguments. "
+                                              "The model selected the module action and system type."]
+        return reply

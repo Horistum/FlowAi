@@ -25,3 +25,8 @@ sourceSets.main {
     resources.setSrcDirs(listOf(rootProject.file("src/main/resources")))
     resources.include("standard/compatibility/capability-aliases.yaml")
 }
+
+// The versioned source-language vocabulary has one owner and travels with the reader.
+tasks.processResources {
+    from(rootProject.projectDir) { include("targets/authoring/checkout-deliverables-v1.json") }
+}

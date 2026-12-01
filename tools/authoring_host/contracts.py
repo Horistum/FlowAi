@@ -1,6 +1,7 @@
 """Strict host inputs and immutable, digest-addressed evidence files (stdlib only)."""
 from __future__ import annotations
 
+from decimal import Decimal, InvalidOperation
 import hashlib
 import json
 import math
@@ -72,19 +73,24 @@ def loads(data):
         return result
     def bad_number(_):
         raise HostError("Non-finite JSON number")
+    def parse_decimal(token):
+        number = float(token)
+        require(math.isfinite(number), "Non-finite JSON number")
+        # canonical() serializes floats using their shortest round-trip spelling.
+        # Refuse a change here, before a session or proposal can retain different digits.
+        require(Decimal(token) == Decimal(str(number)), "JSON decimal would lose precision")
+        return number
     try:
-        value = json.loads(data, object_pairs_hook=pairs, parse_constant=bad_number)
+        value = json.loads(data, object_pairs_hook=pairs, parse_constant=bad_number, parse_float=parse_decimal)
         def bounded(node, depth=0):
             require(depth <= 64, "JSON nesting exceeds host limit")
-            if isinstance(node, float):
-                require(math.isfinite(node), "Non-finite JSON number")
             if isinstance(node, (dict, list)):
                 require(len(node) <= 10000, "JSON collection exceeds host limit")
                 for item in node.values() if isinstance(node, dict) else node:
                     bounded(item, depth + 1)
         bounded(value)
         return value
-    except (ValueError, UnicodeError, RecursionError):
+    except (ValueError, UnicodeError, RecursionError, InvalidOperation):
         raise HostError("Invalid JSON") from None
 
 
@@ -119,7 +125,8 @@ def validate_config(config):
     keys(config, ("formatVersion", "provider", "compiler", "budget"), ("investigation",))
     require(type(config["formatVersion"]) is int and config["formatVersion"] == 1, "Unsupported host configuration")
     provider, compiler, budget = (config[k] for k in ("provider", "compiler", "budget"))
-    keys(provider, ("id", "model", "version", "argv", "credentialEnv", "evidenceKind"))
+    keys(provider, ("id", "model", "version", "argv", "credentialEnv", "evidenceKind"), ("includeModuleBindings",))
+    require(type(provider.get("includeModuleBindings", False)) is bool, "includeModuleBindings must be boolean")
     for key in ("id", "model", "version"):
         nonblank(provider[key])
     require(provider["evidenceKind"] in ("live", "deterministic-test"), "Explicit evidence kind required")
@@ -172,10 +179,14 @@ def reservation(config):
 def requirements(data, request):
     value = loads(data)
     keys(value, ("formatVersion", "request", "origin", "confirmation", "requirements"), ("reviewerId",))
-    require(type(value["formatVersion"]) is int and value["formatVersion"] in (1, 2, 3, 4, 5) and value["request"] == request,
+    require(type(value["formatVersion"]) is int and value["formatVersion"] in (1, 2, 3, 4, 5, 6) and value["request"] == request,
             "Requirements must retain the complete original request")
-    require(value["confirmation"] in ("CONFIRMED", "PROVISIONAL") and
-            value["origin"] in ("REVIEWER_AUTHORED", "MODEL_EXTRACTED"), "Invalid requirements provenance")
+    if value["formatVersion"] == 6:
+        require(value["origin"] == "SOURCE_DECLARED" and value["confirmation"] == "SOURCE_DEFINED" and
+                value.get("reviewerId") is None, "Invalid source-goal provenance")
+    else:
+        require(value["confirmation"] in ("CONFIRMED", "PROVISIONAL") and
+                value["origin"] in ("REVIEWER_AUTHORED", "MODEL_EXTRACTED"), "Invalid requirements provenance")
     require(isinstance(value["requirements"], list) and 0 < len(value["requirements"]) <= 256,
             "Invalid requirements inventory")
     for item in value["requirements"]:

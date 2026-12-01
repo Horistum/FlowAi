@@ -21,10 +21,10 @@ class IntentSourceException(
 object IntentYamlLoader {
     private val rootFields = setOf("intentVersion", "kind", "name", "description", "inputs", "systems", "triggers", "workflows", "policies", "failure")
 
-    fun load(file: File): IntentDocument = normalize(FlowYaml.readMap(file), file.path)
+    fun load(file: File): IntentDocument = normalize(FlowYaml.readMap(file, preserveDecimals = true), file.path)
 
     fun loadText(text: String, sourceName: String = "<intent>"): IntentDocument =
-        normalize(FlowYaml.readMap(text, sourceName), sourceName)
+        normalize(FlowYaml.readMap(text, sourceName, preserveDecimals = true), sourceName)
 
     fun normalize(root: Map<String, Any?>, sourceName: String = "<intent>"): IntentDocument {
         root.requireOnly(rootFields, "$", sourceName)
@@ -221,11 +221,8 @@ object IntentYamlLoader {
         null -> IntentNull()
         is IntentValue -> this
         is Boolean -> IntentBoolean(this)
-        is Int -> IntentNumber(toDouble(), isInteger = true)
-        is Long -> IntentNumber(toDouble(), isInteger = true)
-        is Float -> IntentNumber(toDouble(), isInteger = false)
-        is Double -> IntentNumber(this, isInteger = this % 1.0 == 0.0)
-        is Number -> IntentNumber(toDouble(), isInteger = false)
+        is Number -> IntentNumber.fromLiteral(this, normalizeWholeDecimals = true)
+            ?: fail("INTENT_NUMBER_PRECISION_LOSS", path, source, "The numeric literal cannot be represented without changing its value.")
         is String -> parseStringValue(this, path, source)
         is Map<*, *> -> {
             val values = linkedMapOf<String, IntentValue>()

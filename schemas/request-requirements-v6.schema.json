@@ -1,0 +1,183 @@
+{
+  "type": "object",
+  "properties": {
+    "formatVersion": {
+      "const": 6
+    },
+    "request": {
+      "type": "object",
+      "required": [
+        "userText"
+      ],
+      "properties": {
+        "userText": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "context": {
+          "type": "object",
+          "required": [],
+          "properties": {
+            "target": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "defaultApplication": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "defaultEnvironment": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "repositoryUrl": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "notificationChannel": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "knownSystems": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "mode": {
+          "const": "DRAFT"
+        }
+      },
+      "additionalProperties": false
+    },
+    "origin": {
+      "const": "SOURCE_DECLARED"
+    },
+    "confirmation": {
+      "const": "SOURCE_DEFINED"
+    },
+    "reviewerId": {
+      "type": "null"
+    },
+    "requirements": {
+      "type": "array",
+      "minItems": 3,
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]{0,63}$"
+          },
+          "sourceQuote": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "check": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "const": "sole-operation"
+                  },
+                  "capability": {
+                    "const": "CHECKOUT"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "capability"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "const": "literal-parameter"
+                  },
+                  "selector": {
+                    "$ref": "#/$defs/selector"
+                  },
+                  "parameter": {
+                    "enum": [
+                      "url",
+                      "branch"
+                    ]
+                  },
+                  "expected": {
+                    "type": "string"
+                  },
+                  "evaluationScope": {
+                    "const": "EXECUTION"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "selector",
+                  "parameter",
+                  "expected"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "sourceQuote",
+          "check"
+        ],
+        "additionalProperties": false
+      },
+      "maxItems": 3
+    }
+  },
+  "required": [
+    "formatVersion",
+    "request",
+    "origin",
+    "confirmation",
+    "requirements"
+  ],
+  "additionalProperties": false,
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://flowlang.org/schemas/request-requirements-v6.schema.json",
+  "title": "Source-declared checkout requirements",
+  "$defs": {
+    "selector": {
+      "type": "object",
+      "properties": {
+        "capability": {
+          "const": "CHECKOUT"
+        },
+        "workflow": {
+          "type": "null"
+        },
+        "parameters": {
+          "type": "object",
+          "maxProperties": 0
+        }
+      },
+      "required": [
+        "capability"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "description": "The compiler re-derives the three ordered checks from the complete original request before accepting the document."
+}

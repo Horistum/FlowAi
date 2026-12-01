@@ -46,7 +46,7 @@ object CanonicalModuleLoader {
 
     fun loadText(yaml: String, source: String = "<module>"): FlowModule {
         val root = try {
-            FlowYaml.readMap(yaml, source)
+            FlowYaml.readMap(yaml, source, preserveDecimals = true)
         } catch (error: FlowYamlException) {
             throw ContractException(error.message ?: "Invalid module descriptor: $source", error)
         }
