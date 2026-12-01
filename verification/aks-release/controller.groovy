@@ -20,6 +20,9 @@ import org.jenkinsci.plugins.workflow.support.steps.input.InputAction
 // Drive real Pipeline input steps on this disposable loopback-only controller.
 Thread.start("release-observer") {
     def evidence = new File('/results')
+    // Jenkins starts this observer on a fresh thread. Provision fixture jobs as the controller;
+    // individual input submissions below use named, explicitly non-administrative identities.
+    def setupContext = ACL.as2(ACL.SYSTEM2)
     try {
         def j = Jenkins.get()
         def waitFor = { Closure test ->
@@ -85,5 +88,7 @@ Thread.start("release-observer") {
         new File(evidence, 'complete').text = 'done'
     } catch (Throwable failure) {
         new File(evidence, 'error').text = failure.toString() + '\n' + failure.stackTrace.join('\n')
+    } finally {
+        setupContext.close()
     }
 }

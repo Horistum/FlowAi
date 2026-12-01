@@ -104,7 +104,12 @@ def observe(root, old, new):
                 kubectl("-n", case, "set", "env", "deployment/stable", "EXTERNAL_CHANGE=1")
             (evidence / f"{case}.decision").write_text("reject" if case == "reject" else "approve")
         wait(result)
-        assert result.read_text() == expected, (case, (evidence / f"{case}.log").read_text()[-5000:])
+        log = (evidence / f"{case}.log").read_text()
+        assert result.read_text() == expected, (case, log[-5000:])
+        if case == "probe":
+            assert "Application probe failed on" in log, log[-5000:]
+        if case == "drift":
+            assert "stable changed after the recorded revision" in log, log[-5000:]
         assert image(case, "stable") == (new if case == "approve" else old), case
         assert image(case, "canary") == (new if case == "approve" else old), case
         assert pending.exists() == (case != "probe")

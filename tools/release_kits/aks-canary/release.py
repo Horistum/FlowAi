@@ -56,8 +56,11 @@ def document(path):
 
 def configuration():
     data = document(CONFIG)
-    for name in ("namespace", "container", "stable", "canary"):
+    for name in ("namespace", "container"):
         check(re.fullmatch(DNS, data[name]), f"Invalid {name}")
+    for name in ("stable", "canary"):
+        check(len(data[name]) <= 253 and all(re.fullmatch(DNS, part) for part in data[name].split(".")),
+              f"Invalid {name} Deployment name")
     check(data["canary"] != data["stable"], "Use distinct stable and canary Deployments")
     check(re.fullmatch(IMAGE, data["image"]), "An OCI repository and immutable sha256 digest are required")
     check(re.fullmatch(r"[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}", data["subscription"]),
@@ -66,7 +69,9 @@ def configuration():
         check(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._()-]{0,89}", data[name]), f"Invalid {name}")
     probe = data["probe"]
     check(type(probe["port"]) is int and 0 < probe["port"] < 65536, "Invalid probe port")
-    check(re.fullmatch(r"/(?:[a-zA-Z0-9_-]+/)*[a-zA-Z0-9_-]*", probe["path"]), "Invalid HTTP probe path")
+    path = probe["path"]
+    check(re.fullmatch(r"/(?:[a-zA-Z0-9._~-]+/)*[a-zA-Z0-9._~-]*", path) and
+          not any(part in (".", "..") for part in path.split("/")), "Invalid HTTP probe path")
     check(isinstance(probe["expectedBody"], str) and 0 < len(probe["expectedBody"]) <= 4096,
           "Set a nonempty expected probe response")
     return data
@@ -235,6 +240,7 @@ def promote(cluster, config, approved, reviewer):
     check(receipt["configSha256"] == sha(CONFIG) and receipt["sbomSha256"] == sha(SBOM)
           and receipt["image"] == config["image"], "Approval refers to different release inputs")
     cluster.probe(receipt["canary"])
+    cluster.current(receipt["stable"])
     stable = cluster.update(receipt["stable"], config["image"])
     cluster.wait(stable)
     write_json(EVIDENCE / "promotion.json", {"approvedReportSha256": approved, "reviewer": reviewer, "stable": stable})

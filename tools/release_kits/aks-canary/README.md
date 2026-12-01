@@ -20,6 +20,20 @@ Use build provenance and protected release revisions to establish the origin of 
 unsigned build output. The release step signs those exact statement bytes. It does
 not inventory the image again or independently certify the build's inventory.
 
+For example, the trusted build can wrap its CycloneDX inventory using the exact
+manifest reference returned by its registry push. Set `IMAGE_REF` from that
+build output, and archive the resulting statement alongside the release revision.
+
+```sh
+jq -ne --arg ref "$IMAGE_REF" --slurpfile bom build.cdx.json '
+  ($ref | capture("^(?<name>.+)@sha256:(?<sha>[0-9a-f]{64})$")) as $image |
+  select(($bom | length) == 1 and $bom[0].bomFormat == "CycloneDX") |
+  { _type: "https://in-toto.io/Statement/v1",
+    subject: [{name: $image.name, digest: {sha256: $image.sha}}],
+    predicateType: "https://cyclonedx.org/bom", predicate: $bom[0] }
+' > sbom.intoto.json
+```
+
 Configure a Pipeline from SCM job for the trusted release revision, a Jenkins root URL and dedicated
 Linux agents labelled `aks-release-canary` and `aks-release-promote` with Python 3, OpenSSL, sha256sum, kubectl,
 kubelogin, Azure CLI and network access to AKS. Install Pipeline: Declarative,
