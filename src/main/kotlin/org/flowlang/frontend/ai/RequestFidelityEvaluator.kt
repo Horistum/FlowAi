@@ -5,7 +5,11 @@ import org.flowlang.compiler.*
 import org.flowlang.effects.EffectDomain
 import org.flowlang.effects.EffectOperation
 import org.flowlang.effects.SemanticEffect
+import org.flowlang.intent.IntentBoolean
+import org.flowlang.intent.IntentStep
+import org.flowlang.intent.IntentString
 import org.flowlang.intent.StandardCapability
+import org.flowlang.intent.operations
 import org.flowlang.parser.ExpressionParser
 
 /** Bounded checks over authorized meaning. This never infers requirements from candidate prose. */
@@ -94,17 +98,13 @@ object RequestFidelityEvaluator {
                     it.semantics.parameters[check.parameter].let { value -> value == null || value == "false" }
                 })
                 is ExactOperations -> {
-                    val nodes = check.operations.map { select(it).singleOrNull() }
-                    boolean(graph.workflows.size == 1 && graph.nodes.size == nodes.size &&
-                        nodes.filterNotNull().toSet().size == graph.nodes.size && flat(graph.nodes) &&
-                        graph.triggers.all { it.kind == CanonicalTriggerKind.MANUAL } && graph.inputs.isEmpty() &&
-                        check.operations.zip(nodes).all { (selector, node) ->
-                            node is CanonicalTaskNode && node.semantics.parameters.all { (key, value) ->
-                                key == "system" || key in selector.parameters ||
-                                    selector.capability == StandardCapability.BUILD_IMAGE &&
-                                    (key == "push" && value == "false" || key == "path" && value == "\".\"")
-                            }
-                        })
+                    val nodes = check.operations.mapNotNull { select(it).singleOrNull() }
+                    val authored = unit.requireReviewedAiProposalEvidence().intent.workflows.singleOrNull()?.operations()
+                    boolean(authored != null && authored.size == check.operations.size &&
+                        check.operations.all { selector -> authored.count { matchesAuthoredOperation(it, selector) } == 1 } &&
+                        graph.workflows.size == 1 && graph.nodes.size == check.operations.size && nodes.toSet().size == graph.nodes.size &&
+                        nodes.all { it is CanonicalTaskNode } && flat(nodes) && graph.inputs.isEmpty() &&
+                        graph.triggers.all { it.kind == CanonicalTriggerKind.MANUAL })
                 }
                 is SoleOperation -> {
                     val node = graph.nodes.singleOrNull()
@@ -208,6 +208,18 @@ object RequestFidelityEvaluator {
         requireReviewedProposalSnapshot(unit)
         return RequestFidelityReview(state = state, confirmation = document.confirmation, origin = document.origin,
             requirementsSource = captured.source, compilationSource = unit.source, graphDigest = unit.graphDigest.value, requirements = results).withProvenance(document.formatVersion)
+    }
+
+    /** Count authored arguments on the captured Intent. Portable lowering adds its own action parameters. */
+    private fun matchesAuthoredOperation(step: IntentStep, selector: RequirementSelector): Boolean {
+        if (step.capability != selector.capability || selector.parameters.any { (key, expected) ->
+                (step.params[key] as? IntentString)?.value != expected
+            }) return false
+        return step.params.all { (key, value) ->
+            key in selector.parameters || key == "system" ||
+                step.capability == StandardCapability.BUILD_IMAGE &&
+                (key == "push" && value == IntentBoolean(false) || key == "path" && value == IntentString("."))
+        }
     }
 
     fun rejected(captured: CapturedRequestRequirements, source: CompilationSource): RequestFidelityReview {

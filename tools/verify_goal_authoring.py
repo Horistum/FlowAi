@@ -260,6 +260,24 @@ def verify_source_goal(run, work, config, root, author, sequence, counter):
     require(result.returncode == 2 and b"PROPOSAL_SOURCE_CLAUSE_UNREVIEWED" in result.stdout and
             not (direct / "Jenkinsfile").exists(), "Direct rendering skipped unconsumed source text")
 
+    goal = "Verify resource basin-6, then back up basin-6 to vault-82. Never deploy."
+    portable = copy.deepcopy(original)
+    portable["request"]["userText"] = goal
+    intent = portable["response"]["normalizedIntent"]
+    intent.pop("systems")
+    steps = [{"id": "health", "capability": "VERIFY", "params": {"resource": "basin-6"}},
+             {"id": "copy", "capability": "BACKUP", "params": {"subject": "basin-6", "destination": "vault-82"},
+              "requires": ["health"]}]
+    intent["workflows"][0].update(kind="CUSTOM", steps=steps)
+    sequence([portable])
+    accepted = run(0, "plan", goal, "--config", config, "--out", work / "portable-source-sequence")
+    require(accepted["sourceGoalReview"]["state"] == "REQUIREMENTS_SATISFIED" and not accepted["renderAuthorized"],
+            "Compiler-generated portable action metadata must preserve exact authored scope")
+    steps[1]["params"]["retention"] = "365d"
+    sequence([portable])
+    rejected = run(4, "plan", goal, "--config", config, "--out", work / "portable-extra-argument")
+    require("operation-scope" in rejected["sourceGoalReview"]["unmet"], "The authored retention change escaped exact scope")
+
 
 def verify_binding_draft(run, work, config, author, sequence, counter):
     settings = copy.deepcopy(config)
