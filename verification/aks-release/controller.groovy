@@ -62,11 +62,14 @@ Thread.start("release-observer") {
             if (pending) {
                 assert pending.size() == 1
                 def step = pending[0]
+                assert step.input.submitter == 'release-reviewers'
+                assert step.input.submitterParameter == 'REVIEWER'
                 asMember('reader', 'observers') {
                     try {
                         step.doProceedEmpty()
                         throw new IllegalStateException('Unauthorized review was accepted')
                     } catch (Failure expected) {
+                        assert expected.message.contains('release-reviewers')
                         assert !step.isSettled()
                     }
                 }

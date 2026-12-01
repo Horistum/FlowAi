@@ -15,6 +15,7 @@ pipeline {
                     if (!env.BUILD_URL || !env.AKS_RELEASE_APPROVERS?.trim() || !env.SBOM_PUBLIC_KEY?.trim()) {
                         error('Configure the Jenkins URL, reviewer group and trusted SBOM public key.')
                     }
+                    env.RELEASE_REVIEWERS = env.AKS_RELEASE_APPROVERS.trim()
                     if (fileExists('evidence')) {
                         error('The release checkout must have a fresh evidence directory.')
                     }
@@ -42,9 +43,12 @@ pipeline {
         stage('Review canary results') {
             steps {
                 script {
+                    if (!env.RELEASE_REVIEWERS?.trim()) {
+                        error('The canary review has no authorized submitters.')
+                    }
                     timeout(time: 60, unit: 'MINUTES') {
                         def reviewer = input message: "Promote ${env.RELEASE_IMAGE}?\nCanary report: ${env.BUILD_URL}artifact/evidence/canary.json\nSHA-256: ${env.REPORT_SHA256}",
-                            ok: 'Promote this release', submitter: env.AKS_RELEASE_APPROVERS, submitterParameter: 'REVIEWER'
+                            ok: 'Promote this release', submitter: env.RELEASE_REVIEWERS, submitterParameter: 'REVIEWER'
                         if (!reviewer?.trim()) {
                             error('Jenkins did not return the approving user.')
                         }
