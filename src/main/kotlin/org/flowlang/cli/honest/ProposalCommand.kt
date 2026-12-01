@@ -117,7 +117,7 @@ internal object ProposalCommand {
             return invalid("PROPOSAL_TARGET_CONFLICT", "$.request.userText")
         if (requestedTarget != null && cliTarget != null && requestedTarget != cliTarget)
             return invalid("PROPOSAL_TARGET_CONFLICT", "$.request.context.target")
-        if (render && coverage.partial && suppliedRequirements == null)
+        if (render && coverage.partial)
             return invalid("PROPOSAL_SOURCE_CLAUSE_UNREVIEWED", "$.request.userText", "withheld-for-fidelity")
         if (render && target == null) return invalid("CLI_TARGET_REQUIRED_FOR_RENDER", "$.request.context.target")
         val targets = TargetRegistryYamlLoader.loadDirectory(File(contractRoot, "targets")) { file ->

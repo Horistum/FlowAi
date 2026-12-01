@@ -74,6 +74,68 @@ class SourceGoalContractTests {
         }
     }
 
+    @Test fun numberedReleaseTicketsPreserveLiteralsAndReportUnreviewedInstructions() {
+        val goal = """
+            Create a GitHub Actions workflow for this release check:
+            1. Check out $url on branch $branch.
+            2. Build image registry.dev.example:5000/ops/log-router:RC.12 from directory ./services/log.router.
+            3. Do not push the image.
+        """.trimIndent()
+        val sequence = assertIs<SourceGoalContract.Sequence>(SourceGoalContract.parse(AiIntentRequest(goal)))
+        assertEquals("github-actions", sequence.target)
+        assertEquals(mapOf("image" to "registry.dev.example:5000/ops/log-router:RC.12", "path" to "./services/log.router"),
+            sequence.operations.last().parameters)
+        assertTrue(sequence.requirements.requirements.all { it.sourceQuote in goal })
+        val approval = "Obtain release approval"
+        for (text in listOf("$goal\n4. $approval.", goal.replace("2. ", "1. "), goal.replace("3. ", "4. "),
+                goal.replace("5000", "99999"), goal.replace("./services", "../services"),
+                goal.replace("this release check", "deployment to production"))) {
+            val coverage = SourceGoalContract.inspect(AiIntentRequest(text))
+            assertTrue(coverage.partial, text)
+            assertNull(coverage.contract, text)
+            if (approval in text) assertEquals(listOf(approval), coverage.unconsumedClauses)
+        }
+        for (qualified in listOf(AiIntentRequest(goal, AiIntentContext(defaultEnvironment = "qa")),
+                AiIntentRequest(goal, mode = NormalizationMode.REPAIR))) {
+            assertTrue(SourceGoalContract.inspect(qualified).partial)
+            assertNull(SourceGoalContract.parse(qualified))
+        }
+    }
+
+    @Test fun anExplicitWorkspaceSourceBindsTheFollowingBuildAndDoesNotAuthorizeIndependentWork() {
+        val context = "packaging.v2"
+        val source = "Use $url at ref $branch"
+        val build = "Build lab/thermo:rc2 using $context as build context"
+        val text = "This pipeline requires a Jenkinsfile. $source. $build. Keep the image local."
+        val sequence = assertIs<SourceGoalContract.Sequence>(SourceGoalContract.parse(AiIntentRequest(text)))
+        val (checkout, image) = sequence.operations
+        assertEquals(mapOf("url" to url, "branch" to branch), checkout.parameters)
+        assertEquals(mapOf("image" to "lab/thermo:rc2", "path" to context), image.parameters)
+        val rules = sequence.requirements.requirements
+        assertEquals("$source. $build", rules.single { it.check is RequiredOrdering }.sourceQuote)
+        assertTrue(rules.any { it.check is DisabledOption })
+        for (request in listOf(text, "Jenkinsfile:\n1. $source.\n2. $build.\n3. Keep the build local.")) {
+            val checks = assertNotNull(SourceGoalContract.parse(AiIntentRequest(request))).requirements.requirements
+            assertTrue(checks.all { it.sourceQuote in request })
+        }
+        for (qualified in listOf(text.replace(source, "$source only as an example"),
+                text.replace(source, "Do not $source"), text.replace(".git", ".tar.gz"), text.replace(build, "Verify resource thermo"),
+                text.replace("local.", "local and publish it tomorrow."))) {
+            assertNull(SourceGoalContract.parse(AiIntentRequest(qualified)), qualified)
+        }
+    }
+
+    @Test fun sentencePunctuationCannotTurnAParentPathIntoTheWorkspaceRoot() {
+        for (ending in listOf("", "; Never deploy.")) {
+            val prefix = "Verify resource orders, then build image ops/orders:v4 from directory "
+            assertNull(SourceGoalContract.parse(AiIntentRequest(prefix + ".." + ending)))
+            assertNull(SourceGoalContract.parse(AiIntentRequest(prefix + "src/.." + ending)))
+            assertNull(SourceGoalContract.parse(AiIntentRequest(prefix.trimEnd() + "\t.." + ending)))
+            val root = assertIs<SourceGoalContract.Sequence>(SourceGoalContract.parse(AiIntentRequest(prefix + "." + ending)))
+            assertEquals(".", root.operations.last().parameters["path"])
+        }
+    }
+
     @Test fun sourceProvenanceRequiresTheExactObligationsDerivedFromTheOriginalRequest() {
         val contract = assertNotNull(SourceGoalContract.parse(AiIntentRequest(goal))).requirements
         fun decode(document: RequestRequirementsDocument) = RequestRequirementsReader.decode(Json.mapper.writeValueAsBytes(document))

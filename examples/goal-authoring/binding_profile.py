@@ -36,7 +36,7 @@ class BindingDialogue(OperationDialogue):
                                     "requestedModule": self.unavailable_tools(eligible)}))
         text = {"type": "string", "minLength": 1}
         graph = record({"summary": text, "steps": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/step"}}})
-        graph["$defs"] = {"argument": self.arguments.schema(missing=record({"missing": {"const": True}})),
+        graph["$defs"] = {**self.arguments.definitions(missing=record({"missing": {"const": True}})),
                           "step": {"oneOf": variants}}
         return graph
 

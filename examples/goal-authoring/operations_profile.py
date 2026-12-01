@@ -69,6 +69,21 @@ class GroundedArguments:
             forms.append(record({"context": text}))
         return {"oneOf": forms}
 
+    def definitions(self, missing=None):
+        # Constrain the decoder before asking the model for a value. A word
+        # such as "local" can be a text argument but cannot be a Boolean.
+        missing = missing or record({"ask": {"type": "string", "minLength": 1}})
+        forms = []
+        values = sorted(self.atoms & {"true", "false"})
+        if values:
+            forms.extend([{"enum": values}, record({"quote": {"enum": values}})])
+        pointers = sorted(key for key, value in self.context.items()
+                          if type(value) is bool or isinstance(value, str) and value in ("true", "false"))
+        if pointers:
+            forms.append(record({"context": {"enum": pointers}}))
+        forms.append(missing)
+        return {"argument": self.schema(missing), "booleanArgument": {"oneOf": forms}}
+
     def resolve(self, ref):
         if isinstance(ref, str) and ref in self.atoms:
             return literal_value(ref)
@@ -97,7 +112,8 @@ class StepChoice:
         props = {k: {"const": v} for k, v in self.selector.items()}
         if "uses" in props:
             props["after"] = {"type": "array", "items": {"type": "integer", "minimum": 1}}
-        params = record({k: {"$ref": "#/$defs/argument"} for k in self.fields}, self.required)
+        params = record({name: {"$ref": "#/$defs/booleanArgument" if kind == "boolean" else "#/$defs/argument"}
+                         for name, kind in self.fields.items()}, self.required)
         return record({**props, "params": params})
 
     def row(self):
@@ -220,7 +236,7 @@ class OperationDialogue:
         forms = [record({"summary": text, "questions": {"type": "array", "minItems": 1, "maxItems": 1, "items": text}})]
         definitions = {}
         if steps:
-            definitions = {"argument": self.arguments.schema(), "step": {"oneOf": steps}}
+            definitions = {**self.arguments.definitions(), "step": {"oneOf": steps}}
             if self.bindings:
                 forms.append(record({**answered, "steps": {"type": "array", "minItems": 1, "items": step}}))
             else:
@@ -242,12 +258,14 @@ class OperationDialogue:
                 "identifying the unavailable operation. Asking the user to name or implement a missing action "
                 "cannot make it available. Ask one meaningful question only if an answer could complete this plan. "
                 "For a plan, number the steps from 1. On each step, list the numbers of the earlier steps it "
-                "depends on in after. Include user-requested ordering and dependencies on another step's output. "
+                "depends on in after. Read the requires/provides channels when selecting steps. "
+                "If the user names the source of a workspace, include the requested source operation "
+                "and make it a prerequisite of its consumer. "
                 "Use [] for an independent step. Copy capability, uses and systemType from one row. A system "
                 "has no configuration. Credentials, system configuration, conditions and schedules require a "
                 "richer profile. Copy arguments from the request or previous answers. A quote copies an exact "
                 "phrase and a context pointer supplies a typed value. Use an optional argument only when the "
-                "supplied value has the right meaning for that field. Omit it otherwise. Pipeline export "
+                "supplied value has the right meaning for that field. Leave optional actions disabled when the user excludes them. Do not ask whether to enable work the user already ruled out. Pipeline export "
                 "follows independent review. Never execute work."
             )
             examples = (' A step has this shape: {"capability":"<operation>","uses":"<module.action>",'

@@ -286,7 +286,7 @@ class UniversalModelCompletionTests {
         assertNotNull(loader.getResource("org/flowlang/generators/manifest/TargetManifestGenerationPipeline.class"))
         assertContains(honestCli, "CliTargetEvidenceAuthority")
         assertContains(honestCli, "TargetSelectionAuthority.fromCliOption")
-        assertContains(authority, "TargetManifestGenerationPipeline")
+        assertContains(authority, "ReferenceTargetProjections.pipeline(")
         assertContains(authority, "fun evaluate(\n        compilation: CompilationUnit")
         assertContains(authority, "TargetMaterializationRequest.fromCompilation")
         assertContains(authority, "CompatibilityMaterializationBoundary.executionRequest")

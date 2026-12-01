@@ -118,7 +118,7 @@ object StandardDiagnosticCatalog {
         code("FIDELITY_REQUEST_MISMATCH", "request-fidelity", "error", "proposal-review.json", "The independent requirements must describe the exact original request, including its context and mode."),
         code("PROPOSAL_VERSION_UNSUPPORTED", "ai-proposal", "error", "proposal-review.json", "Use proposal formatVersion 1."),
         code("PROPOSAL_REQUIRED_FIELD", "ai-proposal", "error", "proposal-review.json", "Supply a nonblank string for this required field."),
-        code("PROPOSAL_SOURCE_CLAUSE_UNREVIEWED", "ai-proposal", "error", "proposal-review.json", "Independent review is required for unconsumed source clauses."),
+        code("PROPOSAL_SOURCE_CLAUSE_UNREVIEWED", "ai-proposal", "error", "proposal-review.json", "Executable export was withheld because source instructions remain unresolved. Inspect the request with goal-contract --explain."),
         code("PROPOSAL_TARGET_CONFLICT", "ai-proposal", "error", "proposal-review.json", "The CLI target must match the target in the supplied request."),
         code("PROPOSAL_TARGET_UNKNOWN", "ai-proposal", "error", "proposal-review.json", "Select a target present in the explicit contract registry."),
         code("PROPOSAL_TARGET_PROJECTION_UNAVAILABLE", "ai-proposal", "error", "proposal-review.json", "The selected target has a declared profile but no installed projection provider; the complete canonical plan remains available."),

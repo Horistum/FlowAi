@@ -34,6 +34,24 @@ sealed interface SourceGoalContract {
         private val destination = """(?:${PREFIX}${targetPhrase} (?:to |that ))?"""
         private const val ONLY = """(?:[.] (?:fetching this source|(?:this|that|the) checkout) is the (?:only step|entire job))?"""
         private val deliverable = Regex("""^${PREFIX}${targetPhrase} (?:to |that )""", RegexOption.IGNORE_CASE)
+        private val listHeading = Regex("""(?:${PREFIX})?$targetPhrase(?: for (?:this|the) (?:release )?(?:check|build))?:""", RegexOption.IGNORE_CASE)
+        internal fun listTarget(heading: String): String? =
+            listHeading.matchEntire(heading)?.groups?.get("target")?.value?.let { targets.getValue(it.lowercase()) }
+
+        private val deliverableSentence = Regex(
+            """(?:(?:our|the|this) (?:release |build )?(?:job|pipeline) (?:needs|requires) (?:a |an )?|${PREFIX})$targetPhrase""",
+            RegexOption.IGNORE_CASE
+        )
+        internal fun sentenceTarget(text: String): String? =
+            deliverableSentence.matchEntire(text)?.groups?.get("target")?.value?.let { targets.getValue(it.lowercase()) }
+
+        private val workspaceSource = Regex("""use $URL at (?:branch |ref )?$BRANCH""", RegexOption.IGNORE_CASE)
+        internal fun workspaceSource(text: String): RequirementSelector? {
+            val match = workspaceSource.matchEntire(text) ?: return null
+            if (!match.groups["url"]!!.value.endsWith(".git")) return null
+            return checkoutSelector(match)
+        }
+
         private val whitespace = Regex("""\s+""")
         private val checkoutForms = listOf(
             """$ACTION $URL (?:on|at) (?:the )?branch $BRANCH""",
@@ -63,8 +81,18 @@ sealed interface SourceGoalContract {
         fun parse(request: AiIntentRequest): SourceGoalContract? = inspect(request).contract
 
         fun inspect(request: AiIntentRequest): SourceGoalCoverage {
-            if (request.userText.length > 4096 || request.mode != NormalizationMode.DRAFT ||
-                request.context.copy(target = null) != AiIntentContext()) return SourceGoalCoverage(null, emptyList())
+            if (request.userText.length > 4096) return SourceGoalCoverage(null, listOf(request.userText), partial = true)
+            val coverage = inspectText(request)
+            if ((coverage.contract != null || coverage.partial) &&
+                (request.mode != NormalizationMode.DRAFT || request.context.copy(target = null) != AiIntentContext())) {
+                // A context-qualified instruction needs combined review. It must not fall through
+                // to the legacy path for requests with no recognized source obligations.
+                return SourceGoalCoverage(null, listOf(request.userText), partial = true)
+            }
+            return coverage
+        }
+
+        private fun inspectText(request: AiIntentRequest): SourceGoalCoverage {
             singleCheckout(request)?.let { return SourceGoalCoverage(it, emptyList()) }
             val coverage = SourceGoalClauses.inspect(request)
             if (coverage.contract != null || coverage.partial) return coverage

@@ -96,6 +96,21 @@ class OperationsProfileTests(unittest.TestCase):
         self.payload["input"]["request"]["userText"] += " Use 12 readings with active false."
         return PROFILE.OperationDialogue(self.payload, bindings=True)
 
+    def test_boolean_fields_cannot_decode_an_unrelated_word_as_an_option(self):
+        dialogue = self.module_dialogue()
+        definitions = dialogue.schema()["$defs"]
+        step = definitions["step"]["oneOf"][0]["properties"]["params"]["properties"]
+        self.assertEqual({"$ref": "#/$defs/booleanArgument"}, step["active"])
+        forms = definitions["booleanArgument"]["oneOf"]
+        self.assertEqual(["false"], forms[0]["enum"])
+        self.assertEqual(["/a~1b~0c/0/active"], forms[2]["properties"]["context"]["enum"])
+        self.assertIn("ask", forms[-1]["properties"])
+        self.payload["input"]["request"].update(userText="Keep it local.", context={})
+        schema = PROFILE.OperationDialogue(self.payload, bindings=True).schema()
+        choices = schema["$defs"]["booleanArgument"]["oneOf"]
+        self.assertEqual(1, len(choices))
+        self.assertIn("ask", choices[0]["properties"])
+
     def test_model_selects_declared_action_system_type_and_typed_arguments_on_each_step(self):
         dialogue = self.module_dialogue()
         graph = self.graph({"object": "Café-42", "count": "12", "active": "false"},

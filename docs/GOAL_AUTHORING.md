@@ -173,7 +173,7 @@ flow-author check --run atlas-review
 flow-author export --run atlas-review --out atlas-output
 ```
 
-The source reader recognizes four bounded English operation forms. Join operations with `then` and finish with any applicable prohibitions. The binding profile selects an installed action for each occurrence. The compiler compares the exact literal arguments, task count and prerequisite edges against the saved proposal before export. The target must also support the complete sequence.
+The source reader recognizes four bounded English operation forms. Join operations with `then`, or write a numbered list starting at 1. Finish with any applicable prohibitions. The binding profile selects an installed action for each occurrence. The compiler compares the exact literal arguments, task count and prerequisite edges against the saved proposal before export. The target must also support the complete sequence.
 
 | Operation | Source form |
 | --- | --- |
@@ -183,6 +183,21 @@ The source reader recognizes four bounded English operation forms. Join operatio
 | Back up a resource | `back up NAME to DESTINATION` |
 
 `Do not deploy.` and `Never deploy.` forbid deployment. `Do not push the image.` excludes both a publication step and publication enabled inside the build. Two checkouts can name different repositories or branches. The reader needs distinct literal selectors for repeated operations and accepts up to twelve clauses. Conditional instructions, implicit ordering and ambiguous repetitions require independent review. Use `flow-core goal-contract request.json --explain` to see which clauses need review. A saved plan and automatic export also report the unconsumed text for a partially recognized sequence. A portable graph can pass source review even when the requested target cannot render it. For example, an unbound proposal for `Verify resource basin-6, then back up basin-6 to vault-82. Never deploy.` can pass portable review. The local bindings profile reports that it lacks eligible actions for that pair.
+
+An operator can paste a multiline ticket directly into the quoted goal argument.
+
+```text
+GitHub Actions workflow:
+1. Check out https://github.com/acme/router.git on branch release/2026.12.
+2. Build image registry.internal:5000/ops/router:rc.12 from directory ./services/router.
+3. Do not push the image.
+```
+
+An explicit source sentence such as `Use https://github.com/acme/router.git at release/2026.12.` can precede `Build ops/router:rc.12 using ./services/router as the build context.` The supplied ref identifies the checkout and the build consumes that workspace. `Keep the image local.` forbids publication. A URL mentioned as an example or in a condition does not establish that relationship.
+
+The example requires that the repository, ref and build context exist when the workflow runs. The checkout and build run on separate GitHub runners. The generated job uploads the checked-out files and the dependent build restores them. The workspace proof covers regular file bytes and dotfiles. Consumers that need Unix executable bits or symbolic-link identity fall outside that proof.
+
+If the ticket adds an instruction such as `4. Obtain release approval.`, the compiler withholds executable output and the author identifies the unresolved instruction. You can still inspect the candidate with `flow-author check --run … --expect …`. A successful operation count cannot discharge an unresolved approval. Keep the original requirement when revising a ticket. Free-form drafts outside source review still need independent checks on their arguments and dependencies.
 
 ## Check what the proposed plan would do
 

@@ -246,6 +246,18 @@ def verify_source_goal(run, work, config, root, author, sequence, counter):
         candidate.write_bytes(canonical(changed))
         export(work / f"blocked-{mutation}", "--proposal", candidate, "--expect", "CHECKOUT", "--expect", "BUILD_IMAGE",
                expected=4, message="VIOLATED source requirement: " + obligation)
+    # A model previously returned just the build for this kind of ticket. Running it
+    # would use a fresh runner without the requested checkout or its workspace.
+    missed_source = copy.deepcopy(combined)
+    missed_source["request"]["userText"] = (f"This job requires a GitHub Actions workflow. Use {repo} at {branch}. "
+                                           "Build field/gauge:r70 using sensor as the build context. Keep it local.")
+    steps = missed_source["response"]["normalizedIntent"]["workflows"][0]["steps"]
+    del steps[0]
+    steps[0]["requires"] = []
+    candidate = work / "lost-workspace.json"
+    candidate.write_bytes(canonical(missed_source))
+    export(work / "lost-workspace-output", "--proposal", candidate, "--expect", "BUILD_IMAGE",
+           expected=4, message="VIOLATED source requirement: operation-1")
     partial = copy.deepcopy(combined)
     partial_goal = goal.replace("then build", "then wait for daylight, then build")
     partial["request"]["userText"] = partial_goal
@@ -259,6 +271,36 @@ def verify_source_goal(run, work, config, root, author, sequence, counter):
                              "--target", "jenkins", "--out", str(direct)], cwd=work, capture_output=True, timeout=120)
     require(result.returncode == 2 and b"PROPOSAL_SOURCE_CLAUSE_UNREVIEWED" in result.stdout and
             not (direct / "Jenkinsfile").exists(), "Direct rendering skipped unconsumed source text")
+
+    # The candidate is compilable and both expected capabilities are present. The
+    # unfinished approval clause must still block a saved session, a standalone
+    # proposal and a direct compiler invocation with reviewer-authored criteria.
+    changed = copy.deepcopy(combined)
+    changed["request"]["userText"] = goal + " Require a release manager's approval before the build."
+    first, second = changed["response"]["normalizedIntent"]["workflows"][0]["steps"]
+    first["params"]["branch"] = "main"
+    second["params"]["push"] = True
+    sequence([changed])
+    session = work / "approval-ticket"
+    saved = run(3, "plan", changed["request"]["userText"], "--config", config, "--out", session)
+    flags = ["--expect", "CHECKOUT", "--expect", "BUILD_IMAGE"]
+    for option, value in (("--run", session), ("--proposal", saved["proposalFile"])):
+        export(work / ("approval" + option), option, value, "--target", "jenkins", *flags, expected=2,
+               message="release manager's approval")
+    criteria = {"formatVersion": 2, "request": changed["request"], "origin": "REVIEWER_AUTHORED",
+                "reviewerId": "operator", "confirmation": "CONFIRMED", "requirements": [
+                    {"id": "checkout", "sourceQuote": branch, "check": {"kind": "capability-count",
+                     "selector": {"capability": "CHECKOUT"}, "minimum": 1, "maximum": 1}}]}
+    criteria_file = work / "approval-review.json"
+    criteria_file.write_bytes(canonical(criteria))
+    direct = work / "approval-native"
+    result = subprocess.run([str(author.with_name("flow-core")), "proposal", saved["proposalFile"], "--render",
+                             "--target", "jenkins", "--requirements", str(criteria_file), "--out", str(direct)],
+                            cwd=work, capture_output=True, timeout=120)
+    review = loads(read(direct / "proposal-review.json"))
+    require(result.returncode == review["exitCode"] == 2 and review["renderAuthorized"] is False
+            and review["diagnostics"][0]["code"] == "PROPOSAL_SOURCE_CLAUSE_UNREVIEWED"
+            and not (direct / "Jenkinsfile").exists(), "Reviewer criteria erased an unresolved source obligation")
 
     goal = "Verify resource basin-6, then back up basin-6 to vault-82. Never deploy."
     portable = copy.deepcopy(original)

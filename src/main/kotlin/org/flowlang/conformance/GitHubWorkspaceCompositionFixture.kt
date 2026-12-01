@@ -177,7 +177,7 @@ internal object GitHubWorkspaceCompositionFixture {
 
 object GitHubWorkspaceCompositionCli {
     @JvmStatic fun main(args: Array<String>) {
-        require(args.size == 4) { "Expected repository root, executed envelope, output directory and source revision." }
+        require(args.size == 5) { "Expected root, execution envelope, evidence directory, revision and exported ticket workflow." }
         val root = File(args[0]); val out = File(args[2]).apply { mkdirs() }
         val fixture = GitHubWorkspaceCompositionFixture
         val document = fixture.failureDocument(args[3])
@@ -185,6 +185,11 @@ object GitHubWorkspaceCompositionCli {
         val manifest = GitHubConditionCompositionFixture.manifest(root, compilation, "github-actions")
         val rendered = ReferenceTargetProjections.registry.requireProvider("github-actions").render(manifest)
         fixture.validateEnvelope(rendered, File(args[1]).readText(), args[3])
+        val ticket = FlowYaml.readMap(File(args[4]).readText())
+        val runtimeJobs = FlowYaml.readMap(rendered)["jobs"] as Map<*, *>
+        val checkedJobs = listOf("git_checkout_1", "docker_build_1").associateWith { requireNotNull(runtimeJobs[it]) }
+        require(ticket.keys == setOf("name", "on", "jobs") && ticket["on"] == mapOf("workflow_dispatch" to "") &&
+            ticket["jobs"] == checkedJobs) { "The installed author exported different triggers, jobs, prerequisites or steps." }
         val mapper = GitHubConditionCompositionFixture.mapper
         File(out, "fixture.ast.json").writeBytes(mapper.writeValueAsBytes(document))
         File(out, "canonical-graph.json").writeBytes(mapper.writeValueAsBytes(compilation.authorization.graph))

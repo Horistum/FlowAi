@@ -28,3 +28,8 @@ multiClauseAcceptance:
     - Replace one checkout with a duplicate having the same capability and different case-sensitive literals.
     - Introduce an extra schedule, required input, parameter or structural node.
   portableTrial: "Verify resource basin-6, then back up basin-6 to vault-82. Never deploy."
+  operatorAcceptance:
+    - Export a numbered CI ticket naming a release ref, a registry port, a relative context and a local-only build.
+    - Run the GitHub checkout, workspace transfer and Docker build jobs whose complete definitions match an installed export pinned to the CI revision.
+    - Append an approval instruction and supply only operation counts. Both the installed author and the native compiler must withhold executable output.
+    - Submit a free-form ticket to the local model and inspect the actual source revision, build arguments, dependency and publication behavior across clarification turns.
