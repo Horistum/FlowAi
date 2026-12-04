@@ -21,8 +21,7 @@ internal object InfrastructureGoalReader {
     private fun pattern(value: String) = Regex(value, RegexOption.IGNORE_CASE)
     private val whitespace = Regex("""\s+""")
     private val header = pattern("""^(?:(?:please )?(?:create|build|write|prepare|generate|give me) )?$ARTICLE(?:(?:(?<label>$TOOL(?: $TOOL){0,2}) )?(?<kind>pipeline|workflow)|(?<file>${TOOL}file)) (?:to )?""")
-    private val toolMention = pattern("""(?:^| )(?:with|using) $TOOL\b""")
-    private val scopedLocation = pattern("""(?:^| )(?:for|on|inside|in|new|existing) """)
+    private val clauseBoundary = pattern("""[;,.!?](?= |$)| (?:and|or|but|then|when|if|unless|except|after|before|without|only|never|not|with|using|[-—]) """)
     private val implementation = pattern("""(?:^| )(?:using|with) ($TOOL)(?=,|$)""")
     private val runTool = pattern("""^run ($TOOL) (?:on|inside|in) (.+?) to (.+)$""")
     private val location = pattern(""" (?:on|inside|in|to) """)
@@ -30,7 +29,7 @@ internal object InfrastructureGoalReader {
     private val environment = pattern("""$ARTICLE(?:(new|existing) )?($ID(?: $ID){0,3}(?: (?:named|called) $ID)?)""")
     private const val VALUE = """[a-z0-9/][a-z0-9_./:@-]{0,255}"""
     private val resource = pattern("""$ARTICLE((?:$ID )?$VALUE)""")
-    private val reserved = pattern("""\b(?:and|or|but|then|when|if|unless|except|after|before|without|only|never|not|using|with|on|inside|for|to|in|also)\b""")
+    private val reserved = pattern("""(?:^| )(?:and|or|but|then|when|if|unless|except|after|before|without|only|never|not|using|with|on|inside|for|to|in|also)(?= |$)""")
     private val capabilities = StandardCapability.entries.associateBy { it.name.lowercase().replace('_', ' ') }
     private val operationNames = capabilities.keys.sortedByDescending(String::length)
     private data class Place(val name: String, val state: String?)
@@ -53,6 +52,15 @@ internal object InfrastructureGoalReader {
 
     fun inspect(original: String): SourceGoalCoverage? {
         val text = original.trim().removeSuffix(".").replace(whitespace, " ")
+        val goal = read(text)
+        if (goal != null) return SourceGoalCoverage(null, listOf(original), partial = true, infrastructure = goal)
+        // A complete scoped prefix remains an obligation when an extra clause qualifies it.
+        // Incidental words such as "on main" and "using the required input" do not establish a scope.
+        val qualified = clauseBoundary.findAll(text).any { read(text.substring(0, it.range.first)) != null }
+        return if (qualified) SourceGoalCoverage(null, listOf(original), partial = true) else null
+    }
+
+    private fun read(text: String): InfrastructureGoal? {
         val heading = header.find(text)
         var body = text.substring(heading?.range?.let { it.last + 1 } ?: 0)
         val label = heading?.groups?.get("label")?.value
@@ -68,25 +76,20 @@ internal object InfrastructureGoalReader {
             toolLabel -> label
             else -> null
         }
-        // Unconsumed tool clauses or qualifications cannot be discarded by a weaker export request.
-        fun partial(goal: InfrastructureGoal? = null) = SourceGoalCoverage(null, listOf(original), partial = true, infrastructure = goal)
-        if (tool == null) {
-            val qualified = scopedLocation.containsMatchIn(body) && toolMention.containsMatchIn(body)
-            return if (qualified || toolClauses.size > 1) partial() else null
-        }
+        if (tool == null) return null
         val target = knownTarget ?: label?.takeUnless { toolLabel }?.lowercase()?.replace(' ', '-')
-        if (file != null && knownTarget == null) return partial()
+        if (file != null && knownTarget == null) return null
         if (runner != null) {
-            val host = place(runner.groupValues[2]) ?: return partial()
-            val action = work(runner.groupValues[3]) ?: return partial()
-            return partial(InfrastructureGoal(host.name, tool, host.state, "runner", action.operation, action.resource, target))
+            val host = place(runner.groupValues[2]) ?: return null
+            val action = work(runner.groupValues[3]) ?: return null
+            return InfrastructureGoal(host.name, tool, host.state, "runner", action.operation, action.resource, target)
         }
         if (toolClauses.isNotEmpty()) {
             val clause = toolClauses.single()
-            if (clause.range.first != 0 && clause.range.last != body.lastIndex) return partial()
+            if (clause.range.first != 0 && clause.range.last != body.lastIndex) return null
             body = body.removeRange(clause.range).trim().removePrefix(",").trim()
         }
-        return partial(readRoles(body, tool, target))
+        return readRoles(body, tool, target)
     }
 
     private fun readRoles(body: String, tool: String, target: String?): InfrastructureGoal? {

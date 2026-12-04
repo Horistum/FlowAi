@@ -24,7 +24,7 @@ def read_work(answer, available):
             if not answer.lower().startswith(verb + " "):
                 continue
             resource = re.sub(r"^(?:an?|the) ", "", answer[len(verb) + 1:], flags=re.I)
-            if RESOURCE.fullmatch(resource) and not re.search(r"\b(and|or|if|then|unless|never|not)\b", resource, re.I):
+            if RESOURCE.fullmatch(resource) and not re.search(r"(?:^| )(and|or|if|then|unless|never|not)(?= |$)", resource, re.I):
                 return name.lower(), resource
     raise InvalidScopeAnswer("Choose an installed capability followed by one resource. Available: " + ", ".join(sorted(available)))
 
