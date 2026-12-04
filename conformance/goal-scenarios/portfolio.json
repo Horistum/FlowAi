@@ -1,0 +1,207 @@
+{
+  "formatVersion": 1,
+  "scenarios": [
+    {
+      "id": "checkout",
+      "target": "github-actions",
+      "goals": [
+        "Create a GitHub Actions workflow to check out https://github.com/orchard-lab/sensors.git on branch release/west.",
+        "For our manual GitHub Actions workflow, fetch the release/west branch of https://github.com/orchard-lab/sensors.git. That checkout is the entire job."
+      ],
+      "counts": {
+        "CHECKOUT": 1
+      },
+      "checks": {
+        "source": {
+          "kind": "literal-parameter",
+          "selector": {
+            "capability": "CHECKOUT",
+            "parameters": {}
+          },
+          "parameter": "url",
+          "expected": "https://github.com/orchard-lab/sensors.git"
+        },
+        "revision": {
+          "kind": "literal-parameter",
+          "selector": {
+            "capability": "CHECKOUT",
+            "parameters": {}
+          },
+          "parameter": "branch",
+          "expected": "release/west"
+        }
+      },
+      "checkoutWorlds": "checkout-worlds.json"
+    },
+    {
+      "id": "archive",
+      "goals": [
+        "Capture ledger into archive-store retaining 7d. Verify resource ledger-backup after capture. Do not restore data.",
+        "Keep a 7d backup of ledger in archive-store. Once it is there, inspect ledger-backup. Leave the live data alone.",
+        "Ulož zálohu ledger do archive-store na 7d. Potom ověř ledger-backup. Nic neobnovuj."
+      ],
+      "counts": {
+        "BACKUP": 1,
+        "VERIFY": 1
+      },
+      "checks": {
+        "source": {
+          "kind": "literal-parameter",
+          "selector": {
+            "capability": "BACKUP",
+            "parameters": {}
+          },
+          "parameter": "subject",
+          "expected": "ledger"
+        },
+        "destination": {
+          "kind": "literal-parameter",
+          "selector": {
+            "capability": "BACKUP",
+            "parameters": {}
+          },
+          "parameter": "destination",
+          "expected": "archive-store"
+        },
+        "retention": {
+          "kind": "literal-parameter",
+          "selector": {
+            "capability": "BACKUP",
+            "parameters": {}
+          },
+          "parameter": "retention",
+          "expected": "7d"
+        },
+        "check-copy": {
+          "kind": "literal-parameter",
+          "selector": {
+            "capability": "VERIFY",
+            "parameters": {}
+          },
+          "parameter": "resource",
+          "expected": "ledger-backup"
+        },
+        "order": {
+          "kind": "before",
+          "before": {
+            "capability": "BACKUP",
+            "parameters": {}
+          },
+          "after": {
+            "capability": "VERIFY",
+            "parameters": {}
+          }
+        }
+      }
+    },
+    {
+      "id": "readiness",
+      "goals": [
+        "Check worker-b for ready. Try at most three times with five seconds between attempts. Only if they all fail, notify worker-b-failure and propagate the failure. Leave worker-a alone.",
+        "worker-a is a neighbour. For worker-b check the ready criterion, up to 3 attempts 5 seconds apart. Report exhaustion to worker-b-failure and keep the result failed."
+      ],
+      "checks": {
+        "retry": {
+          "kind": "retry-region",
+          "operations": [
+            {
+              "capability": "VERIFY",
+              "parameters": {
+                "resource": "worker-b",
+                "criteria": "ready"
+              }
+            }
+          ],
+          "maxAttempts": 3,
+          "delaySeconds": 5
+        },
+        "failure": {
+          "kind": "failure-region",
+          "protected": [
+            {
+              "capability": "VERIFY",
+              "parameters": {
+                "resource": "worker-b",
+                "criteria": "ready"
+              }
+            }
+          ],
+          "handler": [
+            {
+              "capability": "NOTIFY",
+              "parameters": {
+                "subject": "worker-b-failure"
+              }
+            }
+          ],
+          "disposition": "PROPAGATE"
+        }
+      },
+      "declaredCounts": {
+        "VERIFY": 1,
+        "NOTIFY": 1
+      }
+    },
+    {
+      "id": "restore",
+      "goals": [
+        "After operator approval, restore isolated-lab from recovery point vault-17. Verify isolated-lab after restoration. Leave production alone.",
+        "Production stays untouched. First get approval. Recover isolated-lab from vault-17, then check isolated-lab."
+      ],
+      "counts": {
+        "RESTORE": 1,
+        "VERIFY": 1,
+        "APPROVE": 1
+      },
+      "checks": {
+        "backup": {
+          "kind": "literal-parameter",
+          "selector": {
+            "capability": "RESTORE",
+            "parameters": {}
+          },
+          "parameter": "recoveryPoint",
+          "expected": "vault-17"
+        },
+        "target": {
+          "kind": "literal-parameter",
+          "selector": {
+            "capability": "RESTORE",
+            "parameters": {}
+          },
+          "parameter": "subject",
+          "expected": "isolated-lab"
+        },
+        "verify-target": {
+          "kind": "literal-parameter",
+          "selector": {
+            "capability": "VERIFY",
+            "parameters": {}
+          },
+          "parameter": "resource",
+          "expected": "isolated-lab"
+        },
+        "verify-after": {
+          "kind": "before",
+          "before": {
+            "capability": "RESTORE",
+            "parameters": {}
+          },
+          "after": {
+            "capability": "VERIFY",
+            "parameters": {}
+          }
+        },
+        "approved-before": {
+          "kind": "before",
+          "before": {
+            "capability": "APPROVE"
+          },
+          "after": {
+            "capability": "RESTORE"
+          }
+        }
+      }
+    }
+  ]
+}

@@ -20,6 +20,8 @@ def verify(root, cli, work, config, sequence, counter):
                 f"Goal command returned {outcome.returncode}, expected {expected}: {outcome.stderr} {outcome.stdout[:1200]}")
         return json.loads(outcome.stdout) if expected in (0, 3, 4) else None
 
+    verify_independent_scenarios(root, cli, work, config_file, sequence)
+
     from verify_infrastructure_goals import verify as verify_infrastructure
     scope_work = work / "infrastructure-goals"
     scope_work.mkdir()
@@ -519,3 +521,52 @@ def verify_conversation(author, work, config_file, structured, sequence, counter
     checked = chat(["--run", folder], "")
     require(checked.returncode == 3 and "Portable plan:" in checked.stdout and counter.read_text() == "2",
             "Reopening a completed conversation replayed the provider")
+
+
+def verify_independent_scenarios(root, cli, work, config, sequence):
+    """Regression-test scoring independently of the live author benchmark."""
+    from authoring_host.transport import read_capability_catalog
+    from evaluate_goal_scenarios import cases, trial
+
+    catalog = {row["capability"] for row in read_capability_catalog([str(cli)], 120)}
+    registered = {name: (criteria, declared) for name, criteria, _, _, declared in
+                  cases(loads(read(root / "conformance/goal-scenarios/portfolio.json")), catalog)}
+    author = cli.with_name("flow-author")
+
+    def assess(label, scenario, candidate, expected, unmet=()):
+        criteria, declared = scenario
+        candidate["request"] = criteria["request"]
+        sequence([candidate])
+        location = work / label
+        result = trial(author, location, config, criteria, None, declared=declared)
+        require(result["status"] == expected and set(unmet) <= set(result.get("unmet", [])),
+                f"Unexpected independent assessment of {label}: {result}")
+        payload = loads(read(location / "session/attempt-000/provider-request.json"))
+        require(payload["input"]["request"] == criteria["request"] and
+                "scenario-reviewer" not in str(payload), "The scenario scorecard reached the author")
+
+    archive = loads(read(root / "conformance/authoring/backup-specified.proposal.json"))
+    steps = archive["response"]["normalizedIntent"]["workflows"][0]["steps"]
+    steps[0]["id"] = "arbitrary-capture-label"
+    steps[1]["requires"] = [steps[0]["id"]]
+    assess("archive-paraphrase", registered["archive-2"], archive, "plan-verified")
+    steps[0]["params"]["destination"] = "ledger-backup"
+    assess("archive-swapped", registered["archive-2"], archive, "properties-failed", ["destination"])
+
+    candidate = loads(read(root / "conformance/failure-regions/infrastructure-readiness.proposal.json"))
+    workflow = candidate["response"]["normalizedIntent"]["workflows"][0]
+    region = workflow["body"].pop()
+    workflow["body"] = [region]
+    retry = region["body"].pop()
+    region["body"] = [retry]
+    retry["body"][0]["params"]["resource"] = "worker-b"
+    region["onFailure"][0]["params"]["subject"] = "worker-b-failure"
+    assess("readiness-paraphrase", registered["readiness-2"], candidate, "plan-verified")
+    retry["maxAttempts"] = 2
+    region["disposition"] = "recover"
+    assess("readiness-swallowed", registered["readiness-2"], candidate, "properties-failed", ["failure", "retry"])
+    wrong = work / "wrong-goal.json"
+    wrong.write_bytes(canonical(registered["readiness-1"][0]))
+    invalid = subprocess.run([author, "check", "--run", work / "readiness-paraphrase/session",
+                              "--requirements", wrong, "--json"], capture_output=True)
+    require(invalid.returncode == 2, "A differently worded request reused another goal's scorecard")
