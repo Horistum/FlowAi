@@ -15,6 +15,7 @@ def add_command(commands):
     command = commands.add_parser(
         "chat", help="Describe a goal, answer questions and read the portable plan",
         description="Enter a goal and answer questions in plain text. Type :pause to resume a question round later.")
+    infrastructure.scope_options(command)
     source = command.add_mutually_exclusive_group()
     source.add_argument("goal", nargs="?", help="Goal in natural language (or enter it when prompted)")
     source.add_argument("--run", type=Path, help="Reopen a saved session")
@@ -57,7 +58,7 @@ def _statements(statements, indent):
 def show_result(view):
     print(f"Session status: {view['status']}")
     if scope := view.get("infrastructureScope"):
-        print("Cluster:", _display(scope["cluster"]), "  Role:", _display(scope["clusterRole"]))
+        print("Environment or resource:", _display(scope["cluster"]), "  Role:", _display(scope["clusterRole"]))
         print("Managed resource:", _display(scope["managedResource"]), "  Operation:", _display(scope["operation"]))
         print("Workload destination:", _display(scope["workloadEnvironment"]))
         print("Execution environment:", _display(scope["executionEnvironment"]), "  Implementation:", _display(scope["implementation"]))
@@ -118,7 +119,9 @@ def _xdg(variable, fallback):
 
 
 def chat(args):
+    context = infrastructure.request_context(getattr(args, "subject", None), getattr(args, "using", None))
     if args.run is not None:
+        require(not context, "A resumed session retains its original scope")
         require(args.config is None and args.out is None, "Use --config and --out only for a new session")
         folder = args.run.absolute()
         require((folder / "state.json").is_file(),
@@ -142,7 +145,7 @@ def chat(args):
             parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             folder = parent / uuid.uuid4().hex
         print("Session:", _display(str(folder)), flush=True)
-        state = start(config, canonical({"userText": goal, "context": {}, "mode": "DRAFT"}), None,
+        state = start(config, canonical({"userText": goal, "context": context, "mode": "DRAFT"}), None,
                       folder, interactive=True)
 
     print("Goal:", _display(loads(read(folder / "request.json"))["userText"]))

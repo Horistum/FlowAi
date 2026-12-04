@@ -143,9 +143,14 @@ def model_messages(payload):
             {"role": "user", "content": compact({**inputs, "request": request})}]
 
 
-def completion_result(choice, dialogue):
-    if dialogue is not None and choice["finish_reason"] == "length":
-        return {"kind": "cannot-plan", "reason": "The local model reached its output token limit before completing the plan."}
+def completion_result(choice, dialogue, output_schema=None):
+    if choice["finish_reason"] == "length":
+        reason = "The local model reached its output token limit before completing the plan."
+        alternatives = (output_schema or {}).get("oneOf", [])
+        if dialogue is not None or any(option.get("properties", {}).get("kind") == {"const": "cannot-plan"}
+                                       for option in alternatives):
+            return {"kind": "cannot-plan", "reason": reason}
+        raise ValueError(reason)
     value = json.loads(choice["message"]["content"])
     return dialogue.reply(value) if dialogue is not None else value
 
@@ -176,7 +181,7 @@ def generate(model, profile):
                 n_threads_batch=min(4, os.cpu_count() or 1), verbose=False)
     answer = llm.create_chat_completion(messages, **decoding,
                                         temperature=0, seed=42, max_tokens=2048)
-    result = completion_result(answer["choices"][0], dialogue)
+    result = completion_result(answer["choices"][0], dialogue, payload["output_schema"])
     usage = answer["usage"]
     print(json.dumps({"schema": "command-reasoning/v2", "result": result,
                       "usage": {"input_tokens": usage["prompt_tokens"], "output_tokens": usage["completion_tokens"]},

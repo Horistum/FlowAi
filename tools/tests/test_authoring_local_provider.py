@@ -50,6 +50,10 @@ class LocalProviderSetupTests(unittest.TestCase):
         result = PROVIDER.completion_result(choice, object())
         self.assertEqual("cannot-plan", result["kind"])
         self.assertIn("token limit", result["reason"])
+        full_dialogue_schema = {"oneOf": [{"properties": {"kind": {"const": "cannot-plan"}}}]}
+        self.assertEqual(result, PROVIDER.completion_result(choice, None, full_dialogue_schema))
+        with self.assertRaisesRegex(ValueError, "token limit"):
+            PROVIDER.completion_result(choice, None, {"type": "object"})
         with self.assertRaises(json.JSONDecodeError):
             PROVIDER.completion_result(dict(choice, finish_reason="stop"), object())
 

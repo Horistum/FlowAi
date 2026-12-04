@@ -76,7 +76,15 @@ outcomes. Conversation mode performs no deployment or resource changes.
 
 ## Infrastructure scope and installed bindings
 
-Run `flow-author chat 'create pipeline for aks with terraform'`. A pipeline names a deliverable. The first question asks whether AKS should be created, managed as an existing cluster, receive workloads, or host the implementation tool. Answering `provision` on a distribution without a Terraform binding ends the session with `implementation-unavailable` before a provider call. The same check applies to OpenTofu, Helm and the other tools recognized by the source reader.
+Run `flow-author chat 'create pipeline for aks with terraform'`. A pipeline names a deliverable. The first question asks whether AKS should be created, managed as an existing cluster, receive workloads, or host the implementation tool. Answering `provision` on a distribution without a Terraform binding ends the session with `implementation-unavailable` before a provider call. Tool and environment names are open literals. Installed module declarations supply the actions, their semantic capabilities and their typed inputs. The target choices come from `flow-core targets --ids`.
+
+For a request in another language or phrased outside the bounded English reader, give the subject and implementation explicitly. The flags are available on both `chat` and `plan`. For example:
+
+```sh
+flow-author chat 'Noční směna si před převzetím ověřuje dostupnost služby.' --subject Praha-Edge --using rest
+```
+
+Answer `runner to call api path /healthz`, select an installed orchestrator (or `portable`), then enter `GET` when asked for the required method. The session retains your original prose and the decisions separately. A configured provider can draft the installed `rest.call` with those arguments. For JSON clients, the equivalent input is `context.operationScope` with the string fields `subject` and `implementation`. A conflicting explicit scope or an unconsumed qualification requires independent review. This workflow captures one operation. Additional instructions in the prose continue to require review before export.
 
 To review a Helm workload on an existing cluster, start with the actual release and destination:
 
@@ -362,3 +370,37 @@ The installed-command checks exercise deployment, retirement and a conditional
 maintenance workflow. The conditional case obtains a task from the supplied
 context and the notification content from two separate user answers. CI uses
 a deterministic provider peer and the actual compiler. The [local trial](GOAL_AUTHORING_LIVE_TRIAL.md) records independent live first turns on new goals.
+
+## Test the output of a new goal
+
+An operator can check a finished session against a separately written requirements document. The document must retain the exact original request and identify confirmed, reviewer-authored criteria. Use the same file at export to apply the checks to the candidate again. The installed compiler also checks original source obligations and target readiness. A saved infrastructure scope still requires independent role evidence.
+
+```sh
+flow-author check --run my-session --requirements reviewed.json --json
+flow-author export --run my-session --requirements reviewed.json --target github-actions --out my-export
+```
+
+The [scenario portfolio](../conformance/goal-scenarios/portfolio.json) contains nine formulations covering source checkout, archive and verification, readiness after retries, and approved restoration. English paraphrases and a Czech backup request share the same operation and resource expectations within each scenario. The suite sends only the original goal to the configured author. After the session finishes, it evaluates the final compiled proposal. A missing plan, clarification, changed resource, wrong dependency, exhausted retry policy or withheld deliverable is visible in the report.
+
+To test a provider through the installed product, run the following from the checkout. The native checkout probe needs Git, Node.js, PyYAML and a local copy of the pinned upstream action. After setup, the probe uses temporary Git repositories. The GGUF provider also runs locally.
+
+```sh
+python3 -m venv .venv-scenarios
+.venv-scenarios/bin/pip install PyYAML==6.0.3
+git clone https://github.com/actions/checkout.git /tmp/flow-scenario-checkout
+git -C /tmp/flow-scenario-checkout checkout --detach 11d5960a326750d5838078e36cf38b85af677262
+.venv-scenarios/bin/python tools/evaluate_goal_scenarios.py \
+  --author flow-cli/build/install/flow-core/bin/flow-author --config "$FLOW_AUTHOR_CONFIG" \
+  --action-dir /tmp/flow-scenario-checkout --out scenario-results
+```
+
+Set `FLOW_AUTHOR_CONFIG` to a configured provider JSON file. The default total cost allowance is zero for local inference. For a priced provider, supply a total allowance in `--max-cost-microusd`. To score the same saved sessions again without contacting a provider, replace `--config "$FLOW_AUTHOR_CONFIG"` with `--sessions scenario-results` and choose a new output directory. Read `report.json`, individual compiler findings in `review.json`, and the tested artifact and observed file digests in `outcomes.json`. An unmet scenario returns exit 4.
+
+| Scenario result | Evidence |
+| --- | --- |
+| `plan-verified` | The compiled plan satisfies the specified properties. For recovery this includes the protected operations, failure-only handler, retry bounds and terminal disposition. |
+| `exported` | The target adapter authorized and wrote the artifact. |
+| `checkout-verified` | The native checkout action read its arguments from the emitted manual workflow. It produced the expected file bytes from two different states of the local remote, then failed on a missing ref even though the same ref existed in a neighbouring repository. |
+| `runtime-unverified` | Export succeeded and the required native probe was unavailable. |
+
+Add scenarios using `--portfolio FILE`. Each scenario lists equivalent goals, permitted capability counts, and named native requirement checks for arguments, order or failure regions. `declaredCounts` checks the number of compiled operation declarations across protected and recovery paths. The retry-region check separately constrains invocation attempts. Reviewer-declared `parameterAliases` can accept equivalent resource operands from the installed catalog. For example, `VERIFY` can address its resource with `resource`, `subject` or `target`. The scorecard fixes the expected resource before authoring. The compiled operation must select it unambiguously. The compiler checks the literal in the occupied field. Ambiguous or mixed spellings require review. `counts` uses the compiler's ordinary count checks on straight-line plans. A scenario can require a target and, for a single manual GitHub checkout, a local worlds file. This probe exercises the upstream action implementation. Hosted scheduling and the runtime of portable backup, restore and notification operations require separate evidence.

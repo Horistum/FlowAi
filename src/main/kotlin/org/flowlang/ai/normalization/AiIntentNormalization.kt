@@ -32,8 +32,12 @@ data class AiIntentContext(
     val defaultEnvironment: String? = null,
     val repositoryUrl: String? = null,
     val notificationChannel: String? = null,
-    val knownSystems: Map<String, String> = emptyMap()
+    val knownSystems: Map<String, String> = emptyMap(),
+    val operationScope: OperationScopeHint? = null
 )
+
+/** Caller-supplied starting point for clarification. Neither field identifies an authorized action. */
+data class OperationScopeHint(val subject: String, val implementation: String)
 
 enum class NormalizationMode {
     DRAFT,

@@ -236,7 +236,12 @@ def validate_goal_context(request, root):
     fields = spec["context"]["properties"]
     keys(context, (), fields)
     for name, value in context.items():
-        if fields[name].get("type") == "object":
+        if name == "operationScope":
+            keys(value, ("subject", "implementation"))
+            require(isinstance(value["implementation"], str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,79}", value["implementation"])
+                    and isinstance(value["subject"], str) and 0 < len(value["subject"]) <= 160 and value["subject"].strip()
+                    and value["subject"].isprintable(), "Invalid operation scope")
+        elif fields[name].get("type") == "object":
             require(isinstance(value, dict) and all(isinstance(v, str) for v in value.values()),
                     "Request context requires a map of string values")
         else:

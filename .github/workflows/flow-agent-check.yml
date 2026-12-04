@@ -457,6 +457,23 @@ jobs:
           python3 -u tools/verify_authoring_host.py --cli flow-cli/build/install/flow-core/bin/flow-core 2>&1 | tee ci-logs/authoring-host.log
           exit ${PIPESTATUS[0]}
 
+      - name: Prepare pinned native action for offline scenario tests
+        uses: actions/checkout@v6
+        with:
+          repository: actions/checkout
+          ref: 11d5960a326750d5838078e36cf38b85af677262
+          path: .scenario-action
+          persist-credentials: false
+
+      - name: Verify the exported checkout against local repositories
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/scenario-env"
+          "$RUNNER_TEMP/scenario-env/bin/pip" install 'PyYAML==6.0.3'
+          "$RUNNER_TEMP/scenario-env/bin/python" tools/verify_checkout_scenario.py \
+            --author flow-cli/build/install/flow-core/bin/flow-author --action-dir .scenario-action | tee ci-logs/checkout-scenario.log
+
       - name: Write Merge Candidate Summary
         if: ${{ !cancelled() }}
         shell: bash

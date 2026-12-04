@@ -329,8 +329,10 @@ class OperationDialogue:
             {"id": f"decision-{i}", "question": q} for i, q in enumerate(questions, 1)]}
 
     def argument_value(self, choice, key, ref):
+        return self.validate_value(choice, key, self.arguments.resolve(ref))
+
+    def validate_value(self, choice, key, raw):
         field_type = choice.fields[key]
-        raw = self.arguments.resolve(ref)
         value = typed_literal(raw, field_type)
         if self.bindings:
             # Older saved v2 inventories predate literalKinds. Their compiler
@@ -426,6 +428,11 @@ class SourceOperationDialogue(OperationDialogue):
             choices = {(c.selector["uses"], c.selector["systemType"]): c for c in self.catalog.values()
                        if c.selector["capability"] == operation["capability"] and set(c.required) <= params.keys() <= c.fields.keys()}
             self.steps[f"step{index}"] = (operation, choices)
+
+    def argument_value(self, choice, key, ref):
+        if scope := self.inputs.get("infrastructureScope"):
+            return self.validate_value(choice, key, literal_value(scope["parameters"][key]))
+        return super().argument_value(choice, key, ref)
 
     def schema(self):
         fields = {}

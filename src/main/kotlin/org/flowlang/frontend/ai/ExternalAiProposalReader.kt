@@ -83,7 +83,7 @@ object ExternalAiProposalReader {
     // Dynamic map keys may themselves contain credentials. Only contract-owned names are echoed.
     private val fields = setOf(
         "formatVersion", "providerId", "request", "response", "userText", "context", "mode", "target",
-        "defaultApplication", "defaultEnvironment", "repositoryUrl", "notificationChannel", "knownSystems",
+        "defaultApplication", "defaultEnvironment", "repositoryUrl", "notificationChannel", "knownSystems", "operationScope", "subject", "implementation",
         "normalizedIntent", "report", "standardVersion", "classification", "confidence", "type", "alternatives",
         "overall", "intentType", "entities", "dependencies", "safety", "extractedEntities", "missingDecisions",
         "assumptions", "openQuestions", "risks", "safetyGates", "targetPortability", "scenarioSelection",

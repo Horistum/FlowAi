@@ -1,0 +1,26 @@
+[
+  {
+    "id": "distinct-repositories-and-branches",
+    "repositories": {
+      "orchard-lab/sensors": {"main": "development bytes", "release/west": "west payload v1\n"},
+      "orchard-lab/sensors-archive": {"release/west": "archived bytes"}
+    },
+    "expectedPayload": "west payload v1\n"
+  },
+  {
+    "id": "updated-release",
+    "repositories": {
+      "orchard-lab/sensors": {"main": "old default", "release/west": "west payload v2\n"},
+      "orchard-lab/sensors-archive": {"release/west": "west payload v1\n"}
+    },
+    "expectedPayload": "west payload v2\n"
+  },
+  {
+    "id": "ref-present-only-in-neighbour",
+    "repositories": {
+      "orchard-lab/sensors": {"main": "still available"},
+      "orchard-lab/sensors-archive": {"release/west": "misleading fallback"}
+    },
+    "expectedPayload": null
+  }
+]

@@ -8,7 +8,7 @@ import sys
 sys.dont_write_bytecode = True
 
 from authoring_host.contracts import HostError, canonical, loads, read
-from authoring_host import conversation, operation_check, release_reference
+from authoring_host import infrastructure, conversation, operation_check, release_reference
 from authoring_host.presentation import load_session, session_exit, session_view
 from authoring_host.session import resume, review_discovery, start
 
@@ -19,6 +19,7 @@ def main():
     conversation.add_command(commands)
     operation_check.add_command(commands)
     plan = commands.add_parser("plan", help="Propose and compile a plan for the original goal")
+    infrastructure.scope_options(plan)
     source = plan.add_mutually_exclusive_group(required=True)
     source.add_argument("goal", nargs="?", help="Original goal in natural language")
     source.add_argument("--request", type=Path, help="Original Flow request JSON including optional context and mode")
@@ -55,8 +56,11 @@ def main():
             directory = args.out.absolute()
             if args.from_scope and (not args.config or args.requirements or args.render):
                 raise HostError("--from-scope requires --config and creates a review-only draft in a new directory")
+            context = infrastructure.request_context(args.subject, args.using)
+            if context and (args.request or args.from_scope):
+                raise HostError("Supply the scope in the original request when using --request or --from-scope")
             request = (read(args.from_scope / "request.json") if args.from_scope else read(args.request) if args.request else
-                       canonical({"userText": args.goal, "context": {}, "mode": "DRAFT"}))
+                       canonical({"userText": args.goal, "context": context, "mode": "DRAFT"}))
             state = start(loads(read(args.config)) if args.config else None, request, read(args.requirements) if args.requirements else None,
                           directory, target=args.target, render=args.render, interactive=True, from_scope=args.from_scope)
         else:

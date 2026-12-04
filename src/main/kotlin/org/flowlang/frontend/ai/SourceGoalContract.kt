@@ -57,6 +57,8 @@ sealed interface SourceGoalContract {
             return checkoutSelector(match)
         }
 
+        internal fun deliverableTarget(phrase: String): String? = targets[phrase.lowercase()]
+
         private val whitespace = Regex("""\s+""")
         private val checkoutForms = listOf(
             """$ACTION $URL (?:on|at) (?:the )?branch $BRANCH""",
@@ -88,6 +90,16 @@ sealed interface SourceGoalContract {
         fun inspect(request: AiIntentRequest): SourceGoalCoverage {
             if (request.userText.length > 4096) return SourceGoalCoverage(null, listOf(request.userText), partial = true)
             val coverage = inspectText(request)
+            request.context.operationScope?.let { hint ->
+                val partial = SourceGoalCoverage(null, listOf(request.userText), partial = true)
+                if (request.mode != NormalizationMode.DRAFT || request.context.copy(operationScope = null, target = null) != AiIntentContext() ||
+                    !hint.implementation.matches(Regex("[A-Za-z][A-Za-z0-9_-]{0,79}")) ||
+                    hint.subject.codePointCount(0, hint.subject.length) !in 1..160 || hint.subject.isBlank() || hint.subject.any(Char::isISOControl)) return partial
+                val source = coverage.infrastructure
+                if (source != null) return if (source.cluster == hint.subject && source.implementation.equals(hint.implementation, true)) coverage else partial
+                if (coverage.contract != null || coverage.partial) return partial
+                return partial.copy(infrastructure = InfrastructureGoal(hint.subject, hint.implementation, null, null, null, null, null))
+            }
             if ((coverage.contract != null || coverage.partial) &&
                 (request.mode != NormalizationMode.DRAFT || request.context.copy(target = null) != AiIntentContext())) {
                 // A context-qualified instruction needs combined review. It must not fall through
@@ -98,10 +110,11 @@ sealed interface SourceGoalContract {
         }
 
         private fun inspectText(request: AiIntentRequest): SourceGoalCoverage {
-            InfrastructureGoalReader.inspect(request.userText)?.let { return it }
             singleCheckout(request)?.let { return SourceGoalCoverage(it, emptyList()) }
             val coverage = SourceGoalClauses.inspect(request)
-            if (coverage.contract != null || coverage.partial) return coverage
+            if (coverage.contract != null) return coverage
+            InfrastructureGoalReader.inspect(request.userText)?.let { return it }
+            if (coverage.partial) return coverage
             // A declaration that explicitly allows only one checkout cannot become the first
             // operation in a longer sequence. Preserve the remaining sentence for review.
             val text = request.userText.trim()

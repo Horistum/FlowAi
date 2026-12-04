@@ -45,7 +45,7 @@ internal object StandardCliCommands {
                 if (args.has(CliFlagOption.EXPLAIN)) output.section("FLOW SOURCE GOAL COVERAGE", listOf(coverage))
                 else output.section("FLOW SOURCE GOAL CONTRACT", listOfNotNull(coverage.contract))
             }
-            "targets" -> runTargets(output, requireNotNull(contractRoot))
+            "targets" -> runTargets(args, output, requireNotNull(contractRoot))
             "modules" -> runModules(args, output, requireNotNull(contractRoot))
             "scenarios" -> runScenarios(args, output)
             "scenario" -> runScenario(args, output)
@@ -80,8 +80,12 @@ internal object StandardCliCommands {
         }
     }
 
-    private fun runTargets(output: CliOutputCollector, contractRoot: File) {
+    private fun runTargets(args: CliArguments, output: CliOutputCollector, contractRoot: File) {
         val targets = targetRegistry(contractRoot)
+        if (args.has(CliFlagOption.IDS)) {
+            output.section("FLOW TARGET IDS", targets.keys.sorted())
+            return
+        }
         output.section("FLOW TARGET CAPABILITY DECLARATIONS", targets.values.sortedBy { it.target })
         output.section(
             "FLOW TARGET MATURITY REPORT",

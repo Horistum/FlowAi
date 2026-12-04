@@ -107,4 +107,90 @@ def verify(root, cli, work, config, sequence, counter):
     sequence([proposal])
     extra = command(4, "plan", "--from-scope", folder, "--config", cfg, "--out", work / "extra")
     require(extra["status"] == "scope-mismatch" and "planFile" not in extra, "The cluster name became an implicit namespace")
+    verify_external_scope(cli, work, config, sequence, command, proposal)
     counter.unlink(missing_ok=True)
+
+
+def verify_external_scope(cli, work, config, sequence, command, template):
+    """Load a fresh module declaration through the native external contract root, then remove its capability."""
+    import copy
+    import sys
+    import uuid
+    import zipfile
+
+    contracts = work / "external"
+    contracts.mkdir()
+    prefix = "flow/reference-contracts/"
+    for jar in (cli.parent.parent / "lib").glob("*.jar"):
+        with zipfile.ZipFile(jar) as archive:
+            if prefix + "index.tsv" not in archive.namelist():
+                continue
+            for line in archive.read(prefix + "index.tsv").decode().splitlines():
+                _, path = line.split("\t")
+                dest = contracts / path
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(archive.read(prefix + path))
+            break
+    # The distribution allows replacing the contents of the indexed module slots in an external root.
+    descriptor = contracts / "modules/notify.yaml"
+    require(descriptor.is_file(), "Missing installed reference contract index")
+    module = "relay" + uuid.uuid4().hex[:8]
+    action = {"kind": "action", "implements": ["NOTIFY"], "targetTypes": ["notify"],
+              "input": {"channel": {"type": "text", "required": True}, "receipt": {"type": "boolean", "required": True}},
+              "output": {"ok": {"type": "boolean"}}, "effects": {"writes": ["notification.record"]}, "safety": {"destructive": False}}
+    declaration = {"kind": "FlowModule", "name": module, "version": "1.0", "description": "Receipt service",
+                   "systemTypes": {"notify": {"input": {}}}, "actions": {"deliver": action}}
+    descriptor.write_text(json.dumps(declaration))
+    # Forward only commands whose native argument schema accepts --contracts.
+    wrapper = work / "external_compiler.py"
+    wrapper.write_text("import os, sys\ncli, root, *args = sys.argv[1:]\n"
+                       "if args[0] in ('modules', 'targets', 'proposal'): args.extend(['--contracts', root])\n"
+                       "os.execv(cli, [cli, *args])\n")
+    cfg = copy.deepcopy(config)
+    cfg["compiler"]["argv"] = [sys.executable, str(wrapper), str(cli), str(contracts)]
+    cfg_path = work / "external-provider.json"
+    cfg_path.write_bytes(canonical(cfg))
+    proposal = copy.deepcopy(template)
+    intent = proposal["response"]["normalizedIntent"]
+    intent["systems"] = [{"name": "team", "type": "notify", "config": {}}]
+    intent["workflows"] = [{"name": "dispatch", "kind": "CUSTOM", "steps": [
+        {"id": "delivery", "capability": "NOTIFY", "uses": module + ".deliver",
+         "params": {"system": "team", "channel": "Night", "receipt": False}, "requires": []}]}]
+    sequence([proposal])
+    goal = "The night shift needs a message when the books close."
+    folder = work / "free-prose"
+    options = ["--using", module, "--subject", "Ledger room", "--target", "local", "--config", cfg_path]
+    opened = command(3, "plan", goal, *options, "--out", folder)
+    require(opened["questions"][0]["id"] == "scope-cluster-role", "Free prose skipped the independent scope decision")
+    question = command(3, "answer", "--run", folder, "--reviewer", "operator", "--answer", "scope-cluster-role",
+                       "runner to notify channel Night")
+    require(question["questions"][0]["id"] == "scope-input-receipt" and not list(folder.glob("attempt-*")),
+            "An unseen module did not supply its own required input")
+    command(2, "answer", "--run", folder, "--reviewer", "operator", "--answer", "scope-input-receipt", "0")
+    final = command(3, "answer", "--run", folder, "--reviewer", "operator", "--answer", "scope-input-receipt", "false")
+    require(final["status"] == "plan-ready-for-review" and not final["renderAuthorized"], "Unseen module draft was not reviewed")
+    graph = loads(read(Path(final["planFile"])))["workflows"][0]["canonicalPlan"]["nodes"]
+    require(len(graph) == 1 and graph[0]["module"] == module and graph[0]["action"] == "deliver" and
+            {k: json.loads(v) for k, v in graph[0]["inputs"].items()} == {"channel": "Night", "receipt": False},
+            "Compiler did not observe the selected external action and its typed inputs")
+    native_out = work / "free-prose-export"
+    native = subprocess.run([cli, "proposal", final["proposalFile"], "--contracts", contracts, "--target", "local",
+                             "--render", "--out", native_out], capture_output=True, timeout=120)
+    report = loads(read(native_out / "proposal-review.json"))
+    require(native.returncode != 0 and not report["renderAuthorized"] and
+            any(d["code"] == "PROPOSAL_SOURCE_CLAUSE_UNREVIEWED" for d in report["diagnostics"]),
+            "Detaching the free-prose proposal bypassed its native review obligation")
+    stale = work / "stale-scope"
+    command(3, "plan", goal, *options, "--out", stale)
+    command(3, "answer", "--run", stale, "--reviewer", "operator", "--answer", "scope-cluster-role", "runner to notify channel Night")
+    action["implements"] = ["VERIFY"]
+    descriptor.write_text(json.dumps(declaration))
+    stale_result = command(4, "answer", "--run", stale, "--reviewer", "operator", "--answer", "scope-input-receipt", "true")
+    require(stale_result["status"] == "scope-inventory-changed" and not list(stale.glob("attempt-*")),
+            "A stale captured binding reached the provider after the installed contract changed")
+    changed = work / "changed-inventory"
+    command(3, "plan", goal, *options, "--out", changed)
+    blocked = command(4, "answer", "--run", changed, "--reviewer", "operator", "--answer", "scope-cluster-role",
+                      "runner to notify channel Night")
+    require(blocked["status"] == "implementation-unavailable" and not list(changed.glob("attempt-*")),
+            "Removing a capability did not change ordinary authoring behavior")
