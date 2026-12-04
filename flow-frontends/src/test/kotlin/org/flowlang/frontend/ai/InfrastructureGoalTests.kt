@@ -67,6 +67,9 @@ class InfrastructureGoalTests {
         assertEquals(listOf(request.userText), coverage.unconsumedClauses)
         assertEquals("relay", coverage.infrastructure?.implementation)
         assertNull(coverage.infrastructure?.clusterRole)
+        fun subject(value: String) = SourceGoalContract.inspect(request.copy(context = AiIntentContext(operationScope = hint.copy(subject = value))))
+        assertNotNull(subject("🌊".repeat(160)).infrastructure)
+        for (invalid in listOf(" ", "site\u0000name", "🌊".repeat(161))) assertNull(subject(invalid).infrastructure)
         for (text in listOf("Create a pipeline for AKS with Terraform", "Create a pipeline for AKS with Terraform, but only after approval.")) {
             val conflict = SourceGoalContract.inspect(request.copy(userText = text))
             assertTrue(conflict.partial)

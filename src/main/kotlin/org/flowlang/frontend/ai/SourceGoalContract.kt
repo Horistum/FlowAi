@@ -94,7 +94,7 @@ sealed interface SourceGoalContract {
                 val partial = SourceGoalCoverage(null, listOf(request.userText), partial = true)
                 if (request.mode != NormalizationMode.DRAFT || request.context.copy(operationScope = null, target = null) != AiIntentContext() ||
                     !hint.implementation.matches(Regex("[A-Za-z][A-Za-z0-9_-]{0,79}")) ||
-                    hint.subject.length !in 1..160 || hint.subject.isBlank() || hint.subject.any(Char::isISOControl)) return partial
+                    hint.subject.codePointCount(0, hint.subject.length) !in 1..160 || hint.subject.isBlank() || hint.subject.any(Char::isISOControl)) return partial
                 val source = coverage.infrastructure
                 if (source != null) return if (source.cluster == hint.subject && source.implementation.equals(hint.implementation, true)) coverage else partial
                 if (coverage.contract != null || coverage.partial) return partial
