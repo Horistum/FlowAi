@@ -44,4 +44,8 @@ infrastructureAcceptance:
   missingImplementation: Resolve the cluster role, then report missing installed implementations before dispatching a provider.
   availableImplementation: Resolve the Helm release, chart and orchestration target, resume in a fresh provider session and compare the compiled module, operation and exact inputs.
   mutations: Reject conflicting targets, creation of a declared existing cluster, substituted release, added namespace and detached rendering under weaker expectations.
+  catalogPortability:
+    - Read actions, capabilities, input types and orchestration choices from the installed compiler.
+    - Accept arbitrary prose with an explicit subject and implementation. Preserve the original language and independently confirm the operation.
+    - Replace a module in an external contract root with a fresh name and a required Boolean. Compile the selected action, then withdraw its capability and verify that no provider call occurs.
   open: The workload destination and tool runner still need independent graph and target evidence before executable infrastructure export.

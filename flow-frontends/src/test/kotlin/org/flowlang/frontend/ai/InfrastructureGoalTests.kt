@@ -40,9 +40,38 @@ class InfrastructureGoalTests {
         assertEquals("tekton", verify.orchestrationTarget)
     }
 
+    @Test fun independentRolePhrasesAcceptDifferentToolsOperationsAndLocations() {
+        val expected = scope("Using REST, call api path /health on the existing gateway named Frontier")
+        assertEquals("call_api", expected.operation)
+        assertEquals("path /health", expected.managedResource)
+        assertEquals(expected, scope("On the existing gateway named Frontier, call api path /health using REST"))
+        val novel = scope("Run Lantern on the existing warehouse named Bay-4 to validate ledger FY26")
+        assertEquals("Lantern", novel.implementation)
+        assertEquals("runner", novel.clusterRole)
+        assertEquals("validate", novel.operation)
+        assertEquals("ledger FY26", novel.managedResource)
+        assertEquals("warehouse named Bay-4", novel.cluster)
+    }
+
+    @Test fun explicitHintsWorkWithUnparsedProseAndRetainNativeExportObligations() {
+        val hint = org.flowlang.ai.normalization.OperationScopeHint("Frontier", "relay")
+        val request = AiIntentRequest("Noční směna potřebuje výsledek po uzávěrce.", AiIntentContext(operationScope = hint))
+        val coverage = SourceGoalContract.inspect(request)
+        assertTrue(coverage.partial)
+        assertEquals(listOf(request.userText), coverage.unconsumedClauses)
+        assertEquals("relay", coverage.infrastructure?.implementation)
+        assertNull(coverage.infrastructure?.clusterRole)
+        for (text in listOf("Create a pipeline for AKS with Terraform", "Create a pipeline for AKS with Terraform, but only after approval.")) {
+            val conflict = SourceGoalContract.inspect(request.copy(userText = text))
+            assertTrue(conflict.partial)
+            assertNull(conflict.infrastructure)
+        }
+    }
+
     @Test fun qualifiersCannotBeDiscardedToAdmitAnInfrastructureScope() {
         val goal = "Create a pipeline for AKS using Terraform"
         for (request in listOf(AiIntentRequest("$goal, but only after approval."),
+            AiIntentRequest("Deploy release R7 on the existing lunar lab named Pole using Fabricator if an operator approves."),
             AiIntentRequest(goal, AiIntentContext(repositoryUrl = "other")))) {
             val coverage = SourceGoalContract.inspect(request)
             assertNull(coverage.infrastructure)

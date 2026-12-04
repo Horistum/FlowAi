@@ -13,7 +13,7 @@ enum class CliValueOption(val token: String) {
 enum class CliFlagOption(val token: String) {
     STRICT("--strict"), FAIL_ON_UNSUPPORTED("--fail-on-unsupported"), RENDER("--render"),
     LOWER("--lower"), PIPELINE("--pipeline"), EXPLAIN("--explain"), REPAIR("--repair"),
-    SCENARIO_PACK("--scenario-pack"), MARKDOWN("--markdown"), BINDINGS("--bindings"), EXAMPLES("--examples")
+    SCENARIO_PACK("--scenario-pack"), MARKDOWN("--markdown"), BINDINGS("--bindings"), IDS("--ids"), EXAMPLES("--examples")
 }
 
 /** A detached parse result. Raw argv is never searched again by command implementations. */
@@ -128,7 +128,7 @@ internal object ProductCliArguments {
         "flow" to CliArgumentSchema(values = setOf(CliValueOption.CONTRACTS), minPositionals = 1, maxPositionals = 1),
         "goal-contract" to CliArgumentSchema(flags = setOf(CliFlagOption.EXPLAIN), minPositionals = 1, maxPositionals = 1),
         "catalog" to CliArgumentSchema(flags = setOf(CliFlagOption.MARKDOWN)),
-        "targets" to CliArgumentSchema(setOf(CliValueOption.CONTRACTS)),
+        "targets" to CliArgumentSchema(setOf(CliValueOption.CONTRACTS), flags = setOf(CliFlagOption.IDS)),
         "resources" to CliArgumentSchema(setOf(CliValueOption.CONTRACTS)),
         "modules" to CliArgumentSchema(setOf(CliValueOption.CONTRACTS), setOf(CliFlagOption.BINDINGS)),
         "scenarios" to CliArgumentSchema(flags = setOf(CliFlagOption.MARKDOWN)),

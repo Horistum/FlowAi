@@ -76,7 +76,15 @@ outcomes. Conversation mode performs no deployment or resource changes.
 
 ## Infrastructure scope and installed bindings
 
-Run `flow-author chat 'create pipeline for aks with terraform'`. A pipeline names a deliverable. The first question asks whether AKS should be created, managed as an existing cluster, receive workloads, or host the implementation tool. Answering `provision` on a distribution without a Terraform binding ends the session with `implementation-unavailable` before a provider call. The same check applies to OpenTofu, Helm and the other tools recognized by the source reader.
+Run `flow-author chat 'create pipeline for aks with terraform'`. A pipeline names a deliverable. The first question asks whether AKS should be created, managed as an existing cluster, receive workloads, or host the implementation tool. Answering `provision` on a distribution without a Terraform binding ends the session with `implementation-unavailable` before a provider call. Tool and environment names are open literals. Installed module declarations supply the actions, their semantic capabilities and their typed inputs. The target choices come from `flow-core targets --ids`.
+
+For a request in another language or phrased outside the bounded English reader, give the subject and implementation explicitly. The flags are available on both `chat` and `plan`. For example:
+
+```sh
+flow-author chat 'Noční směna si před převzetím ověřuje dostupnost služby.' --subject Praha-Edge --using rest
+```
+
+Answer `runner to call api path /healthz`, select an installed orchestrator (or `portable`), then enter `GET` when asked for the required method. The session retains your original prose and the decisions separately. A configured provider can draft the installed `rest.call` with those arguments. For JSON clients, the equivalent input is `context.operationScope` with the string fields `subject` and `implementation`. A conflicting explicit scope or an unconsumed qualification requires independent review. This workflow captures one operation. Additional instructions in the prose continue to require review before export.
 
 To review a Helm workload on an existing cluster, start with the actual release and destination:
 

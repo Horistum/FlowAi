@@ -61,6 +61,26 @@
                 "null"
               ]
             },
+            "operationScope": {
+              "type": "object",
+              "required": [
+                "subject",
+                "implementation"
+              ],
+              "properties": {
+                "subject": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 160,
+                  "pattern": "\\S"
+                },
+                "implementation": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,79}$"
+                }
+              },
+              "additionalProperties": false
+            },
             "knownSystems": {
               "type": "object",
               "additionalProperties": {

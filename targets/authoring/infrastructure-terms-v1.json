@@ -1,5 +1,0 @@
-{
-  "platforms": ["Azure Kubernetes Service", "Google Kubernetes Engine", "Amazon EKS", "Kubernetes", "OpenShift", "AKS", "EKS", "GKE"],
-  "implementations": ["Terraform", "OpenTofu", "Pulumi", "Helm", "ArgoCD", "Kubernetes"],
-  "targets": {"Jenkinsfile": "jenkins", "Jenkins pipeline": "jenkins", "GitHub Actions workflow": "github-actions", "Tekton pipeline": "tekton"}
-}
