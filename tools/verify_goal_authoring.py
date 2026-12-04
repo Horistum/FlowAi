@@ -529,8 +529,9 @@ def verify_independent_scenarios(root, cli, work, config, sequence):
     from evaluate_goal_scenarios import cases, trial
 
     catalog = {row["capability"] for row in read_capability_catalog([str(cli)], 120)}
+    portfolio = loads(read(root / "conformance/goal-scenarios/portfolio.json"))
     registered = {name: (criteria, declared) for name, criteria, _, _, declared in
-                  cases(loads(read(root / "conformance/goal-scenarios/portfolio.json")), catalog)}
+                  cases(portfolio, catalog)}
     author = cli.with_name("flow-author")
 
     def assess(label, scenario, candidate, expected, unmet=()):
@@ -538,7 +539,7 @@ def verify_independent_scenarios(root, cli, work, config, sequence):
         candidate["request"] = criteria["request"]
         sequence([candidate])
         location = work / label
-        result = trial(author, location, config, criteria, None, declared=declared)
+        result = trial(author, location, config, criteria, None, declared=declared, aliases=portfolio["parameterAliases"])
         require(result["status"] == expected and set(unmet) <= set(result.get("unmet", [])),
                 f"Unexpected independent assessment of {label}: {result}")
         payload = loads(read(location / "session/attempt-000/provider-request.json"))
@@ -549,7 +550,13 @@ def verify_independent_scenarios(root, cli, work, config, sequence):
     steps = archive["response"]["normalizedIntent"]["workflows"][0]["steps"]
     steps[0]["id"] = "arbitrary-capture-label"
     steps[1]["requires"] = [steps[0]["id"]]
+    verification = steps[1]["params"]
+    verification["subject"] = verification.pop("resource")
     assess("archive-paraphrase", registered["archive-2"], archive, "plan-verified")
+    verification.update(resource="ledger-backup", subject="shared-ledger")
+    assess("archive-ambiguous", registered["archive-2"], archive, "properties-failed", ["ambiguous-operand:VERIFY.resource"])
+    del verification["resource"]
+    verification["subject"] = "ledger-backup"
     steps[0]["params"]["destination"] = "ledger-backup"
     assess("archive-swapped", registered["archive-2"], archive, "properties-failed", ["destination"])
 

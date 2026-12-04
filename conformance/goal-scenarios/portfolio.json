@@ -203,5 +203,13 @@
         }
       }
     }
-  ]
+  ],
+  "parameterAliases": {
+    "VERIFY": {
+      "resource": [
+        "subject",
+        "target"
+      ]
+    }
+  }
 }

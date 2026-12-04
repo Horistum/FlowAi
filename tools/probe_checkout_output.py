@@ -73,9 +73,15 @@ def prepare(root, repositories, env):
         git(root, env, "config", "--global", "url." + repo.as_uri() + ".insteadOf", "https://github.com/" + name)
 
 
-def probe(workflow, action_dir, worlds):
+def native_action(action_dir):
+    require(shutil.which("git") and shutil.which("node"), "The local checkout probe requires Git and Node.js")
     action = action_dir.resolve() / "dist/index.js"
     require(digest(action.read_bytes()) == CHECKOUT_JS, "Unexpected checkout action bundle")
+    return action
+
+
+def probe(workflow, action_dir, worlds):
+    action = native_action(action_dir)
     args = checkout_inputs(workflow)
     require(isinstance(worlds, list) and worlds, "Missing local checkout worlds")
     results = []
@@ -105,8 +111,9 @@ def probe(workflow, action_dir, worlds):
                         f"{world['id']}: checkout did not fail cleanly for the missing ref")
                 outcome = "missing-ref"
             else:
-                require(isinstance(expected, str) and run.returncode == 0 and payload.is_file() and
-                        payload.read_bytes() == expected.encode(), f"{world['id']}: checkout result or file bytes differ")
+                require(run.returncode == 0, f"{world['id']}: native checkout exited with {run.returncode}")
+                require(isinstance(expected, str) and payload.is_file() and payload.read_bytes() == expected.encode(),
+                        f"{world['id']}: file bytes differ")
                 outcome = digest(payload.read_bytes())
             results.append(dict(id=world["id"], outcome=outcome, actionExit=run.returncode))
     return dict(artifactSha256=digest(workflow), actionBundleSha256=CHECKOUT_JS, worlds=results)
