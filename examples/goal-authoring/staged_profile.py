@@ -410,17 +410,10 @@ class OutlineLayout:
         handler_ids = {key for group in handlers.values() for key in group}
         self.ordinary = [key for key in operations if key not in handler_ids]
         self.failure_only = bool(handlers and self.ordinary and not markers.intersection({"@retry", "@branch", "@order"}))
-        self.retry_with_handler = (len(retry_clauses) == len(handlers) == 1 and bool(self.ordinary)
+        self.retry_with_handler = (len(retry_clauses) == len(handlers) == len(self.ordinary) == 1
                                    and not markers.intersection({"@branch", "@order"}))
 
     def schema(self):
-        if self.retry_with_handler:
-            slot = {"enum": self.ordinary}
-            bounds = record({"first": slot, "last": slot,
-                             "maxAttempts": {"type": "integer", "minimum": 1, "maximum": 100},
-                             "delaySeconds": {"type": "integer", "minimum": 0, "maximum": 3600},
-                             "disposition": {"enum": ["propagate", "recover"]}})
-            return {"oneOf": [bounds, QUESTION, LIMITATION]}
         if self.failure_only:
             slot = {"enum": self.ordinary}
             bounds = record({"first": slot, "last": slot, "disposition": {"enum": ["propagate", "recover"]}})
@@ -428,6 +421,13 @@ class OutlineLayout:
         outline = self.dialogue.schema()
         outline["$defs"]["statement"]["oneOf"][0] = {"enum": list(self.operations)}
         outline["oneOf"][0] = record({"body": block()})
+        if self.retry_with_handler:
+            slot = {"enum": self.ordinary}
+            bounds = record({"first": slot, "last": slot,
+                             "maxAttempts": {"type": "integer", "minimum": 1, "maximum": 100},
+                             "delaySeconds": {"type": "integer", "minimum": 0, "maximum": 3600},
+                             "disposition": {"enum": ["propagate", "recover"]}})
+            outline["oneOf"].insert(0, bounds)
         return outline
 
     def messages(self):
@@ -435,8 +435,8 @@ class OutlineLayout:
             "The operations have been selected from the request. Each s-number is one occurrence. "
             "Use the original request to decide the control flow. "
             + ("Select the inclusive FIRST and LAST ordinary operation to retry. Supply the total number of "
-               "attempts and delay in seconds. The selected failure actions run only after the retry is exhausted; "
-               "use propagate to return the original failure or recover to continue. "
+               "attempts and delay in seconds. Use these bounds if the failure actions run after exhausting all attempts. "
+               "You may also use body with an attempt around the retry and its exhaustion handler. Handling each failed attempt inside retry is unsupported; report that limitation if requested. "
                if self.retry_with_handler else
                "For each failure handler select the FIRST and LAST ordinary operations it protects. These are "
                "inclusive. Use propagate to stop with the original failure or recover to continue. "
@@ -449,7 +449,7 @@ class OutlineLayout:
         return self.dialogue.conversation(instructions)
 
     def next(self, layout):
-        if self.retry_with_handler:
+        if self.retry_with_handler and not (isinstance(layout, dict) and "body" in layout):
             if (not isinstance(layout, dict)
                     or set(layout) != {"first", "last", "maxAttempts", "delaySeconds", "disposition"}
                     or layout["first"] not in self.ordinary or layout["last"] not in self.ordinary):

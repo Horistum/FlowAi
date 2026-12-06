@@ -130,6 +130,35 @@ class StagedProviderTests(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 layout.next({**bounds, **bad})
 
+    def test_retry_and_handler_can_protect_different_operations(self):
+        self.payload["input"]["request"]["userText"] = (
+            "Read catalog-east up to three times. Inspect mirror-west once. If inspection fails, notify duty-team.")
+        selection = ClauseSelection(StagedDialogue(self.payload)).next({
+            "c1": ["READ", "@retry"], "c2": ["INSPECT"], "c3": ["@handler", "NOTICE"]})
+        self.assertIn("body", selection.schema()["oneOf"][0]["properties"])
+        fields = selection.next({"body": [
+            {"retry": ["s1"], "maxAttempts": 3, "delaySeconds": 0},
+            {"attempt": ["s2"], "onFailure": ["s3"], "disposition": "propagate"}]})
+        retry, attempt = fields.body
+        self.assertEqual(("retry", "READ"), (retry["kind"], retry["body"][0]["capability"]))
+        self.assertEqual(("attempt", "INSPECT", "NOTICE"),
+                         (attempt["kind"], attempt["body"][0]["capability"], attempt["onFailure"][0]["capability"]))
+
+    def test_explicit_retry_layout_preserves_native_handler_scope(self):
+        layout = ClauseSelection(self.dialogue).next({"c1": ["READ", "@retry"], "c2": ["@context"],
+                                                      "c3": ["@handler", "NOTICE"]})
+        self.assertTrue(any("body" in v.get("properties", {}) for v in layout.schema()["oneOf"]))
+        retry = {"retry": ["s1"], "maxAttempts": 3, "delaySeconds": 0}
+        after = {"attempt": [retry], "onFailure": ["s2"], "disposition": "propagate"}
+        result = layout.next({"body": [after]}).body[0]
+        self.assertEqual(("attempt", "retry", "NOTICE"),
+                         (result["kind"], result["body"][0]["kind"], result["onFailure"][0]["capability"]))
+        each = {"attempt": ["s1"], "onFailure": ["s2"], "disposition": "propagate"}
+        with self.assertRaisesRegex(ValueError, "unsupported inside retry"):
+            layout.next({"body": [{**retry, "retry": [each]}]})
+        with self.assertRaisesRegex(ValueError, "omitted selected controls"):
+            layout.next({"body": [{"attempt": ["s1"], "onFailure": ["s2"], "disposition": "propagate"}]})
+
     def test_general_layout_rejects_lost_or_unrequested_controls(self):
         clauses = ClauseSelection(self.dialogue)
         layout = clauses.next({"c1": ["READ"], "c2": ["@retry"], "c3": ["@context"]})

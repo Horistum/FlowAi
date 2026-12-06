@@ -96,10 +96,10 @@ A fresh Qwen3.5-4B operations session received “Synchronize data from incoming
 ### Staged control preservation
 
 A staged sentence marked as context cannot also introduce a new operation.
-The layout must retain selected retry, branch and failure controls. For a single
-retry plus exhaustion handler, the provider selects the protected range, attempt
-limit, delay and disposition; the host composes the retry inside the failure
-region. Optional operation inputs may be omitted rather than guessed. These
+The layout must retain selected retry, branch and failure controls. For one ordinary operation with a retry and exhaustion handler, the provider
+can select the attempt limit, delay and disposition. The host places the retry
+inside the failure region. The explicit layout can place a retry on one operation
+and a handler on another. Intent 3.1 rejects failure handlers inside a retry. Optional operation inputs may be omitted rather than guessed. These
 checks preserve the model's selected structure, but do not validate its
 interpretation of the original request. Independent request review is still
 needed before export.
