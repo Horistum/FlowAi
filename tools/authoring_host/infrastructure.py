@@ -119,8 +119,10 @@ def retain_named_fields(source, bindings, prose):
         label = re.escape(field)
         token = r"([`][^`\n]+[`]|[\w/./:@-]+)"
         pattern = rf"(?<![\w/.-]){label}(?:\s*[:=]\s*{token}|\s+{token}(?=\s*(?:[,;.!?]|$)|\s+(?:and|using|with)\b))"
-        matches = [next(value for value in groups if value).strip("`").rstrip(".")
-                   for groups in re.findall(pattern, prose, flags=re.IGNORECASE)]
+        matches = []
+        for assignment, phrase in re.findall(pattern, prose, flags=re.IGNORECASE):
+            value = assignment or phrase
+            matches.append(value[1:-1] if value.startswith("`") else value.rstrip("."))
         if matches:
             evidence[field] = list(dict.fromkeys(matches))
     if evidence:

@@ -171,8 +171,8 @@ def model_messages(payload):
     catalog = inputs.pop("capabilityCatalog")
     bindings = inputs.pop("moduleBindings", None)
     operations = [[row["capability"], row.get("description", ""), row.get("requiredParams", []),
-                   row.get("optionalParams", [])] for row in catalog]
-    registry = {"operations [name, meaning, required params, optional params]": operations}
+                   row.get("optionalParams", []), row.get("loweringStrategy", "")] for row in catalog]
+    registry = {"operations [name, meaning, required params, optional params, lowering strategy]": operations}
     if bindings is not None:
         # This is the installed Action inventory, including actual input/output types and system configuration.
         # Older compilers with incomplete binding metadata retain the original module contracts as well.
@@ -188,16 +188,55 @@ def model_messages(payload):
         "A workflow has a name, a kind (CUSTOM for mixed work), and steps or body according to its version. "
         "Use exact resource names in params; name the produced values and use ref:NAME for consumers. "
         "requires identifies prerequisite step IDs. Place failure-only work inside its own region. "
-        "A human approval is a future workflow operation. An on-demand workflow does not need a date. "
+        "Plan unbound semantic operations directly from the catalog; supply uses only for an installed action. "
+        "Planning is independent of target export and operational credentials. The catalog's approval-gate "
+        "is a blocking human decision: make it a separate operation and give the protected operation its ID "
+        "in requires. Refusal stops that path. Do not ask for the human's decision during authoring. "
+        "For example, a packaging step can produce [\"package_out\"]. A gate after packaging requires "
+        "[\"pack\"]. A later release requires both [\"pack\",\"gate\"] and can use artifact=ref:package_out. "
+        "These are examples of two different relationships: prerequisites and actual produced values. "
+        "Use only operations and values called for by the ticket. Use failure.stopOnError=true for stopping "
+        "after failure, and attempt.onFailure with disposition=propagate for failure-only work. "
+        "An on-demand workflow does not need a date. "
         "Ask only about a necessary authoring decision missing from the ticket and all prior answers. "
         "Use a cannot-plan reply if you cannot preserve the requested behavior. "
-        "Keep the report concise: mode, classification {type,confidence}, confidence "
-        "{overall,intentType,entities,dependencies,safety}. Unmeasured confidence is zero. "
-        "Use optional report fields only for relevant findings.\nInstalled Intent shapes:\n" + compact(guide))
+        "Return {\"normalizedIntent\":{...}} for a complete draft. The local provider adds the mandatory "
+        "report envelope with unmeasured confidence. Ask one concise question per missing decision. Give a concise, specific reason for actual "
+        "representability limits.\nInstalled Intent shapes:\n" + compact(guide))
     # Original request context, scope, compiler feedback and every answer remain caller data.
     context = {"registry": registry, **inputs, "request": {k: v for k, v in request.items() if k != "userText"}}
     return [{"role": "system", "content": instructions},
             {"role": "user", "content": compact(context) + "\n\n" + request["userText"]}]
+
+
+def flat_grammar_references(schema):
+    """Give each referenced definition one unique GBNF-safe name, including recursive versions."""
+    names = {}
+    definitions = {}
+
+    def rewrite(node):
+        if isinstance(node, list):
+            return [rewrite(item) for item in node]
+        if not isinstance(node, dict):
+            return node
+        rewritten = {k: rewrite(v) for k, v in node.items() if k not in ("$defs", "$ref")}
+        if "$ref" in node:
+            reference = node["$ref"]
+            if not reference.startswith("#/"):
+                raise ValueError("Expected a local JSON schema reference for constrained generation.")
+            if reference not in names:
+                name = names[reference] = f"flow-definition-{len(names)}"
+                target = schema
+                for segment in reference[2:].split("/"):
+                    target = target[segment.replace("~1", "/").replace("~0", "~")]
+                definitions[name] = rewrite(target)
+            rewritten["$ref"] = "#/$defs/" + names[reference]
+        return rewritten
+
+    result = rewrite(schema)
+    if definitions:
+        result["$defs"] = definitions
+    return result
 
 
 def dialogue_grammar(schema, catalog):
@@ -215,9 +254,10 @@ def dialogue_grammar(schema, catalog):
         result.pop("not", None)
         if "pattern" in node and not (node["pattern"].startswith("^") and node["pattern"].endswith("$")):
             del result["pattern"]
-        for key in ("maxItems", "maxLength"):
-            if node.get(key, 0) > 64:
-                del result[key]
+            if node["pattern"] == r"\S":
+                result["minLength"] = max(1, result.get("minLength", 0))
+        if node.get("maxItems", 0) > 64:
+            del result["maxItems"]
         for key in ("properties", "$defs"):
             if key in node:
                 result[key] = {name: supported(value) for name, value in node[key].items()}
@@ -231,7 +271,48 @@ def dialogue_grammar(schema, catalog):
             if key in node:
                 result[key] = supported(node[key])
         return result
-    return supported(schema)
+    guide = supported(schema)
+    for form in guide["oneOf"]:
+        if "normalizedIntent" in form.get("properties", {}) and "report" in form.get("required", ()):
+            form["required"] = [name for name in form["required"] if name != "report"]
+    return flat_grammar_references(guide)
+
+
+def native_dialogue_grammar(schema):
+    """Keep the exact dialogue length limits within llama.cpp's grammar parser depth."""
+    from llama_cpp import LlamaGrammar
+    from llama_cpp.llama_grammar import json_schema_to_gbnf
+
+    # The Python converter represents a bounded string by nesting one optional per character.
+    # Match its emitted primitive rule by content and use llama.cpp's native counted repetition.
+    # Comparing the complete emitted rule leaves every other schema constraint unchanged.
+    replacements = {}
+    for form in schema["oneOf"]:
+        fields = form.get("properties", {})
+        text = fields.get("reason") or fields.get("questions", {}).get("items", {}).get("properties", {}).get("question")
+        if not text or text.get("type") != "string" or text.get("maxLength", 0) <= 64:
+            continue
+        primitive = json_schema_to_gbnf(json.dumps(text))
+        original = next(line.removeprefix("root ::= ") for line in primitive.splitlines() if line.startswith("root ::= "))
+        bounds = f"{{{text.get('minLength', 0)},{text['maxLength']}}}"
+        replacements[original] = r'"\"" char' + bounds + r' "\"" space'
+    lines = []
+    for line in json_schema_to_gbnf(json.dumps(schema)).splitlines():
+        name, separator, rule = line.partition(" ::= ")
+        lines.append(name + separator + replacements.get(rule, rule))
+    return LlamaGrammar.from_string("\n".join(lines), verbose=False)
+
+
+def complete_full_proposal(result, request):
+    """Attach the protocol report when the model supplied just the complete intent."""
+    if not isinstance(result, dict) or set(result) != {"normalizedIntent"}:
+        return result
+    return {**result, "report": {"mode": request.get("mode", "DRAFT"),
+                                 "classification": {"type": "workflow", "confidence": 0},
+                                 "confidence": {field: 0 for field in
+                                                ("overall", "intentType", "entities", "dependencies", "safety")},
+                                 "explanation": ["The model authored the intent. The local provider supplied the report. "
+                                                 "Confidence is unmeasured."]}}
 
 
 def completion_result(choice, dialogue, output_schema=None):
@@ -246,15 +327,30 @@ def completion_result(choice, dialogue, output_schema=None):
     return dialogue.reply(value) if dialogue is not None else value
 
 
+def authored_profile(profile, inputs):
+    if profile == "full":
+        return profile
+    scope = inputs.get("infrastructureScope")
+    if scope:
+        if profile == "operations" and any(step.get("regionPath") for step in scope.get("operations", [scope])):
+            return "full"
+        return "source"
+    if profile in ("bindings", "bindings-v3") and ("sourceOperation" in inputs or "sourceSequence" in inputs):
+        return "source"
+    return profile
+
+
 def generate(model, profile):
     from llama_cpp import Llama, LlamaGrammar
     payload = json.load(sys.stdin)
     model_id = model_identity(model)
     if payload["schema"] != "command-reasoning/v2" or payload["model"] != model_id:
         raise ValueError("Provider protocol or GGUF digest changed.")
+    profile = authored_profile(profile, payload["input"])
     dialogue = None
+    schema = None
     if profile != "full":
-        if profile in ("bindings", "bindings-v3") and any(k in payload["input"] for k in ("sourceOperation", "sourceSequence", "infrastructureScope")):
+        if profile == "source":
             from operations_profile import SourceOperationDialogue
             dialogue = SourceOperationDialogue(payload)
         elif profile == "bindings-v3":
@@ -267,7 +363,7 @@ def generate(model, profile):
         messages = dialogue.messages()
     else:
         schema = dialogue_grammar(payload["output_schema"], payload["input"]["capabilityCatalog"])
-        decoding = ({"grammar": LlamaGrammar.from_json_schema(json.dumps(schema), verbose=False)}
+        decoding = ({"grammar": native_dialogue_grammar(schema)}
                     if schema else {"response_format": {"type": "json_object"}})
         messages = model_messages(payload)
     llm = Llama(model_path=str(model), n_ctx=16384, n_threads=min(4, os.cpu_count() or 1),
@@ -275,6 +371,8 @@ def generate(model, profile):
     answer = llm.create_chat_completion(messages, **decoding,
                                         temperature=0, seed=42, max_tokens=2048)
     result = completion_result(answer["choices"][0], dialogue, payload["output_schema"])
+    if schema:
+        result = complete_full_proposal(result, payload["input"]["request"])
     usage = answer["usage"]
     print(json.dumps({"schema": "command-reasoning/v2", "result": result,
                       "usage": {"input_tokens": usage["prompt_tokens"], "output_tokens": usage["completion_tokens"]},

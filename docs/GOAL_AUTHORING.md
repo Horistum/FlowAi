@@ -102,9 +102,9 @@ flow-author answer --run charts-scope --reviewer operator --answer scope-cluster
 flow-author plan --from-scope charts-scope --config provider.json --out charts-review
 ```
 
-The host compares every declared operation and literal with the canonical plan. Consecutive operations in the same execution region need a compiled dependency. To consume a typed output from an earlier operation, set an input through `"valueFrom":{"chart":{"step":1,"output":"path"}}` and leave that input out of `inputs`. The installed catalog supplies the input and output types. The compiled plan must reference the selected output and contain its resolved value edge. An ordering dependency alone cannot establish shared checkout files on the target runner.
+The default local profile uses the installed bindings selected during scope review. The host compares every declared operation and literal with the canonical plan. Consecutive operations in the same execution region need a compiled dependency. To consume a typed output from an earlier operation, set an input through `"valueFrom":{"chart":{"step":1,"output":"path"}}` and leave that input out of `inputs`. The installed catalog supplies the input and output types. The compiled plan must reference the selected output and contain its resolved value edge. An ordering dependency alone cannot establish shared checkout files on the target runner.
 
-For nested module actions, add a `regionPath` to each affected declaration and use the full profile. For example, `[{"node":1,"kind":"condition","condition":"window","arm":"then"}]` places an operation on the true arm of the first control node at its level. Node positions count all siblings starting at one. A retry entry records `max`, `delay`, and `backoff`. A try entry records `body` or `errorHandler` and the Boolean `propagate`. See the installed branch and retry tests for complete examples. For workflows with native approval steps or workflow-wide handlers, use `flow-author plan --requirements` with independent criteria for approval order, failure regions and produced values. The compiler checks those criteria against the actual plan.
+For nested module actions, add a `regionPath` to each affected declaration. The default operations profile selects the full decoder for these regions. You can also select `--profile full` explicitly. For example, `[{"node":1,"kind":"condition","condition":"window","arm":"then"}]` places an operation on the true arm of the first control node at its level. Node positions count all siblings starting at one. A retry entry records `max`, `delay`, and `backoff`. A try entry records `body` or `errorHandler` and the Boolean `propagate`. See the installed branch and retry tests for complete examples. For workflows with native approval steps or workflow-wide handlers, use `flow-author plan --requirements` with independent criteria for approval order, failure regions and produced values. The compiler checks those criteria against the actual plan.
 
 To review a Helm workload on an existing cluster, start with the actual release and destination:
 
@@ -394,6 +394,13 @@ The installed-command checks exercise deployment, retirement and a conditional
 maintenance workflow. The conditional case obtains a task from the supplied
 context and the notification content from two separate user answers. CI uses
 a deterministic provider peer and the actual compiler. The [local trial](GOAL_AUTHORING_LIVE_TRIAL.md) records independent live first turns on new goals.
+
+The full local profile constrains generation against the installed Intent version. To run the native decoder regression with a previously downloaded GGUF vocabulary, use the same Python environment that provides `llama-cpp-python`. The test checks version-specific workflow fields and the 1,000-character limit on clarification and limitation text.
+
+```sh
+FLOW_TEST_GGUF="$model" .venv-author/bin/python -m unittest discover \
+  -s tools/tests -p test_authoring_local_provider.py
+```
 
 ## Test the output of a new goal
 

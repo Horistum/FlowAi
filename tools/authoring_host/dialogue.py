@@ -1,7 +1,7 @@
 """The goal authoring protocol supports a decision before a compilable proposal exists."""
 import re
 
-from .contracts import keys, nonblank, require
+from .contracts import keys, require
 
 LEGACY_VERSION = "goal-dialogue/1"
 VERSION = "goal-dialogue/2"
@@ -46,7 +46,8 @@ def read_questions(reply, version, answers):
     for index, question in enumerate(questions, 1):
         keys(question, ("question",), ("id",))
         text = question["question"]
-        nonblank(text)
+        require(isinstance(text, str) and text.strip() and len(text) <= 1000,
+                "Clarification question must contain 1 to 1000 characters and include non-whitespace text")
         if version == LEGACY_VERSION:
             label = question.get("id")
             require(isinstance(label, str) and re.fullmatch(IDENTIFIER, label) and label not in seen,
@@ -66,7 +67,9 @@ def read_questions(reply, version, answers):
 def read_limitation(reply):
     keys(reply, ("kind", "reason"))
     require(reply["kind"] == "cannot-plan", "Unknown goal dialogue reply")
-    nonblank(reply["reason"])
+    reason = reply["reason"]
+    require(isinstance(reason, str) and reason.strip() and len(reason) <= 1000,
+            "Cannot-plan reason must contain 1 to 1000 characters and include non-whitespace text")
     return reply["reason"]
 
 

@@ -170,6 +170,10 @@ class ScopedSequenceTests(unittest.TestCase):
                 self.review(source, role, ("scope-named-inputs", answer))
         result = self.review(source, role, ("scope-named-inputs", '{"namespace":"audit"}'))
         self.assertEqual(result["scope"]["parameters"], {"chart": "ledger", "namespace": "audit"})
+        quoted = "Use chart `ledger.`."
+        source = scope.capture({**self.source, "implementation": "helm"}, None, None, ["jenkins"], original_prose=quoted)
+        scope.retain_named_fields(source, self.contracts["moduleBindings"], quoted)
+        self.assertEqual(source["fieldEvidence"], {"chart": ["ledger."]})
 
     def test_old_completed_scope_reconfirms_omitted_branch_and_compares_recorded_binding_fields(self):
         request = {"userText": f"Checkout {self.repository}, branch {self.branch}.",

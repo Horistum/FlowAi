@@ -138,7 +138,8 @@ class LocalProviderPromptTests(unittest.TestCase):
 
     def test_full_dialogue_grammar_preserves_literal_field_names_and_native_checks(self):
         self.assertIsNone(PROVIDER.dialogue_grammar({"type": "object"}, []))
-        schema = {"oneOf": [{"properties": {"kind": {"const": "clarify"}, "pattern": {"type": "string"}},
+        schema = {"oneOf": [{"properties": {"kind": {"const": "clarify"}, "pattern": {"type": "string"},
+                                             "a": {"$ref": "#/$defs/question"}, "b": {"$ref": "#/$defs/operation"}},
                              "not": {"maxItems": 2001}}],
                   "$defs": {"question": {"type": "string", "pattern": r"\S", "maxLength": 1000},
                             "operation": {"required": ["id", "capability"],
@@ -147,9 +148,94 @@ class LocalProviderPromptTests(unittest.TestCase):
         guide = PROVIDER.dialogue_grammar(schema, [{"capability": "NEW_CAPABILITY"}])
         self.assertIn("pattern", guide["oneOf"][0]["properties"])
         self.assertNotIn("not", guide["oneOf"][0])
-        self.assertEqual({"type": "string"}, guide["$defs"]["question"])
-        self.assertEqual({"enum": ["NEW_CAPABILITY"]}, guide["$defs"]["operation"]["properties"]["capability"])
+        fields = guide["oneOf"][0]["properties"]
+        question = guide["$defs"][fields["a"]["$ref"].split("/")[-1]]
+        operation = guide["$defs"][fields["b"]["$ref"].split("/")[-1]]
+        self.assertEqual({"type": "string", "minLength": 1, "maxLength": 1000}, question)
+        self.assertEqual({"enum": ["NEW_CAPABILITY"]}, operation["properties"]["capability"])
         self.assertEqual(original, json.dumps(schema))
+
+    def test_version_specific_workflows_and_recursive_definitions_have_distinct_grammar_rules(self):
+        from authoring_host.contracts import public_contracts
+        from authoring_host.dialogue import output_schema, VERSION
+        original = output_schema(public_contracts(SCRIPT.parents[2])["outputSchema"], VERSION)
+        grammar = PROVIDER.dialogue_grammar(original, [])
+        definitions = grammar["$defs"]
+
+        def resolve(link):
+            return definitions[link["$ref"].removeprefix("#/$defs/")]
+
+        documents = grammar["oneOf"][0]["properties"]["normalizedIntent"]["oneOf"]
+        workflows = {}
+        for link in documents:
+            doc = resolve(link)
+            workflow = doc["properties"]["workflows"]["items"]
+            workflows[doc["properties"]["intentVersion"]["const"]] = workflow
+        self.assertEqual(len(workflows), len({w["$ref"] for w in workflows.values()}))
+        self.assertIn("steps", resolve(workflows["2.0"])["required"])
+        self.assertIn("body", resolve(workflows["3.1"])["required"])
+
+    @unittest.skipUnless(os.environ.get("FLOW_TEST_GGUF"), "native grammar check requires a local GGUF vocabulary")
+    def test_native_sampler_accepts_only_versioned_workflows_and_bounded_unicode_dialogue(self):
+        import ctypes
+        import math
+        from llama_cpp import Llama, llama_cpp as native
+        from authoring_host.contracts import public_contracts, canonical, loads
+        from authoring_host.dialogue import output_schema, VERSION
+
+        schema = loads(canonical(output_schema(public_contracts(SCRIPT.parents[2])["outputSchema"], VERSION)))
+        grammar = PROVIDER.native_dialogue_grammar(PROVIDER.dialogue_grammar(schema, []))
+        model = Llama(model_path=os.environ["FLOW_TEST_GGUF"], vocab_only=True, n_ctx=128, verbose=False)
+        self.addCleanup(model.close)
+
+        def accepts(doc):
+            sampler = native.llama_sampler_init_grammar(model._model.vocab, grammar._grammar.encode(), b"root")
+            self.assertTrue(sampler)
+            try:
+                tokens = model.tokenize(canonical(doc).rstrip(b"\n"), add_bos=False)
+                for token in [*tokens, model.token_eos()]:
+                    row = (native.llama_token_data * 1)(native.llama_token_data(token, 0, 0))
+                    candidates = native.llama_token_data_array(row, 1, -1, False)
+                    native.llama_sampler_apply(sampler, ctypes.byref(candidates))
+                    if not math.isfinite(row[0].logit):
+                        return False
+                    native.llama_sampler_accept(sampler, token)
+                return True
+            finally:
+                native.llama_sampler_free(sampler)
+
+        for version, field, allowed in (("2.0", "steps", True), ("2.0", "body", False),
+                                        ("3.1", "body", True), ("3.1", "steps", False)):
+            doc = {"intentVersion": version, "kind": "FlowIntentDocument", "name": "job",
+                   "workflows": [{"name": "main", "kind": "CUSTOM", field: []}]}
+            self.assertEqual(allowed, accepts({"normalizedIntent": doc}), (version, field))
+        for size, allowed in ((1000, True), (1001, False)):
+            text = "Ž" * size
+            self.assertEqual(allowed, accepts({"kind": "cannot-plan", "reason": text}))
+            self.assertEqual(allowed, accepts({"kind": "clarify", "questions": [{"question": text}]}))
+
+    def test_scoped_default_uses_reviewed_bindings_and_full_control_when_present(self):
+        linear = {"infrastructureScope": {"operations": [{"selectedBinding": "reader.read"}]}}
+        controlled = {"infrastructureScope": {"operations": [
+            {"selectedBinding": "reader.read", "regionPath": ["body"]}]}}
+        self.assertEqual("source", PROVIDER.authored_profile("operations", linear))
+        self.assertEqual("full", PROVIDER.authored_profile("operations", controlled))
+        self.assertEqual("source", PROVIDER.authored_profile("bindings-v3", controlled))
+        self.assertEqual("full", PROVIDER.authored_profile("full", linear))
+        self.assertEqual("operations", PROVIDER.authored_profile("operations", {"sourceSequence": []}))
+        self.assertEqual("source", PROVIDER.authored_profile("bindings", {"sourceSequence": []}))
+        self.assertEqual("bindings-v3", PROVIDER.authored_profile("bindings-v3", {}))
+
+    def test_full_proposal_envelope_preserves_intent_mode_and_unmeasured_confidence(self):
+        result = {"normalizedIntent": {"name": "candidate", "workflows": []}}
+        filled = PROVIDER.complete_full_proposal(result, {"mode": "EXPLAIN"})
+        self.assertEqual(result["normalizedIntent"], filled["normalizedIntent"])
+        self.assertEqual("EXPLAIN", filled["report"]["mode"])
+        self.assertEqual({0}, set(filled["report"]["confidence"].values()))
+        self.assertIs(filled, PROVIDER.complete_full_proposal(filled, {}))
+        question = {"kind": "clarify", "questions": [{"question": "Which region?"}]}
+        self.assertIs(question, PROVIDER.complete_full_proposal(question, {}))
+        self.assertEqual({"normalizedIntent"}, set(result))
 
     def test_model_identity_covers_every_gguf_shard_in_order(self):
         with tempfile.TemporaryDirectory() as work:

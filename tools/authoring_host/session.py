@@ -680,10 +680,14 @@ def _advance(root, state, config, environment, kind):
         for key in ("sourceOperation", "sourceSequence"):
             if key in contracts:
                 payload["input"][key] = contracts[key]
-        if "infrastructureGoal" in contracts:
-            payload["input"]["infrastructureScope"] = _scope_review(root, state)["scope"]
         if "moduleBindings" in contracts and config["provider"].get("includeModuleBindings"):
             payload["input"]["moduleBindings"] = contracts["moduleBindings"]
+        if "infrastructureGoal" in contracts:
+            scope = _scope_review(root, state)["scope"]
+            payload["input"]["infrastructureScope"] = scope
+            if "moduleBindings" not in payload["input"]:
+                selected = {step["selectedBinding"] for step in scope.get("operations", [scope])}
+                payload["input"]["moduleBindings"] = [row for row in contracts["moduleBindings"] if row["uses"] in selected]
         data = canonical(payload)
         # Conservative byte bound; token caps must additionally be enforced by the configured adapter.
         if len(data) > budget["maxInputTokensPerCall"]:

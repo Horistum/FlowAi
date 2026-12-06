@@ -67,6 +67,8 @@ def verify(root, cli, work, config, sequence, counter):
     request = loads(read(draft / "attempt-000/provider-request.json"))["input"]
     require(request["request"]["userText"] == configured and request["infrastructureScope"] == scope and
             len(request["userAnswers"]) == 3, "The provider did not receive the original goal and recorded decisions")
+    require([row["uses"] for row in request["moduleBindings"]] == ["helm.upgrade"] and
+            "chart" in request["moduleBindings"][0]["requiredInputs"], "The provider lost the selected implementation contract")
     require(final["status"] == "plan-ready-for-review" and not final["renderAuthorized"], "The Helm draft was not reviewed")
     plans = loads(read(Path(final["planFile"])))
     task, = plans["workflows"][0]["canonicalPlan"]["nodes"]
