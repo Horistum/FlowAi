@@ -5,7 +5,9 @@ execute provider commands, contact services or assert hosted adapter equivalence
 """
 import json
 import re
+from functools import partial
 
+from authoring_host.presentation import child_blocks
 from authoring_host.contracts import HostError, canonical, digest, require
 
 
@@ -24,8 +26,36 @@ class OperationFailure(Exception):
     """A failure from the simulated service which a candidate plan can handle."""
 
 
-def run_plan(plan, dispatch):
-    check_controls(plan["nodes"])
+def source_arguments(workflow):
+    def operations(nodes):
+        for node in nodes:
+            if "capability" in node:
+                yield node
+            for key in child_blocks(node):
+                yield from operations(node[key])
+    return {step["id"]: step.get("params", {}) for step in operations(workflow.get("body", workflow.get("steps", [])))}
+
+
+def template_parts(expression, source, visible):
+    # The plan's compact text can render an escaped literal and a template identically.
+    # Only a matching plain Intent parameter establishes that interpolation was authored.
+    try:
+        value = json.loads(expression)
+    except (ValueError, TypeError):
+        value = None
+    if not isinstance(value, str) or value != source:
+        raise UnsupportedPlan("Ambiguous plan template without a matching Intent string")
+    parts = re.split(r"\$\{(" + OUTPUT_REFERENCE.pattern + r")\}", value)
+    if len(parts) == 1 or any("${" in part or part.endswith("\\") for part in parts[:-1:2]) or "${" in parts[-1]:
+        raise UnsupportedPlan("Unsupported plan template syntax or escaping")
+    if any(ref.split(".", 1)[0] not in visible for ref in parts[1::2]):
+        raise UnsupportedPlan("Plan template reads an operation output outside its lexical scope")
+    return parts
+
+
+def run_plan(plan, dispatch, *, source_workflow=None):
+    templates = {}
+    check_controls(plan["nodes"], sources=source_arguments(source_workflow or {}), templates=templates)
     completed = set()
     values = {}
     delayed = []
@@ -43,6 +73,18 @@ def run_plan(plan, dispatch):
             return json.loads(expression)
         except ValueError as error:
             raise UnsupportedPlan("Unsupported or unavailable plan input: " + expression) from error
+
+    def argument(node, field, expression):
+        parts = templates.get((node["id"], field))
+        if parts is None:
+            return resolve(expression)
+        rendered = list(parts)
+        for index in range(1, len(parts), 2):
+            value = resolve(parts[index])
+            if type(value) not in (str, int):
+                raise UnsupportedPlan("Plan template requires a text or integer output")
+            rendered[index] = str(value)
+        return "".join(rendered)
 
     def protected(nodes, failure):
         # A failed attempt can affect a service, but its symbols cannot satisfy another attempt.
@@ -97,7 +139,7 @@ def run_plan(plan, dispatch):
             else:
                 if kind not in ("task", "notification"):
                     raise UnsupportedPlan("Unsupported compiled node " + kind)
-                inputs = {field: resolve(expression) for field, expression in node["inputs"].items()}
+                inputs = {field: argument(node, field, expression) for field, expression in node["inputs"].items()}
                 binding = node["module"], node["action"]
                 if binding not in SIMULATED_BINDINGS:
                     raise UnsupportedPlan("No simulation for module action " + ".".join(binding))
@@ -123,7 +165,7 @@ def run_plan(plan, dispatch):
     return "success", delayed
 
 
-def archive(plan):
+def archive(plan, run=run_plan):
     rows = []
     for identity in ("snapshot/2f97", "snapshot/c481", None):
         calls = []
@@ -141,14 +183,14 @@ def archive(plan):
                     list(inputs.values()) == [identity] and set(inputs) <= {"target", "resource", "subject"},
                     "Verification did not read this run's backup identity")
 
-        status, _ = run_plan(plan, dispatch)
+        status, _ = run(plan, dispatch)
         require(calls == (["BACKUP", "VERIFY"] if identity else ["BACKUP"]) and
                 status == ("success" if identity else "backup-failed"), "Incorrect backup failure path")
         rows.append(dict(backupIdentity=identity, operations=calls, status=status))
     return rows
 
 
-def readiness(plan):
+def readiness(plan, run=run_plan):
     rows = []
     for failures in (0, 1, 2, 3):
         attempts, recipients = [], []
@@ -165,7 +207,7 @@ def readiness(plan):
                         not inputs.get("channel"), "Notification requires the requested recipient")
                 recipients.append(inputs["to"])
 
-        status, delays = run_plan(plan, dispatch)
+        status, delays = run(plan, dispatch)
         require(len(attempts) == min(failures + 1, 3) and delays == ["5s"] * min(failures, 2) and
                 recipients == (["worker-b-failure"] if failures == 3 else []) and
                 status == ("worker-not-ready" if failures == 3 else "success"), "Wrong retry, recipient or failure outcome")
@@ -173,7 +215,7 @@ def readiness(plan):
     return rows
 
 
-def recovery(plan):
+def recovery(plan, run=run_plan):
     stages = ["BACKUP", "APPROVE", "RESTORE", "VERIFY"]
     rows = []
     for identity, failed in (("recovery/f918", None), ("recovery/e310", None),
@@ -204,14 +246,14 @@ def recovery(plan):
                 return "restored/" + identity
             return identity if cap == "BACKUP" else None
 
-        status, _ = run_plan(plan, dispatch)
+        status, _ = run(plan, dispatch)
         expected = stages[:stages.index(failed) + 1] if failed else stages
         require(calls == expected and status == ("failed-" + failed if failed else "success"), "Incorrect recovery failure path")
         rows.append(dict(backupIdentity=identity, failed=failed, operations=calls, restored=restored, status=status))
     return rows
 
 
-def helm_regression(plan):
+def helm_regression(plan, run=run_plan):
     stages = ["CHECKOUT", "TRANSFORM", "TEST"]
     require(len(plan["triggers"]) == 1 and plan["triggers"][0]["type"].lower() == "manual" and
             not plan["triggers"][0]["params"], "Regression must have a manual trigger")
@@ -250,7 +292,7 @@ def helm_regression(plan):
             if cap == "TRANSFORM":
                 return {"ok": True, "code": 0, "text": manifest}
 
-        status, _ = run_plan(plan, dispatch)
+        status, _ = run(plan, dispatch)
         expected = stages[:stages.index(fault) + 1] + ["NOTIFY"] if fault else stages
         require(calls == expected and alerts == (["helm-maintainers"] if fault else []) and
                 status == ("failed-" + fault if fault else "success"), "Incorrect Helm failure path or result")
@@ -258,7 +300,7 @@ def helm_regression(plan):
     return rows
 
 
-def repositories(plan):
+def repositories(plan, run=run_plan):
     pulls = {"atlas-config": "17", "boreal-config": "24"}
     rows = []
     for failed_repo, fault in [(None, None)] + [(repo, fault) for repo in pulls for fault in ("timeout", "validation", "merge")]:
@@ -294,7 +336,7 @@ def repositories(plan):
             if operation == "delete":
                 deleted.add(repo)
 
-        status, _ = run_plan(plan, dispatch)
+        status, _ = run(plan, dispatch)
         good = set(pulls) - {failed_repo}
         require(status == "success" and merged == deleted == good, "Incorrect merge or branch deletion effects")
         for repo in pulls:
@@ -324,7 +366,7 @@ def _check_arm_scope(node, visible, ids):
             raise UnsupportedPlan("Condition arm uses an unsupported or unavailable plan input") from None
 
 
-def check_controls(nodes, visible_outputs=(), visible_ids=(), *, in_arm=False):
+def check_controls(nodes, visible_outputs=(), visible_ids=(), *, in_arm=False, sources=None, templates=None):
     regions = {"body", "errorHandler", "then", "otherwise", "branches", "cases", "errorCase", "defaultSteps"}
     visible, ids = set(visible_outputs), set(visible_ids)
     for node in nodes:
@@ -333,6 +375,12 @@ def check_controls(nodes, visible_outputs=(), visible_ids=(), *, in_arm=False):
             raise UnsupportedPlan("Unsupported compiled node " + kind)
         if kind in {"task", "notification"} and (node.get("module"), node.get("action")) not in SIMULATED_BINDINGS:
             raise UnsupportedPlan("Unsupported compiled service binding")
+        for field, expression in node.get("inputs", {}).items():
+            if isinstance(expression, str) and "${" in expression:
+                source = (sources or {}).get(node.get("sourceId"), {}).get(field)
+                parts = template_parts(expression, source, visible)
+                if templates is not None:
+                    templates[node["id"], field] = parts
         if in_arm:
             _check_arm_scope(node, visible, ids)
         if kind == "approval" and node["inputs"].get("mode") != "manual":
@@ -359,7 +407,7 @@ def check_controls(nodes, visible_outputs=(), visible_ids=(), *, in_arm=False):
         if any(node.get(region) for region in regions.difference(children)) or (kind != "condition" and condition) or node.get("targetHints"):
             raise UnsupportedPlan("Unsupported control on compiled " + kind)
         for field in children:
-            check_controls(node[field], visible, ids, in_arm=in_arm or kind == "condition")
+            check_controls(node[field], visible, ids, in_arm=in_arm or kind == "condition", sources=sources, templates=templates)
         if kind in ("task", "notification"):
             visible.update(node.get("outputs", []))
             if node.get("resultName"):
@@ -368,7 +416,7 @@ def check_controls(nodes, visible_outputs=(), visible_ids=(), *, in_arm=False):
             ids.add(node["id"])
 
 
-def probe(plans, name):
+def probe(plans, name, intent=None):
     require(name in PROBES, "Unknown plan probe")
     if len(plans["workflows"]) != 1:
         raise UnsupportedPlan("Probe requires one workflow")
@@ -379,5 +427,6 @@ def probe(plans, name):
     if plan["inputs"] or (name != "helm-regression" and plan["triggers"]) or plan["controlRequirements"] or (
             plan["controlDecision"]["status"] != "ALLOWED") or plan["targetHints"]:
         raise UnsupportedPlan("Unsupported workflow inputs, trigger, control policy or target hints")
-    check_controls(plan["nodes"])
-    return {"mode": "compiled-plan-simulation", "planSha256": digest(canonical(plan)), "worlds": PROBES[name](plan)}
+    source = next((w for w in (intent or {}).get("workflows", []) if w["name"] == workflow["workflowName"]), None)
+    run = partial(run_plan, source_workflow=source)
+    return {"mode": "compiled-plan-simulation", "planSha256": digest(canonical(plan)), "worlds": PROBES[name](plan, run)}

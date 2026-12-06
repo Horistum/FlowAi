@@ -61,6 +61,34 @@ class PlanProbeTests(unittest.TestCase):
             with self.subTest(consumer=consumer), self.assertRaisesRegex(HostError, error):
                 run_plan({"nodes": [self.task("producer"), branch, consumer]}, lambda *_: {"ok": True})
 
+    def test_template_uses_each_runs_nested_text_and_integer_without_recursive_substitution(self):
+        path = "/commits/${pr.json.fromRef.latestCommit}/pulls/${pr.json.id}"
+        source = {"body": [{"kind": "attempt", "body": [
+            {"id": "details", "capability": "CALL_API", "params": {"path": path}}]}]}
+        plan = {"nodes": [self.task("open", outputs=["pr"]),
+                          self.task("get", sourceId="details", inputs={"path": json.dumps(path)})]}
+        for pr, sha in ((27, "abc"), (191, "${literal}")):
+            calls = []
+            def dispatch(node, inputs):
+                calls.append(inputs)
+                return {"json": {"id": pr, "fromRef": {"latestCommit": sha}}}
+            self.assertEqual(("success", []), run_plan(plan, dispatch, source_workflow=source))
+            self.assertEqual([{}, {"path": f"/commits/{sha}/pulls/{pr}"}], calls)
+        with self.assertRaisesRegex(UnsupportedPlan, "text or integer"):
+            run_plan(plan, lambda *_: {"json": {"id": [], "fromRef": {"latestCommit": "sha"}}}, source_workflow=source)
+
+    def test_ambiguous_or_unsupported_templates_are_rejected_before_dispatch_even_in_unvisited_arm(self):
+        valid = "/${producer.json.id}"
+        for rendered, authored in ((valid, None), (valid, 'expr:"/\\\\${producer.json.id}"'), (valid, "/${other.json.id}"),
+                                   ("/${producer.json[0]}", "/${producer.json[0]}"), ("/${local.x}", "/${local.x}"),
+                                   (r"/\\${producer.json.id}", r"/\\${producer.json.id}"), ("/${producer", "/${producer"),
+                                   ({"nested": valid}, {"nested": valid})):
+            arm = self.task("get", sourceId="details", inputs={"path": json.dumps(rendered)})
+            plan = {"nodes": [self.task("producer"), self.condition("producer.ok", [self.task("local")], [arm])]}
+            source = {"steps": [{"id": "details", "capability": "CALL_API", "params": {"path": authored}}]}
+            with self.subTest(rendered=rendered, authored=authored), self.assertRaises(UnsupportedPlan):
+                run_plan(plan, lambda *_: self.fail("Unsupported template reached a service"), source_workflow=source)
+
     def test_portable_operation_names_preserve_capability_identity(self):
         for capability, name, operation in [
                 ("POLICY_CHECK", "policy-check", "policy-check"), ("SYNC", "sync", "data-sync"),

@@ -406,6 +406,13 @@
                       }
                     }
                   },
+                  "producerPath": {
+                    "type": "array",
+                    "minItems": 1,
+                    "not": {"minItems": 9},
+                    "items": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$"},
+                    "description": "Exact field sequence read from the selected producer's result."
+                  },
                   "evaluationScope": {
                     "enum": [
                       "EXECUTION",

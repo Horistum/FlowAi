@@ -662,9 +662,9 @@ def verify_independent_scenarios(root, cli, work, config, sequence):
     assess("helm-jenkins", registered["helm-regression-1"], helm,
            ("export-withheld", "runtime-unverified"), target="jenkins")
     protected[2]["params"]["target"] = "ref:render.ok"
-    assess("helm-wrong-output", registered["helm-regression-1"], helm, "plan-outcomes-failed")
+    assess("helm-wrong-output", registered["helm-regression-1"], helm, "properties-failed", ["test-consumes-render"])
     protected[2]["params"]["target"] = "manifests.yaml"
-    assess("helm-stale-output", registered["helm-regression-1"], helm, "plan-outcomes-failed")
+    assess("helm-stale-output", registered["helm-regression-1"], helm, "properties-failed", ["test-consumes-render"])
     protected[2]["params"]["target"] = "ref:render.text"
     protected.append({"kind": "operation", "id": "deploy", "capability": "DEPLOY", "uses": "helm.upgrade",
                       "params": {"system": "charts", "chart": "charts/gateway", "release": "gateway"}})
@@ -725,3 +725,71 @@ def verify_independent_scenarios(root, cli, work, config, sequence):
     invalid = subprocess.run([author, "check", "--run", work / "readiness-paraphrase/session",
                               "--requirements", wrong, "--json"], capture_output=True)
     require(invalid.returncode == 2, "A differently worded request reused another goal's scorecard")
+
+    verify_runtime_pull_request(root, cli, work)
+
+
+def verify_runtime_pull_request(root, cli, work):
+    """Use pipeline3's Bitbucket create-response fields in the actual compiled successor requests."""
+    from probe_scenario_plan import UnsupportedPlan, run_plan
+
+    fixture = loads(read(root / "conformance/failure-regions/infrastructure-readiness.proposal.json"))
+    intent = fixture["response"]["normalizedIntent"]
+    intent["systems"] = [{"name": "bitbucket", "type": "rest", "config": {"baseUrl": "https://bitbucket.invalid"}}]
+    pulls = "/rest/api/1.0/projects/DEMO/repos/atlas/pull-requests"
+    commits = "/rest/build-status/1.0/commits/"
+
+    def call(name, method, path):
+        return {"kind": "operation", "id": name, "capability": "CALL_API", "uses": "rest.call",
+                "params": {"system": "bitbucket", "method": method, "path": path}}
+
+    opened = call("open", "POST", pulls)
+    opened["params"]["body"] = json.dumps({"title": "Update", "fromRef": {"id": "refs/heads/values-update"},
+                                           "toRef": {"id": "refs/heads/main"}})
+    opened["produces"] = ["pr"]
+    validation = call("validation", "GET", commits + "${pr.json.fromRef.latestCommit}")
+    details = call("details", "GET", pulls + "/${pr.json.id}")
+    workflow = intent["workflows"][0]
+    workflow["body"] = [opened, validation, details]
+
+    def compile_intent(label):
+        source, output = work / (label + ".json"), work / label
+        source.write_bytes(canonical(intent))
+        subprocess.run([str(cli), "intent", source, "--out", output], cwd=work, check=True,
+                       stdout=subprocess.DEVNULL, timeout=180)
+        return loads(read(output / "canonical-execution-plan.json"))
+
+    def observe(plan, pr_id, sha):
+        calls = []
+        def dispatch(node, inputs):
+            calls.append((inputs["method"], inputs["path"]))
+            if node["sourceId"] == "open":
+                return {"ok": True, "code": 201, "json": {"id": pr_id, "fromRef": {"latestCommit": sha}}}
+            return {"ok": True, "code": 200, "json": {}}
+        status, _ = run_plan(plan, dispatch, source_workflow=workflow)
+        require(status == "success", "Unexpected simulated Bitbucket call failure")
+        return calls
+
+    worlds = [(814, "2a" * 20), (962, "b3" * 20)]
+    plan = compile_intent("dynamic-pr")
+    producer, *consumers = plan["nodes"]
+    require(all(producer["id"] in node["dependencies"] for node in consumers), "Lost runtime PR dependency")
+    for pr_id, sha in worlds:
+        require(observe(plan, pr_id, sha) == [("POST", pulls), ("GET", commits + sha), ("GET", f"{pulls}/{pr_id}")],
+                "Bitbucket request did not use this run's PR identity")
+
+    validation["params"]["path"] = commits + worlds[0][1]
+    stale = compile_intent("dynamic-pr-stale")
+    require([observe(stale, pr_id, sha)[1][1] == commits + sha for pr_id, sha in worlds] == [True, False],
+            "A fixed validation SHA satisfied a different Bitbucket response")
+
+    details["params"]["path"] = 'expr:"' + pulls + r'/\${pr.json.id}"'
+    literal = compile_intent("dynamic-pr-escaped")
+    def unexpected(*_):
+        raise AssertionError("Escaped source text was dispatched as a runtime template")
+    try:
+        run_plan(literal, unexpected, source_workflow=workflow)
+    except UnsupportedPlan as error:
+        require("template" in str(error), "Expected an ambiguous template diagnostic")
+    else:
+        raise AssertionError("The escaped literal was treated as a runtime PR identity")

@@ -29,6 +29,7 @@ object RequestRequirementsReader {
         KotlinModule.Builder().enable(KotlinFeature.StrictNullChecks).build()
     ))
     private val idPattern = Regex("[a-z][a-z0-9-]{0,63}")
+    private val outputFieldPattern = Regex("[A-Za-z_][A-Za-z0-9_]{0,127}")
 
     fun readSourceGoalCoverage(file: File): SourceGoalCoverage = guarded {
         SourceGoalContract.inspect(mapper.treeToValue(FlowJson.readTree(file), AiIntentRequest::class.java))
@@ -52,6 +53,10 @@ object RequestRequirementsReader {
     internal fun decode(bytes: ByteArray): RequestRequirementsDocument = guarded {
         val tree = FlowJson.readTree(BoundedIo.decodeUtf8(bytes), "<request-requirements>")
         val document = mapper.treeToValue(tree, RequestRequirementsDocument::class.java)
+        require(tree.path("requirements").all { item ->
+            val field = item.path("check").get("producerPath")
+            field == null || (document.formatVersion == 8 && field.isArray && field.all { it.isTextual })
+        })
         if (document.formatVersion in 6..7) {
             val source = SourceGoalContract.parse(document.request)
             require(source != null && document == source.requirements)
@@ -106,6 +111,9 @@ object RequestRequirementsReader {
                     selector(check.producer); selector(check.consumer)
                     require(check.parameter.matches(parameterPattern))
                     require(check.path.size <= 8 && check.path.all { it.isNotBlank() && it.length <= 128 })
+                    check.producerPath?.let { fields ->
+                        require(document.formatVersion == 8 && fields.size in 1..8 && fields.all(outputFieldPattern::matches))
+                    }
                 }
                 is OnlyUnder -> { require(document.formatVersion >= 3 && !nested); selector(check.selector); scope(check.scope) }
                 is OnPath -> {

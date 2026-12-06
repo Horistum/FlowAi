@@ -74,7 +74,11 @@ def cases(portfolio, catalog, *, include_probes=False):
             rules["scope-" + cap.lower().replace("_", "-")] = rule
         require(not rules.keys() & checks.keys() and len(rules) + len(checks) <= 256, "Invalid property inventory")
         rules.update(checks)
-        version = 8 if any(rule["kind"] == "trigger-kinds" for rule in rules.values()) else 4
+        version = 4
+        if any("evaluationScope" in rule or "evaluationScope" in rule.get("check", {}) for rule in rules.values()):
+            version = 5
+        if any(rule["kind"] == "trigger-kinds" or "producerPath" in rule for rule in rules.values()):
+            version = 8
         for index, goal in enumerate(goals, 1):
             request = dict(userText=goal, context={}, mode="DRAFT")
             criteria = dict(formatVersion=version, request=request, origin="REVIEWER_AUTHORED", confirmation="CONFIRMED",
@@ -195,7 +199,8 @@ def _assess(author, root, session, process, criteria, target, worlds, action_dir
             row[field] = proposed[field]
     if not proposed.get("proposalFile"):
         return row
-    proposal_sha = digest(read(proposed["proposalFile"]))
+    proposal_bytes = read(proposed["proposalFile"])
+    proposal_sha = digest(proposal_bytes)
     plans = loads(read(proposed["planFile"]))
     operations = list(compiled_operations(plans))
     criteria, ambiguous = bind_parameter_names(criteria, aliases or {}, operations)
@@ -222,7 +227,7 @@ def _assess(author, root, session, process, criteria, target, worlds, action_dir
         return dict(row, status="review-required")
     if plan_probe:
         try:
-            observation = probe_plan(plans, plan_probe)
+            observation = probe_plan(plans, plan_probe, loads(proposal_bytes)["response"]["normalizedIntent"])
         except UnsupportedPlan as error:
             return dict(row, status="plan-simulation-unsupported", reason=str(error))
         except HostError as error:

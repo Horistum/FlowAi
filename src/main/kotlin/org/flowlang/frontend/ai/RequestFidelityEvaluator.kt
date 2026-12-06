@@ -180,13 +180,15 @@ object RequestFidelityEvaluator {
                                 when {
                                     value is StringLiteralNode || value is NumberLiteralNode ||
                                         value is BooleanLiteralNode || value is NullLiteralNode -> boolean(false)
-                                    value !is ReferenceNode || value.path.size != 1 || value.safe || value.scope != "auto" -> review()
+                                    value !is ReferenceNode || value.path.isEmpty() || value.safe || value.scope != "auto" -> review()
+                                    check.producerPath == null && value.path.size != 1 -> review()
+                                    check.producerPath != null && value.path.drop(1) != check.producerPath -> boolean(false)
                                     else -> boolean(producer.workflow == consumer.workflow && producer.id != consumer.id &&
-                                        value.path.single() in producer.semantics.outputs && graph.dependencyEdges.any { edge ->
+                                        value.path.first() in producer.semantics.outputs && graph.dependencyEdges.any { edge ->
                                             edge.kind == CanonicalDependencyKind.VALUE &&
                                                 edge.resolution == CanonicalDependencyResolution.RESOLVED &&
                                                 edge.sourceNodeId == producer.id && edge.targetNodeId == consumer.id &&
-                                                edge.channel == value.path.single()
+                                                edge.channel == value.path.first()
                                         })
                                 }
                             }

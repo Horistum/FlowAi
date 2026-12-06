@@ -270,7 +270,28 @@
       "goals": [
         "In our maintenance workflow handle atlas-config PR 17 and boreal-config PR 24 independently. Both propose values-update into main. Wait up to 600 seconds for each validation. Merge only on success, delete the source branch only after the merge succeeds. On validation failure, timeout or merge failure keep the branch and continue with the other repository. Send the result for each repository to config-ops. The repository service at https://maintenance.example.test accepts GET /repos/{repo}/pulls/{pr}/validation?timeout=600 (errors on failed checks or timeout), PUT /repos/{repo}/pulls/{pr}/merge, and DELETE /repos/{repo}/branches/{branch}. Use the repository name and success or failure as the notification subject."
       ],
-      "checks": {},
+      "checks": {
+        "repository-service": {
+          "kind": "literal-parameter",
+          "selector": {
+            "capability": "CALL_API",
+            "parameters": {}
+          },
+          "parameter": "baseUrl",
+          "expected": "https://maintenance.example.test",
+          "evaluationScope": "SELECTED_OPERATIONS"
+        },
+        "report-recipient": {
+          "kind": "literal-parameter",
+          "selector": {
+            "capability": "NOTIFY",
+            "parameters": {}
+          },
+          "parameter": "to",
+          "expected": "config-ops",
+          "evaluationScope": "SELECTED_OPERATIONS"
+        }
+      },
       "planProbe": "repository-validation",
       "allowedCapabilities": [
         "CALL_API",
@@ -394,7 +415,85 @@
       "checks": {
         "manual-launch": {
           "kind": "trigger-kinds",
-          "kinds": ["MANUAL"]
+          "kinds": [
+            "MANUAL"
+          ]
+        },
+        "source-repository": {
+          "kind": "literal-parameter",
+          "selector": {
+            "capability": "CHECKOUT",
+            "parameters": {}
+          },
+          "parameter": "url",
+          "expected": "https://github.com/horistum-example/infra-charts.git",
+          "evaluationScope": "SELECTED_OPERATIONS"
+        },
+        "source-branch": {
+          "kind": "literal-parameter",
+          "selector": {
+            "capability": "CHECKOUT",
+            "parameters": {}
+          },
+          "parameter": "branch",
+          "expected": "release/harbor",
+          "evaluationScope": "SELECTED_OPERATIONS"
+        },
+        "chart": {
+          "kind": "literal-parameter",
+          "selector": {
+            "capability": "TRANSFORM",
+            "parameters": {}
+          },
+          "parameter": "chart",
+          "expected": "charts/gateway",
+          "evaluationScope": "SELECTED_OPERATIONS"
+        },
+        "environment-values": {
+          "kind": "literal-parameter",
+          "selector": {
+            "capability": "TRANSFORM",
+            "parameters": {}
+          },
+          "parameter": "values",
+          "expected": "env/pilot.yaml",
+          "evaluationScope": "SELECTED_OPERATIONS"
+        },
+        "regression-suite": {
+          "kind": "literal-parameter",
+          "selector": {
+            "capability": "TEST",
+            "parameters": {}
+          },
+          "parameter": "suite",
+          "expected": "gateway-smoke",
+          "evaluationScope": "SELECTED_OPERATIONS"
+        },
+        "failure-channel": {
+          "kind": "literal-parameter",
+          "selector": {
+            "capability": "NOTIFY",
+            "parameters": {}
+          },
+          "parameter": "channel",
+          "expected": "helm-maintainers",
+          "evaluationScope": "SELECTED_OPERATIONS"
+        },
+        "test-consumes-render": {
+          "kind": "value-from",
+          "producer": {
+            "capability": "TRANSFORM",
+            "parameters": {}
+          },
+          "consumer": {
+            "capability": "TEST",
+            "parameters": {}
+          },
+          "parameter": "target",
+          "evaluationScope": "SELECTED_OPERATIONS",
+          "producerPath": [
+            "text"
+          ]
         }
       },
       "planProbe": "helm-regression"

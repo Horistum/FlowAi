@@ -1,6 +1,7 @@
 package org.flowlang.frontend.ai
 
 import com.fasterxml.jackson.annotation.JsonSubTypes
+import com.fasterxml.jackson.annotation.JsonInclude
 import com.fasterxml.jackson.annotation.JsonTypeInfo
 import org.flowlang.ai.normalization.AiIntentRequest
 import org.flowlang.compiler.CanonicalTriggerKind
@@ -73,7 +74,8 @@ data class RequiredValueFrom(
     val consumer: RequirementSelector,
     val parameter: String,
     val path: List<String> = emptyList(),
-    val evaluationScope: ParameterEvaluationScope = ParameterEvaluationScope.EXECUTION
+    val evaluationScope: ParameterEvaluationScope = ParameterEvaluationScope.EXECUTION,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL) val producerPath: List<String>? = null
 ) : FidelityCheck
 /** Predicates name public Boolean inputs, not candidate-chosen statement IDs. */
 data class RequirementGuard(val predicate: String, val positive: Boolean = true)

@@ -149,6 +149,43 @@ class RequestFidelityTests {
         verify(RequestFidelityState.REQUIREMENTS_SATISFIED)
     }
 
+    @Test fun selectedProducerFieldRequiresTheExactResultAndOwner() = workspace { root ->
+        val candidate = Json.mapper.readTree(File("conformance/runtime-allocation/database.proposal.json")) as ObjectNode
+        val goal = "Test the manifest text from rendering the gateway chart."
+        (candidate.path("request") as ObjectNode).put("userText", goal)
+        val intent = candidate.path("response").path("normalizedIntent") as ObjectNode
+        intent.putArray("systems").addObject().put("name", "charts").put("type", "helm").putObject("config")
+        val body = (intent.path("workflows")[0] as ObjectNode).putArray("body")
+        for (chart in listOf("gateway", "other")) {
+            body.addObject().put("kind", "operation").put("id", chart).put("capability", "TRANSFORM").put("uses", "helm.template")
+                .putObject("params").put("system", "charts").put("chart", chart)
+        }
+        val test = body.addObject().put("kind", "operation").put("id", "verify").put("capability", "TEST")
+            .putObject("params").put("suite", "smoke")
+        val criteria = tree("backup-specified", "requirements").put("formatVersion", 8)
+        criteria.set<ObjectNode>("request", candidate.path("request"))
+        val check = criteria.putArray("requirements").addObject().put("id", "manifest").put("sourceQuote", goal)
+            .putObject("check").put("kind", "value-from").put("parameter", "target")
+        check.putObject("producer").put("capability", "TRANSFORM").putObject("parameters").put("chart", "gateway")
+        check.putObject("consumer").put("capability", "TEST")
+        check.putArray("producerPath").add("text")
+        fun assess(value: String, expected: RequestFidelityState) {
+            test.put("target", value)
+            assertEquals(expected, evaluate(root, candidate, criteria).state, value)
+        }
+        assess("ref:gateway.text", RequestFidelityState.REQUIREMENTS_SATISFIED)
+        assess("ref:gateway.ok", RequestFidelityState.VIOLATED)
+        assess("ref:other.text", RequestFidelityState.VIOLATED)
+        assess("manifests.yaml", RequestFidelityState.VIOLATED)
+        assess("ref:gateway", RequestFidelityState.VIOLATED)
+        check.remove("producerPath")
+        for (version in listOf(5, 8)) {
+            criteria.put("formatVersion", version)
+            assess("ref:gateway.text", RequestFidelityState.REVIEW_REQUIRED)
+            assess("ref:gateway", RequestFidelityState.REQUIREMENTS_SATISFIED)
+        }
+    }
+
     @Test fun identifiersDoNotSubstituteForCanonicalCapabilityMeaning() = workspace { root ->
         val renamed = tree("deployment-specified")
         steps(renamed).forEach {
