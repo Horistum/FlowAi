@@ -131,6 +131,39 @@ class StagedProviderTests(unittest.TestCase):
         intent = fields.reply({"s1": {"item": "atlas"}, "s2": {"item": "boreal"}})["normalizedIntent"]
         self.assertEqual(["atlas", "boreal"], [step["params"]["item"] for step in intent["workflows"][0]["body"]])
 
+    def test_compound_handler_owns_only_the_failure_actions(self):
+        self.payload["input"]["request"]["userText"] = "Read catalog-east and if it fails notify duty-team."
+        clauses = ClauseSelection(StagedDialogue(self.payload))
+        read, notice = {"at": "1:Read", "do": "READ"}, {"at": "7:notify", "do": "NOTICE"}
+        selection = clauses.next({"c1": [read, "@handler", notice]})
+        self.assertEqual(["s1"], selection.ordinary)
+        self.assertEqual({"c1": ["s2"]}, selection.handlers)
+        fields = selection.next({"c1": {"first": "s1", "last": "s1", "disposition": "propagate"}})
+        args = {"s1": {"item": "catalog-east"}, "s2": {"recipient": "duty-team"}}
+        region, = fields.reply(args)["normalizedIntent"]["workflows"][0]["body"]
+        self.assertEqual([("READ", {"item": "catalog-east"})],
+                         [(op["capability"], op["params"]) for op in region["body"]])
+        self.assertEqual([("NOTICE", {"recipient": "duty-team"})],
+                         [(op["capability"], op["params"]) for op in region["onFailure"]])
+        with self.assertRaisesRegex(ValueError, "at least one operation"):
+            clauses.next({"c1": [read, notice, "@handler"]})
+
+    def test_reordering_repeated_verbs_preserves_source_positions_and_operands(self):
+        sentence = "read catalog-east then read mirror-west."
+        self.payload["input"]["request"]["userText"] = sentence
+        clauses = ClauseSelection(StagedDialogue(self.payload))
+        layout = clauses.next({"c1": [{"at": "1:read", "do": "READ"}, {"at": "4:read", "do": "READ"}, "@order"]})
+        fields = layout.next({"body": ["s2", "s1"]})
+        for key, anchor in (("s1", "4:read"), ("s2", "1:read")):
+            prompt = fields.messages(key)[0]["content"]
+            self.assertIn(sentence, prompt)
+            self.assertIn(f"at source word {anchor!r}", prompt)
+            atoms = fields.schema(key)["$defs"]["argument"]["oneOf"][0]["enum"]
+            self.assertTrue({"catalog-east", "mirror-west"} <= set(atoms))
+        args = {"s1": {"item": "mirror-west"}, "s2": {"item": "catalog-east"}}
+        body = fields.reply(args)["normalizedIntent"]["workflows"][0]["body"]
+        self.assertEqual(["mirror-west", "catalog-east"], [op["params"]["item"] for op in body])
+
     def test_selected_retry_and_failure_handler_compose_without_model_placing_occurrences(self):
         clauses = ClauseSelection(self.dialogue)
         layout = clauses.next({"c1": "READ", "c2": "@retry", "c3": ["@handler", {"at": "3:notify", "do": "NOTICE"}]})

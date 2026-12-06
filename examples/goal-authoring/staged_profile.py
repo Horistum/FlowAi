@@ -100,6 +100,7 @@ class Slot:
     evidence: str
     previous: str | None
     sources: dict
+    anchor: str | None = None
 
 
 class OperationFields:
@@ -125,13 +126,16 @@ class OperationFields:
                 raise ValueError("Workflow outline exceeds the Intent statement limit.")
             if not isinstance(item, dict):
                 raise ValueError("Expected a statement in the outline.")
-            if set(item) == {"do", "for"}:
+            if set(item) in ({"do", "for"}, {"do", "for", "at"}):
                 choice = self.dialogue.choices.get(item["do"])
                 if choice is None:
                     raise ValueError("Unknown operation in the outline.")
                 evidence = self.dialogue.arguments.resolve({"quote": item["for"]})
+                anchor = item.get("at")
+                if "at" in item and (not isinstance(anchor, str) or anchor not in ClauseSelection.anchors(evidence)):
+                    raise ValueError("An operation anchor must name a word occurrence in its source sentence.")
                 key = f"s{len(self.slots) + 1}"
-                self.slots[key] = Slot(choice, evidence, previous, available.copy())
+                self.slots[key] = Slot(choice, evidence, previous, available.copy(), anchor)
                 body.append({"kind": "operation", "id": key, "capability": choice.selector["capability"]})
                 if action := choice.selector.get("uses"):
                     for name, kind in self.dialogue.actions[action]["outputs"].items():
@@ -211,7 +215,8 @@ class OperationFields:
         for name, slot in self.slots.items():
             if key and name != key:
                 continue
-            rows.append(f"{name} for {slot.evidence!r}: {slot.choice.row()}. Available earlier results: "
+            occurrence = f" at source word {slot.anchor!r}" if slot.anchor else ""
+            rows.append(f"{name}{occurrence} in {slot.evidence!r}: {slot.choice.row()}. Available earlier results: "
                         + json.dumps({ref: [self.slots[ref.partition(".")[0]].choice.selector, kind]
                                       for ref, kind in slot.sources.items()}))
         return self.dialogue.conversation(
@@ -378,7 +383,8 @@ class ClauseSelection:
             "an at key (one-based word position, colon, exact word) and a do key naming its operation. "
             'The usual response looks like {"c1":"<action name>","c2":"@context"}. '
             'Use {"at":"2:word","do":"<action name>"} only inside a compound decision. '
-            "Anchor distinct actions at distinct verbs or resources. Use a single control string for a control alone. "
+            "Anchor distinct actions at distinct verbs or resources. Put ordinary actions first, then @handler, "
+            "then just the actions to run on failure. Use a single control string for a control alone. "
             "An instruction that repeats an earlier step adds @retry without a second copy of the action. "
             "Ask one focused question when required information is missing. State a limitation for unsupported work. "
             "Use all previous answers.\nInventory:\n" + "\n".join(inventory))
@@ -388,7 +394,7 @@ class ClauseSelection:
 
     def decisions(self, sentence, value):
         if isinstance(value, str) and (value in self.markers or value in self.outline.choices):
-            return [(value, sentence)]
+            return [(value, None)]
         anchors = self.anchors(sentence)
         if not isinstance(value, list) or not 2 <= len(value) <= len(anchors) + len(self.markers) - 1:
             raise ValueError("Expected one decision or a compound source sentence.")
@@ -396,16 +402,16 @@ class ClauseSelection:
         seen = set()
         for item in value:
             if isinstance(item, str) and item in self.markers[1:]:
-                identity, name, evidence = item, item, sentence
+                identity, name, anchor = item, item, None
             elif (isinstance(item, dict) and set(item) == {"at", "do"} and isinstance(item["at"], str)
                   and item["at"] in anchors and isinstance(item["do"], str) and item["do"] in self.outline.choices):
-                identity, name, evidence = item["at"], item["do"], anchors[item["at"]]
+                identity, name, anchor = item["at"], item["do"], item["at"]
             else:
                 raise ValueError("Every compound operation needs an anchor in its own sentence and an installed choice.")
             if identity in seen:
                 raise ValueError("A source occurrence or control was selected twice in one sentence.")
             seen.add(identity)
-            selected.append((name, evidence))
+            selected.append((name, anchor))
         return selected
 
     def next(self, selection):
@@ -414,20 +420,26 @@ class ClauseSelection:
         operations, handlers, markers = {}, {}, Counter()
         for clause, sentence in self.clauses.items():
             selected = []
-            decisions = self.decisions(sentence, selection[clause])
-            for name, evidence in decisions:
+            handler_start = None
+            for name, anchor in self.decisions(sentence, selection[clause]):
                 if name in self.markers:
                     markers[name] += 1
+                    if name == "@handler":
+                        handler_start = len(selected)
                 else:
                     if len(operations) >= MAX_STATEMENTS:
                         raise ValueError("Selected workflow exceeds the Intent statement limit.")
                     key = f"s{len(operations) + 1}"
+                    operations[key] = {"do": name, "for": sentence}
+                    if anchor is not None:
+                        operations[key]["at"] = anchor
                     selected.append(key)
-                    operations[key] = {"do": name, "for": evidence}
-            if any(name == "@handler" for name, _ in decisions):
-                if not selected:
+            if handler_start is not None:
+                # A sole action has unambiguous ownership on either side of the marker.
+                failure_actions = selected if len(selected) == 1 else selected[handler_start:]
+                if not failure_actions:
                     raise ValueError("A failure handler must select at least one operation.")
-                handlers[clause] = selected
+                handlers[clause] = failure_actions
         if not operations:
             raise ValueError("No requested operation was identified across the source sentences.")
         manual = "@manual" in markers
