@@ -146,6 +146,9 @@
         "VERIFY": 1,
         "NOTIFY": 1
       },
+      "allowedParameters": {
+        "VERIFY": ["resource", "criteria"]
+      },
       "planProbe": "readiness"
     },
     {

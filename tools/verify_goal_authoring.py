@@ -655,6 +655,14 @@ def verify_independent_scenarios(root, cli, work, config, sequence):
     assess("readiness-wrong-recipient", registered["readiness-2"], candidate, "properties-failed", ["failure"])
     recipient.update(to="worker-b-failure", subject="Readiness alert")
     assess("readiness-paraphrase", registered["readiness-2"], candidate, "plan-simulated")
+    verification = retry["body"][0]["params"]
+    verification["environment"] = "worker-a"
+    assess("readiness-invented-environment", registered["readiness-2"], candidate, "properties-failed",
+           ["unexpected-parameter:VERIFY.environment"])
+    del verification["environment"]
+    verification["subject"] = verification.pop("resource")
+    assess("readiness-resource-alias", registered["readiness-2"], candidate, "plan-simulated")
+    verification["resource"] = verification.pop("subject")
     retry["maxAttempts"] = 2
     region["disposition"] = "recover"
     assess("readiness-swallowed", registered["readiness-2"], candidate, "properties-failed", ["failure", "retry"])
