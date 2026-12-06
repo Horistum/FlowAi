@@ -62,12 +62,17 @@ data class AdapterCapabilityBindingReport(
 object AdapterCapabilityBindingLoader {
     const val PATH = "adapters/bindings/builtin-capability-bindings-v1.1.yaml"
     const val C04_FROZEN_PATH = "adapters/bindings/builtin-capability-bindings.yaml"
-    const val SUPPORTED_VERSION = "1.1"
+    const val ADDITIONS_PATH = "adapters/bindings/authoring-bindings-v1.2.yaml"
+    const val SUPPORTED_VERSION = "1.2"
     const val C04_FROZEN_VERSION = "1.0"
 
     fun load(rootDir: File = File(".")): AdapterCapabilityBindingDocument {
-        return loadAt(rootDir, PATH, SUPPORTED_VERSION)
+        val baseline = loadV11(rootDir)
+        val additions = loadAt(rootDir, ADDITIONS_PATH, SUPPORTED_VERSION)
+        return additions.copy(records = baseline.records + additions.records)
     }
+
+    fun loadV11(rootDir: File): AdapterCapabilityBindingDocument = loadAt(rootDir, PATH, "1.1")
 
     fun loadFrozenC04(rootDir: File = File(".")): AdapterCapabilityBindingDocument =
         loadAt(rootDir, C04_FROZEN_PATH, C04_FROZEN_VERSION)
@@ -258,7 +263,7 @@ class AdapterCapabilityBindingAuthority(
         }
         record.evidenceReferences.forEach { reference ->
             val filePart = reference.substringBefore('#')
-            if (filePart in setOf(AdapterCapabilityBindingLoader.PATH, AdapterCapabilityBindingLoader.C04_FROZEN_PATH) || filePart == "targets/builtin-targets.yaml") {
+            if (filePart in setOf(AdapterCapabilityBindingLoader.PATH, AdapterCapabilityBindingLoader.C04_FROZEN_PATH, AdapterCapabilityBindingLoader.ADDITIONS_PATH) || filePart == "targets/builtin-targets.yaml") {
                 finding(findings, "BINDING_EVIDENCE_SELF_REFERENTIAL", label, "Evidence cannot cite '$filePart'.")
             } else if (!File(rootDir, filePart).isFile) {
                 finding(findings, "BINDING_EVIDENCE_UNRESOLVED", label, "Evidence file does not exist: $reference")
@@ -283,7 +288,7 @@ class AdapterCapabilityBindingAuthority(
 /**
  * Post-C1 migration proof for the adapter-owned capability-binding manifest.
  *
- * C0.4 owns the byte-frozen v1.0 document. Current adapter evidence is v1.1.
+ * C0.4 owns the byte-frozen v1.0 document. The v1.1 baseline precedes subsequent binding additions.
  * The only permitted migration is to move `dockerfile` from canonical semantic
  * mapping to explicit `docker.build` binding configuration. Any other delta is
  * rejected, including record reordering, changed limitations, effects, systems
@@ -311,7 +316,7 @@ class AdapterCapabilityBindingMigrationAuthority(
                     liveVersion = ""
                 )
             }
-        val live = runCatching { AdapterCapabilityBindingLoader.load(rootDir) }
+        val live = runCatching { AdapterCapabilityBindingLoader.loadV11(rootDir) }
             .getOrElse { error ->
                 return AdapterCapabilityBindingMigrationReport(
                     status = "FAIL",
@@ -361,8 +366,9 @@ class AdapterCapabilityBindingMigrationAuthority(
             findings += "Live v1.1 docker.build evidence must classify dockerfile only as binding configuration."
         }
 
-        val liveAssessment = AdapterCapabilityBindingAuthority(rootDir, registry).analyze(live)
-        liveAssessment.findings.forEach { finding ->
+        val assessment = runCatching { AdapterCapabilityBindingAuthority(rootDir, registry).analyze() }
+        assessment.exceptionOrNull()?.let { findings += "Cannot assess active binding evidence: ${it.message}" }
+        assessment.getOrNull()?.findings.orEmpty().forEach { finding ->
             findings += "Live binding evidence ${finding.code}:${finding.binding}:${finding.message}"
         }
 

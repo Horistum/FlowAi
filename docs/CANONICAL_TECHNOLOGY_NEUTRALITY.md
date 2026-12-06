@@ -47,13 +47,13 @@ C0.4 certified `adapters/bindings/builtin-capability-bindings.yaml` version `1.0
 
 That file remains byte-for-byte unchanged as historical evidence.
 
-Current binding evidence lives in `adapters/bindings/builtin-capability-bindings-v1.1.yaml`. The v1.0 to v1.1 migration permits exactly one semantic change:
+The v1.1 baseline is `adapters/bindings/builtin-capability-bindings-v1.1.yaml`. The loader also checks new declarations from `adapters/bindings/authoring-bindings-v1.2.yaml` against the installed modules. The v1.0 to v1.1 migration permits exactly one semantic change:
 
 - `docker.build#BUILD_IMAGE`: `dockerfile` moves from `semanticParameters.mapped` to `bindingParameters`.
 
 No record may be added, removed or reordered by this migration. No system type, effect policy, limitation, evidence reference, unsupported parameter or other semantic mapping may change. `AdapterCapabilityBindingMigrationAuthority` fails closed on any additional delta and also verifies the frozen C0.4 digest.
 
-C0.4 continues reading the frozen v1.0 binding snapshot. Current adapter conformance evaluates the v1.1 live document and the migration proof independently.
+C0.4 continues reading the frozen v1.0 binding snapshot. Current adapter conformance evaluates the combined v1.2 catalog and the historical migration proof independently.
 
 ## Falsification boundary
 
