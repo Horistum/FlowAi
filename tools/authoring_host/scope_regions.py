@@ -1,5 +1,5 @@
 """Compare operator-declared control regions with the compiler's canonical plan."""
-from .contracts import HostError, integer, keys, nonblank, require
+from .contracts import MAX_COLLECTION_ITEMS, MAX_JSON_DEPTH, HostError, integer, keys, nonblank, require
 
 
 # These are wire fields of CanonicalPlanNode. Each enclosing decision contributes
@@ -15,7 +15,7 @@ CONTROLS = {
 
 
 def validate_path(path):
-    require(isinstance(path, list) and len(path) <= 16, "Supply a list of up to 16 enclosing regions")
+    require(isinstance(path, list) and len(path) <= MAX_JSON_DEPTH, "Enclosing regions exceed the host nesting limit or are not a list")
     for part in path:
         require(isinstance(part, dict) and isinstance(part.get("kind"), str) and part["kind"] in CONTROLS,
                 "Unknown scope region kind")
@@ -25,9 +25,9 @@ def validate_path(path):
         indexed = arm in ("branches", "cases")
         identity = ("index", "name" if arm == "branches" else "condition") if indexed else ()
         keys(part, ("node", "kind", "arm", *controls, *identity))
-        integer(part["node"], 1, 256)
+        integer(part["node"], 1, MAX_COLLECTION_ITEMS)
         if indexed:
-            integer(part["index"], 1, 256)
+            integer(part["index"], 1, MAX_COLLECTION_ITEMS)
         for field in (*controls, *identity):
             value = part[field]
             if field in ("propagate", "failFast"):

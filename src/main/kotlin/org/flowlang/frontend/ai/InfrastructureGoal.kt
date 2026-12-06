@@ -1,5 +1,6 @@
 package org.flowlang.frontend.ai
 
+import org.flowlang.intent.IntentStructure
 import org.flowlang.intent.StandardCapability
 
 /** Source literals for one operation. The historical cluster fields also carry other environments. */
@@ -53,8 +54,9 @@ internal object InfrastructureGoalReader {
 
     fun inspect(original: String): SourceGoalCoverage? {
         val text = original.trim().removeSuffix(".").replace(whitespace, " ")
-        val parts = text.split(pattern(""" (?:and )?then """), limit = 17)
-        if (parts.size in 2..16) {
+        val parts = text.split(pattern(""" (?:and )?then """), limit = IntentStructure.MAX_STATEMENTS + 1)
+        if (parts.size > IntentStructure.MAX_STATEMENTS) return SourceGoalCoverage(null, listOf(original), partial = true)
+        if (parts.size > 1) {
             val steps = parts.map { read(it.trim().removeSuffix(",").removeSuffix(".")) }
             if (steps.all { it != null }) {
                 val sequence = steps.filterNotNull()

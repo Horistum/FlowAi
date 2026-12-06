@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import scope_regions
-from .contracts import HostError, canonical, keys, loads, read, require
+from .contracts import MAX_COLLECTION_ITEMS, HostError, canonical, keys, loads, read, require
 
 READY = "scope-ready"
 BLOCKED = "implementation-unavailable"
@@ -148,7 +148,8 @@ def capture(source, target, request_target, targets, declarations=None, original
     if original_prose is not None:
         source["operandEvidence"] = source_operands(original_prose)
     if declarations is not None:
-        require(isinstance(declarations, list) and 1 <= len(declarations) <= 16, "Supply 1 to 16 ordered operations")
+        require(isinstance(declarations, list) and 0 < len(declarations) <= MAX_COLLECTION_ITEMS,
+                "Supply a nonempty list of operations within the host collection limit")
         for item in declarations:
             keys(item, ("uses", "capability", "inputs"), ("valueFrom", "regionPath"))
             if "regionPath" in item:
@@ -372,7 +373,7 @@ def _from_declaration(item, source):
             "managedResource": None}
 
 
-def _validate_connections(item, previous, bindings):
+def _validate_connections(item, declarations, preceding_count, bindings):
     references = item.get("valueFrom", {})
     require(isinstance(references, dict), "valueFrom must map input names to preceding step outputs")
     require(not references.keys() & item["inputs"].keys(), "An input may have only one value source")
@@ -380,18 +381,18 @@ def _validate_connections(item, previous, bindings):
     for field, reference in references.items():
         keys(reference, ("step", "output"))
         number, output = reference["step"], reference["output"]
-        require(type(number) is int and 1 <= number <= len(previous), "Select a preceding producer step")
+        require(type(number) is int and 1 <= number <= preceding_count, "Select a preceding producer step")
         require(isinstance(output, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", output), "Invalid output name")
-        producer = bindings.get(previous[number - 1]["uses"], {})
+        producer = bindings.get(declarations[number - 1]["uses"], {})
         output_type = producer.get("outputs", {}).get(output)
         require(consumer and field in consumer["inputs"] and field not in consumer["sensitiveInputs"] and output_type
                 and consumer["inputs"][field] in (output_type, "any"), "The selected output is unavailable or has an incompatible input type")
 
 
-def _check_declaration(item, previous, bindings):
+def _check_declaration(item, declarations, preceding_count, bindings):
     binding = bindings.get(item["uses"])
     require(binding and item["capability"] in binding["capabilities"], "Choose an installed action and one of its capabilities")
-    _validate_connections(item, previous, bindings)
+    _validate_connections(item, declarations, preceding_count, bindings)
     _named_inputs(binding, item["inputs"])
 
 
@@ -400,7 +401,7 @@ def validate_declarations(source, contracts):
     if declarations:
         bindings = {row["uses"]: row for row in contracts["moduleBindings"]}
         for index, item in enumerate(declarations):
-            _check_declaration(item, declarations[:index], bindings)
+            _check_declaration(item, declarations, index, bindings)
 
 
 def assess(source, contracts, answers):
@@ -415,21 +416,24 @@ def assess(source, contracts, answers):
         require(role_answer[0]["id"] == "scope-cluster-role", "Expected a scope role decision")
         require(not following and declarations is None, "A sequence may not replace operations in the original request")
         source.update(clusterRole=role.split()[0], clusterState="existing")
-        declarations, answers = [], list(answers[1:])
+        declarations = []
+        answer_index = 1
         while True:
             question = f"scope-step-{len(declarations) + 1}"
-            if not answers:
+            if answer_index == len(answers):
                 wording = 'Enter {"uses":"module.action","capability":"NAME","inputs":{...}}'
                 return dict(scope=_empty_sequence_scope(source, declarations), status="awaiting-user",
                             questions=[dict(id=question, question=wording + (" or done." if declarations else "."))], reason=None)
-            packet, answers = answers[0], answers[1:]
+            packet = answers[answer_index]
+            answer_index += 1
             require(packet["id"] == question, "The stored sequence answer does not match the requested step")
             if declarations and packet["answer"].strip().casefold() == "done":
+                answers = answers[answer_index:]
                 break
-            require(len(declarations) < 16, "A scoped sequence supports up to 16 operations")
+            require(len(declarations) < MAX_COLLECTION_ITEMS, "Scoped sequence exceeds the host collection limit")
             item = loads(packet["answer"])
             _from_declaration(item, source)
-            _check_declaration(item, declarations, bindings)
+            _check_declaration(item, declarations, len(declarations), bindings)
             if not declarations:
                 require(item["uses"].partition(".")[0].casefold() == source["implementation"].casefold(),
                         "The first action must belong to the requested implementation")
@@ -455,7 +459,7 @@ def assess(source, contracts, answers):
         require(source["implementation"].casefold() == declarations[0]["uses"].partition(".")[0].casefold(),
                 "The first action must belong to the requested implementation")
         for index, item in enumerate(declarations):
-            _validate_connections(item, declarations[:index], bindings)
+            _validate_connections(item, declarations, index, bindings)
         sources += [_from_declaration(item, source) for item in declarations[len(sources):]]
     finished = []
     chosen_target = source.get("orchestrationTarget")

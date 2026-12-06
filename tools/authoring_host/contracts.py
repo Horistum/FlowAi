@@ -10,6 +10,8 @@ from pathlib import Path
 import re
 
 MAX_BYTES = 2_000_000
+MAX_JSON_DEPTH = 64
+MAX_COLLECTION_ITEMS = 10_000
 PROMPT_VERSION = "bounded-authoring/5"
 INSTRUCTIONS = """Author a complete replacement Flow proposal response as JSON, using only the
 provided public Intent schema and capability contracts. The original request is
@@ -83,9 +85,9 @@ def loads(data):
     try:
         value = json.loads(data, object_pairs_hook=pairs, parse_constant=bad_number, parse_float=parse_decimal)
         def bounded(node, depth=0):
-            require(depth <= 64, "JSON nesting exceeds host limit")
+            require(depth <= MAX_JSON_DEPTH, "JSON nesting exceeds host limit")
             if isinstance(node, (dict, list)):
-                require(len(node) <= 10000, "JSON collection exceeds host limit")
+                require(len(node) <= MAX_COLLECTION_ITEMS, "JSON collection exceeds host limit")
                 for item in node.values() if isinstance(node, dict) else node:
                     bounded(item, depth + 1)
         bounded(value)

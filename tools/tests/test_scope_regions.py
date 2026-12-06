@@ -10,6 +10,11 @@ from authoring_host.scope_regions import match_tasks, validate_path
 
 
 class ScopeRegionTests(unittest.TestCase):
+    def test_large_node_and_arm_indices_and_deep_paths(self):
+        outer = {"kind": "parallel", "arm": "branches", "node": 300, "index": 299, "name": "release", "failFast": False}
+        inner = {"kind": "condition", "arm": "then", "node": 1, "condition": "window"}
+        validate_path([outer] + [inner] * 16)
+
     def test_control_parameters_paths_and_propagation_are_observed(self):
         task = {"kind": "task", "module": "kubernetes", "action": "get"}
         notice = {"kind": "notification", "module": "mail", "action": "send"}

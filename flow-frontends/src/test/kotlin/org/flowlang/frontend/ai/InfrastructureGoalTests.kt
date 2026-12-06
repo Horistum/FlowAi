@@ -72,6 +72,13 @@ class InfrastructureGoalTests {
         assertNull(partial.infrastructure)
     }
 
+    @Test fun manyCompleteClausesRetainEveryResourceInOrder() {
+        val resources = (1..24).map { "path /health/$it" }
+        val text = resources.joinToString(" then ") { "Using REST, call api $it on the existing gateway" }
+        val first = scope(text)
+        assertEquals(resources, (listOf(first) + first.following).map { it.managedResource })
+    }
+
     @Test fun explicitHintsWorkWithUnparsedProseAndRetainNativeExportObligations() {
         val hint = org.flowlang.ai.normalization.OperationScopeHint("Frontier", "relay")
         val request = AiIntentRequest("Noční směna potřebuje výsledek po uzávěrce.", AiIntentContext(operationScope = hint))

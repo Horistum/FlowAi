@@ -244,11 +244,56 @@ def flat_grammar_references(schema):
     return result
 
 
-def dialogue_grammar(schema, catalog):
+def operation_forms(operation, catalog, bindings):
+    """Constrain the full Intent operation with the same capability/action inventory as the compiler."""
+    value = operation["properties"]["params"]["additionalProperties"]
+    actions = {}
+    for binding in bindings:
+        for capability in binding["capabilities"]:
+            actions.setdefault(capability, []).append(binding)
+    # Combine capabilities only when all their parameter and binding requirements agree.
+    groups = {}
+    for row in catalog:
+        cap = row["capability"]
+        if cap == "SCHEDULE":
+            continue
+        required = set(row["requiredParams"])
+        public = (required | set(row["optionalParams"])) - set(row.get("bindingOnlyParams", []))
+        if required <= public:
+            signature = (None, tuple(sorted(required)), tuple(sorted(public)), cap == "CUSTOM")
+            groups.setdefault(signature, []).append(cap)
+        for binding in actions.get(cap, []):
+            required_bound = required | set(binding["requiredInputs"]) | {"system"}
+            fields = required_bound | public | set(binding["inputs"])
+            signature = (binding["uses"], tuple(sorted(required_bound)), tuple(sorted(fields)), binding["additionalParams"])
+            groups.setdefault(signature, []).append(cap)
+    choices = []
+    for (uses, required, fields, additional), capabilities in groups.items():
+        properties = dict(operation["properties"])
+        properties["capability"] = {"enum": sorted(capabilities)}
+        properties["params"] = {"type": "object", "properties": {field: value for field in fields},
+                                "required": list(required), "additionalProperties": value if additional else False}
+        required_fields = list(operation["required"])
+        if uses:
+            properties["uses"] = {"const": uses}
+            properties["params"]["properties"]["system"] = {"type": "string", "minLength": 1}
+            required_fields.append("uses")
+        else:
+            del properties["uses"]
+        if required:
+            required_fields.append("params")
+        choices.append({**operation, "properties": properties, "required": required_fields})
+    return {"oneOf": choices}
+
+
+def dialogue_grammar(schema, catalog, bindings=None):
     """Use the installed public contract as a decoding guide for ordinary authoring sessions."""
     if not any(option.get("properties", {}).get("kind") == {"const": "clarify"} for option in schema.get("oneOf", [])):
         return None  # Other protocols keep their existing JSON object decoding.
     capabilities = sorted({entry["capability"] for entry in catalog if entry["capability"] != "SCHEDULE"})
+    typed_inventory = (bindings is not None and all({"requiredParams", "optionalParams"} <= row.keys() for row in catalog)
+                       and all({"uses", "capabilities", "inputs", "requiredInputs", "additionalParams"} <= row.keys()
+                               for row in bindings))
 
     def supported(node):
         if not isinstance(node, dict):
@@ -269,6 +314,8 @@ def dialogue_grammar(schema, catalog):
         # Only Intent operation records require both an ID and a semantic capability.
         if capabilities and {"id", "capability"} <= set(node.get("required", ())):
             result["properties"]["capability"] = {"enum": capabilities}
+            if typed_inventory and {"uses", "params"} <= result["properties"].keys():
+                return operation_forms(result, catalog, bindings)
         for key in ("oneOf", "anyOf", "allOf"):
             if key in node:
                 result[key] = [supported(value) for value in node[key]]
@@ -306,7 +353,7 @@ def native_dialogue_grammar(schema):
     # alphabetical order, choosing 'id' first silently eliminates operation and
     # attempt alternatives. Select the statement kind before committing to fields.
     field_order = ["intentVersion", "kind", "id", "capability", "name", "workflows", "when", "then", "otherwise",
-                   "body", "onFailure", "disposition", "params", "produces", "requires"]
+                   "body", "onFailure", "disposition", "uses", "params", "produces", "requires"]
     for line in json_schema_to_gbnf(json.dumps(schema), prop_order=field_order).splitlines():
         name, separator, rule = line.partition(" ::= ")
         lines.append(name + separator + replacements.get(rule, rule))
@@ -372,7 +419,8 @@ def generate(model, profile):
         decoding = {"grammar": LlamaGrammar.from_json_schema(json.dumps(dialogue.schema()), verbose=False)}
         messages = dialogue.messages()
     else:
-        schema = dialogue_grammar(payload["output_schema"], payload["input"]["capabilityCatalog"])
+        schema = dialogue_grammar(payload["output_schema"], payload["input"]["capabilityCatalog"],
+                                  payload["input"].get("moduleBindings"))
         decoding = ({"grammar": native_dialogue_grammar(schema)}
                     if schema else {"response_format": {"type": "json_object"}})
         messages = model_messages(payload)

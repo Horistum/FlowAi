@@ -131,6 +131,27 @@ class ScopedSequenceTests(unittest.TestCase):
             self.review(scope.capture(source, None, None, ["jenkins"], wrong))
         self.assertEqual(scope.READY, self.review(scope.capture(source, None, None, ["jenkins"], self.declarations))["status"])
 
+    def test_large_declared_and_interactive_sequences_keep_every_step_and_producer(self):
+        self.contracts["moduleBindings"][0]["outputs"] = {"path": "text"}
+        steps = [{"uses": "git.checkout", "capability": "CHECKOUT", "inputs": {"url": self.repository, "branch": f"release/{i}"}}
+                 for i in range(1, 24)]
+        steps.append({"uses": "helm.upgrade", "capability": "DEPLOY", "inputs": {"namespace": "audit"},
+                      "valueFrom": {"chart": {"step": 17, "output": "path"}}})
+        source = scope.capture(self.source, None, None, ["jenkins"], steps)
+        scope.validate_declarations(source, self.contracts)
+        declared = self.review(source, ("scope-cluster-role", "runner"))
+        answers = [(f"scope-step-{i}", scope.canonical(step).decode()) for i, step in enumerate(steps, 1)]
+        interactive = self.review(self.source, ("scope-cluster-role", "runner sequence"), *answers, ("scope-step-25", "done"))
+        self.assertEqual(scope.READY, declared["status"])
+        self.assertEqual(declared, interactive)
+        operations = declared["scope"]["operations"]
+        self.assertEqual([step["inputs"] for step in steps], [op["parameters"] for op in operations])
+        self.assertEqual(steps[-1]["valueFrom"], operations[-1]["valueFrom"])
+        steps[16]["valueFrom"] = {"branch": {"step": 18, "output": "path"}}
+        del steps[16]["inputs"]["branch"]
+        with self.assertRaisesRegex(scope.HostError, "preceding producer"):
+            scope.validate_declarations(source, self.contracts)
+
     def test_typed_reference_needs_a_matching_native_expression_and_value_edge(self):
         self.contracts["moduleBindings"][0]["outputs"] = {"path": "text", "ok": "boolean"}
         first, second = copy.deepcopy(self.declarations)

@@ -175,6 +175,33 @@ class LocalProviderPromptTests(unittest.TestCase):
         self.assertIn("steps", resolve(workflows["2.0"])["required"])
         self.assertIn("body", resolve(workflows["3.1"])["required"])
 
+    def test_full_operations_follow_the_installed_catalog_and_older_inventories_keep_generic_decoding(self):
+        from authoring_host.contracts import public_contracts
+        from authoring_host.dialogue import output_schema, VERSION
+        schema = output_schema(public_contracts(SCRIPT.parents[2])["outputSchema"], VERSION)
+        catalog = [{"capability": c, "requiredParams": ["object"], "optionalParams": ["system"],
+                    "bindingOnlyParams": ["system"]} for c in ("INSPECT", "READ")]
+        binding = {"uses": "widget.inspect", "capabilities": ["INSPECT"], "inputs": {"quiet": "boolean"},
+                   "requiredInputs": ["quiet"], "additionalParams": False}
+
+        def get_step(bindings):
+            grammar = PROVIDER.dialogue_grammar(schema, catalog, bindings)
+            defs = grammar["$defs"]
+            version_two = next(d for d in defs.values() if
+                               d.get("properties", {}).get("intentVersion") == {"const": "2.0"})
+            flow = defs[version_two["properties"]["workflows"]["items"]["$ref"].split("/")[-1]]
+            return defs[flow["properties"]["steps"]["items"]["$ref"].split("/")[-1]]
+
+        unbound, bound = get_step([binding])["oneOf"]
+        self.assertEqual(["INSPECT", "READ"], unbound["properties"]["capability"]["enum"])
+        self.assertNotIn("uses", unbound["properties"])
+        self.assertEqual(["object"], unbound["properties"]["params"]["required"])
+        self.assertEqual(["INSPECT"], bound["properties"]["capability"]["enum"])
+        self.assertEqual({"const": "widget.inspect"}, bound["properties"]["uses"])
+        self.assertEqual(["object", "quiet", "system"], bound["properties"]["params"]["required"])
+        for legacy in (None, [{"uses": "widget.inspect", "capabilities": ["INSPECT"]}]):
+            self.assertIn("uses", get_step(legacy)["properties"])
+
     @unittest.skipUnless(os.environ.get("FLOW_TEST_GGUF"), "native grammar check requires a local GGUF vocabulary")
     def test_native_sampler_accepts_only_versioned_workflows_and_bounded_unicode_dialogue(self):
         import ctypes
@@ -184,7 +211,12 @@ class LocalProviderPromptTests(unittest.TestCase):
         from authoring_host.dialogue import output_schema, VERSION
 
         schema = loads(canonical(output_schema(public_contracts(SCRIPT.parents[2])["outputSchema"], VERSION)))
-        grammar = PROVIDER.native_dialogue_grammar(PROVIDER.dialogue_grammar(schema, []))
+        catalog = [{"capability": cap, "requiredParams": req, "optionalParams": opt, "bindingOnlyParams": ["system"]}
+                   for cap, req, opt in (("PACKAGE", [], ["artifact"]), ("APPROVE", [], ["message"]),
+                                         ("BACKUP", ["subject"], ["destination"]), ("ROLLBACK", [], ["reason"]))]
+        bindings = [{"uses": "standard.rollback", "capabilities": ["ROLLBACK"], "inputs": {"flow": "text"},
+                     "requiredInputs": ["flow"], "additionalParams": False}]
+        grammar = PROVIDER.native_dialogue_grammar(PROVIDER.dialogue_grammar(schema, catalog, bindings))
         model = Llama(model_path=os.environ["FLOW_TEST_GGUF"], vocab_only=True, n_ctx=128, verbose=False)
         self.addCleanup(model.close)
 
@@ -213,10 +245,20 @@ class LocalProviderPromptTests(unittest.TestCase):
         binding = {"kind": "value", "id": "label", "value": "archive"}
         attempt = {"kind": "attempt", "id": "try_build", "body": [action], "onFailure": [binding],
                    "disposition": "propagate"}
-        for statement in (action, binding, attempt):
+        backup = {"kind": "operation", "id": "save", "capability": "BACKUP"}
+        rollback = {"kind": "operation", "id": "undo", "capability": "ROLLBACK", "uses": "standard.rollback"}
+        approval = {"kind": "operation", "id": "gate", "capability": "APPROVE"}
+        for statement, allowed in ((action, True), (binding, True), (attempt, True), (approval, True),
+                                   ({**backup, "params": {"subject": "ref:source"}}, True),
+                                   ({**backup, "params": {"subject": {"selected": ["a", "b"]}}}, True),
+                                   (backup, False), ({**backup, "params": {"destination": "archive"}}, False),
+                                   ({**backup, "uses": "standard.rollback", "params": {"subject": "data"}}, False),
+                                   ({**rollback, "params": {"flow": "job", "system": "agent"}}, True),
+                                   ({**rollback, "params": {"flow": "job"}}, False),
+                                   ({**rollback, "params": {"system": "agent"}}, False)):
             doc = {"intentVersion": "3.1", "kind": "FlowIntentDocument", "name": "job",
                    "workflows": [{"kind": "CUSTOM", "name": "main", "body": [statement]}]}
-            self.assertTrue(accepts({"normalizedIntent": doc}), statement)
+            self.assertEqual(allowed, accepts({"normalizedIntent": doc}), statement)
         for size, allowed in ((1000, True), (1001, False)):
             text = "Ž" * size
             self.assertEqual(allowed, accepts({"kind": "cannot-plan", "reason": text}))
