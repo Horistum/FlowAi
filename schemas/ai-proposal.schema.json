@@ -107,6 +107,10 @@
       ],
       "properties": {
         "normalizedIntent": {
+          "x-flow-canonical-workflow-kinds": [
+            "BUILD", "TEST", "DEPLOY", "SYNC", "DATA_PIPELINE", "BACKUP", "RESTORE",
+            "CLEANUP", "REPORT", "PROVISION", "RUNBOOK", "INCIDENT", "SECRET_ROTATION", "CUSTOM"
+          ],
           "oneOf": [
             {
               "$ref": "intent.schema.json"

@@ -7,9 +7,12 @@ import kotlin.test.*
 import org.flowlang.compiler.CompilationResult
 import org.flowlang.frontend.FrontendCompilerComposition
 import org.flowlang.frontend.intent.IntentYamlFrontend
+import org.flowlang.intent.IntentWorkflowKind
+import org.flowlang.intent.IntentYamlLoader
 import org.flowlang.intent.asTextOrNull
 import org.flowlang.io.InputLimits
 import org.flowlang.modules.ModuleRegistry
+import org.flowlang.serialization.FlowJson
 
 class ExternalAiProposalReaderTests {
     private val valid get() = File("examples/proposals/accepted.json").readText()
@@ -18,6 +21,20 @@ class ExternalAiProposalReaderTests {
         try { action(File(root, "input.json").apply { writeText(text) }) } finally { root.deleteRecursively() }
     }
     private fun reject(text: String) = withInput(text) { assertFailsWith<ProposalInputException> { ExternalAiProposalReader.read(it) } }
+
+    @Test fun proposalWorkflowVocabularyMatchesTheLoaderAndPreservesHistoricalSpellings() {
+        val schema = FlowJson.readTree(File("schemas/ai-proposal.schema.json"))
+        val kinds = schema.at("/properties/response/properties/normalizedIntent/x-flow-canonical-workflow-kinds").map { it.asText() }
+        assertEquals(IntentWorkflowKind.entries.map { it.name }.sorted(), kinds.sorted())
+        for (version in listOf("2.0", "3.0", "3.1")) {
+            val field = if (version == "2.0") "steps" else "body"
+            for (spelling in listOf("data pipeline", "Data-Pipeline", " DATA_PIPELINE ")) {
+                val source = mapOf("intentVersion" to version, "name" to "job", "workflows" to
+                    listOf(mapOf("name" to "main", "kind" to spelling, field to emptyList<Any>())))
+                assertEquals(IntentWorkflowKind.DATA_PIPELINE, IntentYamlLoader.normalize(source).workflows.single().kind)
+            }
+        }
+    }
 
     @Test fun inputBytesAndInterpretedSourceRemainDistinctWhileCanonicalMeaningConverges() = withInput(valid) { file ->
         val read = ExternalAiProposalReader.read(file)

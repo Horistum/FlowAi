@@ -269,7 +269,9 @@ def public_contracts(root):
     schema = proposal["properties"]["response"]
     definitions = schema.setdefault("$defs", {})
     versions = []
-    for alternative in schema["properties"]["normalizedIntent"]["oneOf"]:
+    intent = schema["properties"]["normalizedIntent"]
+    canonical_kinds = intent.pop("x-flow-canonical-workflow-kinds", None)
+    for alternative in intent["oneOf"]:
         keys(alternative, ("$ref",))
         name = alternative["$ref"]
         require(isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*\.json", name)
@@ -278,6 +280,10 @@ def public_contracts(root):
         version = document["properties"]["intentVersion"]["const"]
         require(isinstance(version, str) and version not in versions, "Ambiguous Intent version")
         versions.append(version)
+        workflow_kind = document.get("$defs", {}).get("workflow", {}).get("properties", {}).get("kind", {})
+        if canonical_kinds and workflow_kind.get("type") == "string":
+            # Constrain newly generated output. The source loader also accepts historical spellings.
+            workflow_kind.setdefault("enum", canonical_kinds)
         definitions[name] = _embed_intent(document, name)
         alternative["$ref"] = "#/$defs/" + name
     modules = {p.name: p.read_text(encoding="utf-8") for p in sorted((root / "modules").glob("*.yaml"))}

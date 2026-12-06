@@ -174,6 +174,13 @@ class LocalProviderPromptTests(unittest.TestCase):
         self.assertEqual(len(workflows), len({w["$ref"] for w in workflows.values()}))
         self.assertIn("steps", resolve(workflows["2.0"])["required"])
         self.assertIn("body", resolve(workflows["3.1"])["required"])
+        proposal = json.loads((SCRIPT.parents[2] / "schemas/ai-proposal.schema.json").read_text())
+        kinds = proposal["properties"]["response"]["properties"]["normalizedIntent"]["x-flow-canonical-workflow-kinds"]
+        self.assertIn("CUSTOM", kinds)
+        self.assertNotIn("value", kinds)
+        self.assertNotIn("SCHEDULE", kinds)
+        for version in ("2.0", "3.0", "3.1"):
+            self.assertEqual(kinds, resolve(workflows[version])["properties"]["kind"]["enum"])
 
     def test_full_operations_follow_the_installed_catalog_and_older_inventories_keep_generic_decoding(self):
         from authoring_host.contracts import public_contracts
@@ -241,6 +248,15 @@ class LocalProviderPromptTests(unittest.TestCase):
             doc = {"intentVersion": version, "kind": "FlowIntentDocument", "name": "job",
                    "workflows": [{"kind": "CUSTOM", "name": "main", field: []}]}
             self.assertEqual(allowed, accepts({"normalizedIntent": doc}), (version, field))
+        for definition in schema["$defs"].values():
+            version = definition["properties"]["intentVersion"]["const"]
+            field = "steps" if version == "2.0" else "body"
+            kinds = definition["$defs"]["workflow"]["properties"]["kind"]["enum"]
+            first = {"kind": "CUSTOM", "name": "main", field: []}
+            for kind in [*kinds, "value", "SCHEDULE"]:
+                second = {"kind": kind, "name": "next", field: []}
+                doc = {"intentVersion": version, "kind": "FlowIntentDocument", "name": "job", "workflows": [first, second]}
+                self.assertEqual(kind in kinds, accepts({"normalizedIntent": doc}), (version, kind))
         action = {"kind": "operation", "id": "pack", "capability": "PACKAGE", "params": {"artifact": "bundle"}}
         binding = {"kind": "value", "id": "label", "value": "archive"}
         attempt = {"kind": "attempt", "id": "try_build", "body": [action], "onFailure": [binding],
