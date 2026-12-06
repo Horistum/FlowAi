@@ -310,12 +310,14 @@ class OperationFields:
                     result.append({k: populate(v) if k in ("body", "onFailure", "then", "otherwise") else v for k, v in node.items()})
             return result
 
+        # Built-in targets bind explicit manual triggers to the main workflow.
+        workflow = "main" if self.manual else "goal"
         intent = {"intentVersion": "3.1", "kind": "FlowIntentDocument", "name": "goal",
-                  "workflows": [{"name": "goal", "kind": "CUSTOM", "body": populate(self.body)}]}
+                  "workflows": [{"name": workflow, "kind": "CUSTOM", "body": populate(self.body)}]}
         if systems:
             intent["systems"] = systems
         if self.manual:
-            intent["triggers"] = [{"id": "start", "type": "MANUAL", "workflows": ["goal"]}]
+            intent["triggers"] = [{"id": "start", "type": "MANUAL", "workflows": [workflow]}]
         return {"normalizedIntent": intent}
 
 

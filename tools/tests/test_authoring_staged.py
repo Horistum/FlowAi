@@ -60,7 +60,8 @@ class StagedProviderTests(unittest.TestCase):
         self.assertEqual("ref:s1.record", inspect["params"]["source"])
         self.assertEqual("propagate", protected["disposition"])
         self.assertEqual("duty-team", protected["onFailure"][0]["params"]["recipient"])
-        self.assertEqual(["MANUAL"], [trigger["type"] for trigger in intent["triggers"]])
+        self.assertEqual("main", intent["workflows"][0]["name"])
+        self.assertEqual([{"id": "start", "type": "MANUAL", "workflows": ["main"]}], intent["triggers"])
         for consumer, field, producer in (("s1", "item", "s3"), ("s3", "source", "s2"),
                                           ("s3", "source", "s1.private"), ("s4", "recipient", "s1.record")):
             with self.subTest(producer=producer, consumer=consumer), self.assertRaises(ValueError):

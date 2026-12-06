@@ -593,6 +593,21 @@ def verify_independent_scenarios(root, cli, work, config, sequence):
                 "scenario-reviewer" not in str(payload), "The scenario scorecard reached the author")
 
     checkout = loads(read(root / "conformance/goal-scenarios/checkout.capture.json"))
+    # An explicit manual entry point must survive actual target export.
+    manual = copy.deepcopy(checkout)
+    intent = manual["response"]["normalizedIntent"]
+    intent["intentVersion"] = "3.1"
+    workflow, = intent["workflows"]
+    workflow["body"] = [{"kind": "operation", **step} for step in workflow.pop("steps")]
+    workflow["name"] = "main"
+    trigger = {"id": "start", "type": "MANUAL", "workflows": ["main"]}
+    intent["triggers"] = [trigger]
+    manual_case = registered["checkout-2"]
+    assess("manual-checkout-entrypoint", manual_case, manual, "exported", target=manual_case.target)
+    workflow["name"] = "other"
+    trigger["workflows"] = ["other"]
+    assess("manual-checkout-unsupported-entrypoint", manual_case, manual, "export-withheld", target=manual_case.target)
+
     checkout["response"]["normalizedIntent"]["workflows"][0]["steps"][0]["params"]["branch"] = "main"
     case = registered["checkout-1"]
     # The independent reviewer forgot to check the branch. The original goal still requires it.
