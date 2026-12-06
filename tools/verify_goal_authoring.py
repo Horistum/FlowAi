@@ -569,23 +569,22 @@ def verify_conversation(author, work, config_file, structured, sequence, counter
 def verify_independent_scenarios(root, cli, work, config, sequence):
     """Regression-test scoring independently of the live author benchmark."""
     from authoring_host.transport import read_capability_catalog
-    from evaluate_goal_scenarios import cases, trial
+    from evaluate_goal_scenarios import scenario_trials, trial
     from probe_scenario_plan import probe
     from authoring_host.contracts import HostError
 
     catalog = {row["capability"] for row in read_capability_catalog([str(cli)], 120)}
     portfolio = loads(read(root / "conformance/goal-scenarios/portfolio.json"))
-    registered = {name: (criteria, declared, plan_probe) for name, criteria, _, _, declared, plan_probe in
-                  cases(portfolio, catalog, include_probes=True)}
+    registered = {case.name: case for case in scenario_trials(portfolio, catalog)}
     author = cli.with_name("flow-author")
 
     def assess(label, scenario, candidate, expected, unmet=(), target=None):
-        criteria, declared, plan_probe = scenario
+        criteria = scenario.criteria
         candidate["request"] = criteria["request"]
         sequence([candidate])
         location = work / label
-        result = trial(author, location, config, criteria, target, declared=declared, aliases=portfolio["parameterAliases"],
-                       plan_probe=plan_probe)
+        result = trial(author, location, config, criteria, target, declared=scenario.declared, aliases=portfolio["parameterAliases"],
+                       plan_probe=scenario.plan_probe, allowed_parameters=scenario.allowed_parameters)
         statuses = (expected,) if isinstance(expected, str) else expected
         require(result["status"] in statuses and set(unmet) <= set(result.get("unmet", [])),
                 f"Unexpected independent assessment of {label}: {result}")
@@ -600,6 +599,10 @@ def verify_independent_scenarios(root, cli, work, config, sequence):
     verification = steps[1]["params"]
     verification["subject"] = verification.pop("resource")
     assess("archive-paraphrase", registered["archive-2"], archive, "plan-verified")
+    verification["environment"] = "Potom"
+    assess("archive-invented-environment", registered["archive-3"], archive, "properties-failed",
+           ["unexpected-parameter:VERIFY.environment"])
+    del verification["environment"]
     verification.update(resource="ledger-backup", subject="shared-ledger")
     assess("archive-ambiguous", registered["archive-2"], archive, "properties-failed", ["ambiguous-operand:VERIFY.resource"])
     del verification["resource"]

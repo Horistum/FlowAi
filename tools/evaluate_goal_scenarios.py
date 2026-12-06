@@ -9,13 +9,25 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from typing import NamedTuple
 
 from authoring_host.contracts import HostError, canonical, digest, integer, keys, loads, read, require, validate_config
+from authoring_host.presentation import workflow_operations
 from authoring_host.transport import read_capability_catalog
 from probe_scenario_plan import PROBES, UnsupportedPlan, probe as probe_plan
 
 
-def cases(portfolio, catalog, *, include_probes=False):
+class ScenarioTrial(NamedTuple):
+    name: str
+    criteria: dict
+    target: str | None
+    worlds: str | None
+    declared: dict | None
+    plan_probe: str | None
+    allowed_parameters: dict
+
+
+def scenario_trials(portfolio, catalog):
     """Expand equivalent prompts without giving the model the scorecard or expected artifacts."""
     keys(portfolio, ("formatVersion", "scenarios"), ("parameterAliases",))
     require(type(portfolio["formatVersion"]) is int and portfolio["formatVersion"] == 1, "Unsupported scenario portfolio")
@@ -33,7 +45,7 @@ def cases(portfolio, catalog, *, include_probes=False):
         require(len(spellings) == len(set(spellings)), "Overlapping parameter alternatives")
     identifiers = set()
     for case in scenarios:
-        keys(case, ("id", "goals", "checks"), ("counts", "declaredCounts", "allowedCapabilities", "target", "checkoutWorlds", "planProbe"))
+        keys(case, ("id", "goals", "checks"), ("counts", "declaredCounts", "allowedCapabilities", "target", "checkoutWorlds", "planProbe", "allowedParameters"))
         require(len(case.keys() & {"counts", "declaredCounts", "allowedCapabilities"}) == 1,
                 "Select runtime counts, declared counts or allowed capabilities")
         name = case["id"]
@@ -59,6 +71,12 @@ def cases(portfolio, catalog, *, include_probes=False):
                     and len(allowed) == len(set(allowed)) and set(allowed) <= catalog, "Invalid plan probe capability inventory")
         else:
             require(isinstance(counts, dict) and counts and counts.keys() <= catalog, "Unknown or empty operation inventory")
+        parameters = case.get("allowedParameters", {})
+        require(isinstance(parameters, dict) and parameters.keys() <= set(allowed or counts),
+                "Parameter policy must refer to an operation in the scenario")
+        for fields in parameters.values():
+            require(isinstance(fields, list) and all(isinstance(field, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]*", field)
+                        for field in fields) and len(fields) == len(set(fields)), "Invalid allowed parameter names")
         require(isinstance(checks, dict) and (checks or plan_probe), "Missing scenario properties")
         rules = {}
         for cap in sorted(catalog):
@@ -84,8 +102,25 @@ def cases(portfolio, catalog, *, include_probes=False):
             criteria = dict(formatVersion=version, request=request, origin="REVIEWER_AUTHORED", confirmation="CONFIRMED",
                             reviewerId="scenario-reviewer", requirements=[
                                 dict(id=key, sourceQuote=goal, check=value) for key, value in rules.items()])
-            trial_case = (f"{name}-{index}", criteria, case.get("target"), worlds, case.get("declaredCounts"))
-            yield (*trial_case, plan_probe) if include_probes else trial_case
+            yield ScenarioTrial(f"{name}-{index}", criteria, case.get("target"), worlds, case.get("declaredCounts"),
+                                plan_probe, parameters)
+
+
+def cases(portfolio, catalog, *, include_probes=False):
+    """Expose the original tuple interface for standalone scenario probes."""
+    for case in scenario_trials(portfolio, catalog):
+        yield case[:6 if include_probes else 5]
+
+
+def unexpected_parameters(intent, allowed, aliases):
+    permitted = {cap: {spelling for field in fields for spelling in [field, *aliases.get(cap, {}).get(field, [])]}
+                 for cap, fields in allowed.items()}
+    for workflow in intent["workflows"]:
+        for operation in workflow_operations(workflow):
+            cap = operation["capability"]
+            if cap in permitted:
+                for field in sorted(operation.get("params", {}).keys() - permitted[cap]):
+                    yield dict(workflow=workflow["name"], step=operation["id"], capability=cap, parameter=field)
 
 
 def call(author, *arguments):
@@ -149,7 +184,8 @@ def bind_parameter_names(criteria, aliases, operations):
     return criteria, sorted(ambiguous)
 
 
-def trial(author, root, config, criteria, target, worlds=None, action_dir=None, declared=None, saved=None, aliases=None, plan_probe=None):
+def trial(author, root, config, criteria, target, worlds=None, action_dir=None, declared=None, saved=None,
+          aliases=None, plan_probe=None, allowed_parameters=None):
     root.mkdir()
     session = saved if saved is not None else root / "session"
     state_file = session / "state.json"
@@ -172,13 +208,14 @@ def trial(author, root, config, criteria, target, worlds=None, action_dir=None, 
         if saved is not None:
             process = call(author, "status", "--run", session)
         result = _assess(author, root, session, process, criteria, target, worlds, action_dir, declared, saved,
-                         aliases, plan_probe, loads(captured))
+                         aliases, plan_probe, allowed_parameters, loads(captured))
         if read(state_file) != captured:
             return dict(status="session-changed")
         return result
 
 
-def _assess(author, root, session, process, criteria, target, worlds, action_dir, declared, saved, aliases, plan_probe, ledger):
+def _assess(author, root, session, process, criteria, target, worlds, action_dir, declared, saved, aliases, plan_probe,
+            allowed_parameters, ledger):
     code, stdout, stderr = process
     if code not in (0, 3, 4):
         return dict(status="author-error", detail=stderr.strip(), exitCode=code)
@@ -225,6 +262,12 @@ def _assess(author, root, session, process, criteria, target, worlds, action_dir
                proposalSha256=review["proposalSha256"], requirementsSha256=review["requirementsSha256"],
                unmet=[r["id"] for r in review["requirements"] if r["state"] != "SATISFIED"])
     row["unmet"].extend("ambiguous-operand:" + field for field in ambiguous)
+    intent = loads(proposal_bytes)["response"]["normalizedIntent"] if allowed_parameters or plan_probe else None
+    if allowed_parameters:
+        extra = list(unexpected_parameters(intent, allowed_parameters, aliases or {}))
+        if extra:
+            row["unexpectedParameters"] = extra
+            row["unmet"].extend(sorted({f"unexpected-parameter:{x['capability']}.{x['parameter']}" for x in extra}))
     if declared is not None:
         row["declaredOperations"] = dict(Counter(cap for cap, _ in operations))
         if row["declaredOperations"] != declared:
@@ -235,7 +278,7 @@ def _assess(author, root, session, process, criteria, target, worlds, action_dir
         return dict(row, status="review-required")
     if plan_probe:
         try:
-            observation = probe_plan(plans, plan_probe, loads(proposal_bytes)["response"]["normalizedIntent"])
+            observation = probe_plan(plans, plan_probe, intent)
         except UnsupportedPlan as error:
             return dict(row, status="plan-simulation-unsupported", reason=str(error))
         except HostError as error:
@@ -285,7 +328,7 @@ def evaluate(args):
                for row in read_capability_catalog([compiler], 120)}
     portfolio_data = read(args.portfolio)
     portfolio = loads(portfolio_data)
-    portfolio_trials = list(cases(portfolio, catalog.keys(), include_probes=True))
+    portfolio_trials = list(scenario_trials(portfolio, catalog.keys()))
     trials = select_trials(portfolio_trials, args.trial)
     for capability, fields in portfolio.get("parameterAliases", {}).items():
         for name, alternatives in fields.items():
@@ -298,7 +341,7 @@ def evaluate(args):
         require(config["compiler"]["argv"] == [compiler], "Select the same installed compiler as the provider configuration")
         require(len(trials) * config["budget"]["maxCostMicrousd"] <= args.max_cost_microusd,
                 "The suite exceeds the total provider cost allowance")
-    worlds = {name: loads(read(args.portfolio.parent / name)) for name in {t[3] for t in trials} if name}
+    worlds = {name: loads(read(args.portfolio.parent / name)) for name in {case.worlds for case in trials} if name}
     if worlds and args.action_dir:
         from probe_checkout_output import native_action
         native_action(args.action_dir)
@@ -311,11 +354,12 @@ def evaluate(args):
         require(args.sessions.is_dir() and not root.is_relative_to(args.sessions.resolve()), "Choose an output outside the saved trials")
     root.mkdir(exist_ok=False)
     report = dict(mode="live" if config_path else "recheck", portfolioSha256=digest(portfolio_data),
-                  portfolioTrials=len(portfolio_trials), planned=len(trials), selectedTrialIds=[t[0] for t in trials], trials=[])
-    for name, criteria, target, fixture, declared, plan_probe in trials:
+                  portfolioTrials=len(portfolio_trials), planned=len(trials), selectedTrialIds=[case.name for case in trials], trials=[])
+    for case in trials:
+        name = case.name
         saved = args.sessions.resolve() / name / "session" if args.sessions else None
-        row = trial(author, root / name, config_path, criteria, target, worlds.get(fixture), args.action_dir, declared, saved,
-                    portfolio.get("parameterAliases"), plan_probe)
+        row = trial(author, root / name, config_path, case.criteria, case.target, worlds.get(case.worlds), args.action_dir,
+                    case.declared, saved, portfolio.get("parameterAliases"), case.plan_probe, case.allowed_parameters)
         report["trials"].append(dict(id=name, **row))
         report["countsByStatus"] = dict(Counter(item["status"] for item in report["trials"]))
         pending = root / "report.tmp"

@@ -44,6 +44,10 @@
         "BACKUP": 1,
         "VERIFY": 1
       },
+      "allowedParameters": {
+        "BACKUP": ["subject", "destination", "retention"],
+        "VERIFY": ["resource"]
+      },
       "checks": {
         "source": {
           "kind": "literal-parameter",

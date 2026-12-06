@@ -15,7 +15,7 @@ try:
     from authoring_host.operation_expectations import expected_checks
     from authoring_host.operation_check import _show_findings
     from authoring_host.target_output import export_result
-    from evaluate_goal_scenarios import select_trials, trial
+    from evaluate_goal_scenarios import scenario_trials, select_trials, trial, unexpected_parameters
 finally:
     sys.path.pop(0)
 
@@ -88,6 +88,28 @@ class OperationCoverageTests(unittest.TestCase):
         for invalid in (["backup"], ["backup-1", "backup-1"]):
             with self.subTest(invalid=invalid), self.assertRaises(HostError):
                 select_trials(cases, invalid)
+
+    def test_parameter_policy_applies_to_each_occurrence_and_honors_reviewer_aliases(self):
+        def operation(name, **params):
+            return {"capability": "VERIFY", "id": name, "params": params}
+
+        intent = {"workflows": [{"name": "check", "body": [
+            operation("primary", resource="orders"), {"kind": "attempt", "body": [operation("inside", target="vault")],
+            "onFailure": [{"kind": "branch", "then": [operation("recheck", subject="backup", environment="unrequested")],
+                           "otherwise": [operation("other", target="copy", environment="also-unrequested")]}]}]}]}
+        aliases = {"VERIFY": {"resource": ["target", "subject"]}}
+        actual = list(unexpected_parameters(intent, {"VERIFY": ["resource"]}, aliases))
+        self.assertEqual([("check", name, "VERIFY", "environment") for name in ("recheck", "other")],
+                         [(x["workflow"], x["step"], x["capability"], x["parameter"]) for x in actual])
+        self.assertEqual([], list(unexpected_parameters(intent, {"VERIFY": ["resource", "environment"]}, aliases)))
+
+    def test_portfolio_rejects_invalid_parameter_policy_before_authoring(self):
+        scenario = {"id": "inspect", "goals": ["Inspect ledger."], "counts": {"VERIFY": 1},
+                    "checks": {"selected": {"kind": "capability-count", "selector": {"capability": "VERIFY"}, "minimum": 1}}}
+        for policy in (None, {"BACKUP": []}, {"VERIFY": "target"}, {"VERIFY": ["target", "target"]}, {"VERIFY": [""]}):
+            with self.subTest(policy=policy), self.assertRaises(HostError):
+                list(scenario_trials({"formatVersion": 1, "scenarios": [dict(scenario, allowedParameters=policy)]},
+                                     {"BACKUP", "VERIFY"}))
 
     def test_a_matching_graph_cannot_certify_different_simulator_input(self):
         with TemporaryDirectory() as directory:

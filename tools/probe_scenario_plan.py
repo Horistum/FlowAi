@@ -7,7 +7,7 @@ import json
 import re
 from functools import partial
 
-from authoring_host.presentation import child_blocks
+from authoring_host.presentation import workflow_operations
 from authoring_host.contracts import HostError, canonical, digest, require
 
 
@@ -27,13 +27,7 @@ class OperationFailure(Exception):
 
 
 def source_arguments(workflow):
-    def operations(nodes):
-        for node in nodes:
-            if "capability" in node:
-                yield node
-            for key in child_blocks(node):
-                yield from operations(node[key])
-    return {step["id"]: step.get("params", {}) for step in operations(workflow.get("body", workflow.get("steps", [])))}
+    return {step["id"]: step.get("params", {}) for step in workflow_operations(workflow)}
 
 
 def template_parts(expression, source, visible):
