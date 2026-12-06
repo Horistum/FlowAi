@@ -253,10 +253,13 @@ class LocalProviderPromptTests(unittest.TestCase):
             field = "steps" if version == "2.0" else "body"
             kinds = definition["$defs"]["workflow"]["properties"]["kind"]["enum"]
             first = {"kind": "CUSTOM", "name": "main", field: []}
+            doc = {"intentVersion": version, "kind": "FlowIntentDocument", "name": "job", "workflows": [first]}
             for kind in [*kinds, "value", "SCHEDULE"]:
                 second = {"kind": kind, "name": "next", field: []}
-                doc = {"intentVersion": version, "kind": "FlowIntentDocument", "name": "job", "workflows": [first, second]}
-                self.assertEqual(kind in kinds, accepts({"normalizedIntent": doc}), (version, kind))
+                self.assertEqual(kind in kinds, accepts({"normalizedIntent": {**doc, "workflows": [first, second]}}), (version, kind))
+            doc["triggers"] = [{"id": "daily", "workflows": ["main"], "type": "SCHEDULE",
+                                "schedule": {"kind": "CRON", "expression": "0 4 * * *"}}]
+            self.assertTrue(accepts({"normalizedIntent": doc}), version)
         action = {"kind": "operation", "id": "pack", "capability": "PACKAGE", "params": {"artifact": "bundle"}}
         binding = {"kind": "value", "id": "label", "value": "archive"}
         attempt = {"kind": "attempt", "id": "try_build", "body": [action], "onFailure": [binding],
