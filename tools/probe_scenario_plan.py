@@ -13,6 +13,7 @@ SIMULATED_BINDINGS = {("standard", "execute"), ("rest", "call"), ("git", "checko
                       ("notify", "send"), ("notify", "email")}
 # IntentToAstPlanner.semanticOperation uses distinct runtime names for these portable operations.
 STANDARD_OPERATION_NAMES = {"RUN_COMMAND": "manual-runtime-action", "SYNC": "data-sync", "TRANSFORM": "data-transform"}
+OUTPUT_REFERENCE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*")
 
 
 class UnsupportedPlan(HostError):
@@ -24,6 +25,7 @@ class OperationFailure(Exception):
 
 
 def run_plan(plan, dispatch):
+    check_controls(plan["nodes"])
     completed = set()
     values = {}
     delayed = []
@@ -53,13 +55,23 @@ def run_plan(plan, dispatch):
             raise
 
     def execute(nodes, failure=None):
-        nonlocal fuel
+        nonlocal fuel, completed, values
         for node in nodes:
             fuel -= 1
             require(fuel >= 0, "Plan exceeds the simulation step limit")
             require(set(node["dependencies"]) <= completed, "Operation reached before its dependency")
             kind = node["kind"]
-            if kind == "try":
+            if kind == "condition":
+                predicate = resolve(node["condition"])
+                require(type(predicate) is bool, "Condition requires a Boolean operation output")
+                # Only the conditional node completes in the outer scope. Service effects remain observable.
+                outer_ids, outer_values = completed, values
+                completed, values = completed.copy(), values.copy()
+                try:
+                    execute(node["then"] if predicate else node["otherwise"], failure)
+                finally:
+                    completed, values = outer_ids, outer_values
+            elif kind == "try":
                 try:
                     protected(node["body"], failure)
                 except OperationFailure as original:
@@ -234,7 +246,7 @@ def helm_regression(plan):
                 raise OperationFailure("failed-" + cap)
             if cap == "CHECKOUT":
                 workspace["revision"] = revision
-                return {"path": "workspace"}
+                return {"ok": True, "path": "workspace"}
             if cap == "TRANSFORM":
                 return {"ok": True, "code": 0, "text": manifest}
 
@@ -298,14 +310,31 @@ PROBES = {"readiness": readiness, "backup-handle": archive, "repository-validati
           "recovery-rehearsal": recovery, "helm-regression": helm_regression}
 
 
-def check_controls(nodes):
+def _check_arm_scope(node, visible, ids):
+    if not set(node.get("dependencies", [])) <= ids:
+        raise UnsupportedPlan("Condition arm uses a dependency outside its lexical scope")
+    if node["kind"] not in ("task", "notification"):
+        return
+    for expression in node.get("inputs", {}).values():
+        if isinstance(expression, str) and OUTPUT_REFERENCE.fullmatch(expression) and expression.split(".", 1)[0] in visible:
+            continue
+        try:
+            json.loads(expression)
+        except (ValueError, TypeError):
+            raise UnsupportedPlan("Condition arm uses an unsupported or unavailable plan input") from None
+
+
+def check_controls(nodes, visible_outputs=(), visible_ids=(), *, in_arm=False):
     regions = {"body", "errorHandler", "then", "otherwise", "branches", "cases", "errorCase", "defaultSteps"}
+    visible, ids = set(visible_outputs), set(visible_ids)
     for node in nodes:
         kind = node["kind"]
-        if kind not in {"task", "notification", "approval", "try", "retry", "fail"}:
+        if kind not in {"task", "notification", "approval", "try", "retry", "fail", "condition"}:
             raise UnsupportedPlan("Unsupported compiled node " + kind)
         if kind in {"task", "notification"} and (node.get("module"), node.get("action")) not in SIMULATED_BINDINGS:
             raise UnsupportedPlan("Unsupported compiled service binding")
+        if in_arm:
+            _check_arm_scope(node, visible, ids)
         if kind == "approval" and node["inputs"].get("mode") != "manual":
             raise UnsupportedPlan("Unsupported approval mode")
         if kind == "retry" and (type(node["max"]) is not int or not 1 <= node["max"] <= 32 or
@@ -317,11 +346,26 @@ def check_controls(nodes):
             # Graph projection appends this sentinel for workflow-wide failure handlers.
             # A sequential interpreter would skip its handler on both success and failure.
             raise UnsupportedPlan("Unsupported workflow-wide or empty failure region")
-        children = {"try": ("body", "errorHandler"), "retry": ("body",)}.get(kind, ())
-        if any(node.get(region) for region in regions.difference(children)) or node.get("condition") or node.get("targetHints"):
+        condition = node.get("condition")
+        if kind == "condition":
+            if (not isinstance(condition, str) or not OUTPUT_REFERENCE.fullmatch(condition)
+                    or condition.split(".", 1)[0] in ("true", "false", "null")
+                    or any(not isinstance(node.get(arm), list) for arm in ("then", "otherwise"))
+                    or node.get("inputs") or node.get("outputs") or node.get("resultName")):
+                raise UnsupportedPlan("Expected a direct Boolean operation output reference and explicit condition arms")
+            if condition.split(".", 1)[0] not in visible:
+                raise UnsupportedPlan("Condition references an output outside its lexical scope")
+        children = {"condition": ("then", "otherwise"), "try": ("body", "errorHandler"), "retry": ("body",)}.get(kind, ())
+        if any(node.get(region) for region in regions.difference(children)) or (kind != "condition" and condition) or node.get("targetHints"):
             raise UnsupportedPlan("Unsupported control on compiled " + kind)
         for field in children:
-            check_controls(node[field])
+            check_controls(node[field], visible, ids, in_arm=in_arm or kind == "condition")
+        if kind in ("task", "notification"):
+            visible.update(node.get("outputs", []))
+            if node.get("resultName"):
+                visible.add(node["resultName"])
+        if node.get("id"):
+            ids.add(node["id"])
 
 
 def probe(plans, name):

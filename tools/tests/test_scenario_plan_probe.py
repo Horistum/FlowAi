@@ -10,6 +10,57 @@ from probe_scenario_plan import OperationFailure, UnsupportedPlan, check_control
 
 
 class PlanProbeTests(unittest.TestCase):
+    @staticmethod
+    def task(name, **fields):
+        return dict({"id": name, "kind": "task", "module": "rest", "action": "call", "resultName": name,
+                     "inputs": {}, "outputs": [], "dependencies": []}, **fields)
+
+    @staticmethod
+    def condition(predicate, yes, no):
+        return {"id": "choice", "kind": "condition", "condition": predicate, "dependencies": [],
+                "then": yes, "otherwise": no}
+
+    def test_only_selected_arm_runs_for_actual_boolean_outputs(self):
+        branch = self.condition("producer.ok", [self.task("pass", inputs={"text": "producer.text"})],
+                                [self.task("fail", inputs={"text": "producer.text"})])
+        plan = {"nodes": [self.task("producer"), branch, self.task("after", dependencies=["choice"])]}
+        for flag, arm in ((True, "pass"), (False, "fail")):
+            calls = []
+            def dispatch(node, inputs):
+                calls.append((node["id"], inputs))
+                return {"ok": flag, "text": "actual"}
+            self.assertEqual(("success", []), run_plan(plan, dispatch))
+            self.assertEqual([("producer", {}), (arm, {"text": "actual"}), ("after", {})], calls)
+
+    def test_missing_or_non_boolean_predicate_outputs_do_not_select_either_arm(self):
+        plan = {"nodes": [self.task("producer"), self.condition("producer.ok", [self.task("yes")], [self.task("no")])]}
+        for output in ({}, {"ok": None}, {"ok": 1}, {"ok": "false"}, {"ok": []}):
+            calls = []
+            def dispatch(node, _):
+                calls.append(node["id"])
+                return output
+            with self.subTest(output=output), self.assertRaisesRegex(HostError, "unknown operation output|Boolean operation output"):
+                run_plan(plan, dispatch)
+            self.assertEqual(["producer"], calls)
+
+    def test_unvisited_arm_cannot_hide_unsupported_controls_predicates_or_sibling_output(self):
+        for unsupported in ({"kind": "match"}, self.condition("producer.ok == true", [], []),
+                            self.condition("true", [], []), self.condition("local.ok", [], []),
+                            self.task("use", inputs={"unavailable": "local.text"}), self.task("use", dependencies=["local"])):
+            nodes = [self.task("producer"), self.condition("producer.ok", [self.task("local")], [unsupported])]
+            with self.subTest(node=unsupported), self.assertRaises(UnsupportedPlan):
+                run_plan({"nodes": nodes}, lambda *_: self.fail("Unsupported arm reached the service"))
+        with self.assertRaises(UnsupportedPlan):
+            check_controls([self.task("true"), self.condition("true", [], [])])
+
+    def test_branch_local_outputs_and_dependencies_do_not_escape_after_selection(self):
+        for consumer, error in ((self.task("use", inputs={"value": "local"}), "unavailable plan input"),
+                                (self.task("use", dependencies=["local"]), "before its dependency"),
+                                (self.condition("local.ok", [], []), "outside its lexical scope")):
+            branch = self.condition("producer.ok", [self.task("local")], [])
+            with self.subTest(consumer=consumer), self.assertRaisesRegex(HostError, error):
+                run_plan({"nodes": [self.task("producer"), branch, consumer]}, lambda *_: {"ok": True})
+
     def test_portable_operation_names_preserve_capability_identity(self):
         for capability, name, operation in [
                 ("POLICY_CHECK", "policy-check", "policy-check"), ("SYNC", "sync", "data-sync"),
