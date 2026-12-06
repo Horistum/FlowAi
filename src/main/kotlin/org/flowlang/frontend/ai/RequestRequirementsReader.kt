@@ -58,7 +58,7 @@ object RequestRequirementsReader {
             return@guarded document
         }
         require(document.origin != RequirementOrigin.SOURCE_DECLARED && document.confirmation != RequirementConfirmation.SOURCE_DEFINED)
-        require(document.formatVersion in 1..5 && document.request.userText.isNotBlank())
+        require((document.formatVersion in 1..5 || document.formatVersion == 8) && document.request.userText.isNotBlank())
         // Presence is forbidden in frozen versions, even when it spells the legacy default.
         if (document.formatVersion < 5) require(tree.path("requirements").all { item ->
             val check = item.path("check")
@@ -83,6 +83,10 @@ object RequestRequirementsReader {
         }
         fun validate(check: FidelityCheck, nested: Boolean = false) {
             when (check) {
+                is TriggerKinds -> {
+                    require(document.formatVersion == 8 && !nested && check.kinds.size <= 32)
+                    require(check.workflow == null || check.workflow.isNotBlank())
+                }
                 is SoleOperation, is ExactOperations, is DisabledOption -> error("This check requires a source-defined contract")
                 is CapabilityCount -> {
                     selector(check.selector)

@@ -1,16 +1,21 @@
 """Coverage and publication boundaries for independent review of a saved candidate."""
 from contextlib import redirect_stdout
+import fcntl
 import io
+import json
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 try:
     from authoring_host.contracts import HostError, canonical, digest
     from authoring_host.operation_expectations import expected_checks
+    from authoring_host.operation_check import _show_findings
     from authoring_host.target_output import export_result
+    from evaluate_goal_scenarios import trial
 finally:
     sys.path.pop(0)
 
@@ -44,6 +49,49 @@ class OperationCoverageTests(unittest.TestCase):
         self.assertNotIn("maximum", expected_checks([["VERIFY"]], [], False, self.catalog)[0])
         with self.assertRaises(HostError):
             expected_checks([], ["VERIFY"], False, self.catalog, only=True)
+
+    def test_failed_value_link_displays_the_expected_producer_and_authored_consumer_argument(self):
+        check = {"kind": "value-from", "producer": {"capability": "BACKUP"}, "consumer": {"capability": "RESTORE"},
+                 "parameter": "recoveryPoint"}
+        intent = {"workflows": [{"name": "restore", "steps": [{"id": "use", "capability": "RESTORE",
+                  "params": {"recoveryPoint": "previous-night"}}]}]}
+        stream = io.StringIO()
+        with redirect_stdout(stream):
+            _show_findings([{"id": "linked", "check": check}],
+                           [{"id": "linked", "state": "VIOLATED", "code": "FIDELITY_REQUIREMENT_VIOLATED"}],
+                           "independent", intent)
+        for phrase in ("linked", "BACKUP", "recoveryPoint", "previous-night", "FIDELITY_REQUIREMENT_VIOLATED"):
+            self.assertIn(phrase, stream.getvalue())
+
+    def test_saved_reviewer_assisted_result_is_excluded_from_unassisted_benchmark(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            saved = root / "saved"
+            saved.mkdir()
+            request = {"userText": "verify the returned backup"}
+            (saved / "request.json").write_bytes(canonical(request))
+            for field in ("reviewerRevisions", "answeredDecisions"):
+                ledger = {"answers": [{"id": "1", "answer": "north-vault"}]}
+                if field == "reviewerRevisions":
+                    ledger["reviewerRevisions"] = ["revision.json"]
+                (saved / "state.json").write_bytes(canonical(ledger))
+                status = {"evidenceKind": "live", "status": "accepted"}
+                with patch("evaluate_goal_scenarios.call", return_value=(0, json.dumps(status), "")) as call:
+                    result = trial("flow-author", root / field, None, {"request": request}, None, saved=saved)
+                self.assertEqual({"status": "reviewer-assisted", field: 1}, result)
+                self.assertEqual(1, call.call_count)
+
+    def test_benchmark_skips_a_session_being_revised(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            saved = root / "saved"
+            saved.mkdir()
+            (saved / "state.json").write_bytes(b"{}")
+            with (saved / "lock").open("wb") as lock, patch("evaluate_goal_scenarios.call") as call:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                result = trial("flow-author", root / "check", None, {}, None, saved=saved)
+            self.assertEqual({"status": "session-busy"}, result)
+            call.assert_not_called()
 
 
 class TargetOutputTests(unittest.TestCase):

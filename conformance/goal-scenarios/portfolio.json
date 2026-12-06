@@ -391,7 +391,12 @@
         "TEST",
         "NOTIFY"
       ],
-      "checks": {},
+      "checks": {
+        "manual-launch": {
+          "kind": "trigger-kinds",
+          "kinds": ["MANUAL"]
+        }
+      },
       "planProbe": "helm-regression"
     }
   ],

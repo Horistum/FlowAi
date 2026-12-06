@@ -108,7 +108,7 @@ def configure(args):
     if profile != "full":
         argv.extend(["--profile", profile])
         version_label += "/" + {"operations": "operations-v2", "bindings": "bindings-v2",
-                                "bindings-v3": "bindings-v3"}[profile]
+                                "bindings-v3": "bindings-v3", "staged": "staged-v1"}[profile]
     config = {"formatVersion": 1,
               "provider": {"id": "local-gguf", "model": model_id, "version": version_label,
                            "evidenceKind": "live", "credentialEnv": [],
@@ -118,7 +118,7 @@ def configure(args):
                          "maxCalls": 3, "maxRepairs": 1, "maxTotalTokens": 456144,
                          "inputMicrousdPerMillionTokens": 0, "outputMicrousdPerMillionTokens": 0,
                          "maxCostMicrousd": 0, "timeoutSeconds": 900}}
-    if profile in ("full", "bindings", "bindings-v3"):
+    if profile in ("full", "bindings", "bindings-v3", "staged"):
         config["provider"]["includeModuleBindings"] = True
     payload = json.dumps(config, indent=2) + "\n"
     args.out.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -389,12 +389,66 @@ def authored_profile(profile, inputs):
         return profile
     scope = inputs.get("infrastructureScope")
     if scope:
-        if profile == "operations" and any(step.get("regionPath") for step in scope.get("operations", [scope])):
+        if profile in ("operations", "staged") and any(step.get("regionPath") for step in scope.get("operations", [scope])):
             return "full"
         return "source"
+    if profile == "staged" and ("sourceOperation" in inputs or "sourceSequence" in inputs):
+        from operations_profile import bound_choices
+        operations = inputs["sourceSequence"] if "sourceSequence" in inputs else [inputs["sourceOperation"]]
+        catalog = {row["capability"]: row for row in inputs["capabilityCatalog"]}
+        choices = list(bound_choices(catalog, inputs["moduleBindings"]))
+        if operations and all(any(choice.selector["capability"] == operation["capability"] and
+                                  set(choice.required) <= operation["parameters"].keys() <= choice.fields.keys()
+                                  for choice in choices) for operation in operations):
+            return "source"
     if profile in ("bindings", "bindings-v3") and ("sourceOperation" in inputs or "sourceSequence" in inputs):
         return "source"
     return profile
+
+
+def staged_completion(llm, payload, output_tokens=2048):
+    from llama_cpp import LlamaGrammar
+    from staged_profile import ClauseSelection, MAX_STATEMENTS, OperationFields, SlotArguments, StagedDialogue, terminal
+
+    outline = StagedDialogue(payload)
+    clauses = ClauseSelection(outline)
+    dialogue = clauses if len(clauses.clauses) > 1 else outline
+    usage = {"prompt_tokens": 0, "completion_tokens": 0}
+    if len(clauses.clauses) > min(MAX_STATEMENTS, output_tokens):
+        return {"kind": "cannot-plan", "reason": "The number of source sentences exceeds the local "
+                "workflow or output budget."}, usage, "staged-input-limit"
+    while True:
+        remaining = output_tokens - usage["completion_tokens"]
+        grammar = LlamaGrammar.from_json_schema(json.dumps(dialogue.schema()), verbose=False)
+        answer = llm.create_chat_completion(dialogue.messages(), grammar=grammar,
+                                            temperature=0, seed=42, max_tokens=remaining)
+        for key in usage:
+            usage[key] += answer["usage"][key]
+        choice = answer["choices"][0]
+        if choice["finish_reason"] == "length":
+            return completion_result(choice, dialogue), usage, answer["id"]
+        try:
+            value = json.loads(choice["message"]["content"])
+            if isinstance(dialogue, SlotArguments):
+                result = dialogue.accept(value)
+                if result is not None:
+                    result = complete_full_proposal(result, payload["input"]["request"])
+                    if "report" in result:
+                        result["report"]["explanation"] = [
+                            "The model selected the operation outline and grounded its parameters. The local provider "
+                            "constructed the Intent from those decisions. Confidence is unmeasured."]
+                    return result, usage, answer["id"]
+            else:
+                if result := terminal(value, outline.arguments.texts):
+                    return result, usage, answer["id"]
+                dialogue = outline.details(value) if dialogue is outline else dialogue.next(value)
+                if isinstance(dialogue, OperationFields):
+                    dialogue = SlotArguments(dialogue)
+        except ValueError as error:
+            return {"kind": "cannot-plan", "reason": str(error)}, usage, answer["id"]
+        if usage["completion_tokens"] >= output_tokens:
+            return {"kind": "cannot-plan", "reason": "The local model exhausted its output token budget "
+                    "before binding the operation arguments."}, usage, answer["id"]
 
 
 def generate(model, profile):
@@ -404,37 +458,40 @@ def generate(model, profile):
     if payload["schema"] != "command-reasoning/v2" or payload["model"] != model_id:
         raise ValueError("Provider protocol or GGUF digest changed.")
     profile = authored_profile(profile, payload["input"])
-    dialogue = None
-    schema = None
-    if profile != "full":
-        if profile == "source":
-            from operations_profile import SourceOperationDialogue
-            dialogue = SourceOperationDialogue(payload)
-        elif profile == "bindings-v3":
-            from binding_profile import BindingDialogue
-            dialogue = BindingDialogue(payload)
-        else:
-            from operations_profile import OperationDialogue
-            dialogue = OperationDialogue(payload, bindings=profile == "bindings")
-        decoding = {"grammar": LlamaGrammar.from_json_schema(json.dumps(dialogue.schema()), verbose=False)}
-        messages = dialogue.messages()
-    else:
-        schema = dialogue_grammar(payload["output_schema"], payload["input"]["capabilityCatalog"],
-                                  payload["input"].get("moduleBindings"))
-        decoding = ({"grammar": native_dialogue_grammar(schema)}
-                    if schema else {"response_format": {"type": "json_object"}})
-        messages = model_messages(payload)
     llm = Llama(model_path=str(model), n_ctx=16384, n_threads=min(4, os.cpu_count() or 1),
                 n_threads_batch=min(4, os.cpu_count() or 1), verbose=False)
-    answer = llm.create_chat_completion(messages, **decoding,
-                                        temperature=0, seed=42, max_tokens=2048)
-    result = completion_result(answer["choices"][0], dialogue, payload["output_schema"])
-    if schema:
-        result = complete_full_proposal(result, payload["input"]["request"])
-    usage = answer["usage"]
+    if profile == "staged":
+        result, usage, request_id = staged_completion(llm, payload)
+    else:
+        dialogue = None
+        schema = None
+        if profile != "full":
+            if profile == "source":
+                from operations_profile import SourceOperationDialogue
+                dialogue = SourceOperationDialogue(payload)
+            elif profile == "bindings-v3":
+                from binding_profile import BindingDialogue
+                dialogue = BindingDialogue(payload)
+            else:
+                from operations_profile import OperationDialogue
+                dialogue = OperationDialogue(payload, bindings=profile == "bindings")
+            decoding = {"grammar": LlamaGrammar.from_json_schema(json.dumps(dialogue.schema()), verbose=False)}
+            messages = dialogue.messages()
+        else:
+            schema = dialogue_grammar(payload["output_schema"], payload["input"]["capabilityCatalog"],
+                                      payload["input"].get("moduleBindings"))
+            decoding = ({"grammar": native_dialogue_grammar(schema)}
+                        if schema else {"response_format": {"type": "json_object"}})
+            messages = model_messages(payload)
+        answer = llm.create_chat_completion(messages, **decoding,
+                                            temperature=0, seed=42, max_tokens=2048)
+        result = completion_result(answer["choices"][0], dialogue, payload["output_schema"])
+        if schema:
+            result = complete_full_proposal(result, payload["input"]["request"])
+        usage, request_id = answer["usage"], answer["id"]
     print(json.dumps({"schema": "command-reasoning/v2", "result": result,
                       "usage": {"input_tokens": usage["prompt_tokens"], "output_tokens": usage["completion_tokens"]},
-                      "provider": {"id": "local-gguf", "model": model_id, "request_id": answer["id"]}}))
+                      "provider": {"id": "local-gguf", "model": model_id, "request_id": request_id}}))
 
 
 def main():
@@ -450,9 +507,9 @@ def main():
     setup.add_argument("--out", type=Path, default=default_config)
     inference = commands.add_parser("generate")
     inference.add_argument("model", type=Path)
-    setup.add_argument("--profile", choices=("full", "operations", "bindings", "bindings-v3"),
+    setup.add_argument("--profile", choices=("full", "operations", "bindings", "bindings-v3", "staged"),
                        help="Defaults to operations for a downloaded example and full for an existing model file")
-    inference.add_argument("--profile", choices=("full", "operations", "bindings", "bindings-v3"), default="full")
+    inference.add_argument("--profile", choices=("full", "operations", "bindings", "bindings-v3", "staged"), default="full")
     args = parser.parse_args()
     try:
         if args.command == "configure":

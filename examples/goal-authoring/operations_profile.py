@@ -35,15 +35,18 @@ class GroundedArguments:
             starts, ends = set(), set()
             for match in re.finditer(r"\S+", text):
                 word = match.group()
-                bare = word.lstrip('([{"\'').rstrip('.,:;!?)]}"\'')
+                bare = word.lstrip("([{\"'`«‹„“‘‚「『").rstrip(".,:;!?)]}\"'`»›“”‘’」』")
                 if bare:
                     start = match.start() + word.index(bare)
                     starts.update((match.start(), start))
                     ends.update((match.end(), start + len(bare)))
                     self.atoms.add(bare)
             self.spans.append((text, starts, ends))
-            for match in re.finditer(r'''"([^"\n]+)"|(?<!\w)'([^'\n]+)'(?!\w)''', text):
-                self.atoms.add(match.group(1) or match.group(2))
+            for opening, closing in (('"', '"'), ("'", "'"), ("`", "`"), ("«", "»"), ("‹", "›"),
+                                     ("„", "“"), ("“", "”"), ("‚", "‘"), ("‘", "’"), ("「", "」"), ("『", "』")):
+                quoted = rf"(?<!\w){re.escape(opening)}([^{re.escape(closing)}\n]+){re.escape(closing)}(?!\w)"
+                for match in re.finditer(quoted, text):
+                    self.atoms.add(match.group(1))
         self.atoms.discard("")
 
     def _index(self, value, path):
@@ -319,7 +322,7 @@ class OperationDialogue:
         messages = [{"role": "system", "content": instructions},
                     {"role": "user", "content": goal}]
         for answer in self.inputs["userAnswers"]:
-            messages.extend([{"role": "assistant", "content": answer["question"]},
+            messages.extend([{"role": "assistant", "content": answer.get("question") or "Additional input for this goal?"},
                              {"role": "user", "content": answer["answer"]}])
         return messages
 
@@ -337,7 +340,7 @@ class OperationDialogue:
     def validate_value(self, choice, key, raw):
         field_type = choice.fields[key]
         value = typed_literal(raw, field_type)
-        if self.bindings:
+        if "uses" in choice.selector:
             # Older saved v2 inventories predate literalKinds. Their compiler
             # still reviews the candidate with the contracts pinned to the run.
             kinds = self.actions[choice.selector["uses"]].get("literalKinds")

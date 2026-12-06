@@ -5,9 +5,10 @@ import fcntl
 from datetime import datetime, timezone
 import os
 from pathlib import Path
+import tempfile
 import uuid
 
-from .contracts import (HostError, INSTRUCTIONS, PROMPT_VERSION, canonical, checkpoint, contains_credential, digest,
+from .contracts import (HostError, INSTRUCTIONS, PROMPT_VERSION, SELECTED_OPERATION_VERSIONS, canonical, checkpoint, contains_credential, digest,
                         integer, keys, loads, nonblank, preserve_requirements, priced_usage, public_contracts, read,
                         require, requirements, reservation, save, validate_config, validate_goal_context, verify_inventory)
 from .transport import capability_catalog, compiler_environment, compiler_fingerprint, credentials, invoke, module_bindings, source_goal_coverage, target_ids
@@ -53,9 +54,9 @@ def start(config, request_data, requirements_data, directory, *, target=None, re
     investigation_config = config.get("investigation")
     require(investigation_config is None or original_requirements is not None, "Investigation sessions require independent requirements")
     if investigation_config is not None and investigation_config["formatVersion"] == 3:
-        require(original_requirements["formatVersion"] == 5 and
+        require(original_requirements["formatVersion"] in SELECTED_OPERATION_VERSIONS and
                 original_requirements["confirmation"] == "CONFIRMED",
-                "Reviewed discovery requires confirmed independent constraints version 5")
+                "Reviewed discovery requires confirmed independent constraints version 5 or 8")
     if investigation_config is not None and investigation_config["formatVersion"] in (2, 3):
         from .inventory_provenance import validate_context
         validate_context(investigation_config, request)
@@ -339,11 +340,99 @@ def _captured_questions(root, state, reviewed_requirements):
         require(state.get("dialogueProtocol") in (dialogue.LEGACY_VERSION, dialogue.VERSION), "Invalid captured dialogue protocol")
         raw = loads(read(root / last["directory"] / "provider-response.json"))
         questions = dialogue.read_questions(raw["result"], state["dialogueProtocol"], state["answers"])
+        if last.get("filteredRequestEcho"):
+            questions = dialogue.without_request_echo(questions, loads(read(root / "request.json"))["userText"])
     else:
         require(_needs_answers(last["review"], reviewed_requirements), "Captured compiler review does not request a user decision")
         previous = loads(read(root / last["directory"] / "proposal.json"))
         questions = _pending(previous, reviewed_requirements)
     return dialogue.scope_questions(questions, len(state["attempts"])) if state.get("dialogueProtocol") else questions
+
+
+def _retain_before_dispatch(root, name, data, files):
+    """An interrupted preparation may leave these bytes before the ledger checkpoint."""
+    path = root / name
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if path.exists():
+        require(path.is_file() and not path.is_symlink() and path.read_bytes() == data,
+                "Conflicting retained input for this dispatch")
+    else:
+        # Publish only complete inputs. The session lock covers preparation and dispatch.
+        with tempfile.TemporaryDirectory(dir=path.parent) as work:
+            staged = Path(work)
+            save(staged, "input", data, {})
+            os.link(staged / "input", path)
+        descriptor = os.open(path.parent, os.O_RDONLY)
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+    files[name] = digest(data)
+
+
+def revise(directory, reviewer, feedback, requirements_data=None, *, graph_digest=None):
+    """Request another candidate for the original goal using only the reviewer's public note."""
+    root = Path(directory).absolute()
+    with (root / "lock").open("a+b") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        state = loads(read(root / "state.json"))
+        verify_inventory(root, state)
+        require(state.get("formatVersion") == 1 and state.get("hostVersion") in ("bounded-authoring-host/1", "bounded-authoring-host/6")
+                and state.get("dialogueProtocol") in (dialogue.LEGACY_VERSION, dialogue.VERSION)
+                and state["status"] in ("accepted", "plan-ready-for-review", "fidelity-violation",
+                                        "scope-mismatch", "target-blocked", "revision-unchanged", "ready-to-revise"),
+                "Revision requires a completed goal draft. Use answer for an outstanding decision.")
+        last = state["attempts"][-1]
+        review = last["review"]
+        name = last["directory"] + "/proposal.json"
+        require(last["status"] == "reviewed" and review["semanticAcceptance"] == "accepted"
+                and review.get("graphDigest") and name in state["files"]
+                and state["files"][name] == review["inputSource"]["sha256"],
+                "Revision requires a retained compiler-admitted proposal")
+        require(graph_digest is None or graph_digest == review["graphDigest"],
+                "The saved graph differs from the graph selected for revision")
+        nonblank(reviewer)
+        require(isinstance(feedback, str) and feedback.strip() and len(feedback) <= 4000,
+                "Provide a correction of 1 to 4000 characters for the planning provider")
+        config = validate_config(loads(read(root / "config.json")))
+        environment = credentials(config)
+        require(compiler_fingerprint(config) == state["compilerDigest"], "Compiler distribution changed")
+        limit = _dispatch_limit(state, config, "repair")
+        require(limit is None, f"No revision call is available ({limit})")
+        packet = canonical(dict(runId=state["runId"], reviewerId=reviewer, feedback=feedback,
+                                graphDigest=review["graphDigest"], proposalSha256=state["files"][name]))
+        for data in (packet, requirements_data):
+            require(data is None or not contains_credential(data, environment), "A credential appears in retained inputs")
+        if state["status"] == "ready-to-revise":
+            require(packet == read(root / state["reviewerRevisions"][-1]),
+                    "Continue the pending revision with the same feedback and reviewer")
+            require(requirements_data is None or (state["requirementsFile"] and
+                    requirements_data == read(root / state["requirementsFile"])), "Use the retained revision requirements")
+            return _advance(root, state, config, environment, "repair")
+        number = len(state.get("reviewerRevisions", [])) + 1
+        if requirements_data is not None:
+            if state["requirementsFile"]:
+                require(requirements_data == read(root / state["requirementsFile"]),
+                        "Use the requirements retained by this session")
+            else:
+                require(not state.get("infrastructureReview"),
+                        "The saved infrastructure decisions require independent role evidence")
+                request = loads(read(root / "request.json"))
+                criteria = requirements(requirements_data, request)
+                require(canonical(criteria["request"]) == canonical(request) and criteria["origin"] == "REVIEWER_AUTHORED"
+                        and criteria["confirmation"] == "CONFIRMED", "Supply confirmed independent requirements for this exact request")
+                nonblank(criteria.get("reviewerId"))
+                name = f"revision-requirements-{digest(requirements_data)}.json"
+                _retain_before_dispatch(root, name, requirements_data, state["files"])
+                state["requirementsFile"] = name
+        record = f"revision-{number}-{digest(packet)}.json"
+        _retain_before_dispatch(root, record, packet, state["files"])
+        state.setdefault("reviewerRevisions", []).append(record)
+        state["answers"].append({"id": f"revision-{number}", "question": "What should change in this draft to satisfy the original goal?",
+                                 "answer": feedback})
+        state["status"] = "ready-to-revise"
+        checkpoint(root, state)
+        return _advance(root, state, config, environment, "repair")
 
 
 def resume(directory, answers_data, requirements_data=None):
@@ -389,7 +478,7 @@ def resume(directory, answers_data, requirements_data=None):
             preserve_requirements(prior_requirements, reviewed)
         config = validate_config(loads(read(root / "config.json")))
         if config.get("investigation", {}).get("formatVersion") == 3:
-            require(reviewed["formatVersion"] == 5, "Reviewed discovery requires explicit requirements version 5")
+            require(reviewed["formatVersion"] in SELECTED_OPERATION_VERSIONS, "Reviewed discovery requires explicit requirements version 5 or 8")
         environment = credentials(config)
         if config.get("investigation", {}).get("formatVersion") in (2, 3):
             from . import discovery_bindings
@@ -615,6 +704,17 @@ def _needs_answers(review, reviewed_requirements):
             any(item["severity"] in ("REQUIRED", "HIGH") for item in review["reviewItems"]))
 
 
+def _dispatch_limit(state, config, kind):
+    budget = config["budget"]
+    tokens, cost = reservation(config)
+    if (len(state["attempts"]) >= budget["maxCalls"] or state["reservedTokens"] + tokens > budget["maxTotalTokens"]
+            or state["reservedCostMicrousd"] + cost > budget["maxCostMicrousd"]):
+        return "budget-exhausted"
+    if kind == "repair" and state["repairCount"] >= budget["maxRepairs"]:
+        return "repair-limit"
+    return None
+
+
 def _advance(root, state, config, environment, kind):
     contracts = loads(read(root / "contracts.json"))
     instructions = (root / "instructions.txt").read_text(encoding="utf-8")
@@ -631,7 +731,11 @@ def _advance(root, state, config, environment, kind):
         name = attempt["directory"] + "/proposal.json"
         if name in state["files"]:
             previous = loads(read(root / name))["response"]
-            feedback = _feedback(attempt["review"]) if "review" in attempt else None
+            # The compiler's fidelity verdict belongs to the reviewer. An explicit
+            # revision forwards the user's note, never a pass/fail hint or private review.
+            review = attempt.get("review")
+            if review and not (state.get("reviewerRevisions") and review["semanticAcceptance"] == "accepted"):
+                feedback = _feedback(review)
             break
     while True:
         verify_inventory(root, state)
@@ -651,11 +755,9 @@ def _advance(root, state, config, environment, kind):
         require(captured == {a["directory"] + "/provider-request.json" for a in state["attempts"]},
                 "Captured dispatch inventory is inconsistent")
         budget = config["budget"]
-        if (len(state["attempts"]) >= budget["maxCalls"] or state["reservedTokens"] + tokens > budget["maxTotalTokens"]
-                or state["reservedCostMicrousd"] + cost > budget["maxCostMicrousd"]):
-            return _finish(root, state, "budget-exhausted")
-        if kind == "repair" and state["repairCount"] >= budget["maxRepairs"]:
-            return _finish(root, state, "repair-limit")
+        limit = _dispatch_limit(state, config, kind)
+        if limit:
+            return _finish(root, state, limit)
         require(compiler_fingerprint(config) == state["compilerDigest"], "Compiler distribution changed")
         number = len(state["attempts"])
         attempt_id = digest(f"{state['runId']}:{number}".encode())
@@ -697,7 +799,7 @@ def _advance(root, state, config, environment, kind):
                    "dispatchedAt": _now(),
                    "status": "dispatched", "reservedTokens": tokens, "reservedCostMicrousd": cost,
                    "requestSha256": digest(data), "redacted": False}
-        save(root, attempt["directory"] + "/provider-request.json", data, state["files"])
+        _retain_before_dispatch(root, attempt["directory"] + "/provider-request.json", data, state["files"])
         state["attempts"].append(attempt)
         state["reservedTokens"] += tokens
         state["reservedCostMicrousd"] += cost
@@ -735,14 +837,20 @@ def _advance(root, state, config, environment, kind):
             if protocol and "kind" in reply:
                 if reply["kind"] == "clarify":
                     questions = dialogue.read_questions(reply, protocol, state["answers"])
-                    if not questions:
-                        attempt["status"] = "answered-questions-repeated"
-                        attempt["reason"] = "The requested decisions already have answers."
+                    pending = dialogue.without_request_echo(questions, request["userText"])
+                    echoed = len(pending) < len(questions)
+                    if echoed:
+                        attempt["filteredRequestEcho"] = True
+                    if not pending:
+                        attempt["status"] = "goal-repeated-as-question" if echoed else "answered-questions-repeated"
+                        attempt["reason"] = ("The question repeats the original request. Use the supplied facts to propose a plan "
+                                             "or ask for a specific missing decision." if echoed
+                                             else "The requested decisions already have answers.")
                         feedback = {**(feedback or {}), "dialogue": attempt["reason"]}
                         kind = "repair"
                         checkpoint(root, state)
                         continue
-                    state["pending"] = dialogue.scope_questions(questions, number + 1)
+                    state["pending"] = dialogue.scope_questions(pending, number + 1)
                     attempt["status"] = "clarification-requested"
                     return _finish(root, state, "awaiting-user")
                 attempt["reason"] = dialogue.read_limitation(reply)
@@ -830,6 +938,11 @@ def _advance(root, state, config, environment, kind):
                 if mismatch:
                     attempt["reason"] = mismatch
                     return _finish(root, state, "scope-mismatch")
+            if outcome in ("accepted", "plan-ready-for-review") and state.get("reviewerRevisions"):
+                revision = loads(read(root / state["reviewerRevisions"][-1]))
+                if review.get("graphDigest") == revision["graphDigest"]:
+                    attempt["reason"] = "The replacement compiled to the same graph as the draft selected for revision."
+                    return _finish(root, state, "revision-unchanged")
             if outcome is not None:
                 return _finish(root, state, outcome)
             reviewed_requirements = loads(read(root / state["requirementsFile"])) if state["requirementsFile"] else None

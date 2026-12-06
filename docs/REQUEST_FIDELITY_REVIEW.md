@@ -36,8 +36,11 @@ Checks use the accepted canonical graph and existing capability/effect contracts
 | `literal-parameter` | Every selected node has exactly the expected string literal in a canonical parameter; references and expressions require review even with a matching default |
 | `before` | Every selected after-node has all matching before-nodes in its own workflow as transitive resolved ordering predecessors; empty or unrelated approval is insufficient |
 | `value-from` (v2) | Each selected consumer uses an output of the uniquely selected producer through a resolved VALUE edge; optional object-field paths select a direct reference inside a literal object |
+| `trigger-kinds` (v8) | Exact multiset of trigger kinds routed to each selected workflow. An optional `workflow` selects one named workflow, which must exist. The default checks every workflow. |
 | `clarification` | A visible unresolved question; always requires review |
 | `unsupported` | An explicit unrepresented requirement; always blocks a fidelity pass |
+
+A reviewer can require an explicit manual start with `{"kind":"trigger-kinds","kinds":["MANUAL"]}` in [requirements v8](../schemas/request-requirements-v8.schema.json). This rejects a missing trigger, a second manual trigger, and any additional automatic trigger. An empty list requires no declared trigger routes. Schedule expressions, event filters and target-side job configuration are outside this check.
 
 Presence, required effects, literals and ordering are evaluated as satisfied only in flat workflows without structural controls or failure handlers. This avoids treating conditional or failure-path presence as guaranteed behavior. Capability/effect prohibitions inspect all graph nodes, including nested ones. Declared effects are not observations of a real external runtime. Checks do not prove successful execution, transactional behavior or live trust status.
 

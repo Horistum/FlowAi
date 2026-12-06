@@ -1,7 +1,9 @@
 """Measure fresh flow-author sessions against independent scenario properties."""
 import argparse
 from collections import Counter
+from contextlib import nullcontext
 import copy
+import fcntl
 import json
 from pathlib import Path
 import re
@@ -72,9 +74,10 @@ def cases(portfolio, catalog, *, include_probes=False):
             rules["scope-" + cap.lower().replace("_", "-")] = rule
         require(not rules.keys() & checks.keys() and len(rules) + len(checks) <= 256, "Invalid property inventory")
         rules.update(checks)
+        version = 8 if any(rule["kind"] == "trigger-kinds" for rule in rules.values()) else 4
         for index, goal in enumerate(goals, 1):
             request = dict(userText=goal, context={}, mode="DRAFT")
-            criteria = dict(formatVersion=4, request=request, origin="REVIEWER_AUTHORED", confirmation="CONFIRMED",
+            criteria = dict(formatVersion=version, request=request, origin="REVIEWER_AUTHORED", confirmation="CONFIRMED",
                             reviewerId="scenario-reviewer", requirements=[
                                 dict(id=key, sourceQuote=goal, check=value) for key, value in rules.items()])
             trial_case = (f"{name}-{index}", criteria, case.get("target"), worlds, case.get("declaredCounts"))
@@ -145,12 +148,34 @@ def bind_parameter_names(criteria, aliases, operations):
 def trial(author, root, config, criteria, target, worlds=None, action_dir=None, declared=None, saved=None, aliases=None, plan_probe=None):
     root.mkdir()
     session = saved if saved is not None else root / "session"
+    state_file = session / "state.json"
     if saved is None:
-        code, stdout, stderr = call(author, "plan", criteria["request"]["userText"], "--config", config, "--out", session)
-    else:
-        if not (session / "state.json").is_file():
-            return dict(status="session-missing")
-        code, stdout, stderr = call(author, "status", "--run", session)
+        process = call(author, "plan", criteria["request"]["userText"], "--config", config, "--out", session)
+        if process[0] not in (0, 3, 4):
+            return dict(status="author-error", detail=process[2].strip(), exitCode=process[0])
+    if not state_file.is_file():
+        return dict(status="session-missing")
+    # Keep a single attempt selected through independent review and export. A
+    # read-only archive can omit the lock, so also compare its original ledger.
+    lock = session / "lock"
+    with (lock.open("rb") if lock.exists() else nullcontext()) as stream:
+        if stream is not None:
+            try:
+                fcntl.flock(stream, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return dict(status="session-busy")
+        captured = read(state_file)
+        if saved is not None:
+            process = call(author, "status", "--run", session)
+        result = _assess(author, root, session, process, criteria, target, worlds, action_dir, declared, saved,
+                         aliases, plan_probe, loads(captured))
+        if read(state_file) != captured:
+            return dict(status="session-changed")
+        return result
+
+
+def _assess(author, root, session, process, criteria, target, worlds, action_dir, declared, saved, aliases, plan_probe, ledger):
+    code, stdout, stderr = process
     if code not in (0, 3, 4):
         return dict(status="author-error", detail=stderr.strip(), exitCode=code)
     proposed = json.loads(stdout)
@@ -158,6 +183,11 @@ def trial(author, root, config, criteria, target, worlds=None, action_dir=None, 
         return dict(status="request-mismatch")
     if saved is not None and proposed.get("evidenceKind") != "live":
         return dict(status="no-live-author-evidence")
+    revisions = len(ledger.get("reviewerRevisions", []))
+    assistance = {"reviewerRevisions": revisions, "answeredDecisions": len(ledger.get("answers", [])) - revisions}
+    assistance = {key: value for key, value in assistance.items() if value}
+    if assistance:
+        return dict(status="reviewer-assisted", **assistance)
     row = dict(status=proposed["status"], provider=proposed.get("provider"), reason=proposed.get("reason") or proposed.get("failure"),
                questions=proposed.get("questions", []))
     for field in ("providerReturnCode", "failurePhase"):
@@ -165,6 +195,7 @@ def trial(author, root, config, criteria, target, worlds=None, action_dir=None, 
             row[field] = proposed[field]
     if not proposed.get("proposalFile"):
         return row
+    proposal_sha = digest(read(proposed["proposalFile"]))
     plans = loads(read(proposed["planFile"]))
     operations = list(compiled_operations(plans))
     criteria, ambiguous = bind_parameter_names(criteria, aliases or {}, operations)
@@ -174,6 +205,8 @@ def trial(author, root, config, criteria, target, worlds=None, action_dir=None, 
     if not stdout or code == 2:
         return dict(row, status="review-error", detail=stderr.strip() or stdout.strip())
     review = json.loads(stdout)
+    if review.get("graphDigest") != proposed.get("graphDigest") or review.get("proposalSha256") != proposal_sha:
+        return dict(row, status="session-changed")
     (root / "review.json").write_bytes(canonical(review))
     row.update(status="properties-failed", graphDigest=review["graphDigest"],
                proposalSha256=review["proposalSha256"], requirementsSha256=review["requirementsSha256"],

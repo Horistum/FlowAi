@@ -54,6 +54,11 @@ def session_view(directory, state):
         return release_reference.view(directory, request)
     result = {"goal": request["userText"], "status": state["status"], "provider": state["provider"],
               "evidenceKind": state["evidenceKind"]}
+    if state.get("reviewerRevisions"):
+        result["reviewerRevisions"] = len(state["reviewerRevisions"])
+    answered = len(state.get("answers", [])) - len(state.get("reviewerRevisions", []))
+    if answered:
+        result["answeredDecisions"] = answered
     if review := state.get("infrastructureReview"):
         result["infrastructureScope"] = review["scope"]
         if state["status"] == infrastructure.READY:

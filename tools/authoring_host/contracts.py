@@ -178,10 +178,15 @@ def reservation(config):
     return i + o, priced_usage(config, i, o)
 
 
+# Versions 6 and 7 are generated exclusively from the source grammar.
+SELECTED_OPERATION_VERSIONS = (5, 8)
+INDEPENDENT_REQUIREMENTS_VERSIONS = (1, 2, 3, 4, *SELECTED_OPERATION_VERSIONS)
+
+
 def requirements(data, request):
     value = loads(data)
     keys(value, ("formatVersion", "request", "origin", "confirmation", "requirements"), ("reviewerId",))
-    require(type(value["formatVersion"]) is int and value["formatVersion"] in (1, 2, 3, 4, 5, 6, 7) and value["request"] == request,
+    require(type(value["formatVersion"]) is int and value["formatVersion"] in (*INDEPENDENT_REQUIREMENTS_VERSIONS, 6, 7) and value["request"] == request,
             "Requirements must retain the complete original request")
     if value["formatVersion"] in (6, 7):
         require(value["origin"] == "SOURCE_DECLARED" and value["confirmation"] == "SOURCE_DEFINED" and
@@ -288,7 +293,7 @@ def public_contracts(root):
         alternative["$ref"] = "#/$defs/" + name
     modules = {p.name: p.read_text(encoding="utf-8") for p in sorted((root / "modules").glob("*.yaml"))}
     require(bool(modules), "Public module contracts are missing")
-    result = {"outputSchema": schema, "modules": modules, "proposalSchemaVersion": 1, "reviewSchemaVersion": 2, "intentVersions": versions, "requirementsVersions": [1, 2, 3, 4, 5]}
+    result = {"outputSchema": schema, "modules": modules, "proposalSchemaVersion": 1, "reviewSchemaVersion": 2, "intentVersions": versions, "requirementsVersions": list(INDEPENDENT_REQUIREMENTS_VERSIONS)}
     require(len(canonical(result)) <= MAX_BYTES, "Public contracts exceed host limit")
     return result
 

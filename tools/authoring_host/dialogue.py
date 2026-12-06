@@ -73,6 +73,11 @@ def read_limitation(reply):
     return reply["reason"]
 
 
+def without_request_echo(questions, user_text):
+    goal = " ".join(user_text.split())
+    return [item for item in questions if " ".join(item["question"].split()) != goal]
+
+
 def scope_questions(questions, turn):
     # A stale answer cannot satisfy a later question with the same provider ID.
     return [{**item, "id": f"{turn}:{item['id']}"} for item in questions]

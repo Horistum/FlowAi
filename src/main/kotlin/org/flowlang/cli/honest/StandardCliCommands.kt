@@ -104,6 +104,7 @@ internal object StandardCliCommands {
         val requiredSystemConfig: Map<String, List<String>>,
         val inputs: Map<String, String>,
         val outputs: Map<String, String>,
+        val requiredOutputs: List<String>,
         val requiredInputs: List<String>,
         val sensitiveInputs: List<String>,
         val literalKinds: Map<String, List<String>>,
@@ -125,14 +126,15 @@ internal object StandardCliCommands {
                     val system = module.systemTypes.getValue(IntentSystemTypeAuthority.bindingType(type))
                     system.input.filterValues { it.required }.keys.sorted()
                 }
+                val publicOutputs = action.output.filterValues { !it.sensitive && it.type != SchemaType.SECRET }
                 ModuleBindingChoice(
                     uses = "${module.name}.${action.name}",
                     capabilities = action.implementedCapabilities.sorted(),
                     requiredSystemConfig = systems,
                     inputs = (action.input - CanonicalIntentMeaningAuthority.BINDING_METADATA_PARAMS)
                         .mapValues { it.value.type.wireName }.toSortedMap(),
-                    outputs = action.output.filterValues { !it.sensitive && it.type != SchemaType.SECRET }
-                        .mapValues { it.value.type.wireName }.toSortedMap(),
+                    outputs = publicOutputs.mapValues { it.value.type.wireName }.toSortedMap(),
+                    requiredOutputs = publicOutputs.filterValues { it.required }.keys.sorted(),
                     requiredInputs = action.input.filterValues { it.required && it.defaultValue == null }.keys.sorted(),
                     sensitiveInputs = action.input.filterValues { it.sensitive || it.type == SchemaType.SECRET }.keys.sorted(),
                     literalKinds = (action.input.values.map { it.type } + SchemaType.ANY).distinct().associate { fieldType ->

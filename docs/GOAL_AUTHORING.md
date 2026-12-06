@@ -42,6 +42,22 @@ The quickstart selects the `operations` profile for goals about named resources 
 
 An existing model file uses `full` by default. Use `--profile full` for conditions, schedules, failure handlers or configured systems. The optional `bindings` profile can author explicit module actions for simple goals. Local inference speed depends on your hardware, model size and prompt. Each call starts a fresh inference process. [2B GGUF](https://huggingface.co/unsloth/Qwen3.5-2B-GGUF) · [4B GGUF](https://huggingface.co/unsloth/Qwen3.5-4B-GGUF)
 
+### Plan a multi-step request with a local model
+
+Select the optional `staged` profile to try a multi-step goal with the same installed compiler and local GGUF. For example, this starts a fresh session for a backup, a human approval and a restore that consumes the backup created in that run.
+
+```sh
+.venv-author/bin/python examples/goal-authoring/local_gguf.py configure \
+  --download-example qwen3.5-2b --profile staged --out staged-2b.json
+flow-author plan 'Back up ledger-live into cold-vault. After human approval, restore that backup into ledger-lab.' \
+  --config staged-2b.json --out rehearsal-draft
+flow-author status --run rehearsal-draft
+```
+
+For a multi-sentence goal, the provider asks the model to assign catalog operations or control decisions to each sentence. The model then binds the parameters of one operation at a time using the goal, its context, the user's answers and visible earlier results. When the selected operations require a failure region or a different execution order, the model also supplies the layout. All passes in one provider call share its completion-token allowance. The provider can ask for an unresolved input such as a service address.
+
+The staged vocabulary supports a manual trigger, human approval, ordered operations, fixed retries, scoped failure handlers and branches based on a required Boolean output of a preceding bound action. A result from an attempt arm stays in that arm. An action's named outputs come from the installed module catalog. General schedules and configured systems are available in the full profile. Independent review can check data flow, failure disposition and trigger kinds on the compiled graph. For the manual-only case, `{"kind":"trigger-kinds","kinds":["MANUAL"]}` checks each workflow's registered triggers. [Request fidelity checks](REQUEST_FIDELITY_REVIEW.md)
+
 A missing argument can produce a question before a draft. Plain-text argument
 values are copied from the goal or answers. Structured values, including
 numbers, lists and objects, can be selected from a request's `context` using
@@ -410,6 +426,21 @@ An operator can check a finished session against a separately written requiremen
 flow-author check --run my-session --requirements reviewed.json --json
 flow-author export --run my-session --requirements reviewed.json --target github-actions --out my-export
 ```
+
+### Revise a reviewed draft
+
+For example, the data-recovery rehearsal requires a manual approval before restoration and a recovery point produced by the backup in the same run. A proposal can describe both and still compile with a missing approval or a literal recovery point. Use the independent review to identify failed checks. In text mode, it shows each failed criterion and the available arguments of the corresponding operations.
+
+```sh
+criteria=examples/system-automation/data-recovery-rehearsal.requirements.json
+flow-author check --run rehearsal --requirements "$criteria"
+flow-author revise --run rehearsal --reviewer operator --requirements "$criteria" \
+  --feedback "Put the approval before the restore, and use the backup returned by this run as its recovery point."
+```
+
+The provider receives the note, the original goal, answers and the preceding proposal. Independent criteria and their verdict remain private. A session that already has criteria reuses them. Without criteria a changed draft still needs review. To bind the correction to the exact graph you inspected, supply the `graphDigest` from `status` with `--graph-digest`. An unchanged compiled graph returns `revision-unchanged`. A missing design decision can still return `awaiting-user`. When a provider presents the entire original request as its only question, the host uses a remaining repair to request the specific missing decision.
+
+Each revision uses the remaining repair, call and cost allowance of the original session. The session retains both proposals and records the reviewer and the selected graph. If preparation was interrupted at `ready-to-revise`, repeat the command with the same note and reviewer. After dispatch, the reservation remains in the ledger and the host prevents replay. The scenario benchmark classifies a saved live session with a manual revision or answered decision as `reviewer-assisted`. Compiler acceptance covers its checked obligations. Runtime outcomes require separate evidence.
 
 The [scenario portfolio](../conformance/goal-scenarios/portfolio.json) contains 13 English and Czech formulations across eight families. The original nine formulations cover checkout, backup, readiness and restore. Four additional tickets require the actual backup identity, isolated recovery, independent PR validation, or Helm regression against the rendered manifests. The Helm ticket requests a Jenkins target. English and Czech backup paraphrases share the same criteria. The suite sends only the original goal to the configured author. After the session finishes, it evaluates the final compiled proposal. A missing plan, clarification, changed resource, wrong dependency, exhausted retry policy or withheld deliverable is visible in the report.
 

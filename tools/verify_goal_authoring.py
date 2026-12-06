@@ -22,6 +22,8 @@ def verify(root, cli, work, config, sequence, counter):
 
     verify_independent_scenarios(root, cli, work, config_file, sequence)
 
+    verify_recovery_revision(run, root, work, config_file, sequence, counter)
+
     from verify_infrastructure_goals import verify as verify_infrastructure
     scope_work = work / "infrastructure-goals"
     scope_work.mkdir()
@@ -128,6 +130,47 @@ def verify(root, cli, work, config, sequence, counter):
     verify_export(run, work, config_file, root, author, sequence, counter)
     verify_dialogue(run, work, config_file, structured, sequence, counter)
     verify_conversation(author, work, config_file, structured, sequence, counter)
+
+
+def verify_recovery_revision(run, root, work, config_file, sequence, counter):
+    # Compilable graph with the promised approval and backup mentioned only in the narrative.
+    recovery = loads(read(root / "examples/system-automation/data-recovery-rehearsal.proposal.json"))
+    incomplete = copy.deepcopy(recovery)
+    steps = incomplete["response"]["normalizedIntent"]["workflows"][0]["steps"]
+    steps.pop(1)
+    steps[1]["requires"] = ["backup"]
+    steps[1]["params"]["recoveryPoint"] = "previous-night"
+    incomplete["response"]["report"]["explanation"] = ["After manual approval, restore from this run's new backup."]
+    sequence([incomplete, recovery, recovery])
+    session = work / "reviewed-recovery-revision"
+    criteria = root / "examples/system-automation/data-recovery-rehearsal.requirements.json"
+    draft = run(3, "plan", recovery["request"]["userText"], "--config", config_file, "--out", session)
+    failed = run(4, "check", "--run", session, "--requirements", criteria, "--json")
+    unmet = {r["id"] for r in failed["requirements"] if r["state"] != "SATISFIED"}
+    require({"approval-before-restore", "restore-backup"} <= unmet and counter.read_text() == "1"
+            and failed["unmetChecks"]["restore-backup"]["parameter"] == "recoveryPoint",
+            "Narrative approval or a literal backup reference passed independent review")
+    note = "Put the approval in the graph and connect the restore input to this run's backup."
+    fixed = run(0, "revise", "--run", session, "--reviewer", "recovery-operator", "--feedback", note,
+                "--graph-digest", draft["graphDigest"], "--requirements", criteria)
+    require(fixed["status"] == "accepted" and fixed["reviewerRevisions"] == 1 and fixed["graphDigest"] != draft["graphDigest"]
+            and fixed["requestFidelity"] == "requirements-satisfied" and not fixed["renderAuthorized"]
+            and counter.read_text() == "2", "Revision lost its independent graph review or produced a target")
+    payload = loads(read(session / "attempt-001/provider-request.json"))
+    require(payload["input"]["request"] == recovery["request"] and payload["input"]["compilerFeedback"] is None
+            and payload["input"]["userAnswers"][-1]["answer"] == note
+            and all(identifier not in str(payload) for identifier in ("approval-before-restore", "recovery-operator")),
+            "Revision exposed private criteria or omitted the reviewer's correction")
+    repeated = run(4, "revise", "--run", session, "--reviewer", "recovery-operator",
+                   "--feedback", "Add another verification after the migration.")
+    require(repeated["status"] == "revision-unchanged", "An ignored graph correction was reported as completed")
+    checked = run(0, "check", "--run", session, "--json")
+    require(checked["sessionStatus"] == "revision-unchanged" and checked["state"] == "REQUIREMENTS_SATISFIED"
+            and checked["graphDigest"] == fixed["graphDigest"] and counter.read_text() == "3",
+            "Rechecking the unchanged candidate lost the outstanding revision or replayed it")
+    target = work / "ignored-revision-target"
+    run(2, "export", "--run", session, "--target", "jenkins", "--out", target)
+    require(not target.exists(), "An unresolved revision published a target file")
 
 
 def verify_source_goal(run, work, config, root, author, sequence, counter):

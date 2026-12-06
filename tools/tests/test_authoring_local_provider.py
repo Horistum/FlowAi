@@ -74,7 +74,7 @@ class LocalProviderSetupTests(unittest.TestCase):
                 for index, (preset, profile, operations) in enumerate((
                     (PROVIDER.DEFAULT_EXAMPLE, None, True), (None, None, False),
                     (PROVIDER.DEFAULT_EXAMPLE, "full", False), (None, "operations", True), (None, "bindings", False),
-                    (None, "bindings-v3", False),
+                    (None, "bindings-v3", False), (None, "staged", False),
                 )):
                     args = SimpleNamespace(model=model, download_example=preset, profile=profile, out=root / f"config-{index}.json")
                     PROVIDER.configure(args)
@@ -82,8 +82,11 @@ class LocalProviderSetupTests(unittest.TestCase):
                     provider = json.loads(original)["provider"]
                     self.assertEqual(operations, provider["argv"][-2:] == ["--profile", "operations"])
                     binding = profile in ("bindings", "bindings-v3")
-                    self.assertEqual(binding or profile == "full" or (profile is None and not preset),
+                    self.assertEqual(binding or profile in ("full", "staged") or (profile is None and not preset),
                                      provider.get("includeModuleBindings", False))
+                    if profile == "staged":
+                        self.assertEqual(["--profile", "staged"], provider["argv"][-2:])
+                        self.assertIn("/staged-", provider["version"])
                     if binding:
                         self.assertEqual(["--profile", profile], provider["argv"][-2:])
                         label = "bindings-v2" if profile == "bindings" else "bindings-v3"

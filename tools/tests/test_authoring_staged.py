@@ -1,0 +1,169 @@
+"""Exercise both model decisions and their translation through the local provider."""
+import json
+from pathlib import Path
+import sys
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+EXAMPLES = Path(__file__).resolve().parents[2] / "examples/goal-authoring"
+sys.path.insert(0, str(EXAMPLES))
+from local_gguf import staged_completion
+from staged_profile import ClauseSelection, StagedDialogue
+
+
+def capability(name, fields, *, lowering="standard"):
+    return {"capability": name, "requiredParams": fields, "optionalParams": [],
+            "description": name, "bindingOnlyParams": [], "requiredDesignQuestions": [],
+            "loweringStrategy": lowering}
+
+
+def operation(name, evidence):
+    return {"do": name, "for": evidence}
+
+
+class StagedProviderTests(unittest.TestCase):
+    def setUp(self):
+        request = {"mode": "DRAFT", "context": {}, "userText":
+                   "Read «catalog-east». After approval, inspect its result. On failure notify “duty-team”."}
+        reader = {"uses": "catalog.read", "capabilities": ["READ"], "inputs": {"item": "text"},
+                  "outputs": {"record": "text", "ok": "boolean"}, "requiredOutputs": ["record"],
+                  "requiredInputs": ["item"], "requiredSystemConfig": {"catalog": [], "remote": ["endpoint"]},
+                  "literalKinds": {"text": ["text"]}, "sensitiveInputs": [], "additionalParams": False,
+                  "continuity": {"requires": [], "provides": []}}
+        self.payload = {"output_schema": {"oneOf": [{"properties": {"kind": {"const": "clarify"}}}]},
+                        "input": {"request": request, "userAnswers": [], "compilerFeedback": None, "previousResponse": None,
+                                  "capabilityCatalog": [capability("READ", ["item"]), capability("INSPECT", ["source"]),
+                                                        capability("NOTICE", ["recipient"]),
+                                                        capability("APPROVE", [], lowering="approval-gate")],
+                                  "moduleBindings": [reader]}}
+        self.dialogue = StagedDialogue(self.payload)
+        self.body = [operation("catalog.read@catalog", "catalog-east"), operation("APPROVE", "approval"),
+                     operation("INSPECT", "result")]
+
+    def test_bound_result_survives_approval_and_failure_handler_has_separate_scope(self):
+        details = self.dialogue.details({"manual": True, "body": [
+            {"attempt": self.body, "onFailure": [operation("NOTICE", "duty-team")], "disposition": "propagate"}]})
+        fields = {"s1": {"item": "catalog-east"}, "s2": {}, "s3": {"source": {"from": "s1.record"}},
+                  "s4": {"recipient": "duty-team"}}
+        intent = details.reply(fields)["normalizedIntent"]
+        protected = intent["workflows"][0]["body"][0]
+        read, approval, inspect = protected["body"]
+        self.assertEqual("catalog.read", read["uses"])
+        self.assertEqual("catalog", intent["systems"][0]["type"])
+        self.assertEqual([read["id"]], approval["requires"])
+        self.assertEqual([approval["id"], read["id"]], inspect["requires"])
+        self.assertEqual("ref:s1.record", inspect["params"]["source"])
+        self.assertEqual("propagate", protected["disposition"])
+        self.assertEqual("duty-team", protected["onFailure"][0]["params"]["recipient"])
+        self.assertEqual(["MANUAL"], [trigger["type"] for trigger in intent["triggers"]])
+        for consumer, field, producer in (("s1", "item", "s3"), ("s3", "source", "s2"),
+                                          ("s3", "source", "s1.private"), ("s4", "recipient", "s1.record")):
+            with self.subTest(producer=producer, consumer=consumer), self.assertRaises(ValueError):
+                details.reply({**fields, consumer: {field: {"from": producer}}})
+
+    def test_grounding_uses_full_quoted_operands_and_explicit_answers(self):
+        self.payload["input"]["userAnswers"] = [{"question": "Where?", "answer": "Use „team bravo“."}]
+        self.payload["input"]["compilerFeedback"] = {"diagnostic": "guessed-channel"}
+        self.payload["input"]["previousResponse"] = {"candidate": "guessed-item"}
+        dialogue = StagedDialogue(self.payload)
+        details = dialogue.details({"manual": False, "body": [operation("NOTICE", "team bravo")]})
+        intent = details.reply({"s1": {"recipient": {"quote": "team bravo"}}})["normalizedIntent"]
+        self.assertNotIn("triggers", intent)
+        self.assertEqual({"recipient": "team bravo"}, intent["workflows"][0]["body"][0]["params"])
+        for invented in ("east", "duty", "guessed-item", "guessed-channel"):
+            with self.subTest(invented=invented), self.assertRaises(ValueError):
+                details.reply({"s1": {"recipient": {"quote": invented}}})
+
+    def test_retry_bounds_and_local_outputs(self):
+        outline = {"manual": False, "body": [
+            {"retry": [self.body[0]], "maxAttempts": 3, "delaySeconds": 7}, self.body[-1]]}
+        details = self.dialogue.details(outline)
+        fields = {"s1": {"item": "catalog-east"}, "s2": {"source": {"from": "s1.record"}}}
+        with self.assertRaises(ValueError):
+            details.reply(fields)
+        fields["s2"] = {"source": "catalog-east"}
+        retry = details.reply(fields)["normalizedIntent"]["workflows"][0]["body"][0]
+        self.assertEqual((3, 7), (retry["maxAttempts"], retry["delaySeconds"]))
+        for invalid in (0, True, 101):
+            outline["body"][0]["maxAttempts"] = invalid
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                self.dialogue.details(outline)
+
+    def test_multisentence_coverage_preserves_handler_membership_and_rejects_incomplete_layout(self):
+        clauses = ClauseSelection(self.dialogue)
+        self.assertEqual(3, len(clauses.clauses))
+        selected = {"c1": ["catalog.read@catalog"], "c2": ["APPROVE", "INSPECT"], "c3": ["@handler", "NOTICE"]}
+        with self.assertRaisesRegex(ValueError, "sentence"):
+            clauses.next({"c1": selected["c1"]})
+        layout = clauses.next(selected)
+        fields = layout.next({"c3": {"first": "s1", "last": "s3", "disposition": "propagate"}})
+        protected = fields.body[0]
+        self.assertEqual(["READ", "APPROVE", "INSPECT"], [step["capability"] for step in protected["body"]])
+        self.assertEqual(["NOTICE"], [step["capability"] for step in protected["onFailure"]])
+        with self.assertRaises(ValueError):
+            layout.next({"c3": {"first": "s3", "last": "s1", "disposition": "propagate"}})
+        reorder = clauses.next({**selected, "c2": [*selected["c2"], "@order"]})
+        with self.assertRaises(ValueError):
+            reorder.next({"body": ["s1", "s1", "s2", "s3"]})
+
+    def run_model(self, decisions, budget=80, source="Notify duty-team."):
+        self.payload["input"]["request"]["userText"] = source
+        llm = Mock()
+        llm.create_chat_completion.side_effect = [
+            {"usage": {"prompt_tokens": 19, "completion_tokens": used}, "id": str(index),
+             "choices": [{"finish_reason": finish, "message": {"content": json.dumps(value)}}]}
+            for index, (value, used, finish) in enumerate(decisions)]
+        grammar = SimpleNamespace(from_json_schema=lambda source, verbose: json.loads(source))
+        with patch.dict(sys.modules, llama_cpp=SimpleNamespace(LlamaGrammar=grammar)):
+            result, usage, _ = staged_completion(llm, self.payload, output_tokens=budget)
+        return result, usage, llm.create_chat_completion.call_args_list
+
+    def test_two_inferences_share_the_output_budget_and_charge_actual_inputs(self):
+        outline = {"manual": False, "body": [operation("NOTICE", "duty-team")]}
+        result, usage, calls = self.run_model([(outline, 13, "stop"), ({"s1": {"recipient": "duty-team"}}, 11, "stop")])
+        self.assertEqual({"prompt_tokens": 38, "completion_tokens": 24}, usage)
+        self.assertEqual([80, 67], [call.kwargs["max_tokens"] for call in calls])
+        self.assertEqual("duty-team", result["normalizedIntent"]["workflows"][0]["body"][0]["params"]["recipient"])
+        self.assertEqual(0, result["report"]["confidence"]["overall"])
+        result, usage, calls = self.run_model([(outline, 80, "stop")])
+        self.assertEqual(("cannot-plan", 80, 1), (result["kind"], usage["completion_tokens"], len(calls)))
+
+    def test_terminal_at_either_pass_withholds_partial_work(self):
+        outline = {"manual": False, "body": [operation("NOTICE", "duty-team")]}
+        cases = [([({"question": "Which channel?"}, 8, "stop")], "clarify"),
+                 ([(outline, 8, "stop"), ({"s1": {"recipient": {"missing": True}}}, 6, "stop")], "clarify"),
+                 ([(outline, 8, "stop"), ({"limitation": "No matching service"}, 9, "stop")], "cannot-plan"),
+                 ([(outline, 8, "stop"), ("partial reply", 72, "length")], "cannot-plan")]
+        for turns, kind in cases:
+            with self.subTest(turns=turns):
+                result, _, calls = self.run_model(turns)
+                self.assertEqual(kind, result["kind"])
+                self.assertNotIn("normalizedIntent", result)
+                self.assertEqual(len(turns), len(calls))
+
+    def test_each_operation_gets_its_own_fields_producers_and_token_accounting(self):
+        turns = [({"c1": ["catalog.read@catalog"], "c2": ["INSPECT"]}, 13, "stop"),
+                 ({"s1": {"item": "stock-east"}}, 10, "stop"),
+                 ({"s2": {"source": {"from": "s1.record"}}}, 9, "stop")]
+        result, usage, calls = self.run_model(turns, source="Read stock-east. Inspect its result.")
+        self.assertEqual({"prompt_tokens": 57, "completion_tokens": 32}, usage)
+        self.assertEqual([80, 67, 57], [call.kwargs["max_tokens"] for call in calls])
+        first, second = [call.kwargs["grammar"] for call in calls[1:]]
+        self.assertEqual(["s1"], first["required"])
+        self.assertEqual(["s2"], second["required"])
+        self.assertNotIn("s1.record", json.dumps(first))
+        self.assertIn("s1.record", json.dumps(second))
+        self.assertNotIn('"ask"', json.dumps(second))
+        self.assertEqual("ref:s1.record", result["normalizedIntent"]["workflows"][0]["body"][1]["params"]["source"])
+
+    def test_only_explicit_missing_fields_can_prompt_during_binding_and_source_echoes_are_declined(self):
+        result, _, _ = self.run_model([({"question": "Notify duty-team?"}, 5, "stop")])
+        self.assertEqual("cannot-plan", result["kind"])
+        outline = {"manual": False, "body": [operation("NOTICE", "duty-team")]}
+        for bad in ({"question": "Guess what I need?"}, {"s1": {"recipient": {"ask": "Notify duty-team."}}}):
+            result, _, _ = self.run_model([(outline, 6, "stop"), (bad, 8, "stop")])
+            self.assertEqual("cannot-plan", result["kind"])
+        result, _, _ = self.run_model([(outline, 6, "stop"), ({"s1": {"recipient": {"missing": True}}}, 8, "stop")])
+        self.assertIn("recipient", result["questions"][0]["question"])
+        self.assertIn("NOTICE", result["questions"][0]["question"])

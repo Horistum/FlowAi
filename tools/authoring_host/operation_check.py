@@ -37,6 +37,18 @@ def _review_arguments(parser):
     parser.add_argument("--in-order", action="store_true", help="Require each listed operation to precede the next")
 
 
+def _checked_capabilities(value):
+    if isinstance(value, list):
+        for item in value:
+            yield from _checked_capabilities(item)
+    elif isinstance(value, dict):
+        if "capability" in value:
+            yield value["capability"]
+        for key, item in value.items():
+            if key != "parameters":
+                yield from _checked_capabilities(item)
+
+
 def _show_findings(rules, results, mode, intent):
     mismatched = set()
     for rule, result in zip(rules, results):
@@ -48,6 +60,11 @@ def _show_findings(rules, results, mode, intent):
                 print(state, "source requirement:", display_value(rule["id"]), display_value(rule["sourceQuote"]))
         elif mode in ("retained", "independent"):
             print(state, "requirement:", display_value(rule["id"]), display_value(check["kind"]))
+            if state not in ("SATISFIED", "NOT_EVALUATED"):
+                print("  Expected:", display_value(check))
+                if result.get("code"):
+                    print("  Compiler finding:", display_value(result["code"]))
+                mismatched.update(_checked_capabilities(check))
         elif check["kind"] == "before":
             print(state, "order:", describe_selector(check["before"]), "before", describe_selector(check["after"]))
         elif check["kind"] == "forbid-capability":
@@ -212,6 +229,8 @@ def run(args, compiler):
                           "requirementsSha256": digest(inputs.criteria), "state": report["state"],
                           "requirements": report["requirements"], "diagnostics": review["diagnostics"],
                           "reviewItems": review["reviewItems"], "exitCode": process["returncode"]}
+            assessment["unmetChecks"] = {rule["id"]: rule["check"] for rule, finding in zip(rules, report["requirements"])
+                                         if finding["state"] not in ("SATISFIED", "NOT_EVALUATED")}
             if "source-goal-review.json" in review["artifacts"]:
                 floor = loads(read(out / "source-goal-review.json"))
                 require(floor["graphDigest"] == graph and floor["origin"] == "SOURCE_DECLARED", "Invalid source-goal review")

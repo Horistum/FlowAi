@@ -13,7 +13,7 @@ sys.path.insert(0, str(TOOLS))
 from authoring_host.contracts import (HostError, canonical, digest, loads, public_contracts,
                                       read, reservation, validate_config, verify_inventory)
 from authoring_host.evaluation import corpus_cases, evaluate, summarize
-from authoring_host.session import resume, start
+from authoring_host.session import resume, revise, start
 from authoring_host.transport import read_capability_catalog
 
 PEER = Path(__file__).parent / "fixtures/authoring_peer.py"
@@ -176,6 +176,34 @@ class AuthoringHostTests(unittest.TestCase):
         self.assertEqual("vault-one", inputs["userAnswers"][0]["answer"])
         self.assertIn("already have answers", inputs["compilerFeedback"]["dialogue"])
 
+    def test_quoting_the_whole_request_as_a_question_uses_a_bounded_repair(self):
+        goal = self.request["userText"]
+        echo = {"response": {"kind": "clarify", "questions": [{"question": goal.replace(" ", "\n")}]}}
+        next_question = "Which vault holds the retained backup?"
+        self.responses.write_bytes(canonical([echo, {"response": {"kind": "clarify", "questions": [
+            {"question": next_question}]}}]))
+        state = start(self.config, canonical(self.request), canonical(self.requirements), self.out, interactive=True)
+        self.assertEqual("awaiting-user", state["status"])
+        self.assertEqual("goal-repeated-as-question", state["attempts"][0]["status"])
+        self.assertEqual([{"id": "2:decision-1", "question": next_question}], state["pending"])
+        self.assertEqual((1, 0), (state["repairCount"], state["clarificationCount"]))
+        payload = loads(read(self.out / "attempt-001/provider-request.json"))
+        self.assertIn("specific missing decision", payload["input"]["compilerFeedback"]["dialogue"])
+        self.assertNotIn("test-reviewer", json.dumps(payload))
+
+    def test_mixed_echo_and_real_decision_replays_only_the_answerable_question(self):
+        question = "Which backup in the request is retained?"
+        self.responses.write_bytes(canonical([{"response": {"kind": "clarify", "questions": [
+            {"question": self.request["userText"]}, {"question": question}]}}, {"marker": "accept"}]))
+        state = start(self.config, canonical(self.request), None, self.out, interactive=True)
+        self.assertEqual([{"id": "1:decision-2", "question": question}], state["pending"])
+        packet = {"runId": state["runId"], "reviewerId": "operator",
+                  "answers": [{"id": "1:decision-2", "answer": "north-vault"}]}
+        state = resume(self.out, canonical(packet))
+        self.assertEqual("plan-ready-for-review", state["status"])
+        self.assertEqual(0, state["repairCount"])
+        self.assertEqual(question, state["answers"][0]["question"])
+
     def test_captured_v1_direct_questions_resume_with_their_original_keys(self):
         question = {"id": "operator", "question": "Who approves?"}
         self.responses.write_bytes(canonical([{"response": {"kind": "clarify", "questions": [question]}},
@@ -337,6 +365,115 @@ class AuthoringHostTests(unittest.TestCase):
         state = self.run_host([{"marker": "violate"}, {"marker": "accept"}])
         self.assertEqual("fidelity-violation", state["status"])
         self.assertEqual(1, len(state["attempts"]))
+
+    def test_public_revision_can_clarify_and_check_a_previously_unassessed_goal(self):
+        self.config["compiler"]["argv"][-1] = "compiler-with-graph"
+        question = "Which vault owns this backup?"
+        self.responses.write_bytes(canonical([{"marker": "first"}, {"response": {"kind": "clarify", "questions": [
+            {"question": question}]}}, {"marker": "corrected"}]))
+        first = start(self.config, canonical(self.request), None, self.out, interactive=True)
+        self.assertEqual("plan-ready-for-review", first["status"])
+        original = read(self.out / "attempt-000/proposal.json")
+        note = "Bind verification to the backup returned by this run."
+        state = revise(self.out, "revision-reviewer", note, canonical(self.requirements),
+                       graph_digest=first["attempts"][0]["review"]["graphDigest"])
+        self.assertEqual("awaiting-user", state["status"])
+        self.assertEqual(1, state["repairCount"])
+        packet = loads(read(self.out / state["reviewerRevisions"][0]))
+        self.assertEqual((digest(original), "revision-reviewer", note),
+                         (packet["proposalSha256"], packet["reviewerId"], packet["feedback"]))
+        answers = {"runId": state["runId"], "reviewerId": "operator", "answers": [
+            {"id": state["pending"][0]["id"], "answer": "north-vault"}]}
+        state = resume(self.out, canonical(answers))
+        self.assertEqual("accepted", state["status"])
+        for turn in (1, 2):
+            payload = loads(read(self.out / f"attempt-{turn:03d}/provider-request.json"))
+            self.assertIsNone(payload["input"]["compilerFeedback"])
+            self.assertEqual(note, payload["input"]["userAnswers"][0]["answer"])
+            self.assertEqual(self.request, payload["input"]["request"])
+            self.assertEqual(loads(original)["response"], payload["input"]["previousResponse"])
+            for private in ("revision-reviewer", "test-reviewer", '"forbidden"'):
+                self.assertNotIn(private, json.dumps(payload))
+        self.assertEqual("north-vault", payload["input"]["userAnswers"][1]["answer"])
+        self.assertEqual(original, read(self.out / "attempt-000/proposal.json"))
+        self.assertEqual(canonical(self.requirements), read(self.out / state["requirementsFile"]))
+        self.assertEqual(3, len(state["attempts"]))
+        verify_inventory(self.out, state)
+
+    def test_revising_a_failed_check_preserves_private_criteria_budget_and_original_graph(self):
+        self.config["compiler"]["argv"][-1] = "compiler-with-graph"
+        self.config["budget"]["maxRepairs"] = 1
+        self.responses.write_bytes(canonical([{"marker": "violate"}, {"marker": "accept"}]))
+        first = start(self.config, canonical(self.request), canonical(self.requirements), self.out, interactive=True)
+        self.assertEqual("fidelity-violation", first["status"])
+        snapshot = read(self.out / "state.json")
+        changed = copy.deepcopy(self.requirements)
+        changed["requirements"][0]["check"]["capability"] = "OTHER"
+        for arguments, error in (({"graph_digest": "outdated"}, "selected for revision"),
+                                 ({"requirements_data": canonical(changed)}, "retained by this session")):
+            with self.subTest(arguments=arguments), self.assertRaisesRegex(HostError, error):
+                revise(self.out, "reviewer", "Correct the operation.", **arguments)
+            self.assertEqual(snapshot, read(self.out / "state.json"))
+            self.assertEqual("1", self.counter.read_text())
+        state = revise(self.out, "reviewer", "Correct the operation.")
+        self.assertEqual("accepted", state["status"])
+        self.assertEqual("requirements-0.json", state["attempts"][-1]["requirementsFile"])
+        prompt = loads(read(self.out / "attempt-001/provider-request.json"))
+        self.assertIsNone(prompt["input"]["compilerFeedback"])
+        snapshot = read(self.out / "state.json")
+        with self.assertRaisesRegex(HostError, "repair-limit"):
+            revise(self.out, "reviewer", "Try again.")
+        self.assertEqual(snapshot, read(self.out / "state.json"))
+        self.assertEqual("2", self.counter.read_text())
+
+    def test_changed_report_with_unchanged_graph_leaves_requested_revision_unresolved(self):
+        self.config["compiler"]["argv"][-1] = "compiler-with-graph"
+        old = {"normalizedIntent": {"marker": "same"}, "report": {"explanation": "original"}}
+        self.responses.write_bytes(canonical([{"response": old}, {"response": {**old, "report": {"explanation": "revised"}}}]))
+        start(self.config, canonical(self.request), None, self.out, interactive=True)
+        state = revise(self.out, "operator", "Make the verification consume the returned artifact.")
+        self.assertEqual("revision-unchanged", state["status"])
+        self.assertEqual("2", self.counter.read_text())
+        self.assertIsNone(state["requirementsFile"])
+        self.assertEqual("unassessed", state["attempts"][-1]["review"]["requestFidelity"])
+
+    def test_interrupted_revision_is_reserved_once_and_is_never_replayed(self):
+        start(self.config, canonical(self.request), None, self.out, interactive=True)
+        with patch("authoring_host.session.invoke", side_effect=KeyboardInterrupt()), self.assertRaises(KeyboardInterrupt):
+            revise(self.out, "operator", "Use the artifact returned in this run.")
+        state = loads(read(self.out / "state.json"))
+        self.assertEqual("dispatched", state["status"])
+        self.assertEqual((2, 1), (len(state["attempts"]), state["repairCount"]))
+        self.assertEqual(2 * reservation(validate_config(self.config))[0], state["reservedTokens"])
+        with self.assertRaisesRegex(HostError, "completed goal draft"):
+            revise(self.out, "operator", "Use the artifact returned in this run.")
+        self.assertEqual("1", self.counter.read_text())
+        verify_inventory(self.out, state)
+
+    def test_revision_recovers_preparation_before_and_after_its_checkpoint(self):
+        self.config["compiler"]["argv"][-1] = "compiler-with-graph"
+        from authoring_host.session import checkpoint as original_checkpoint
+        for interrupted in ("ready-to-revise", "dispatched"):
+            with self.subTest(interrupted=interrupted):
+                self.out = self.root / interrupted
+                self.counter.unlink(missing_ok=True)
+                self.responses.write_bytes(canonical([{"marker": "first"}, {"marker": "corrected"}]))
+                start(self.config, canonical(self.request), None, self.out, interactive=True)
+                def interrupt_checkpoint(root, state):
+                    if state["status"] == interrupted:
+                        raise KeyboardInterrupt()
+                    original_checkpoint(root, state)
+                with patch("authoring_host.session.checkpoint", interrupt_checkpoint), self.assertRaises(KeyboardInterrupt):
+                    revise(self.out, "operator", "Correct the graph.", canonical(self.requirements))
+                self.assertEqual("1", self.counter.read_text())
+                if interrupted == "dispatched":
+                    with self.assertRaisesRegex(HostError, "same feedback"):
+                        revise(self.out, "operator", "Different correction.")
+                state = revise(self.out, "operator", "Correct the graph.", canonical(self.requirements))
+                self.assertEqual("accepted", state["status"])
+                self.assertEqual("2", self.counter.read_text())
+                self.assertEqual((1, 1), (len(state["reviewerRevisions"]), state["repairCount"]))
+                verify_inventory(self.out, state)
 
     def test_success_exit_cannot_substitute_for_semantic_and_fidelity_acceptance(self):
         state = self.run_host([{"marker": "false-success"}])

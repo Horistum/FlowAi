@@ -158,6 +158,18 @@ class DiscoveryReviewTests(unittest.TestCase):
         packet = loads(read(self.out/state['attempts'][-1]['discoveryReviewPacket']))
         self.assertEqual('missing-or-ambiguous-source-record', packet['bindingAssessment']['bindings'][0]['reason'])
 
+    def test_discovery_preserves_version_eight_trigger_obligation_and_parameter_scope(self):
+        self.configure()
+        self.requirements['formatVersion'] = 8
+        self.requirements['requirements'].append(dict(id='manual-entry', sourceQuote='Verify',
+                                                     check=dict(kind='trigger-kinds', kinds=['MANUAL'])))
+        state = self.run_actions()
+        reviewed = review_discovery(self.out, canonical(self.decision(state)))
+        derived = loads(read(self.out / reviewed['attempts'][-1]['compilerRequirementsFile']))
+        self.assertEqual(8, derived['formatVersion'])
+        self.assertEqual(self.requirements['requirements'], derived['requirements'][:-1])
+        self.assertEqual('SELECTED_OPERATIONS', derived['requirements'][-1]['check']['evaluationScope'])
+
     def test_constraints_must_be_confirmed_before_provider_dispatch(self):
         self.configure(); self.requirements['confirmation'] = 'PROVISIONAL'
         with self.assertRaisesRegex(HostError, 'confirmed independent constraints'): self.run_actions()

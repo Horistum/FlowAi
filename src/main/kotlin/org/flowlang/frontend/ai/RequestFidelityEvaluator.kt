@@ -22,6 +22,10 @@ object RequestFidelityEvaluator {
         val graph = unit.graph
         val withinBudget = graph.nodes.size <= 2000 && graph.dependencyEdges.size <= 10000
         val workflows = graph.workflows.associateBy { it.id }
+        val triggerKindsByWorkflow by lazy {
+            graph.triggers.flatMap { trigger -> trigger.workflows.map { it to trigger.kind } }
+                .groupBy({ it.first }, { it.second }).mapValues { (_, kinds) -> kinds.sorted() }
+        }
         val predecessors = graph.dependencyEdges.filter { it.kind == CanonicalDependencyKind.ORDERING &&
             it.resolution == CanonicalDependencyResolution.RESOLVED }.groupBy { it.targetNodeId }
         val ancestors = mutableMapOf<CanonicalNodeId, Set<CanonicalNodeId>>()
@@ -94,6 +98,11 @@ object RequestFidelityEvaluator {
             if (selectors.any { selection(it).uncertain })
                 return result(FidelityRequirementState.REVIEW_REQUIRED, "FIDELITY_DYNAMIC_SELECTION")
             return when (check) {
+                is TriggerKinds -> {
+                    val selected = workflows.values.filter { check.workflow == null || it.name == check.workflow }
+                    val expected = check.kinds.sorted()
+                    boolean(selected.isNotEmpty() && selected.all { triggerKindsByWorkflow[it.id].orEmpty() == expected })
+                }
                 is DisabledOption -> boolean(graph.nodes.filter { capability(it) == check.capability.name }.all {
                     it.semantics.parameters[check.parameter].let { value -> value == null || value == "false" }
                 })

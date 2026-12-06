@@ -3,6 +3,7 @@ package org.flowlang.frontend.ai
 import com.fasterxml.jackson.annotation.JsonSubTypes
 import com.fasterxml.jackson.annotation.JsonTypeInfo
 import org.flowlang.ai.normalization.AiIntentRequest
+import org.flowlang.compiler.CanonicalTriggerKind
 import org.flowlang.compiler.CompilationSource
 import org.flowlang.effects.EffectDomain
 import org.flowlang.effects.EffectOperation
@@ -32,6 +33,7 @@ data class RequirementSelector(
 @JsonSubTypes(
     JsonSubTypes.Type(ExactOperations::class, name = "exact-operations"),
     JsonSubTypes.Type(DisabledOption::class, name = "disabled-option"),
+    JsonSubTypes.Type(TriggerKinds::class, name = "trigger-kinds"),
     JsonSubTypes.Type(SoleOperation::class, name = "sole-operation"),
     JsonSubTypes.Type(CapabilityCount::class, name = "capability-count"),
     JsonSubTypes.Type(ForbiddenCapability::class, name = "forbid-capability"),
@@ -49,6 +51,8 @@ data class RequirementSelector(
     JsonSubTypes.Type(UnsupportedRequirement::class, name = "unsupported")
 )
 sealed interface FidelityCheck
+/** Exact trigger kinds routed to each selected workflow, counting repeated kinds. */
+data class TriggerKinds(val kinds: List<CanonicalTriggerKind>, val workflow: String? = null) : FidelityCheck
 /** One unconditional node in the entire graph, including structural nodes and failure handlers. */
 data class SoleOperation(val capability: StandardCapability) : FidelityCheck
 /** A closed, flat task inventory. Prerequisite relations have separate, source-quoted checks. */
