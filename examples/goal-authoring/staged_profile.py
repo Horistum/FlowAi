@@ -467,6 +467,17 @@ class ClauseSelection:
                 yield arm, step
 
     def next(self, selection):
+        plan = self.plan(selection)
+        repeated = []
+        for clause in self.clauses:
+            row = selection[clause]
+            for arm, other in (("actions", "onFailure"), ("onFailure", "actions")):
+                items = row[arm]
+                if not row[other] and len(items) > 1 and all(item["do"] == items[0]["do"] for item in items):
+                    repeated.append((clause, arm, items[0]["do"]))
+        return OccurrenceReview(self, selection, repeated) if repeated else plan
+
+    def plan(self, selection):
         if not isinstance(selection, dict) or selection.keys() != self.clauses.keys():
             raise ValueError("Expected an operation selection for every source sentence.")
         operations, handlers, markers = {}, {}, Counter()
@@ -488,6 +499,45 @@ class ClauseSelection:
         if {"@handler", "@retry", "@branch", "@order"}.isdisjoint(markers):
             return self.outline.details({"manual": manual, "body": list(operations.values())})
         return OutlineLayout(self.outline, operations, handlers, manual, markers)
+
+
+class OccurrenceReview:
+    """Check a homogeneous list of repeated actions before binding their arguments."""
+
+    def __init__(self, selection, decisions, repeated):
+        self.selection = selection
+        self.decisions = dict(decisions)
+        self.pending = iter(repeated)
+        self.current = next(self.pending)
+
+    def schema(self):
+        return record({"occurrences": {"type": "integer", "minimum": 0, "maximum": MAX_STATEMENTS}})
+
+    def messages(self):
+        clause, _, action = self.current
+        instructions = ("Count the distinct invocations of the selected operation that the supplied sentence "
+                        "instructs the workflow to perform. An operation applied separately to two resources "
+                        "counts twice. Reference to an earlier action, an exclusion, a condition, or a general "
+                        "description alone contributes zero. Return only the requested count.")
+        focus = {"sentence": self.selection.clauses[clause], "operation": action}
+        if "@retry" in self.decisions[clause]["controls"]:
+            instructions += " Count operation declarations before retries."
+        return self.selection.outline.conversation(instructions, goal=json.dumps(focus, ensure_ascii=False))
+
+    def next(self, value):
+        clause, arm, action = self.current
+        row = self.decisions[clause]
+        if not isinstance(value, dict) or set(value) != {"occurrences"} or type(value["occurrences"]) is not int:
+            raise ValueError("Expected a count of explicitly requested operation occurrences.")
+        count = value["occurrences"]
+        if count == 0 and (arm == "onFailure" or set(row["controls"]) - {"@manual"}):
+            raise ValueError(f"{clause}: The occurrence check could not confirm the action owning this control.")
+        if count in (0, 1):
+            self.decisions[clause] = {**row, arm: [action] if count else []}
+        elif count != len(row[arm]):
+            raise ValueError(f"{clause}: The requested {action} count does not identify which occurrences to keep.")
+        self.current = next(self.pending, None)
+        return self if self.current else self.selection.plan(self.decisions)
 
 
 class ClauseCorrection:

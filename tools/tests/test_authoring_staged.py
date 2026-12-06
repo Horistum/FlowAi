@@ -130,7 +130,8 @@ class StagedProviderTests(unittest.TestCase):
         self.assertNotIn("@handler", row["properties"]["controls"]["items"]["enum"])
         self.assertIn("READ", schema["$defs"]["action"]["enum"])
         read = {"at": "2:atlas", "do": "READ"}
-        fields = clauses.next({"c1": clause(read, {"at": "4:boreal.", "do": "READ"}), "c2": clause()})
+        review = clauses.next({"c1": clause(read, {"at": "4:boreal.", "do": "READ"}), "c2": clause()})
+        fields = review.next({"occurrences": 2})
         intent = fields.reply({"s1": {"item": "atlas"}, "s2": {"item": "boreal"}})["normalizedIntent"]
         self.assertEqual(["atlas", "boreal"], [step["params"]["item"] for step in intent["workflows"][0]["body"]])
 
@@ -156,7 +157,7 @@ class StagedProviderTests(unittest.TestCase):
         self.payload["input"]["request"]["userText"] = sentence
         clauses = ClauseSelection(StagedDialogue(self.payload))
         two_reads = clause({"at": "1:read", "do": "READ"}, {"at": "4:read", "do": "READ"}, controls=["@order"])
-        layout = clauses.next({"c1": two_reads})
+        layout = clauses.next({"c1": two_reads}).next({"occurrences": 2})
         fields = layout.next({"body": ["s2", "s1"]})
         for key, anchor in (("s1", "4:read"), ("s2", "1:read")):
             prompt = fields.messages(key)[0]["content"]
@@ -231,7 +232,7 @@ class StagedProviderTests(unittest.TestCase):
         reader = ClauseSelection(StagedDialogue(self.payload))
         first = {"at": "1:Read", "do": "READ"}
         second = {"at": "4:read", "do": "READ"}
-        fields = reader.next({"c1": clause(first, second), "c2": clause()})
+        fields = reader.next({"c1": clause(first, second), "c2": clause()}).next({"occurrences": 2})
         reply = fields.reply({"s1": {"item": {"quote": "north"}}, "s2": {"item": {"quote": "south"}}})
         steps = reply["normalizedIntent"]["workflows"][0]["body"]
         self.assertEqual(["north", "south"], [s["params"]["item"] for s in steps])
@@ -239,6 +240,42 @@ class StagedProviderTests(unittest.TestCase):
                         [first, {"at": "2:west", "do": "READ"}], [first, "READ"]):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 reader.next({"c1": clause(*invalid), "c2": clause()})
+
+    def test_occurrence_review_preserves_other_sentences_and_stops_on_ambiguous_subsets(self):
+        self.payload["input"]["request"]["userText"] = "Read the north catalog. Inspect south."
+        reader = ClauseSelection(StagedDialogue(self.payload))
+        reads = [{"at": anchor, "do": "READ"} for anchor in reader.anchors(reader.clauses["c1"])]
+        selected = {"c1": clause(*reads, controls=["@manual"]), "c2": clause("INSPECT")}
+        for count, expected in [(0, ["INSPECT"]), (1, ["READ", "INSPECT"]), (4, ["READ"] * 4 + ["INSPECT"])]:
+            with self.subTest(count=count):
+                review = reader.next(selected)
+                self.assertEqual({"sentence": reader.clauses["c1"], "operation": "READ"},
+                                 json.loads(review.messages()[1]["content"]))
+                plan = review.next({"occurrences": count})
+                self.assertTrue(plan.manual)
+                self.assertEqual(expected, [slot.choice.selector["capability"] for slot in plan.slots.values()])
+        for invalid in ({"occurrences": 2}, {"occurrences": 5}, {"occurrences": -1}, {"occurrences": True},
+                        {"occurrences": "1"}, {"occurrences": 1, "add": "NOTICE"}):
+            with self.subTest(value=invalid), self.assertRaises(ValueError):
+                reader.next(selected).next(invalid)
+        retry = {**selected, "c1": {**selected["c1"], "controls": ["@retry"]}}
+        with self.assertRaisesRegex(ValueError, "owning this control"):
+            reader.next(retry).next({"occurrences": 0})
+        self.assertEqual(4, len(selected["c1"]["actions"]))
+
+    def test_repeated_failure_notifications_keep_their_handler_and_user_context(self):
+        self.payload["input"]["request"]["userText"] = "Read north. On failure alert duty."
+        self.payload["input"]["userAnswers"] = [{"question": "Which team?", "answer": "duty"}]
+        reader = ClauseSelection(StagedDialogue(self.payload))
+        selected = {"c1": clause("READ"), "c2": clause(on_failure=[
+            {"at": "3:alert", "do": "NOTICE"}, {"at": "4:duty.", "do": "NOTICE"}])}
+        review = reader.next(selected)
+        self.assertEqual("duty", review.messages()[-1]["content"])
+        with self.assertRaisesRegex(ValueError, "owning this control"):
+            reader.next(selected).next({"occurrences": 0})
+        layout = review.next({"occurrences": 1})
+        self.assertEqual(["s1"], layout.ordinary)
+        self.assertEqual({"c2": ["s2"]}, layout.handlers)
 
     def test_two_retries_cannot_collapse_into_one_shared_retry(self):
         self.payload["input"]["request"]["userText"] = "Read north twice. Inspect south three times."
@@ -389,6 +426,20 @@ class StagedProviderTests(unittest.TestCase):
         self.assertIn("s1.record", json.dumps(second))
         self.assertNotIn('"ask"', json.dumps(second))
         self.assertEqual("ref:s1.record", result["normalizedIntent"]["workflows"][0]["body"][1]["params"]["source"])
+
+    def test_word_by_word_inflation_uses_one_count_and_one_binding_within_the_shared_budget(self):
+        sentence = "Read the north catalog."
+        selected = {"c1": clause(*[{"at": k, "do": "READ"} for k in ClauseSelection.anchors(sentence)]),
+                    "c2": clause()}
+        turns = [(selected, 12, "stop"), ({"occurrences": 1}, 4, "stop"), ({"s1": {"item": "north"}}, 6, "stop")]
+        result, usage, calls = self.run_model(turns, source=sentence + " That is the entire job.")
+        steps = result["normalizedIntent"]["workflows"][0]["body"]
+        self.assertEqual([("READ", "north")], [(step["capability"], step["params"]["item"]) for step in steps])
+        self.assertEqual(22, usage["completion_tokens"])
+        self.assertEqual([80, 68, 64], [call.kwargs["max_tokens"] for call in calls])
+        result, _, calls = self.run_model([(selected, 12, "stop"), ({"occurrences": 1}, 68, "stop")],
+                                          source=sentence + " That is the entire job.")
+        self.assertEqual(("cannot-plan", 2), (result["kind"], len(calls)))
 
     def test_one_sentence_can_be_corrected_without_replacing_accepted_steps(self):
         source = "Read north. On failure notify duty."

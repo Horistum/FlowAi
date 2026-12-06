@@ -312,14 +312,15 @@ class OperationDialogue:
             )
         return self.conversation(directions + examples + "\nAvailable operations:\n" + "\n".join(rows))
 
-    def conversation(self, instructions):
+    def conversation(self, instructions, *, goal=None):
         request = self.inputs["request"]
         context = {"context": request["context"], "previousResponse": self.inputs["previousResponse"],
                    "compilerFeedback": self.inputs["compilerFeedback"]}
         if "infrastructureScope" in self.inputs:
             context["infrastructureScope"] = self.inputs["infrastructureScope"]
         background = {k: v for k, v in context.items() if v}
-        goal = request["userText"]
+        if goal is None:
+            goal = request["userText"]
         if background:
             goal = "Session data: " + json.dumps(background, ensure_ascii=False) + "\n\n" + goal
         messages = [{"role": "system", "content": instructions},
