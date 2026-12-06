@@ -107,6 +107,50 @@ class StagedProviderTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             reorder.next({"body": ["s1", "s1", "s2", "s3"]})
 
+    def test_context_and_empty_handlers_cannot_add_work(self):
+        clauses = ClauseSelection(self.dialogue)
+        for decisions in (["@context", "NOTICE"], ["@handler"]):
+            with self.subTest(decisions=decisions), self.assertRaises(ValueError):
+                clauses.next({"c1": ["READ"], "c2": ["INSPECT"], "c3": decisions})
+
+    def test_selected_retry_and_failure_handler_compose_without_model_placing_occurrences(self):
+        clauses = ClauseSelection(self.dialogue)
+        layout = clauses.next({"c1": ["READ"], "c2": ["@retry"], "c3": ["@handler", "NOTICE"]})
+        bounds = {"first": "s1", "last": "s1", "maxAttempts": 4, "delaySeconds": 6,
+                  "disposition": "propagate"}
+        fields = layout.next(bounds)
+        self.assertEqual(["s1"], layout.schema()["oneOf"][0]["properties"]["first"]["enum"])
+        protected = fields.body[0]
+        retry = protected["body"][0]
+        self.assertEqual(("retry", 4, 6), (retry["kind"], retry["maxAttempts"], retry["delaySeconds"]))
+        self.assertEqual(["READ"], [step["capability"] for step in retry["body"]])
+        self.assertEqual(["NOTICE"], [step["capability"] for step in protected["onFailure"]])
+        self.assertEqual("propagate", protected["disposition"])
+        for bad in ({"first": "s2"}, {"maxAttempts": True}, {"disposition": "continue"}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                layout.next({**bounds, **bad})
+
+    def test_general_layout_rejects_lost_or_unrequested_controls(self):
+        clauses = ClauseSelection(self.dialogue)
+        layout = clauses.next({"c1": ["READ"], "c2": ["@retry"], "c3": ["@context"]})
+        with self.assertRaisesRegex(ValueError, "omitted selected controls"):
+            layout.next({"body": ["s1"]})
+        self.assertEqual("retry", layout.next({"body": [
+            {"retry": ["s1"], "maxAttempts": 2, "delaySeconds": 1}]}).body[0]["kind"])
+        reorder = clauses.next({"c1": ["READ"], "c2": ["@order"], "c3": ["@context"]})
+        with self.assertRaisesRegex(ValueError, "added or omitted"):
+            reorder.next({"body": [{"retry": ["s1"], "maxAttempts": 2, "delaySeconds": 1}]})
+
+    def test_argument_schema_does_not_force_optional_values(self):
+        self.payload["input"]["capabilityCatalog"][0]["optionalParams"] = ["label"]
+        details = StagedDialogue(self.payload).details({"manual": False, "body": [operation("READ", "catalog-east")]})
+        step = details.schema("s1")["properties"]["s1"]
+        self.assertIn("label", step["properties"])
+        self.assertEqual(["item"], step["required"])
+        result = details.reply({"s1": {"item": "catalog-east"}})
+        self.assertEqual({"item": "catalog-east"},
+                         result["normalizedIntent"]["workflows"][0]["body"][0]["params"])
+
     def run_model(self, decisions, budget=80, source="Notify duty-team."):
         self.payload["input"]["request"]["userText"] = source
         llm = Mock()

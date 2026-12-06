@@ -199,7 +199,7 @@ class OperationFields:
                 if field not in slot.choice.required:
                     forms.insert(0, {"type": "null"})
                 fields[field] = {"oneOf": forms} if len(forms) > 1 else literal
-            steps[name] = record(fields)
+            steps[name] = record(fields, required=list(slot.choice.required))
         return {"$defs": definitions, **record(steps)}
 
     def messages(self, key=None):
@@ -213,7 +213,7 @@ class OperationFields:
         return self.dialogue.conversation(
             "Fill the named input fields of these exact operation slots. Read the original request, every "
             "previous answer, and the purpose of each occurrence. Bind every requested detail to its actual "
-            "field, including optional fields when requested. For an unspecified optional field write null. Use literal "
+            "field, including optional fields when requested. Omit unspecified optional fields. Use literal "
             "words from the request, {\"quote\":\"exact multiword phrase\"}, or {\"context\":\"/pointer\"}. "
             "To consume a result from this run, put {\"from\":\"producer or producer.field\"} in the receiving "
             "field. Ordering alone does not pass data. Use the output that contains the requested data, not "
@@ -345,15 +345,19 @@ class ClauseSelection:
     def messages(self):
         rows = [f"{key}: {choice.guide}" for key, choice in self.outline.choices.items()]
         instructions = (
-            "For EACH numbered sentence, list the operations introduced by that sentence in execution order. "
+            "For EACH numbered sentence, choose the smallest set of actions and controls it explicitly asks for. "
             "Use names from the inventory. An explicitly requested tool should use its matching module action. "
             "A human decision is APPROVE. Repeated mentions of existing actions, exclusions, audience and policy "
-            "alone are @context. A manual trigger is @manual. A sentence introducing actions to run only on "
+            "alone are @context, by itself. Never choose an action for a prohibition or to restate a prior action. "
+            "A manual trigger is @manual. A sentence introducing actions to run only on "
             "failure needs @handler together with those actions. A simple stop on failure needs only @context. "
             "Use @retry for bounded retries, @branch for a Boolean data decision, and @order if actions must "
             "be rearranged across sentences. For work needing a missing address, API contract, parameter or "
             "other user decision, ask a specific question instead of guessing. Return a limitation for "
-            "unsupported controls or actions. Use every answer already supplied.\nInventory:\n" + "\n".join(rows))
+            "unsupported controls or actions. Use every answer already supplied.\n"
+            "An instruction to repeat an earlier step introduces @retry, not another operation. A failure-only "
+            "instruction introduces @handler and the action to take on exhaustion. Do not select unrelated operations.\n"
+            "Inventory:\n" + "\n".join(rows))
         messages = self.outline.conversation(instructions)
         messages[1]["content"] += "\n\nNumbered sentences:\n" + json.dumps(self.clauses, ensure_ascii=False)
         return messages
@@ -361,11 +365,15 @@ class ClauseSelection:
     def next(self, selection):
         if not isinstance(selection, dict) or selection.keys() != self.clauses.keys():
             raise ValueError("Expected an operation selection for every source sentence.")
-        operations, handlers, markers = {}, {}, set()
+        operations, handlers, retry_clauses, markers = {}, {}, [], set()
         for clause, sentence in self.clauses.items():
             decisions = selection[clause]
             if not isinstance(decisions, list) or not decisions:
                 raise ValueError("Missing an explicit decision for a source sentence.")
+            if "@context" in decisions and decisions != ["@context"]:
+                raise ValueError("A context-only sentence cannot also introduce operations or controls.")
+            if "@retry" in decisions:
+                retry_clauses.append(clause)
             selected = []
             for name in decisions:
                 if name in self.markers:
@@ -378,29 +386,41 @@ class ClauseSelection:
                     operations[key] = {"do": name, "for": sentence}
                 else:
                     raise ValueError("Unknown operation in a source sentence.")
-            if "@handler" in decisions and selected:
+            if "@handler" in decisions:
+                if not selected:
+                    raise ValueError("A failure handler must select at least one operation.")
                 handlers[clause] = selected
         if not operations:
             raise ValueError("No requested operation was identified across the source sentences.")
         manual = "@manual" in markers
         if not markers.intersection({"@handler", "@retry", "@branch", "@order"}):
             return self.outline.details({"manual": manual, "body": list(operations.values())})
-        return OutlineLayout(self.outline, operations, handlers, manual, markers)
+        return OutlineLayout(self.outline, operations, handlers, manual, markers, retry_clauses)
 
 
 class OutlineLayout:
     """Compose selected occurrences without asking the model to enumerate their arguments again."""
 
-    def __init__(self, dialogue, operations, handlers, manual, markers):
+    def __init__(self, dialogue, operations, handlers, manual, markers, retry_clauses):
         self.dialogue = dialogue
         self.operations = operations
         self.handlers = handlers
         self.manual = manual
+        self.markers = markers
         handler_ids = {key for group in handlers.values() for key in group}
         self.ordinary = [key for key in operations if key not in handler_ids]
         self.failure_only = bool(handlers and self.ordinary and not markers.intersection({"@retry", "@branch", "@order"}))
+        self.retry_with_handler = (len(retry_clauses) == len(handlers) == 1 and bool(self.ordinary)
+                                   and not markers.intersection({"@branch", "@order"}))
 
     def schema(self):
+        if self.retry_with_handler:
+            slot = {"enum": self.ordinary}
+            bounds = record({"first": slot, "last": slot,
+                             "maxAttempts": {"type": "integer", "minimum": 1, "maximum": 100},
+                             "delaySeconds": {"type": "integer", "minimum": 0, "maximum": 3600},
+                             "disposition": {"enum": ["propagate", "recover"]}})
+            return {"oneOf": [bounds, QUESTION, LIMITATION]}
         if self.failure_only:
             slot = {"enum": self.ordinary}
             bounds = record({"first": slot, "last": slot, "disposition": {"enum": ["propagate", "recover"]}})
@@ -414,7 +434,11 @@ class OutlineLayout:
         instructions = (
             "The operations have been selected from the request. Each s-number is one occurrence. "
             "Use the original request to decide the control flow. "
-            + ("For each failure handler select the FIRST and LAST ordinary operations it protects. These are "
+            + ("Select the inclusive FIRST and LAST ordinary operation to retry. Supply the total number of "
+               "attempts and delay in seconds. The selected failure actions run only after the retry is exhausted; "
+               "use propagate to return the original failure or recover to continue. "
+               if self.retry_with_handler else
+               "For each failure handler select the FIRST and LAST ordinary operations it protects. These are "
                "inclusive. Use propagate to stop with the original failure or recover to continue. "
                "Handler operations: " + json.dumps(self.handlers) if self.failure_only else
                "Place every operation number exactly once inside body, using an attempt with onFailure "
@@ -425,7 +449,21 @@ class OutlineLayout:
         return self.dialogue.conversation(instructions)
 
     def next(self, layout):
-        if self.failure_only:
+        if self.retry_with_handler:
+            if (not isinstance(layout, dict)
+                    or set(layout) != {"first", "last", "maxAttempts", "delaySeconds", "disposition"}
+                    or layout["first"] not in self.ordinary or layout["last"] not in self.ordinary):
+                raise ValueError("Expected the protected range and bounds of the retry.")
+            first, last = self.ordinary.index(layout["first"]), self.ordinary.index(layout["last"])
+            if last < first:
+                raise ValueError("The selected retry range is reversed.")
+            handler = next(iter(self.handlers.values()))
+            node = {"attempt": [{"retry": [self.operations[k] for k in self.ordinary[first:last + 1]],
+                                 "maxAttempts": layout["maxAttempts"], "delaySeconds": layout["delaySeconds"]}],
+                    "onFailure": [self.operations[k] for k in handler], "disposition": layout["disposition"]}
+            body = [self.operations[k] for k in self.ordinary[:first]] + [node] + [
+                self.operations[k] for k in self.ordinary[last + 1:]]
+        elif self.failure_only:
             if not isinstance(layout, dict) or layout.keys() != self.handlers.keys():
                 raise ValueError("Expected the protected range of each failure handler.")
             by_start = {}
@@ -445,7 +483,7 @@ class OutlineLayout:
                                           "disposition": region["disposition"]}
             body = [by_start.get(k, self.operations[k]) for k in self.ordinary if k in by_start or k not in covered]
         else:
-            used, predicates = [], []
+            used, predicates, controls = [], [], set()
             handlers = {key for group in self.handlers.values() for key in group}
 
             def expand(group, in_handler=False, depth=0):
@@ -466,7 +504,12 @@ class OutlineLayout:
                         for arm in ("attempt", "retry", "onFailure", "then", "otherwise"):
                             if arm in node:
                                 expanded[arm] = expand(node[arm], in_handler or arm == "onFailure", depth + 1)
+                        if "retry" in expanded:
+                            controls.add("@retry")
+                        if "onFailure" in expanded:
+                            controls.add("@handler")
                         if "if" in expanded:
+                            controls.add("@branch")
                             predicates.append(expanded)
                         result.append(expanded)
                     else:
@@ -476,6 +519,8 @@ class OutlineLayout:
             if not isinstance(layout, dict) or set(layout) != {"body"}:
                 raise ValueError("Expected an operation layout.")
             body = expand(layout["body"])
+            if controls != self.markers.intersection({"@retry", "@handler", "@branch"}):
+                raise ValueError("The operation layout added or omitted selected controls.")
             if sorted(used) != sorted(self.operations):
                 raise ValueError("The operation layout omitted or repeated a selected occurrence.")
             ordinal = {key: f"s{i}" for i, key in enumerate(used, 1)}

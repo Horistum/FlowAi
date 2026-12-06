@@ -91,3 +91,15 @@ The [saved-plan review and export](GOAL_AUTHORING.md#check-the-complete-operatio
 ### Saved-plan review on a new goal
 
 A fresh Qwen3.5-4B operations session received “Synchronize data from incoming-ledger to retained-ledger. After synchronization, verify the health of retained-ledger.” Before inference, the reviewer specified `DATA_SYNC source=incoming-ledger destination=retained-ledger` followed by `VERIFY resource=retained-ledger`, with no additional operation. One provider call produced a compilable draft using `SYNC` followed by `VERIFY subject=retained-ledger target=retained-ledger`. The installed complete-list check returned 4. It exposed the unexpected operation and printed the proposed verification arguments. This single trial measures detection on that draft.
+
+
+### Staged control preservation
+
+A staged sentence marked as context cannot also introduce a new operation.
+The layout must retain selected retry, branch and failure controls. For a single
+retry plus exhaustion handler, the provider selects the protected range, attempt
+limit, delay and disposition; the host composes the retry inside the failure
+region. Optional operation inputs may be omitted rather than guessed. These
+checks preserve the model's selected structure, but do not validate its
+interpretation of the original request. Independent request review is still
+needed before export.

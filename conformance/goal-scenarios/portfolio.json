@@ -98,7 +98,8 @@
       "id": "readiness",
       "goals": [
         "Check worker-b for ready. Try at most three times with five seconds between attempts. Only if they all fail, notify worker-b-failure and propagate the failure. Leave worker-a alone.",
-        "worker-a is a neighbour. For worker-b check the ready criterion, up to 3 attempts 5 seconds apart. Report exhaustion to worker-b-failure and keep the result failed."
+        "worker-a is a neighbour. For worker-b check the ready criterion, up to 3 attempts 5 seconds apart. Report exhaustion to worker-b-failure and keep the result failed.",
+        "Ověř připravenost služby worker-b. Zkus to nejvýš třikrát, mezi pokusy počkej pět vteřin. Když nevyjde ani poslední pokus, pošli jedno upozornění na worker-b-failure a ukonči pipeline jako neúspěšnou. Službu worker-a nekontroluj."
       ],
       "checks": {
         "retry": {
