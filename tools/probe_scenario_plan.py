@@ -11,6 +11,8 @@ from authoring_host.contracts import HostError, canonical, digest, require
 
 SIMULATED_BINDINGS = {("standard", "execute"), ("rest", "call"), ("git", "checkout"), ("helm", "template"),
                       ("notify", "send"), ("notify", "email")}
+# IntentToAstPlanner.semanticOperation uses distinct runtime names for these portable operations.
+STANDARD_OPERATION_NAMES = {"RUN_COMMAND": "manual-runtime-action", "SYNC": "data-sync", "TRANSFORM": "data-transform"}
 
 
 class UnsupportedPlan(HostError):
@@ -88,8 +90,11 @@ def run_plan(plan, dispatch):
                 if binding not in SIMULATED_BINDINGS:
                     raise UnsupportedPlan("No simulation for module action " + ".".join(binding))
                 if binding == ("standard", "execute"):
-                    verb = node["semanticCapability"].lower()
-                    require(inputs.pop("capability", None) == verb and inputs.pop("operation", None) == verb,
+                    capability = node.get("semanticCapability")
+                    require(isinstance(capability, str) and capability, "Missing standard action capability")
+                    name = capability.lower().replace("_", "-")
+                    operation = STANDARD_OPERATION_NAMES.get(capability, name)
+                    require(inputs.pop("capability", None) == name and inputs.pop("operation", None) == operation,
                             "Standard action disagrees with its semantic operation")
                     inputs.pop("description", None)
                     inputs.pop("flow", None)

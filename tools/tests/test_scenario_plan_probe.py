@@ -1,3 +1,4 @@
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -9,6 +10,23 @@ from probe_scenario_plan import OperationFailure, UnsupportedPlan, check_control
 
 
 class PlanProbeTests(unittest.TestCase):
+    def test_portable_operation_names_preserve_capability_identity(self):
+        for capability, name, operation in [
+                ("POLICY_CHECK", "policy-check", "policy-check"), ("SYNC", "sync", "data-sync"),
+                ("DATA_SYNC", "data-sync", "data-sync"), ("TRANSFORM", "transform", "data-transform"),
+                ("RUN_COMMAND", "run-command", "manual-runtime-action")]:
+            with self.subTest(capability=capability):
+                inputs = {"capability": json.dumps(name), "operation": json.dumps(operation)}
+                node = {"kind": "task", "id": "step", "module": "standard", "action": "execute",
+                        "semanticCapability": capability, "inputs": inputs, "dependencies": [], "outputs": []}
+                calls = []
+                self.assertEqual(("success", []), run_plan({"nodes": [node]}, lambda n, p: calls.append((n, p))))
+                self.assertEqual([(node, {})], calls)
+                for field in inputs:
+                    with self.subTest(field=field), self.assertRaisesRegex(HostError, "disagrees"):
+                        wrong = dict(node, inputs={**inputs, field: json.dumps("backup")})
+                        run_plan({"nodes": [wrong]}, lambda *_: self.fail("Mismatched operation was dispatched"))
+
     def test_workflow_failure_sentinel_and_unvisited_controls_are_unsupported(self):
         task = {"kind": "task", "module": "rest", "action": "call"}
         sentinel = {"kind": "try", "body": [], "errorHandler": [task], "requiredCapabilities": ["errorHandlers.finally"]}
