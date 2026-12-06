@@ -1,6 +1,5 @@
 package org.flowlang.generators.manifest
 
-import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -11,7 +10,10 @@ import org.flowlang.effects.RecoveryEndpointKind
 import org.flowlang.frontend.FrontendCompilerComposition
 import org.flowlang.frontend.intent.FlowIntentExpressionParser
 import org.flowlang.intent.*
-import org.flowlang.modules.ModuleRegistry
+import org.flowlang.modules.FlowModule
+import org.flowlang.modules.ModuleActionContract
+import org.flowlang.modules.ModuleCatalogIndex
+import org.flowlang.modules.SystemTypeContract
 import org.flowlang.planner.FlowPlanner
 import org.flowlang.planner.TaskNode
 
@@ -22,7 +24,11 @@ class AuthoredRecoveryOperandTests {
             "subject" to IntentString("state"), "destination" to IntentExpression(expression)))
         val intent = IntentDocument(name = "recovery", inputs = listOf(IntentInput("slot")), workflows = listOf(
             IntentWorkflow("main", IntentWorkflowKind.BACKUP, steps = listOf(backup))))
-        val modules = ModuleRegistry.fromDirectory(File("modules"))
+        val standard = FlowModule("standard", "1.0",
+            systemTypes = mapOf("standard" to SystemTypeContract("standard")),
+            actions = mapOf("execute" to ModuleActionContract("execute", targetTypes = setOf("standard"),
+                additionalParams = true)))
+        val modules = ModuleCatalogIndex.fromModules(listOf(standard))
         val plan = FlowPlanner(modules).plan(FrontendCompilerComposition.intentPlanner(modules).plan(intent))
         val task = plan.tasks.single()
         val operands = PlanOperands(intent, FlowIntentExpressionParser)
