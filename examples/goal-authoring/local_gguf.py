@@ -188,6 +188,11 @@ def model_messages(payload):
         "A workflow has a name, a kind (CUSTOM for mixed work), and steps or body according to its version. "
         "Use exact resource names in params; name the produced values and use ref:NAME for consumers. "
         "requires identifies prerequisite step IDs. Place failure-only work inside its own region. "
+        'For example, {"kind":"operation","id":"pack","capability":"PACKAGE","params":{"artifact":"bundle"},'
+        '"produces":["package_out"]} performs an action in a 3.1 body. '
+        "A kind=value statement assigns local data. An object nested in its value is literal data, "
+        "even if it contains action names. Describe requested work with operation statements. "
+        "Use value/merge for actual data bindings and joined results. "
         "Plan unbound semantic operations directly from the catalog; supply uses only for an installed action. "
         "Planning is independent of target export and operational credentials. The catalog's approval-gate "
         "is a blocking human decision: make it a separate operation and give the protected operation its ID "
@@ -297,7 +302,12 @@ def native_dialogue_grammar(schema):
         bounds = f"{{{text.get('minLength', 0)},{text['maxLength']}}}"
         replacements[original] = r'"\"" char' + bounds + r' "\"" space'
     lines = []
-    for line in json_schema_to_gbnf(json.dumps(schema)).splitlines():
+    # The converter enforces a single object-key order. With the host's canonical
+    # alphabetical order, choosing 'id' first silently eliminates operation and
+    # attempt alternatives. Select the statement kind before committing to fields.
+    field_order = ["intentVersion", "kind", "id", "capability", "name", "workflows", "when", "then", "otherwise",
+                   "body", "onFailure", "disposition", "params", "produces", "requires"]
+    for line in json_schema_to_gbnf(json.dumps(schema), prop_order=field_order).splitlines():
         name, separator, rule = line.partition(" ::= ")
         lines.append(name + separator + replacements.get(rule, rule))
     return LlamaGrammar.from_string("\n".join(lines), verbose=False)

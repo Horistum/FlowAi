@@ -106,6 +106,21 @@ class AuthoringHostTests(unittest.TestCase):
                 self.assertFalse((folder / "attempt-000/proposal.json").exists())
                 self.assertEqual("1", self.counter.read_text())
 
+    def test_overlong_unicode_dialogue_identifies_field_and_retains_original_response(self):
+        long_text = "Ž" * 1001
+        for field, reply, diagnostic in (
+                ("reason", {"kind": "cannot-plan", "reason": long_text}, "Cannot-plan reason"),
+                ("question", {"kind": "clarify", "questions": [{"question": long_text}]}, "Clarification question")):
+            with self.subTest(field=field):
+                self.counter.unlink(missing_ok=True)
+                self.responses.write_bytes(canonical([{"response": reply}]))
+                folder = self.root / field
+                state = start(self.config, canonical(self.request), None, folder, interactive=True)
+                self.assertEqual("provider-or-compiler-error", state["status"])
+                self.assertIn(diagnostic, state["attempts"][0]["diagnostic"])
+                retained = loads(read(folder / "attempt-000/provider-response.json"))
+                self.assertEqual(reply, retained["result"])
+
     def test_question_only_turn_retains_independent_constraints_without_redisclosure(self):
         question = {"id": "owner", "question": "Who owns the backup?"}
         self.responses.write_bytes(canonical([{"response": {"kind": "clarify", "questions": [question]}},

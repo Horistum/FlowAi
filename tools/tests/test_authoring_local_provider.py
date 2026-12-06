@@ -192,7 +192,7 @@ class LocalProviderPromptTests(unittest.TestCase):
             sampler = native.llama_sampler_init_grammar(model._model.vocab, grammar._grammar.encode(), b"root")
             self.assertTrue(sampler)
             try:
-                tokens = model.tokenize(canonical(doc).rstrip(b"\n"), add_bos=False)
+                tokens = model.tokenize(PROVIDER.compact(doc).encode(), add_bos=False)
                 for token in [*tokens, model.token_eos()]:
                     row = (native.llama_token_data * 1)(native.llama_token_data(token, 0, 0))
                     candidates = native.llama_token_data_array(row, 1, -1, False)
@@ -207,8 +207,16 @@ class LocalProviderPromptTests(unittest.TestCase):
         for version, field, allowed in (("2.0", "steps", True), ("2.0", "body", False),
                                         ("3.1", "body", True), ("3.1", "steps", False)):
             doc = {"intentVersion": version, "kind": "FlowIntentDocument", "name": "job",
-                   "workflows": [{"name": "main", "kind": "CUSTOM", field: []}]}
+                   "workflows": [{"kind": "CUSTOM", "name": "main", field: []}]}
             self.assertEqual(allowed, accepts({"normalizedIntent": doc}), (version, field))
+        action = {"kind": "operation", "id": "pack", "capability": "PACKAGE", "params": {"artifact": "bundle"}}
+        binding = {"kind": "value", "id": "label", "value": "archive"}
+        attempt = {"kind": "attempt", "id": "try_build", "body": [action], "onFailure": [binding],
+                   "disposition": "propagate"}
+        for statement in (action, binding, attempt):
+            doc = {"intentVersion": "3.1", "kind": "FlowIntentDocument", "name": "job",
+                   "workflows": [{"kind": "CUSTOM", "name": "main", "body": [statement]}]}
+            self.assertTrue(accepts({"normalizedIntent": doc}), statement)
         for size, allowed in ((1000, True), (1001, False)):
             text = "Ž" * size
             self.assertEqual(allowed, accepts({"kind": "cannot-plan", "reason": text}))
