@@ -106,6 +106,17 @@ class ProposalCommandTests {
         assertTrue("push: false" in workflow)
     }
 
+    @Test fun recoveryFromProducedBackupReachesTheJenkinsTargetDecision() = workspace { root ->
+        val recovery = File("examples/system-automation/data-recovery-rehearsal.proposal.json").readText()
+        val result = run(root, recovery, "--requirements",
+            "examples/system-automation/data-recovery-rehearsal.requirements.json", "--target", "jenkins")
+        assertEquals(0, result.exitCode)
+        assertEquals("accepted", result.review.semanticAcceptance)
+        assertEquals("review_only", result.review.targetDisposition)
+        assertFalse(result.review.renderAuthorized)
+        assertTrue(result.artifacts.none { it.role == CliArtifactRole.RENDERED_TARGET })
+    }
+
     @Test fun unsupportedTargetKeepsReviewEvidenceWithoutClaimingExecutableRendering() = workspace { root ->
         val result = run(root, valid, "--target", "tekton", "--render")
         assertEquals(3, result.exitCode)

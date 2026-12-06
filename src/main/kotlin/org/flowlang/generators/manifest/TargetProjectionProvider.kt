@@ -200,7 +200,7 @@ class TargetManifestGenerationPipeline(
 
     fun generate(request: TargetMaterializationRequest): TargetManifest {
         val rawPlan = request.plan
-        ExecutionPlanMaterializationValidator.requireValid(rawPlan, modules)
+        ExecutionPlanMaterializationValidator.requireValid(rawPlan, modules, request.intentOperands)
         val graphAuthorization = request.authorization.also { it.requireIntegrity() }
         require(graphAuthorization.executionPlan == rawPlan) {
             "Planning validation and canonical graph authorization disagree on the execution plan."
@@ -216,7 +216,7 @@ class TargetManifestGenerationPipeline(
 
     fun generateDiagnosticEvidence(request: TargetDiagnosticMaterializationRequest): TargetManifest {
         val rawPlan = request.plan
-        ExecutionPlanMaterializationValidator.requireValid(rawPlan, modules)
+        ExecutionPlanMaterializationValidator.requireValid(rawPlan, modules, request.intentOperands)
         val graphAuthorization = request.authorization.also { it.requireIntegrity() }
         require(graphAuthorization.executionPlan == rawPlan) {
             "Diagnostic planning validation and canonical graph authorization disagree on the execution plan."
