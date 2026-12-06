@@ -592,6 +592,14 @@ def verify_independent_scenarios(root, cli, work, config, sequence):
         require(payload["input"]["request"] == criteria["request"] and
                 "scenario-reviewer" not in str(payload), "The scenario scorecard reached the author")
 
+    checkout = loads(read(root / "conformance/goal-scenarios/checkout.capture.json"))
+    checkout["response"]["normalizedIntent"]["workflows"][0]["steps"][0]["params"]["branch"] = "main"
+    case = registered["checkout-1"]
+    # The independent reviewer forgot to check the branch. The original goal still requires it.
+    partial = {**case.criteria, "requirements": [r for r in case.criteria["requirements"] if r["id"] != "revision"]}
+    assess("checkout-source-revision", case._replace(criteria=partial), checkout, "properties-failed",
+           ["source:checkout-branch"])
+
     archive = loads(read(root / "conformance/authoring/backup-specified.proposal.json"))
     steps = archive["response"]["normalizedIntent"]["workflows"][0]["steps"]
     steps[0]["id"] = "arbitrary-capture-label"
@@ -724,10 +732,11 @@ def verify_independent_scenarios(root, cli, work, config, sequence):
     assess("repo-misdirected-merge", registered["repository-validation-1"], batch, "plan-outcomes-failed")
 
     wrong = work / "wrong-goal.json"
-    wrong.write_bytes(canonical(registered["readiness-1"][0]))
+    wrong.write_bytes(canonical(registered["readiness-1"].criteria))
     invalid = subprocess.run([author, "check", "--run", work / "readiness-paraphrase/session",
                               "--requirements", wrong, "--json"], capture_output=True)
-    require(invalid.returncode == 2, "A differently worded request reused another goal's scorecard")
+    require(invalid.returncode == 2 and b"Requirements must retain the complete original request" in invalid.stderr,
+            "A valid scorecard for another goal must fail on the request mismatch")
 
     verify_runtime_pull_request(root, cli, work)
 

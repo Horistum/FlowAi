@@ -237,6 +237,8 @@ def run(args, compiler):
                 floor = loads(read(out / "source-goal-review.json"))
                 require(floor["graphDigest"] == graph and floor["origin"] == "SOURCE_DECLARED", "Invalid source-goal review")
                 assessment["sourceGoalState"] = floor["state"]
+                assessment["unmetSourceRequirements"] = [item["id"] for item in floor["requirements"]
+                                                        if item["state"] != "SATISFIED"]
             print(json.dumps(assessment, ensure_ascii=False))
             return process["returncode"]
         if inputs.session_status:

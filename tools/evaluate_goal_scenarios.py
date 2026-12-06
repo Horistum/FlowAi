@@ -261,6 +261,11 @@ def _assess(author, root, session, process, criteria, target, worlds, action_dir
     row.update(status="properties-failed", planSetSha256=plan_sha, graphDigest=review["graphDigest"],
                proposalSha256=review["proposalSha256"], requirementsSha256=review["requirementsSha256"],
                unmet=[r["id"] for r in review["requirements"] if r["state"] != "SATISFIED"])
+    if "sourceGoalState" in review:
+        row["sourceGoalState"] = review["sourceGoalState"]
+        if review["sourceGoalState"] != "REQUIREMENTS_SATISFIED":
+            source_ids = review.get("unmetSourceRequirements") or [review["sourceGoalState"]]
+            row["unmet"].extend("source:" + name for name in source_ids)
     row["unmet"].extend("ambiguous-operand:" + field for field in ambiguous)
     intent = loads(proposal_bytes)["response"]["normalizedIntent"] if allowed_parameters or plan_probe else None
     if allowed_parameters:

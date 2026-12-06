@@ -458,7 +458,7 @@ git -C /tmp/flow-scenario-checkout checkout --detach 11d5960a326750d5838078e36cf
 
 To run just the English and Czech backup formulations with the same private criteria, append `--trial archive-2 --trial archive-3`. The report records the two selected trial IDs and the size of the full portfolio. An unknown or duplicate ID stops the run before authoring.
 
-Set `FLOW_AUTHOR_CONFIG` to a configured provider JSON file. The default total cost allowance is zero for local inference. For a priced provider, supply a total allowance in `--max-cost-microusd`. To score the same saved sessions again without contacting a provider, replace `--config "$FLOW_AUTHOR_CONFIG"` with `--sessions scenario-results` and choose a new output directory. Read `report.json` for author outcomes, `review.json` for compiler findings, `plan-outcomes.json` for service simulations, and `outcomes.json` for the checkout action’s observed file digests. An unmet scenario returns exit 4.
+Set `FLOW_AUTHOR_CONFIG` to a configured provider JSON file. The default total cost allowance is zero for local inference. For a priced provider, supply a total allowance in `--max-cost-microusd`. To score the same saved sessions again without contacting a provider, replace `--config "$FLOW_AUTHOR_CONFIG"` with `--sessions scenario-results` and choose a new output directory. Read `report.json` for author outcomes, `review.json` for compiler findings, `plan-outcomes.json` for service simulations, and `outcomes.json` for the checkout action’s observed file digests. An unmet scenario returns exit 4. A failed requirement from the original goal appears in `unmet` as `source:<requirement-id>`, even if the independent criteria all passed.
 
 | Scenario result | Evidence |
 | --- | --- |
