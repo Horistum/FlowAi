@@ -201,11 +201,13 @@ def _assess(author, root, session, process, criteria, target, worlds, action_dir
         return row
     proposal_bytes = read(proposed["proposalFile"])
     proposal_sha = digest(proposal_bytes)
-    plans = loads(read(proposed["planFile"]))
+    plan_bytes = read(proposed["planFile"])
+    plans = loads(plan_bytes)
     operations = list(compiled_operations(plans))
     criteria, ambiguous = bind_parameter_names(criteria, aliases or {}, operations)
     private = root / "requirements.json"
-    private.write_bytes(canonical(criteria))
+    criteria_bytes = canonical(criteria)
+    private.write_bytes(criteria_bytes)
     code, stdout, stderr = call(author, "check", "--run", session, "--requirements", private, "--json")
     if not stdout or code == 2:
         return dict(row, status="review-error", detail=stderr.strip() or stdout.strip())
@@ -213,7 +215,13 @@ def _assess(author, root, session, process, criteria, target, worlds, action_dir
     if review.get("graphDigest") != proposed.get("graphDigest") or review.get("proposalSha256") != proposal_sha:
         return dict(row, status="session-changed")
     (root / "review.json").write_bytes(canonical(review))
-    row.update(status="properties-failed", graphDigest=review["graphDigest"],
+    if review.get("requirementsSha256") != digest(criteria_bytes):
+        return dict(row, status="review-error", detail="The compiler reviewed different scenario requirements")
+    plan_sha = digest(plan_bytes)
+    if review.get("planSetSha256") != plan_sha:
+        return dict(row, status="plan-not-reproduced", savedPlanSetSha256=plan_sha,
+                    reviewedPlanSetSha256=review.get("planSetSha256"))
+    row.update(status="properties-failed", planSetSha256=plan_sha, graphDigest=review["graphDigest"],
                proposalSha256=review["proposalSha256"], requirementsSha256=review["requirementsSha256"],
                unmet=[r["id"] for r in review["requirements"] if r["state"] != "SATISFIED"])
     row["unmet"].extend("ambiguous-operand:" + field for field in ambiguous)
@@ -260,6 +268,16 @@ def _assess(author, root, session, process, criteria, target, worlds, action_dir
     return row
 
 
+def select_trials(trials, requested):
+    if not requested:
+        return trials
+    selected = set(requested)
+    unknown = selected.difference(case[0] for case in trials)
+    require(not unknown, "Unknown scenario trial: " + ", ".join(sorted(unknown)))
+    require(len(selected) == len(requested), "Duplicate scenario trial selection")
+    return [case for case in trials if case[0] in selected]
+
+
 def evaluate(args):
     author = args.author.resolve()
     compiler = str(author.with_name("flow-core"))
@@ -267,7 +285,8 @@ def evaluate(args):
                for row in read_capability_catalog([compiler], 120)}
     portfolio_data = read(args.portfolio)
     portfolio = loads(portfolio_data)
-    trials = list(cases(portfolio, catalog.keys(), include_probes=True))
+    portfolio_trials = list(cases(portfolio, catalog.keys(), include_probes=True))
+    trials = select_trials(portfolio_trials, args.trial)
     for capability, fields in portfolio.get("parameterAliases", {}).items():
         for name, alternatives in fields.items():
             require({name, *alternatives} <= catalog[capability], "Unrecognized parameter in scenario alternatives")
@@ -291,7 +310,8 @@ def evaluate(args):
     if args.sessions:
         require(args.sessions.is_dir() and not root.is_relative_to(args.sessions.resolve()), "Choose an output outside the saved trials")
     root.mkdir(exist_ok=False)
-    report = dict(mode="live" if config_path else "recheck", portfolioSha256=digest(portfolio_data), planned=len(trials), trials=[])
+    report = dict(mode="live" if config_path else "recheck", portfolioSha256=digest(portfolio_data),
+                  portfolioTrials=len(portfolio_trials), planned=len(trials), selectedTrialIds=[t[0] for t in trials], trials=[])
     for name, criteria, target, fixture, declared, plan_probe in trials:
         saved = args.sessions.resolve() / name / "session" if args.sessions else None
         row = trial(author, root / name, config_path, criteria, target, worlds.get(fixture), args.action_dir, declared, saved,
@@ -312,6 +332,7 @@ if __name__ == "__main__":
     source.add_argument("--config", type=Path, help="Start a fresh session per formulation")
     source.add_argument("--sessions", type=Path, help="Reassess saved live trial directories without contacting the provider")
     parser.add_argument("--portfolio", type=Path, default=Path(__file__).resolve().parents[1] / "conformance/goal-scenarios/portfolio.json")
+    parser.add_argument("--trial", action="append", metavar="ID", help="Run one numbered formulation, e.g. archive-3. Repeat to select several.")
     parser.add_argument("--action-dir", type=Path, help="Local checkout action for scenarios that require runtime evidence")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--max-cost-microusd", type=int, default=0, help="Suite-wide cost allowance, zero for local inference")

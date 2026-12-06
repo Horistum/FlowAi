@@ -229,6 +229,8 @@ def run(args, compiler):
                           "requirementsSha256": digest(inputs.criteria), "state": report["state"],
                           "requirements": report["requirements"], "diagnostics": review["diagnostics"],
                           "reviewItems": review["reviewItems"], "exitCode": process["returncode"]}
+            if graph:
+                assessment["planSetSha256"] = digest((out / "workflow-execution-plan-set.json").read_bytes())
             assessment["unmetChecks"] = {rule["id"]: rule["check"] for rule, finding in zip(rules, report["requirements"])
                                          if finding["state"] not in ("SATISFIED", "NOT_EVALUATED")}
             if "source-goal-review.json" in review["artifacts"]:

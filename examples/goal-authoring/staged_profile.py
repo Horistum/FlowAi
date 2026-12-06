@@ -1,4 +1,5 @@
 """Author a workflow outline, then bind the arguments of exactly those operations."""
+from collections import Counter
 from dataclasses import dataclass
 import json
 import re
@@ -186,6 +187,9 @@ class OperationFields:
             # exact quoted spans elsewhere in the request are still admissible.
             arguments = GroundedArguments({**original, "request": {**original["request"], "userText": self.slots[key].evidence}})
         definitions = arguments.definitions(missing)
+        if key:
+            # Boolean decoding admits only grounded literals. Another clause can supply their value.
+            definitions["booleanArgument"] = self.dialogue.arguments.boolean_definition(missing)
         steps = {}
         for name, slot in self.slots.items():
             if key and name != key:
@@ -317,10 +321,11 @@ class SlotArguments:
 class ClauseSelection:
     """Give every sentence an answer slot so a short outline cannot silently skip the rest."""
 
-    markers = ("@context", "@manual", "@handler", "@retry", "@branch", "@order")
-
     def __init__(self, outline):
         self.outline = outline
+        self.markers = ("@context", "@manual", "@handler", "@retry", "@order")
+        if any(outline.predicates.values()):
+            self.markers += ("@branch",)
         text = outline.inputs["request"]["userText"]
         # Split at sentence/paragraph boundaries, retaining punctuation and URLs.
         # A quoted label can itself contain a sentence. Keep it intact as evidence.
@@ -338,74 +343,103 @@ class ClauseSelection:
             clauses.append(clause)
         self.clauses = {f"c{i}": s for i, s in enumerate(clauses, 1)}
 
+    @staticmethod
+    def anchors(sentence):
+        # Two occurrences of the same word can introduce work on different resources.
+        return {f"{i}:{word}": word for i, word in enumerate(sentence.split(), 1)}
+
     def schema(self):
-        choices = [*self.outline.choices, *(marker for marker in self.markers if marker != "@context")]
-        decision = {"oneOf": [
-            {"type": "array", "minItems": 1, "maxItems": 1, "items": {"const": "@context"}},
-            {"type": "array", "minItems": 1, "items": {"enum": choices}},
-        ]}
-        return {"oneOf": [record({k: decision for k in self.clauses}), QUESTION, LIMITATION]}
+        simple = {"enum": [*self.outline.choices, *self.markers]}
+        fields = {}
+        for key, sentence in self.clauses.items():
+            anchors = self.anchors(sentence)
+            operation = record({"at": {"enum": list(anchors)}, "do": {"$ref": "#/$defs/action"}})
+            compound = {"type": "array", "minItems": 2,
+                        "items": {"oneOf": [operation, {"enum": list(self.markers[1:])}]}}
+            # Each action needs its own source occurrence and each control can appear once.
+            # Large native bounded repetitions are expensive. The reader enforces this limit too.
+            maximum = len(anchors) + len(self.markers) - 1
+            if maximum <= 64:
+                compound["maxItems"] = maximum
+            fields[key] = {"oneOf": [{"$ref": "#/$defs/simple"}, compound]}
+        return {"$defs": {"simple": simple, "action": {"enum": list(self.outline.choices)}},
+                "oneOf": [record(fields), QUESTION, LIMITATION]}
 
     def messages(self):
-        rows = [f"{key}: {choice.guide}" for key, choice in self.outline.choices.items()]
+        inventory = [f"{name}: {self.outline.capabilities[choice.selector['capability']]['description']}"
+                     for name, choice in self.outline.choices.items()]
         instructions = (
-            "For EACH numbered sentence, choose the smallest set of actions and controls it explicitly asks for. "
-            "Use names from the inventory. An explicitly requested tool should use its matching module action. "
-            "A human decision is APPROVE. Repeated mentions of existing actions, exclusions, audience and policy "
-            "alone are @context, by itself. Never choose an action for a prohibition or to restate a prior action. "
-            "A manual trigger is @manual. A sentence introducing actions to run only on "
-            "failure needs @handler together with those actions. A simple stop on failure needs only @context. "
-            "Use @retry for bounded retries, @branch for a Boolean data decision, and @order if actions must "
-            "be rearranged across sentences. For work needing a missing address, API contract, parameter or "
-            "other user decision, ask a specific question instead of guessing. Return a limitation for "
-            "unsupported controls or actions. Use every answer already supplied.\n"
-            "An instruction to repeat an earlier step introduces @retry, not another operation. A failure-only "
-            "instruction introduces @handler and the action to take on exhaustion. Do not select unrelated operations.\n"
-            "Inventory:\n" + "\n".join(rows))
+            "Read the ticket and label each numbered sentence. For one action return a single inventory name as "
+            "a JSON string. For a prohibition, background or simple stop on failure return '@context'. "
+            "Choose one implementation per occurrence. Prefer a portable action unless the ticket needs a named "
+            "implementation. A manual trigger is @manual, repeated attempts @retry, a failure-only action @handler, "
+            "a decision based on a Boolean output @branch, and rearrangement for execution order @order. "
+            "Only for multiple actions or controls in one sentence use an array. Each action in the array has "
+            "an at key (one-based word position, colon, exact word) and a do key naming its operation. "
+            'The usual response looks like {"c1":"<action name>","c2":"@context"}. '
+            'Use {"at":"2:word","do":"<action name>"} only inside a compound decision. '
+            "Anchor distinct actions at distinct verbs or resources. Use a single control string for a control alone. "
+            "An instruction that repeats an earlier step adds @retry without a second copy of the action. "
+            "Ask one focused question when required information is missing. State a limitation for unsupported work. "
+            "Use all previous answers.\nInventory:\n" + "\n".join(inventory))
         messages = self.outline.conversation(instructions)
-        messages[1]["content"] += "\n\nNumbered sentences:\n" + json.dumps(self.clauses, ensure_ascii=False)
+        messages[1]["content"] += "\n\nSentences to label:\n" + json.dumps(self.clauses, ensure_ascii=False)
         return messages
+
+    def decisions(self, sentence, value):
+        if isinstance(value, str) and (value in self.markers or value in self.outline.choices):
+            return [(value, sentence)]
+        anchors = self.anchors(sentence)
+        if not isinstance(value, list) or not 2 <= len(value) <= len(anchors) + len(self.markers) - 1:
+            raise ValueError("Expected one decision or a compound source sentence.")
+        selected = []
+        seen = set()
+        for item in value:
+            if isinstance(item, str) and item in self.markers[1:]:
+                identity, name, evidence = item, item, sentence
+            elif (isinstance(item, dict) and set(item) == {"at", "do"} and isinstance(item["at"], str)
+                  and item["at"] in anchors and isinstance(item["do"], str) and item["do"] in self.outline.choices):
+                identity, name, evidence = item["at"], item["do"], anchors[item["at"]]
+            else:
+                raise ValueError("Every compound operation needs an anchor in its own sentence and an installed choice.")
+            if identity in seen:
+                raise ValueError("A source occurrence or control was selected twice in one sentence.")
+            seen.add(identity)
+            selected.append((name, evidence))
+        return selected
 
     def next(self, selection):
         if not isinstance(selection, dict) or selection.keys() != self.clauses.keys():
             raise ValueError("Expected an operation selection for every source sentence.")
-        operations, handlers, retry_clauses, markers = {}, {}, [], set()
+        operations, handlers, markers = {}, {}, Counter()
         for clause, sentence in self.clauses.items():
-            decisions = selection[clause]
-            if not isinstance(decisions, list) or not decisions:
-                raise ValueError("Missing an explicit decision for a source sentence.")
-            if "@context" in decisions and decisions != ["@context"]:
-                raise ValueError("A context-only sentence cannot also introduce operations or controls.")
-            if "@retry" in decisions:
-                retry_clauses.append(clause)
             selected = []
-            for name in decisions:
+            decisions = self.decisions(sentence, selection[clause])
+            for name, evidence in decisions:
                 if name in self.markers:
-                    markers.add(name)
-                elif name in self.outline.choices:
+                    markers[name] += 1
+                else:
                     if len(operations) >= MAX_STATEMENTS:
                         raise ValueError("Selected workflow exceeds the Intent statement limit.")
                     key = f"s{len(operations) + 1}"
                     selected.append(key)
-                    operations[key] = {"do": name, "for": sentence}
-                else:
-                    raise ValueError("Unknown operation in a source sentence.")
-            if "@handler" in decisions:
+                    operations[key] = {"do": name, "for": evidence}
+            if any(name == "@handler" for name, _ in decisions):
                 if not selected:
                     raise ValueError("A failure handler must select at least one operation.")
                 handlers[clause] = selected
         if not operations:
             raise ValueError("No requested operation was identified across the source sentences.")
         manual = "@manual" in markers
-        if not markers.intersection({"@handler", "@retry", "@branch", "@order"}):
+        if {"@handler", "@retry", "@branch", "@order"}.isdisjoint(markers):
             return self.outline.details({"manual": manual, "body": list(operations.values())})
-        return OutlineLayout(self.outline, operations, handlers, manual, markers, retry_clauses)
+        return OutlineLayout(self.outline, operations, handlers, manual, markers)
 
 
 class OutlineLayout:
     """Compose selected occurrences without asking the model to enumerate their arguments again."""
 
-    def __init__(self, dialogue, operations, handlers, manual, markers, retry_clauses):
+    def __init__(self, dialogue, operations, handlers, manual, markers):
         self.dialogue = dialogue
         self.operations = operations
         self.handlers = handlers
@@ -413,9 +447,9 @@ class OutlineLayout:
         self.markers = markers
         handler_ids = {key for group in handlers.values() for key in group}
         self.ordinary = [key for key in operations if key not in handler_ids]
-        self.failure_only = bool(handlers and self.ordinary and not markers.intersection({"@retry", "@branch", "@order"}))
-        self.retry_with_handler = (len(retry_clauses) == len(handlers) == len(self.ordinary) == 1
-                                   and not markers.intersection({"@branch", "@order"}))
+        self.failure_only = bool(handlers and self.ordinary and {"@retry", "@branch", "@order"}.isdisjoint(markers))
+        self.retry_with_handler = (markers["@retry"] == len(handlers) == len(self.ordinary) == 1
+                                   and {"@branch", "@order"}.isdisjoint(markers))
 
     def schema(self):
         if self.failure_only:
@@ -423,7 +457,12 @@ class OutlineLayout:
             bounds = record({"first": slot, "last": slot, "disposition": {"enum": ["propagate", "recover"]}})
             return {"oneOf": [record(dict.fromkeys(self.handlers, bounds)), QUESTION, LIMITATION]}
         outline = self.dialogue.schema()
-        outline["$defs"]["statement"]["oneOf"][0] = {"enum": list(self.operations)}
+        controls = {"attempt": "@handler", "retry": "@retry", "if": "@branch"}
+        statements = [{"enum": list(self.operations)}]
+        for form in outline["$defs"]["statement"]["oneOf"][1:]:
+            if any(marker in self.markers and field in form["properties"] for field, marker in controls.items()):
+                statements.append(form)
+        outline["$defs"]["statement"]["oneOf"] = statements
         outline["oneOf"][0] = record({"body": block()})
         if self.retry_with_handler:
             slot = {"enum": self.ordinary}
@@ -487,10 +526,12 @@ class OutlineLayout:
                                           "disposition": region["disposition"]}
             body = [by_start.get(k, self.operations[k]) for k in self.ordinary if k in by_start or k not in covered]
         else:
-            used, predicates, controls = [], [], set()
+            used, predicates, controls = [], [], Counter()
             handlers = {key for group in self.handlers.values() for key in group}
 
-            def expand(group, in_handler=False, depth=0):
+            handler_groups = []
+
+            def expand(group, handler_members=None, depth=0):
                 if depth > MAX_DEPTH:
                     raise ValueError("Workflow layout exceeds the Intent nesting limit.")
                 if not isinstance(group, list):
@@ -498,8 +539,10 @@ class OutlineLayout:
                 result = []
                 for node in group:
                     if isinstance(node, str) and node in self.operations:
-                        if handlers and (node in handlers) != in_handler:
+                        if handlers and (node in handlers) != (handler_members is not None):
                             raise ValueError("Failure-only work moved outside a failure handler.")
+                        if handler_members is not None:
+                            handler_members.add(node)
                         used.append(node)
                         result.append(self.operations[node])
                     elif isinstance(node, dict):
@@ -507,13 +550,17 @@ class OutlineLayout:
                         # JSON object member order has no control-flow meaning.
                         for arm in ("attempt", "retry", "onFailure", "then", "otherwise"):
                             if arm in node:
-                                expanded[arm] = expand(node[arm], in_handler or arm == "onFailure", depth + 1)
+                                members = handler_members
+                                if arm == "onFailure":
+                                    members = set()
+                                    handler_groups.append(members)
+                                expanded[arm] = expand(node[arm], members, depth + 1)
                         if "retry" in expanded:
-                            controls.add("@retry")
+                            controls["@retry"] += 1
                         if "onFailure" in expanded:
-                            controls.add("@handler")
+                            controls["@handler"] += 1
                         if "if" in expanded:
-                            controls.add("@branch")
+                            controls["@branch"] += 1
                             predicates.append(expanded)
                         result.append(expanded)
                     else:
@@ -523,10 +570,12 @@ class OutlineLayout:
             if not isinstance(layout, dict) or set(layout) != {"body"}:
                 raise ValueError("Expected an operation layout.")
             body = expand(layout["body"])
-            if controls != self.markers.intersection({"@retry", "@handler", "@branch"}):
+            if any(controls[k] != self.markers[k] for k in ("@retry", "@handler", "@branch")):
                 raise ValueError("The operation layout added or omitted selected controls.")
             if sorted(used) != sorted(self.operations):
                 raise ValueError("The operation layout omitted or repeated a selected occurrence.")
+            if {frozenset(group) for group in handler_groups} != {frozenset(group) for group in self.handlers.values()}:
+                raise ValueError("The operation layout mixed occurrences from distinct failure handlers.")
             ordinal = {key: f"s{i}" for i, key in enumerate(used, 1)}
             for predicate in predicates:
                 ref = predicate["if"]

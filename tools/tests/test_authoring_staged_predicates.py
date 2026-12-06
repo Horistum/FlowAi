@@ -38,7 +38,7 @@ class StagedPredicateTests(unittest.TestCase):
 
     def test_reordered_boolean_producers_keep_their_semantic_identity(self):
         clauses = ClauseSelection(StagedDialogue(self.payload))
-        layout = clauses.next({"c1": ["reader.check"], "c2": ["reader.check"], "c3": ["@branch", "VERIFY"]})
+        layout = clauses.next({"c1": "reader.check", "c2": "reader.check", "c3": ["@branch", {"at": "1:Check", "do": "VERIFY"}]})
         fields = layout.next({"body": ["s2", "s1", {"if": "s2.ready", "then": ["s3"], "otherwise": []}]})
         reply = fields.reply({"s1": {"resource": "south"}, "s2": {"resource": "north"}, "s3": {"resource": "east"}})
         south, north, conditional = reply["normalizedIntent"]["workflows"][0]["body"]
@@ -49,6 +49,6 @@ class StagedPredicateTests(unittest.TestCase):
 
     def test_general_layout_cannot_move_a_failure_handler_to_the_main_path(self):
         clauses = ClauseSelection(StagedDialogue(self.payload))
-        layout = clauses.next({"c1": ["reader.check"], "c2": ["@handler", "VERIFY"], "c3": ["@order", "VERIFY"]})
+        layout = clauses.next({"c1": "reader.check", "c2": ["@handler", {"at": "1:Read", "do": "VERIFY"}], "c3": ["@order", {"at": "1:Check", "do": "VERIFY"}]})
         with self.assertRaisesRegex(ValueError, "outside"):
             layout.next({"body": ["s1", "s2", "s3"]})

@@ -76,6 +76,9 @@ class GroundedArguments:
         # Constrain the decoder before asking the model for a value. A word
         # such as "local" can be a text argument but cannot be a Boolean.
         missing = missing or record({"ask": {"type": "string", "minLength": 1}})
+        return {"argument": self.schema(missing), "booleanArgument": self.boolean_definition(missing)}
+
+    def boolean_definition(self, missing):
         forms = []
         values = sorted(self.atoms & {"true", "false"})
         if values:
@@ -85,7 +88,7 @@ class GroundedArguments:
         if pointers:
             forms.append(record({"context": {"enum": pointers}}))
         forms.append(missing)
-        return {"argument": self.schema(missing), "booleanArgument": {"oneOf": forms}}
+        return {"oneOf": forms}
 
     def resolve(self, ref):
         if isinstance(ref, str) and ref in self.atoms:

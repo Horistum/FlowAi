@@ -54,7 +54,7 @@ flow-author plan 'Back up ledger-live into cold-vault. After human approval, res
 flow-author status --run rehearsal-draft
 ```
 
-For a multi-sentence goal, the provider asks the model to assign catalog operations or control decisions to each sentence. The model then binds the parameters of one operation at a time using the goal, its context, the user's answers and visible earlier results. When the selected operations require a failure region or a different execution order, the model also supplies the layout. All passes in one provider call share its completion-token allowance. The provider can ask for an unresolved input such as a service address.
+For a multi-sentence goal, the staged provider asks the model for one action or control per sentence. A compound sentence can introduce several actions. Each then needs a distinct indexed word from that sentence. This permits repeated actions on different resources and catches an action and its implementation assigned to the same occurrence. The layout must retain the number of selected retries, branches and handlers and keep each handler’s selected operations together. The model then binds the parameters of one operation at a time using the goal, its context, the user's answers and visible earlier results. When the selected operations require a failure region or a different execution order, the model also supplies the layout. All passes in one provider call share its completion-token allowance. The provider can ask for an unresolved input such as a service address.
 
 The staged vocabulary supports a manual trigger, human approval, ordered operations, fixed retries, scoped failure handlers and branches based on a required Boolean output of a preceding bound action. A result from an attempt arm stays in that arm. An action's named outputs come from the installed module catalog. The bundled modules declare `ok` as optional. To branch on a Boolean value, select a module action whose output contract guarantees that value. For a step that should run only after the preceding operation succeeds, use an ordinary sequence. An attempt with a failure handler can report the failure or recover from it. General schedules and configured systems are available in the full profile. Independent review can check data flow, failure disposition and trigger kinds on the compiled graph. For the manual-only case, `{"kind":"trigger-kinds","kinds":["MANUAL"]}` checks each workflow's registered triggers. [Request fidelity checks](REQUEST_FIDELITY_REVIEW.md)
 
@@ -456,11 +456,14 @@ git -C /tmp/flow-scenario-checkout checkout --detach 11d5960a326750d5838078e36cf
   --action-dir /tmp/flow-scenario-checkout --out scenario-results
 ```
 
+To run just the English and Czech backup formulations with the same private criteria, append `--trial archive-2 --trial archive-3`. The report records the two selected trial IDs and the size of the full portfolio. An unknown or duplicate ID stops the run before authoring.
+
 Set `FLOW_AUTHOR_CONFIG` to a configured provider JSON file. The default total cost allowance is zero for local inference. For a priced provider, supply a total allowance in `--max-cost-microusd`. To score the same saved sessions again without contacting a provider, replace `--config "$FLOW_AUTHOR_CONFIG"` with `--sessions scenario-results` and choose a new output directory. Read `report.json` for author outcomes, `review.json` for compiler findings, `plan-outcomes.json` for service simulations, and `outcomes.json` for the checkout action’s observed file digests. An unmet scenario returns exit 4.
 
 | Scenario result | Evidence |
 | --- | --- |
 | `plan-verified` | The compiled plan satisfies the specified properties. For recovery this includes the protected operations, failure-only handler, retry bounds and terminal disposition. |
+| `plan-not-reproduced` | The independent compiler review produced a different plan-set digest, or supplied no digest. The report keeps both values and withholds the simulation verdict. |
 | `plan-simulated` | The compiled operations and control flow satisfied the specified requirements and all service simulation worlds. |
 | `plan-outcomes-failed` | At least one compiled-plan world violated an expected resource, output, effect, notification or failure outcome. |
 | `plan-simulation-unsupported` | The bounded simulator could not interpret a plan representation. This case contributes no passing evidence. |
