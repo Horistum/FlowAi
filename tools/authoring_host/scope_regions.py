@@ -57,7 +57,7 @@ def scoped_tasks(nodes):
                     base[field] = bool(handler and handler[-1]["kind"] == "fail" and handler[-1].get("detail") == "error")
                 else:
                     base[field] = node.get(field)
-            require("errorHandlers.finally" not in node.get("requiredCapabilities", []),
+            require(kind != "try" or node.get("body"),
                     "Workflow-wide failure policy requires independent requirements")
             start = len(result)
             for arm in arms:

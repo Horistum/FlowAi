@@ -37,8 +37,12 @@ def read_work(answer, available):
 def literal(binding, field, answer):
     kind = binding["inputs"][field]
     raw = answer.strip()
-    value = raw if kind == "text" else loads(raw)
-    require(KINDS[type(value)] in binding["literalKinds"][kind], f"Enter a literal for {field} of type {kind}")
+    return _checked_literal(binding, field, raw if kind == "text" else loads(raw))
+
+
+def _checked_literal(binding, field, value):
+    kind = binding["inputs"][field]
+    require(KINDS[type(value)] in binding["literalKinds"].get(kind, ()), f"Enter a literal for {field} of type {kind}")
 
     def check(item):
         if isinstance(item, str):
@@ -162,11 +166,7 @@ def _named_inputs(binding, supplied):
     checked = {}
     for name, value in supplied.items():
         require(name in binding["inputs"] and name not in binding["sensitiveInputs"], "Unknown or sensitive scoped input")
-        kind = binding["inputs"][name]
-        require(KINDS[type(value)] in binding["literalKinds"].get(kind, ()), f"Wrong literal type for {name}")
-        checked[name] = literal(binding, name, value if kind == "text" else canonical(value))
-        require(canonical(value) == canonical(checked[name]) or (type(value) is float and checked[name] == value),
-                f"The literal for {name} cannot be preserved")
+        checked[name] = _checked_literal(binding, name, value)
     return checked
 
 
@@ -386,6 +386,21 @@ def _validate_connections(item, previous, bindings):
                 and consumer["inputs"][field] in (output_type, "any"), "The selected output is unavailable or has an incompatible input type")
 
 
+def _check_declaration(item, previous, bindings):
+    binding = bindings.get(item["uses"])
+    require(binding and item["capability"] in binding["capabilities"], "Choose an installed action and one of its capabilities")
+    _validate_connections(item, previous, bindings)
+    _named_inputs(binding, item["inputs"])
+
+
+def validate_declarations(source, contracts):
+    declarations = source.get("declarations", [])
+    if declarations:
+        bindings = {row["uses"]: row for row in contracts["moduleBindings"]}
+        for index, item in enumerate(declarations):
+            _check_declaration(item, declarations[:index], bindings)
+
+
 def assess(source, contracts, answers):
     source = dict(source)
     following = source.pop("following", []) or []
@@ -412,10 +427,7 @@ def assess(source, contracts, answers):
             require(len(declarations) < 16, "A scoped sequence supports up to 16 operations")
             item = loads(packet["answer"])
             _from_declaration(item, source)
-            binding = bindings.get(item["uses"])
-            _validate_connections(item, declarations, bindings)
-            require(binding and item["capability"] in binding["capabilities"], "Choose an installed action and one of its capabilities")
-            _named_inputs(binding, item["inputs"])
+            _check_declaration(item, declarations, bindings)
             if not declarations:
                 require(item["uses"].partition(".")[0].casefold() == source["implementation"].casefold(),
                         "The first action must belong to the requested implementation")

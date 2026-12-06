@@ -108,7 +108,7 @@ def verify(root, cli, work, config, sequence, counter):
     extra = command(4, "plan", "--from-scope", folder, "--config", cfg, "--out", work / "extra")
     require(extra["status"] == "scope-mismatch" and "planFile" not in extra, "The cluster name became an implicit namespace")
     verify_scoped_sequence(work, cfg, sequence, command, proposal)
-    verify_scoped_branches(root, work, cfg, sequence, command)
+    verify_scoped_branches(root, cli, work, cfg, sequence, command)
     verify_external_scope(cli, work, config, sequence, command, proposal)
     counter.unlink(missing_ok=True)
 
@@ -242,6 +242,14 @@ def verify_scoped_sequence(work, config, sequence, command, template):
     answer(folder, "scope-step-2", json.dumps(second))
     ready = answer(folder, "scope-step-3", "done")
     require(ready["status"] == "scope-ready" and len(ready["infrastructureScope"]["operations"]) == 2, "Lost a declared operation")
+    declared = work / "ordered-steps.json"
+    declared.write_text(json.dumps([first, second]))
+    from_file = command(3, "plan", "Run git on the existing Praha to checkout url " + url,
+                        "--target", "jenkins", "--scope-file", declared, "--out", work / "file-scope")
+    require(from_file["status"] == "scope-ready" and
+            [step["parameters"] for step in from_file["infrastructureScope"]["operations"]] == [first["inputs"], second["inputs"]] and
+            from_file["infrastructureScope"]["operations"][1]["valueFrom"] == second["valueFrom"],
+            "Structured scope lost an optional operand or producer output")
     intent["systems"].append({"name": "installer", "type": "helm", "config": {}})
     intent["workflows"][0]["steps"].append(deploy)
     sequence([proposal])
@@ -254,8 +262,9 @@ def verify_scoped_sequence(work, config, sequence, command, template):
         require(bad["status"] != "plan-ready-for-review" and not bad.get("renderAuthorized"), "An incorrect value source was accepted")
 
 
-def verify_scoped_branches(root, work, cfg, sequence, command):
-    """A conditional scope distinguishes the same module call on opposite arms."""
+def verify_scoped_branches(root, cli, work, cfg, sequence, command):
+    """Exercise retained branch and retry scopes against actual compiler projections."""
+    from authoring_host.scope_regions import match_tasks
     source = loads(read(root / "conformance/structured-authoring/maintenance-window.proposal.json"))
     intent = source["response"]["normalizedIntent"]
     intent["systems"] = [{"name": "endpoint", "type": "rest", "config": {}}]
@@ -283,3 +292,18 @@ def verify_scoped_branches(root, work, cfg, sequence, command):
         view = command(code, "plan", "--from-scope", folder, "--config", cfg, "--out", work / ("window-" + name))
         expected = "plan-ready-for-review" if code == 3 else "scope-mismatch"
         require(view["status"] == expected and not view.get("renderAuthorized"), "Incorrect compiled branch review")
+
+    retry_review = work / "native-failure-region"
+    subprocess.run([cli, "proposal", root / "conformance/failure-regions/infrastructure-readiness.proposal.json",
+                    "--out", retry_review], check=True, stdout=subprocess.DEVNULL, timeout=120)
+    plan = loads(read(retry_review / "workflow-execution-plan-set.json"))["workflows"][0]["canonicalPlan"]
+    attempt, = [node for node in plan["nodes"] if node["kind"] == "try"]
+    protected = {"node": 1, "kind": "try", "arm": "body", "propagate": True}
+    retry = {"node": 2, "kind": "retry", "arm": "body", "max": 3, "delay": "5s", "backoff": "fixed"}
+    expected = [{"regionPath": [protected]}, {"regionPath": [protected, retry]},
+                {"regionPath": [dict(protected, arm="errorHandler")]}]
+    matched, problem = match_tasks([attempt], expected)
+    require(problem is None and [node["semanticCapability"] for node in matched] == ["PROVISION", "VERIFY", "NOTIFY"],
+            "The scoped author could not review the compiler's native retry and failure handler")
+    retry["max"] = 2
+    require(match_tasks([attempt], expected)[1], "The native retry limit was accepted under a different scope")

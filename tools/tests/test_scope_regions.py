@@ -14,7 +14,7 @@ class ScopeRegionTests(unittest.TestCase):
         task = {"kind": "task", "module": "kubernetes", "action": "get"}
         notice = {"kind": "notification", "module": "mail", "action": "send"}
         retry = {"kind": "retry", "max": 3, "delay": "5s", "backoff": "fixed", "body": [task]}
-        node = {"kind": "try", "body": [retry], "errorHandler": [notice, {"kind": "fail", "detail": "error"}]}
+        node = {"kind": "try", "requiredCapabilities": ["errorHandlers.finally"], "body": [retry], "errorHandler": [notice, {"kind": "fail", "detail": "error"}]}
         body = {"node": 1, "kind": "try", "arm": "body", "propagate": True}
         nested = {"node": 1, "kind": "retry", "arm": "body", "max": 3, "delay": "5s", "backoff": "fixed"}
         scope = [{"regionPath": [body, nested]}, {"regionPath": [dict(body, arm="errorHandler")]}]
@@ -25,6 +25,7 @@ class ScopeRegionTests(unittest.TestCase):
             mutant = copy.deepcopy(node)
             mutant["body"][0][field] = value
             self.assertIsNotNone(match_tasks([mutant], scope)[1])
+        self.assertIsNotNone(match_tasks([dict(node, body=[])], scope)[1])
         self.assertIsNotNone(match_tasks([dict(node, errorHandler=[notice])], scope)[1])
         self.assertIsNotNone(match_tasks([dict(node, body=[retry, notice])], scope)[1])
         self.assertIsNotNone(match_tasks([node, {"kind": "approval"}], scope)[1])

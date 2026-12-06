@@ -98,6 +98,7 @@ def start(config, request_data, requirements_data, directory, *, target=None, re
     if scope or config["provider"].get("includeModuleBindings"):
         contracts["moduleBindings"] = module_bindings(config)
         if scope:
+            infrastructure.validate_declarations(scope, contracts)
             infrastructure.retain_named_fields(scope, contracts["moduleBindings"], request["userText"])
     if investigation_config is not None and investigation_config["formatVersion"] == 2:
         from . import discovery_bindings
@@ -192,6 +193,7 @@ def _start_scope_only(request, request_data, directory, target, render, scope_st
     contracts = {"infrastructureGoal": infrastructure.capture(source, target, context.get("target"), targets, scope_steps,
                                                                 request["userText"] if context.get("operationScope") else None),
                  "moduleBindings": module_bindings(compiler), "scopeTargets": targets, "capabilityCatalog": capability_catalog(compiler)}
+    infrastructure.validate_declarations(contracts["infrastructureGoal"], contracts)
     infrastructure.retain_named_fields(contracts["infrastructureGoal"], contracts["moduleBindings"], request["userText"])
     require(compiler_fingerprint(compiler) == before, "Compiler distribution changed")
     root = Path(directory).absolute()
