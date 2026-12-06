@@ -107,6 +107,8 @@ def verify(root, cli, work, config, sequence, counter):
     sequence([proposal])
     extra = command(4, "plan", "--from-scope", folder, "--config", cfg, "--out", work / "extra")
     require(extra["status"] == "scope-mismatch" and "planFile" not in extra, "The cluster name became an implicit namespace")
+    verify_scoped_sequence(work, cfg, sequence, command, proposal)
+    verify_scoped_branches(root, work, cfg, sequence, command)
     verify_external_scope(cli, work, config, sequence, command, proposal)
     counter.unlink(missing_ok=True)
 
@@ -194,3 +196,90 @@ def verify_external_scope(cli, work, config, sequence, command, template):
                       "runner to notify channel Night")
     require(blocked["status"] == "implementation-unavailable" and not list(changed.glob("attempt-*")),
             "Removing a capability did not change ordinary authoring behavior")
+
+
+def verify_scoped_sequence(work, config, sequence, command, template):
+    import copy
+
+    url = "https://github.com/field-ops/report-pack.git"
+    branch = "release/audit-27"
+    checkout = dict(id="source", uses="git.checkout", capability="CHECKOUT", params=dict(system="repo", url=url, branch=branch), requires=[])
+    deploy = dict(id="deploy", uses="helm.upgrade", capability="DEPLOY",
+                  params=dict(system="installer", release="ledger", namespace="audit", chart="ref:source.path"), requires=["source"])
+    proposal = copy.deepcopy(template)
+    intent = proposal["response"]["normalizedIntent"]
+    intent["systems"] = [{"name": "repo", "type": "git", "config": {}}]
+    intent["workflows"] = [dict(name="delivery", kind="CUSTOM", steps=[checkout])]
+    folder = work / "branch-scope"
+    goal = f"Připrav ruční checkout repozitáře {url} z větve {branch} pro audit."
+    command(3, "plan", goal, "--subject", "Praha", "--using", "git", "--target", "jenkins", "--out", folder)
+    def answer(path, key, text, code=3):
+        return command(code, "answer", "--run", path, "--reviewer", "operator", "--answer", key, text)
+    pending = answer(folder, "scope-cluster-role", "runner to checkout url " + url)
+    require(pending["questions"][0]["id"] == "scope-named-inputs" and branch in pending["questions"][0]["question"],
+            "Free-prose checkout lost its requested branch before dispatch")
+    answer(folder, "scope-named-inputs", "{}", 2)
+    answer(folder, "scope-named-inputs", '{"branch":"main"}', 2)
+    ready = answer(folder, "scope-named-inputs", json.dumps({"branch": branch}))
+    require(ready["infrastructureScope"]["parameters"] == {"url": url, "branch": branch}, "Named branch was not captured")
+    sequence([proposal])
+    complete = command(3, "plan", "--from-scope", folder, "--config", config, "--out", work / "branch-present")
+    require(complete["status"] == "plan-ready-for-review" and not complete["renderAuthorized"], "Complete scoped checkout was rejected")
+    checkout["params"].pop("branch")
+    sequence([proposal])
+    omitted = command(4, "plan", "--from-scope", folder, "--config", config, "--out", work / "branch-omitted")
+    require(omitted["status"] == "scope-mismatch", "Missing branch was accepted")
+    checkout["params"]["branch"] = branch
+
+    goal = "Fetch the chart repository and install its root chart into the audit namespace."
+    folder = work / "ordered-scope"
+    command(3, "plan", goal, "--subject", "Praha", "--using", "git", "--target", "jenkins", "--out", folder)
+    answer(folder, "scope-cluster-role", "runner sequence")
+    first = dict(uses="git.checkout", capability="CHECKOUT", inputs=dict(url=url, branch=branch))
+    second = dict(uses="helm.upgrade", capability="DEPLOY", inputs=dict(release="ledger", namespace="audit"),
+                  valueFrom={"chart": {"step": 1, "output": "path"}})
+    answer(folder, "scope-step-1", json.dumps(first))
+    answer(folder, "scope-step-2", json.dumps(second))
+    ready = answer(folder, "scope-step-3", "done")
+    require(ready["status"] == "scope-ready" and len(ready["infrastructureScope"]["operations"]) == 2, "Lost a declared operation")
+    intent["systems"].append({"name": "installer", "type": "helm", "config": {}})
+    intent["workflows"][0]["steps"].append(deploy)
+    sequence([proposal])
+    good = command(3, "plan", "--from-scope", folder, "--config", config, "--out", work / "resolved-transfer")
+    require(good["status"] == "plan-ready-for-review" and not good["renderAuthorized"], "Native producer output did not reach the consumer")
+    for name, substitute in (("literal", "source.path"), ("wrong-field", "ref:source.ok")):
+        deploy["params"]["chart"] = substitute
+        sequence([proposal])
+        bad = command(4, "plan", "--from-scope", folder, "--config", config, "--out", work / ("transfer-" + name))
+        require(bad["status"] != "plan-ready-for-review" and not bad.get("renderAuthorized"), "An incorrect value source was accepted")
+
+
+def verify_scoped_branches(root, work, cfg, sequence, command):
+    """A conditional scope distinguishes the same module call on opposite arms."""
+    source = loads(read(root / "conformance/structured-authoring/maintenance-window.proposal.json"))
+    intent = source["response"]["normalizedIntent"]
+    intent["systems"] = [{"name": "endpoint", "type": "rest", "config": {}}]
+    conditional = intent["workflows"][0]["body"][0]
+    scope = []
+    for arm, path in (("then", "/active"), ("otherwise", "/deferred")):
+        inputs = {"method": "GET", "path": path}
+        conditional[arm] = [{"kind": "operation", "id": arm + "Call", "uses": "rest.call",
+                             "capability": "CALL_API", "params": dict(system="endpoint", **inputs)}]
+        scope.append({"uses": "rest.call", "capability": "CALL_API", "inputs": inputs,
+                      "regionPath": [{"node": 1, "kind": "condition", "condition": "window", "arm": arm}]})
+    declaration = work / "conditional-scope.json"
+    declaration.write_bytes(canonical(scope))
+    folder = work / "scoped-window"
+    command(3, "plan", "Read /active during the maintenance window and /deferred otherwise.",
+            "--subject", "Night", "--using", "rest", "--scope-file", declaration,
+            "--target", "jenkins", "--out", folder)
+    captured = command(3, "answer", "--run", folder, "--reviewer", "ops", "--answer", "scope-cluster-role", "runner")
+    require(captured["status"] == "scope-ready", "Conditional operation scope was lost")
+    for name, code in (("matched", 3), ("wrong-condition", 4), ("swapped", 4)):
+        conditional["when"] = "ref:extra" if name == "wrong-condition" else "ref:window"
+        if name == "swapped":
+            conditional["then"], conditional["otherwise"] = conditional["otherwise"], conditional["then"]
+        sequence([source])
+        view = command(code, "plan", "--from-scope", folder, "--config", cfg, "--out", work / ("window-" + name))
+        expected = "plan-ready-for-review" if code == 3 else "scope-mismatch"
+        require(view["status"] == expected and not view.get("renderAuthorized"), "Incorrect compiled branch review")

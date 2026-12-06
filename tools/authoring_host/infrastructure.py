@@ -1,14 +1,19 @@
 """Clarify the scope of an infrastructure request before choosing any module action."""
 import re
 from dataclasses import dataclass
+from pathlib import Path
 
-from .contracts import HostError, canonical, loads, require
+from . import scope_regions
+from .contracts import HostError, canonical, keys, loads, read, require
 
 READY = "scope-ready"
 BLOCKED = "implementation-unavailable"
 # Captures made before the target-ID inventory existed retain their original selection vocabulary.
 V6_TARGETS = ("jenkins", "github-actions", "tekton")
 RESOURCE = re.compile(r"(?:[a-z0-9][a-z0-9._/-]{0,127} )?[a-z0-9/][a-z0-9_./:@-]{0,255}", re.I)
+# Opaque literals survive translation of the surrounding prose. Their correct field still
+# comes from the installed action and the operator, never from a guessed language synonym.
+SOURCE_OPERAND = re.compile(r"`([^`\n]{1,256})`|(?<![\w./:-])((?:[A-Za-z][A-Za-z0-9+.-]*://|/|[\w.-]+/)[^\s,;!?\x22\x27`<>()[\]{}]+)")
 KINDS = {str: "text", int: "number", float: "number", bool: "boolean", dict: "map", list: "list", type(None): "null"}
 
 
@@ -74,6 +79,7 @@ class ScopeInventory:
 
 
 def scope_options(parser):
+    parser.add_argument("--scope-file", type=Path, help="Ordered JSON array of {uses, capability, inputs} declarations for this scope")
     parser.add_argument("--subject", help="Resource or environment to clarify for an arbitrary goal")
     parser.add_argument("--using", help="Implementation module to look up in the installed catalog")
 
@@ -85,7 +91,65 @@ def request_context(subject, implementation):
     return {"operationScope": {"subject": subject, "implementation": implementation}}
 
 
-def capture(source, target, request_target, targets):
+def read_declarations(path):
+    if path is None:
+        return None
+    declarations = loads(read(path))
+    require(isinstance(declarations, list) and declarations, "A scope file must contain a nonempty JSON array")
+    return declarations
+
+
+def source_operands(prose):
+    return list(dict.fromkeys(quote or token.rstrip(".") for quote, token in SOURCE_OPERAND.findall(prose)))
+
+
+def retain_named_fields(source, bindings, prose):
+    if "operandEvidence" not in source:
+        return
+    # Use field names from the active declaration. Only retain explicit assignments
+    # (namespace=audit) or complete short phrases (namespace audit, chart ./chart).
+    fields = {field for binding in bindings if binding["uses"].partition(".")[0].casefold() == source["implementation"].casefold()
+              for field in binding["inputs"] if field not in binding["sensitiveInputs"]}
+    evidence = {}
+    for field in fields:
+        label = re.escape(field)
+        token = r"([`][^`\n]+[`]|[\w/./:@-]+)"
+        pattern = rf"(?<![\w/.-]){label}(?:\s*[:=]\s*{token}|\s+{token}(?=\s*(?:[,;.!?]|$)|\s+(?:and|using|with)\b))"
+        matches = [next(value for value in groups if value).strip("`").rstrip(".")
+                   for groups in re.findall(pattern, prose, flags=re.IGNORECASE)]
+        if matches:
+            evidence[field] = list(dict.fromkeys(matches))
+    if evidence:
+        source["fieldEvidence"] = evidence
+
+
+def _missing_named(evidence, steps):
+    actual = {}
+    for step in steps:
+        for field, value in step["parameters"].items():
+            if type(value) not in (str, int, float, bool):
+                continue
+            spelling = str(value).lower() if type(value) is bool else str(value)
+            actual.setdefault(field, set()).add(spelling)
+    return {field: values for field, values in evidence.items() if not set(values) <= actual.get(field, set())}
+
+
+
+def capture(source, target, request_target, targets, declarations=None, original_prose=None):
+    source = dict(source)
+    if not source.get("following"):
+        source.pop("following", None)
+    if original_prose is not None:
+        source["operandEvidence"] = source_operands(original_prose)
+    if declarations is not None:
+        require(isinstance(declarations, list) and 1 <= len(declarations) <= 16, "Supply 1 to 16 ordered operations")
+        for item in declarations:
+            keys(item, ("uses", "capability", "inputs"), ("valueFrom", "regionPath"))
+            if "regionPath" in item:
+                scope_regions.validate_path(item["regionPath"])
+            require(isinstance(item["uses"], str) and isinstance(item["capability"], str) and isinstance(item["inputs"], dict),
+                    "Supply an installed module.action, a capability and an object of literal inputs")
+        source["declarations"] = declarations
     named = {v for v in (source.get("orchestrationTarget"), target, request_target) if v is not None}
     require(len(named) <= 1, "The selected orchestration target conflicts with the original goal")
     selected = next(iter(named), None)
@@ -93,11 +157,59 @@ def capture(source, target, request_target, targets):
     return {"clusterState": None, "clusterRole": None, "managedResource": None, "operation": None, **source, "orchestrationTarget": selected}
 
 
+def _named_inputs(binding, supplied):
+    require(isinstance(supplied, dict), "Enter a JSON object of named inputs")
+    checked = {}
+    for name, value in supplied.items():
+        require(name in binding["inputs"] and name not in binding["sensitiveInputs"], "Unknown or sensitive scoped input")
+        kind = binding["inputs"][name]
+        require(KINDS[type(value)] in binding["literalKinds"].get(kind, ()), f"Wrong literal type for {name}")
+        checked[name] = literal(binding, name, value if kind == "text" else canonical(value))
+        require(canonical(value) == canonical(checked[name]) or (type(value) is float and checked[name] == value),
+                f"The literal for {name} cannot be preserved")
+    return checked
+
+
+def _unbound(evidence, *values):
+    retained = set()
+    def visit(value):
+        if isinstance(value, str):
+            retained.add(value)
+        elif isinstance(value, (list, dict)):
+            for child in value.values() if isinstance(value, dict) else value:
+                visit(child)
+    for value in values:
+        visit(value)
+    return [item for item in evidence if item not in retained]
+
+
 def _apply(scope, question, answer, inventory):
+    if question == "scope-named-inputs":
+        binding = next(row for row in inventory.actions if row["uses"] == scope["selectedBinding"])
+        extra = _named_inputs(binding, loads(answer))
+        require(not extra.keys() & scope["parameters"].keys(), "Supply only the remaining inputs")
+        bound = {**scope["parameters"], **extra}
+        require(not _unbound(scope["operandEvidence"], scope["cluster"], bound) and
+                not _missing_named(scope.get("fieldEvidence", {}), [{"parameters": bound}]),
+                "A named source value is still missing or bound to the wrong input")
+        scope.update(parameters=bound, optionalInputsReviewed=True)
+        return
     if question.startswith("scope-input-"):
         field = question.removeprefix("scope-input-")
         binding = next(row for row in inventory.actions if row["uses"] == scope["selectedBinding"])
         scope["parameters"][field] = literal(binding, field, answer)
+        return
+    if question == "scope-resource-field":
+        field = answer.strip()
+        binding = next(row for row in inventory.actions if row["uses"] == scope["selectedBinding"])
+        require(field in binding["inputs"] and field not in binding["sensitiveInputs"], "Select a listed non-sensitive input")
+        resource = scope["managedResource"]
+        value = resource.partition(" ")[2] or resource
+        captured = literal(binding, field, value)
+        require(field not in scope["parameters"] or canonical(scope["parameters"][field]) == canonical(captured),
+                "The value of that input conflicts with the original resource")
+        scope["parameters"][field] = captured
+        scope["resourceField"] = field
         return
     text = " ".join(answer.split())
     if question == "scope-binding":
@@ -151,7 +263,7 @@ def _decision(scope, inventory):
         create = "" if scope["clusterState"] == "existing" else "'provision' to create it, "
         return ask("scope-cluster-role", f"What role does {cluster} have? Choose {create}'manage-existing' to change or inspect "
                    f"the subject itself, 'reuse' for resources inside it, or 'runner' to run {tool} there. "
-                   "For reuse or runner, optionally append 'to' followed by the operation and resource.")
+                   "For reuse or runner, append 'to' and an operation, or 'sequence' for ordered operations with named inputs.")
     if not module:
         return BLOCKED, None, f"The installed module inventory contains no {tool} implementation."
     if scope["operation"] is None:
@@ -175,27 +287,68 @@ def _decision(scope, inventory):
     binding = next(row for row in module if row["uses"] == selected)
     if not any(not fields for fields in binding["requiredSystemConfig"].values()):
         return BLOCKED, None, f"{selected} needs system configuration outside the captured inputs."
-    label, separator, value = scope["managedResource"].partition(" ")
+    supplied = scope.pop("_inputs", None)
+    if supplied is not None:
+        scope["parameters"].update(_named_inputs(binding, supplied))
+    resource = scope["managedResource"]
+    label, separator, value = resource.partition(" ") if resource else ("", "", "")
     fields = [name for name in binding["inputs"] if name.casefold() == label.casefold()]
     if separator and len(fields) == 1:
         field = fields[0]
         if binding["inputs"][field] == "text" and field not in binding["sensitiveInputs"]:
-            scope["parameters"][field] = value
+            require(field not in scope["parameters"] or scope["parameters"][field] == value, "A scoped input conflicts with the original resource")
+            scope["parameters"][field] = literal(binding, field, value)
+    if resource and not scope.get("resourceField") and not (
+            separator and fields and fields[0] in scope["parameters"]):
+        available = sorted(f for f, k in binding["inputs"].items() if f not in binding["sensitiveInputs"]
+                           and binding["literalKinds"].get(k))
+        if not available:
+            return BLOCKED, None, "The selected operation cannot bind the named resource."
+        return ask("scope-resource-field", f"Which input of {selected} identifies {resource}? Choose " + ", ".join(available) + ".")
     for field in sorted(binding["requiredInputs"]):
         if field in binding["sensitiveInputs"] or not binding["literalKinds"].get(binding["inputs"].get(field)):
             return BLOCKED, None, f"{selected} requires a {field} input outside the supported non-sensitive literal inputs."
-        if field not in scope["parameters"]:
+        if field not in scope["parameters"] and field not in scope.get("valueFrom", {}):
             return ask("scope-input-" + field, f"What exact value should {selected} use for its required '{field}' input ({binding['inputs'][field]})? Enter the literal value only.")
+    if "operandEvidence" in scope and not scope.get("optionalInputsReviewed"):
+        missing = _unbound(scope["operandEvidence"], scope["cluster"], scope["parameters"])
+        missing_fields = _missing_named(scope.get("fieldEvidence", {}), [scope])
+        optional = sorted(name for name, kind in binding["inputs"].items() if name not in scope["parameters"]
+                          and name not in binding["sensitiveInputs"] and binding["literalKinds"].get(kind))
+        if optional:
+            message = f"Which other inputs did the goal specify for {selected}? Available: " + ", ".join(optional)
+            message += ". Enter a JSON object of literal field values."
+            if missing_fields:
+                message += " Preserve these named fields: " + ", ".join(sorted(missing_fields)) + "."
+            if missing:
+                message += " Bind these remaining source values: " + ", ".join(missing)
+            else:
+                message += " Enter {} if none were requested."
+            return ask("scope-named-inputs", message)
+        if missing or missing_fields:
+            return BLOCKED, None, "The selected operation cannot account for all named source values."
     return READY, None, None
 
 
-def assess(source, contracts, answers):
+def _assess_one(source, contracts, answers, declaration=None):
     inventory = ScopeInventory.from_contracts(source["implementation"], contracts)
     require(source.get("orchestrationTarget") is None or source["orchestrationTarget"] in inventory.targets, "The original orchestration target is no longer installed")
     scope = {**source, "executionEnvironment": source["cluster"] if source["clusterRole"] == "runner" else None,
              "workloadEnvironment": source["cluster"] if source["clusterRole"] == "reuse" else None,
              "candidateBindings": [], "requiredCapability": capability(source["operation"]), "selectedBinding": None,
              "parameters": {}, "targetSelection": source.get("orchestrationTarget")}
+    if declaration:
+        selected = next((row for row in inventory.actions if row["uses"] == declaration["uses"]), None)
+        if not selected or declaration["capability"] not in selected["capabilities"]:
+            return dict(scope=scope, status=BLOCKED, questions=[], reason="Installed action does not implement the requested capability.")
+        require(source.get("operation") is None or capability(source["operation"]) == declaration["capability"],
+                "Declared operation conflicts with the original request")
+        scope.update(selectedBinding=selected["uses"], operation=declaration["capability"].lower(), _inputs=declaration["inputs"])
+        if declaration.get("valueFrom"):
+            scope["valueFrom"] = declaration["valueFrom"]
+        if "regionPath" in declaration:
+            scope_regions.validate_path(declaration["regionPath"])
+            scope["regionPath"] = declaration["regionPath"]
     for item in answers:
         _, pending, _ = _decision(scope, inventory)
         require(pending and item["id"] == pending["id"], "Infrastructure answers do not match the outstanding decision")
@@ -207,19 +360,173 @@ def assess(source, contracts, answers):
     return dict(scope=scope, status=status, questions=[pending] if pending else [], reason=reason)
 
 
+def _from_declaration(item, source):
+    keys(item, ("uses", "capability", "inputs"), ("valueFrom", "regionPath"))
+    if "regionPath" in item:
+        scope_regions.validate_path(item["regionPath"])
+    require(isinstance(item["uses"], str) and "." in item["uses"] and isinstance(item["capability"], str)
+            and isinstance(item["inputs"], dict), "Supply {uses, capability, inputs} with named literal inputs")
+    return {**source, "implementation": item["uses"].partition(".")[0], "operation": item["capability"].lower(),
+            "managedResource": None}
+
+
+def _validate_connections(item, previous, bindings):
+    references = item.get("valueFrom", {})
+    require(isinstance(references, dict), "valueFrom must map input names to preceding step outputs")
+    require(not references.keys() & item["inputs"].keys(), "An input may have only one value source")
+    consumer = bindings.get(item["uses"])
+    for field, reference in references.items():
+        keys(reference, ("step", "output"))
+        number, output = reference["step"], reference["output"]
+        require(type(number) is int and 1 <= number <= len(previous), "Select a preceding producer step")
+        require(isinstance(output, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", output), "Invalid output name")
+        producer = bindings.get(previous[number - 1]["uses"], {})
+        output_type = producer.get("outputs", {}).get(output)
+        require(consumer and field in consumer["inputs"] and field not in consumer["sensitiveInputs"] and output_type
+                and consumer["inputs"][field] in (output_type, "any"), "The selected output is unavailable or has an incompatible input type")
+
+
+def assess(source, contracts, answers):
+    source = dict(source)
+    following = source.pop("following", []) or []
+    declarations = source.pop("declarations", None)
+    bindings = {row["uses"]: row for row in contracts["moduleBindings"]}
+    role_answer = answers[:1] if source["clusterRole"] is None else []
+    role = role_answer[0]["answer"].strip().lower() if role_answer else ""
+    editing = role in ("reuse sequence", "runner sequence")
+    if editing:
+        require(role_answer[0]["id"] == "scope-cluster-role", "Expected a scope role decision")
+        require(not following and declarations is None, "A sequence may not replace operations in the original request")
+        source.update(clusterRole=role.split()[0], clusterState="existing")
+        declarations, answers = [], list(answers[1:])
+        while True:
+            question = f"scope-step-{len(declarations) + 1}"
+            if not answers:
+                wording = 'Enter {"uses":"module.action","capability":"NAME","inputs":{...}}'
+                return dict(scope=_empty_sequence_scope(source, declarations), status="awaiting-user",
+                            questions=[dict(id=question, question=wording + (" or done." if declarations else "."))], reason=None)
+            packet, answers = answers[0], answers[1:]
+            require(packet["id"] == question, "The stored sequence answer does not match the requested step")
+            if declarations and packet["answer"].strip().casefold() == "done":
+                break
+            require(len(declarations) < 16, "A scoped sequence supports up to 16 operations")
+            item = loads(packet["answer"])
+            _from_declaration(item, source)
+            binding = bindings.get(item["uses"])
+            _validate_connections(item, declarations, bindings)
+            require(binding and item["capability"] in binding["capabilities"], "Choose an installed action and one of its capabilities")
+            _named_inputs(binding, item["inputs"])
+            if not declarations:
+                require(item["uses"].partition(".")[0].casefold() == source["implementation"].casefold(),
+                        "The first action must belong to the requested implementation")
+            declarations.append(item)
+    if not declarations and not following:
+        return _assess_one(source, contracts, answers)
+    evidence = source.pop("operandEvidence", [])
+    field_evidence = source.pop("fieldEvidence", {})
+    # Role-only decisions are common to an explicitly declared list. A source-derived
+    # sequence retains the subject, operation and environment of each individual clause.
+    if declarations and source["clusterRole"] is None:
+        if not answers:
+            result = _assess_one(source, contracts, [])
+            result["questions"][0]["question"] = "Where should the declared work take place? Choose reuse or runner."
+            return result
+        packet, answers = answers[0], answers[1:]
+        require(packet["id"] == "scope-cluster-role" and packet["answer"].strip().lower() in ("reuse", "runner"),
+                "Choose reuse or runner for the declared operations")
+        source.update(clusterRole=packet["answer"].strip().lower(), clusterState="existing")
+    sources = [source, *following]
+    if declarations is not None:
+        require(len(sources) == len(declarations) or not following, "The scoped operations do not cover all source clauses")
+        require(source["implementation"].casefold() == declarations[0]["uses"].partition(".")[0].casefold(),
+                "The first action must belong to the requested implementation")
+        for index, item in enumerate(declarations):
+            _validate_connections(item, declarations[:index], bindings)
+        sources += [_from_declaration(item, source) for item in declarations[len(sources):]]
+    finished = []
+    chosen_target = source.get("orchestrationTarget")
+    pos = 0
+    for index, item in enumerate(sources):
+        step_source = {**item, "orchestrationTarget": item.get("orchestrationTarget") or chosen_target}
+        # Preserve a previous explicit portable selection when moving to the next operation.
+        step_answers = []
+        declaration = declarations[index] if declarations is not None else None
+        while True:
+            review = _assess_one(step_source, contracts, step_answers, declaration)
+            if not review["questions"]:
+                break
+            pending = review["questions"][0]
+            if finished and finished[0]["targetSelection"] == "portable" and pending["id"] == "scope-target":
+                step_answers.append({"id": "scope-target", "answer": "portable"})
+                continue
+            key = f"step-{index + 1}-{pending['id']}"
+            if pos == len(answers):
+                review["scope"]["operations"] = finished.copy()
+                review["questions"] = [{"id": key, "question": f"Step {index + 1}. " + pending["question"]}]
+                return review
+            packet = answers[pos]
+            require(packet["id"] == key, "The stored answer does not match the outstanding scoped operation")
+            step_answers.append({**packet, "id": pending["id"]})
+            pos += 1
+        if review["status"] != READY:
+            return review
+        finished.append(review["scope"])
+        chosen_target = finished[0]["orchestrationTarget"]
+    require(pos == len(answers), "Unexpected extra decisions after the final operation")
+    result = {**finished[0], "operations": finished}
+    if (_unbound(evidence, [step["parameters"] for step in finished], [step["cluster"] for step in finished]) or
+            _missing_named(field_evidence, finished)):
+        return dict(scope=result, status=BLOCKED, questions=[], reason="The declared operations omit a literal from the request.")
+    return dict(scope=result, status=READY, questions=[], reason=None)
+
+
+def _empty_sequence_scope(source, declarations):
+    return {**source, "executionEnvironment": source["cluster"] if source["clusterRole"] == "runner" else None,
+            "workloadEnvironment": source["cluster"] if source["clusterRole"] == "reuse" else None,
+            "parameters": {}, "candidateBindings": [], "selectedBinding": None,
+            "targetSelection": source.get("orchestrationTarget"), "declaredSteps": declarations}
+
+
 def candidate_mismatch(scope, plans):
     """Compare the compiler's observed task to the scoped module choice. Full request fidelity stays unassessed."""
     workflows = plans["workflows"]
     nodes = workflows[0]["canonicalPlan"]["nodes"] if len(workflows) == 1 else []
     regions = ("then", "otherwise", "branches", "cases", "errorCase", "defaultSteps", "body", "errorHandler")
-    if len(nodes) != 1 or any(nodes[0].get(region) for region in regions):
-        return "The compiled draft does not contain the single scoped operation."
-    task = nodes[0]
+    operations = scope.get("operations", [scope])
+    if any(operation.get("regionPath") for operation in operations):
+        nodes, mismatch = scope_regions.match_tasks(nodes, operations)
+        if mismatch:
+            return mismatch
+    elif len(nodes) != len(operations) or any(node.get(region) for node in nodes for region in regions):
+        return "The compiled operations do not match the scoped sequence."
+    for index, (operation, task) in enumerate(zip(operations, nodes)):
+        references = operation.get("valueFrom", {})
+        for field, source in references.items():
+            producer = nodes[source["step"] - 1]
+            result = producer.get("resultName")
+            expected_input = f"{result}.{source['output']}"
+            if not result or task.get("inputs", {}).get(field) != expected_input:
+                return "A scoped input does not read the selected producer output."
+            relations = workflows[0]["canonicalPlan"].get("dependencyRelations", [])
+            if not any(edge.get("sourceNodeId") == producer["id"] and edge.get("targetNodeId") == task["id"]
+                       and edge.get("kind") == "VALUE" and edge.get("resolution") == "RESOLVED"
+                       and edge.get("channel") == result for edge in relations):
+                return "The compiler did not resolve the scoped value dependency."
+        mismatch = _operation_mismatch(operation, task)
+        if mismatch:
+            return mismatch
+        same_region = index and operations[index - 1].get("regionPath", []) == operation.get("regionPath", [])
+        if same_region and nodes[index - 1]["id"] not in task.get("dependencies", []):
+            return "Missing dependency between consecutive scoped operations."
+    return None
+
+
+def _operation_mismatch(scope, task):
     selected = f"{task.get('module')}.{task.get('action')}"
     if selected != scope["selectedBinding"] or task.get("semanticCapability") != scope["requiredCapability"]:
         return f"The compiler observed {selected} instead of the scoped implementation and operation."
     try:
-        actual = {field: loads(value) for field, value in task["inputs"].items()}
+        actual = {field: loads(value) for field, value in task["inputs"].items() if field not in scope.get("valueFrom", {})}
     except (HostError, TypeError):
         return "The compiled operation contains a non-literal input."
     if canonical(actual) != canonical(scope["parameters"]):

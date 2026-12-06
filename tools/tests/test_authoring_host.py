@@ -89,7 +89,9 @@ class AuthoringHostTests(unittest.TestCase):
     def test_invalid_dialogue_replies_do_not_reach_the_compiler(self):
         q = {"id": "owner", "question": "Which owner?"}
         for index, reply in enumerate(({"kind": "clarify", "questions": []},
-                                       {"kind": "clarify", "questions": [q, q]},
+                                       {"kind": "clarify", "questions": [{"question": " "}]},
+                                       {"kind": "clarify", "questions": [q] * 33},
+                                       {"kind": "clarify", "questions": [{**q, "id": ["x"]}]},
                                        {"kind": "clarify", "questions": [q], "normalizedIntent": {}},
                                        {"kind": "cannot-plan", "reason": "  "},
                                        {"kind": "invented", "reason": "unknown"})):
@@ -117,6 +119,59 @@ class AuthoringHostTests(unittest.TestCase):
         payload = loads(read(self.out / "attempt-001/provider-request.json"))["input"]
         self.assertNotIn("forbid-capability", json.dumps(payload))
         self.assertEqual([{**decision["answers"][0], "question": question["question"]}], payload["userAnswers"])
+
+    def test_host_issues_answer_keys_independently_of_labels_and_grounds_each_reply(self):
+        questions = ["Which source?", "Which target?", "Which source?", "Who approves?"]
+        rows = [{"id": "userText", "question": q} for q in questions[:3]] + [{"question": questions[3]}]
+        second = [{"question": q} for q in ("Who approves?", "Which target?", "What criterion?")]
+        self.responses.write_bytes(canonical([{"response": {"kind": "clarify", "questions": qs}} for qs in
+                                             (rows, second)] + [{"marker": "accept"}]))
+        state = start(self.config, canonical(self.request), None, self.out, interactive=True)
+        first = state["pending"]
+        self.assertEqual(["Which source?", "Which target?", "Who approves?"], [item["question"] for item in first])
+        self.assertEqual(["1:decision-1", "1:decision-2", "1:decision-4"], [item["id"] for item in first])
+
+        def answer(mapping):
+            return resume(self.out, canonical({"runId": state["runId"], "reviewerId": "a",
+                                               "answers": [{"id": q["id"], "answer": a} for q, a in mapping]}))
+        resolved = list(zip(first, ("prod", "lab", "operator")))
+        state = answer(reversed(resolved))
+        question, = state["pending"]
+        self.assertEqual({"id": "2:decision-3", "question": "What criterion?"}, question)
+        with self.assertRaisesRegex(HostError, "every pending"):
+            answer([(first[0], "wrong turn")])
+        state = answer([(question, "readable")])
+        confirmed = loads(read(self.out / "attempt-002/provider-request.json"))["input"]["userAnswers"]
+        self.assertEqual({"Which source?": "prod", "Which target?": "lab", "Who approves?": "operator",
+                          "What criterion?": "readable"}, {a["question"]: a["answer"] for a in confirmed})
+        self.assertEqual(len(state["attempts"]), 3)
+
+    def test_repeat_of_only_resolved_decisions_gets_one_budgeted_repair(self):
+        q = {"kind": "clarify", "questions": [{"question": "Which vault?"}]}
+        self.responses.write_bytes(canonical([{"response": q}, {"response": q}, {"response": q}]))
+        state = start(self.config, canonical(self.request), None, self.out, interactive=True)
+        answers = {"runId": state["runId"], "reviewerId": "operator",
+                   "answers": [{"id": state["pending"][0]["id"], "answer": "vault-one"}]}
+        state = resume(self.out, canonical(answers))
+        self.assertIn(state["status"], ("budget-exhausted", "repair-limit"))
+        self.assertEqual(1, state["repairCount"])
+        self.assertEqual([], state["pending"])
+        self.assertEqual("answered-questions-repeated", state["attempts"][1]["status"])
+        inputs = loads(read(self.out / "attempt-002/provider-request.json"))["input"]
+        self.assertEqual("vault-one", inputs["userAnswers"][0]["answer"])
+        self.assertIn("already have answers", inputs["compilerFeedback"]["dialogue"])
+
+    def test_captured_v1_direct_questions_resume_with_their_original_keys(self):
+        question = {"id": "operator", "question": "Who approves?"}
+        self.responses.write_bytes(canonical([{"response": {"kind": "clarify", "questions": [question]}},
+                                             {"marker": "accept"}]))
+        with patch("authoring_host.dialogue.VERSION", "goal-dialogue/1"):
+            state = start(self.config, canonical(self.request), None, self.out, interactive=True)
+        self.assertEqual("1:operator", state["pending"][0]["id"])
+        decision = {"runId": state["runId"], "reviewerId": "owner",
+                    "answers": [{"id": "1:operator", "answer": "night shift"}]}
+        state = resume(self.out, canonical(decision))
+        self.assertEqual("night shift", state["answers"][0]["answer"])
 
     def test_invalid_original_context_stops_before_spending_quota(self):
         for context in ({"knownSystems": {"archive": 42}}, {"unknownField": "archive"}):

@@ -1,0 +1,334 @@
+"""Exercise a restricted compiled plan against local, deterministic service models.
+
+These experiments observe the plan's task calls and failure control. They never
+execute provider commands, contact services or assert hosted adapter equivalence.
+"""
+import json
+import re
+
+from authoring_host.contracts import HostError, canonical, digest, require
+
+
+SIMULATED_BINDINGS = {("standard", "execute"), ("rest", "call"), ("git", "checkout"), ("helm", "template"),
+                      ("notify", "send"), ("notify", "email")}
+
+
+class UnsupportedPlan(HostError):
+    """The simulator cannot interpret this representation."""
+
+
+class OperationFailure(Exception):
+    """A failure from the simulated service which a candidate plan can handle."""
+
+
+def run_plan(plan, dispatch):
+    completed = set()
+    values = {}
+    delayed = []
+    fuel = 256
+
+    def resolve(expression):
+        root, *fields = expression.split(".")
+        if root in values:
+            value = values[root]
+            for field in fields:
+                require(isinstance(value, dict) and field in value, "Read from an unknown operation output")
+                value = value[field]
+            return value
+        try:
+            return json.loads(expression)
+        except ValueError as error:
+            raise UnsupportedPlan("Unsupported or unavailable plan input: " + expression) from error
+
+    def protected(nodes, failure):
+        # A failed attempt can affect a service, but its symbols cannot satisfy another attempt.
+        nonlocal completed, values
+        previous_ids, previous_values = completed.copy(), values.copy()
+        try:
+            execute(nodes, failure)
+        except OperationFailure:
+            completed, values = previous_ids, previous_values
+            raise
+
+    def execute(nodes, failure=None):
+        nonlocal fuel
+        for node in nodes:
+            fuel -= 1
+            require(fuel >= 0, "Plan exceeds the simulation step limit")
+            require(set(node["dependencies"]) <= completed, "Operation reached before its dependency")
+            kind = node["kind"]
+            if kind == "try":
+                try:
+                    protected(node["body"], failure)
+                except OperationFailure as original:
+                    execute(node["errorHandler"], original)
+            elif kind == "retry":
+                maximum = node["max"]
+                require(type(maximum) is int and 1 <= maximum <= 32 and node["backoff"] == "fixed",
+                        "Unsupported retry policy")
+                for attempt in range(maximum):
+                    try:
+                        protected(node["body"], failure)
+                        break
+                    except OperationFailure:
+                        if attempt + 1 == maximum:
+                            raise
+                        delayed.append(node["delay"])
+            elif kind == "fail":
+                require(failure is not None and node["detail"] == "error", "Expected propagation of the original failure")
+                raise failure
+            elif kind == "approval":
+                require(node["inputs"].get("mode") == "manual", "Expected a manual approval")
+                dispatch(node, {})
+            else:
+                if kind not in ("task", "notification"):
+                    raise UnsupportedPlan("Unsupported compiled node " + kind)
+                inputs = {field: resolve(expression) for field, expression in node["inputs"].items()}
+                binding = node["module"], node["action"]
+                if binding not in SIMULATED_BINDINGS:
+                    raise UnsupportedPlan("No simulation for module action " + ".".join(binding))
+                if binding == ("standard", "execute"):
+                    verb = node["semanticCapability"].lower()
+                    require(inputs.pop("capability", None) == verb and inputs.pop("operation", None) == verb,
+                            "Standard action disagrees with its semantic operation")
+                    inputs.pop("description", None)
+                    inputs.pop("flow", None)
+                output = dispatch(node, inputs)
+                for symbol in [node.get("resultName"), *node["outputs"]]:
+                    if symbol:
+                        values[symbol] = output
+            completed.add(node["id"])
+
+    try:
+        execute(plan["nodes"])
+    except OperationFailure as error:
+        return str(error), delayed
+    return "success", delayed
+
+
+def archive(plan):
+    rows = []
+    for identity in ("snapshot/2f97", "snapshot/c481", None):
+        calls = []
+
+        def dispatch(node, inputs):
+            capability = node["semanticCapability"]
+            calls.append(capability)
+            if capability == "BACKUP":
+                require(inputs == {"subject": "ledger", "destination": "archive-store", "retention": "7d"},
+                        "Incorrect backup scope or options")
+                if identity is None:
+                    raise OperationFailure("backup-failed")
+                return identity
+            require(capability == "VERIFY" and identity is not None and
+                    list(inputs.values()) == [identity] and set(inputs) <= {"target", "resource", "subject"},
+                    "Verification did not read this run's backup identity")
+
+        status, _ = run_plan(plan, dispatch)
+        require(calls == (["BACKUP", "VERIFY"] if identity else ["BACKUP"]) and
+                status == ("success" if identity else "backup-failed"), "Incorrect backup failure path")
+        rows.append(dict(backupIdentity=identity, operations=calls, status=status))
+    return rows
+
+
+def readiness(plan):
+    rows = []
+    for failures in (0, 1, 2, 3):
+        attempts, recipients = [], []
+
+        def dispatch(node, inputs):
+            if node["semanticCapability"] == "VERIFY":
+                target = [inputs.get(k) for k in ("subject", "resource", "target") if k in inputs]
+                require(target == ["worker-b"] and inputs.get("criteria") == "ready", "Incorrect readiness resource")
+                attempts.append(target[0])
+                if len(attempts) <= failures:
+                    raise OperationFailure("worker-not-ready")
+            else:
+                require(node["semanticCapability"] == "NOTIFY" and inputs.get("to") == "worker-b-failure" and
+                        not inputs.get("channel"), "Notification requires the requested recipient")
+                recipients.append(inputs["to"])
+
+        status, delays = run_plan(plan, dispatch)
+        require(len(attempts) == min(failures + 1, 3) and delays == ["5s"] * min(failures, 2) and
+                recipients == (["worker-b-failure"] if failures == 3 else []) and
+                status == ("worker-not-ready" if failures == 3 else "success"), "Wrong retry, recipient or failure outcome")
+        rows.append(dict(initialFailures=failures, attempts=len(attempts), delays=delays, recipients=recipients, status=status))
+    return rows
+
+
+def recovery(plan):
+    stages = ["BACKUP", "APPROVE", "RESTORE", "VERIFY"]
+    rows = []
+    for identity, failed in (("recovery/f918", None), ("recovery/e310", None),
+                             ("recovery/bd70", "BACKUP"), ("recovery/9ea2", "APPROVE"),
+                             ("recovery/73ae", "RESTORE"), ("recovery/04e6", "VERIFY")):
+        calls, restored = [], []
+
+        def dispatch(node, inputs):
+            cap = "APPROVE" if node["kind"] == "approval" else node["semanticCapability"]
+            calls.append(cap)
+            if cap == "BACKUP":
+                require(inputs == {"subject": "orders-production", "destination": "retained-vault", "retention": "P30D"},
+                        "Incorrect recovery backup")
+            elif cap == "RESTORE":
+                require(inputs.get("subject") == "orders-rehearsal" and inputs.get("recoveryPoint") == identity,
+                        "Restore targeted another database or a different backup")
+            elif cap == "VERIFY":
+                targets = [inputs[k] for k in ("target", "resource", "subject") if k in inputs]
+                require(targets == ["orders-rehearsal"] and restored == ["orders-rehearsal"] and
+                        inputs.get("criteria") == "restored/" + identity,
+                        "Verification did not inspect the restored database")
+            else:
+                require(cap == "APPROVE", "Unexpected recovery operation")
+            if cap == failed:
+                raise OperationFailure("failed-" + failed)
+            if cap == "RESTORE":
+                restored.append(inputs["subject"])
+                return "restored/" + identity
+            return identity if cap == "BACKUP" else None
+
+        status, _ = run_plan(plan, dispatch)
+        expected = stages[:stages.index(failed) + 1] if failed else stages
+        require(calls == expected and status == ("failed-" + failed if failed else "success"), "Incorrect recovery failure path")
+        rows.append(dict(backupIdentity=identity, failed=failed, operations=calls, restored=restored, status=status))
+    return rows
+
+
+def helm_regression(plan):
+    stages = ["CHECKOUT", "TRANSFORM", "TEST"]
+    require(len(plan["triggers"]) == 1 and plan["triggers"][0]["type"].lower() == "manual" and
+            not plan["triggers"][0]["params"], "Regression must have a manual trigger")
+    rows = []
+    for revision, fault in (("e4578f", None), ("c61c6d", None), ("a16bf0", "CHECKOUT"),
+                            ("2296aa", "TRANSFORM"), ("931bc4", "TEST")):
+        calls, alerts = [], []
+        workspace = {}
+        manifest = f"kind: ConfigMap\nmetadata:\n  name: gateway-{revision}\n"
+
+        def dispatch(node, inputs):
+            cap = node["semanticCapability"]
+            calls.append(cap)
+            if cap == "CHECKOUT":
+                require((node["module"], node["action"]) == ("git", "checkout") and inputs["url"] ==
+                        "https://github.com/horistum-example/infra-charts.git" and inputs["branch"] == "release/harbor",
+                        "Incorrect chart source or revision")
+            elif cap == "TRANSFORM":
+                require((node["module"], node["action"]) == ("helm", "template") and
+                        inputs == {"chart": "charts/gateway", "values": "env/pilot.yaml"} and
+                        workspace.get("revision") == revision, "Render did not consume the requested chart and values in the checkout")
+            elif cap == "TEST":
+                require(inputs.get("suite") == "gateway-smoke" and inputs.get("target") == manifest,
+                        "Regression suite did not consume this render's manifest text")
+            elif cap == "NOTIFY":
+                require(inputs.get("channel") == "helm-maintainers" and not inputs.get("to"),
+                        "Incorrect Helm failure notification destination")
+                alerts.append(inputs["channel"])
+            else:
+                raise HostError("Unexpected operation in Helm regression: " + str(cap))
+            if cap == fault:
+                raise OperationFailure("failed-" + cap)
+            if cap == "CHECKOUT":
+                workspace["revision"] = revision
+                return {"path": "workspace"}
+            if cap == "TRANSFORM":
+                return {"ok": True, "code": 0, "text": manifest}
+
+        status, _ = run_plan(plan, dispatch)
+        expected = stages[:stages.index(fault) + 1] + ["NOTIFY"] if fault else stages
+        require(calls == expected and alerts == (["helm-maintainers"] if fault else []) and
+                status == ("failed-" + fault if fault else "success"), "Incorrect Helm failure path or result")
+        rows.append(dict(revision=revision, failed=fault, operations=calls, recipients=alerts, status=status))
+    return rows
+
+
+def repositories(plan):
+    pulls = {"atlas-config": "17", "boreal-config": "24"}
+    rows = []
+    for failed_repo, fault in [(None, None)] + [(repo, fault) for repo in pulls for fault in ("timeout", "validation", "merge")]:
+        traces = {repo: [] for repo in pulls}
+        merged, deleted = set(), set()
+        reports = {}
+
+        def dispatch(node, inputs):
+            if node["semanticCapability"] == "NOTIFY":
+                require(inputs.get("to") == "config-ops" and not inputs.get("channel"), "Incorrect report recipient")
+                repo, _, result = inputs.get("subject", "").partition(" ")
+                require(repo in pulls and repo not in reports and result in ("success", "failure"), "Incorrect repository report")
+                reports[repo] = result
+                traces[repo].append("report")
+                return
+            require(node["semanticCapability"] == "CALL_API" and (node["module"], node["action"]) == ("rest", "call")
+                    and set(inputs) == {"method", "path", "baseUrl"}, "Unexpected repository service action or input")
+            require(inputs["baseUrl"] == "https://maintenance.example.test",
+                    "Repository actions must address the requested repository service")
+            match = re.fullmatch(r"/repos/([^/]+)/(.+)", inputs["path"])
+            require(match and match[1] in pulls, "Unknown repository service path")
+            repo, path = match.groups()
+            pr = pulls[repo]
+            routes = {("GET", f"pulls/{pr}/validation?timeout=600"): "validate",
+                      ("PUT", f"pulls/{pr}/merge"): "merge", ("DELETE", "branches/values-update"): "delete"}
+            operation = routes.get((inputs["method"], path))
+            require(operation is not None, "Incorrect method, deadline, PR or branch")
+            traces[repo].append(operation)
+            if repo == failed_repo and ((operation == "validate" and fault in ("timeout", "validation")) or operation == fault):
+                raise OperationFailure(fault)
+            if operation == "merge":
+                merged.add(repo)
+            if operation == "delete":
+                deleted.add(repo)
+
+        status, _ = run_plan(plan, dispatch)
+        good = set(pulls) - {failed_repo}
+        require(status == "success" and merged == deleted == good, "Incorrect merge or branch deletion effects")
+        for repo in pulls:
+            expected = ["validate", "merge", "delete", "report"] if repo in good else (
+                ["validate", "merge", "report"] if fault == "merge" else ["validate", "report"])
+            require(traces[repo] == expected and reports.get(repo) == ("success" if repo in good else "failure"),
+                    "Incorrect call sequence, failure isolation or report for " + repo)
+        rows.append(dict(failedRepository=failed_repo, fault=fault, merged=sorted(merged), deleted=sorted(deleted), reports=reports))
+    return rows
+
+
+PROBES = {"readiness": readiness, "backup-handle": archive, "repository-validation": repositories,
+          "recovery-rehearsal": recovery, "helm-regression": helm_regression}
+
+
+def check_controls(nodes):
+    regions = {"body", "errorHandler", "then", "otherwise", "branches", "cases", "errorCase", "defaultSteps"}
+    for node in nodes:
+        kind = node["kind"]
+        if kind not in {"task", "notification", "approval", "try", "retry", "fail"}:
+            raise UnsupportedPlan("Unsupported compiled node " + kind)
+        if kind in {"task", "notification"} and (node.get("module"), node.get("action")) not in SIMULATED_BINDINGS:
+            raise UnsupportedPlan("Unsupported compiled service binding")
+        if kind == "approval" and node["inputs"].get("mode") != "manual":
+            raise UnsupportedPlan("Unsupported approval mode")
+        if kind == "retry" and (type(node["max"]) is not int or not 1 <= node["max"] <= 32 or
+                                node["backoff"] != "fixed" or not re.fullmatch(r"[0-9]+s", node["delay"] or "")):
+            raise UnsupportedPlan("Unsupported retry policy")
+        if kind == "fail" and node.get("detail") != "error":
+            raise UnsupportedPlan("Unsupported failure source")
+        if kind == "try" and not node["body"]:
+            # Graph projection appends this sentinel for workflow-wide failure handlers.
+            # A sequential interpreter would skip its handler on both success and failure.
+            raise UnsupportedPlan("Unsupported workflow-wide or empty failure region")
+        children = {"try": ("body", "errorHandler"), "retry": ("body",)}.get(kind, ())
+        if any(node.get(region) for region in regions.difference(children)) or node.get("condition") or node.get("targetHints"):
+            raise UnsupportedPlan("Unsupported control on compiled " + kind)
+        for field in children:
+            check_controls(node[field])
+
+
+def probe(plans, name):
+    require(name in PROBES, "Unknown plan probe")
+    if len(plans["workflows"]) != 1:
+        raise UnsupportedPlan("Probe requires one workflow")
+    workflow = plans["workflows"][0]
+    plan = workflow["canonicalPlan"]
+    if workflow["failurePolicy"] != {"disposition": "PROPAGATE"}:
+        raise UnsupportedPlan("Unsupported workflow-wide failure policy")
+    if plan["inputs"] or (name != "helm-regression" and plan["triggers"]) or plan["controlRequirements"] or (
+            plan["controlDecision"]["status"] != "ALLOWED") or plan["targetHints"]:
+        raise UnsupportedPlan("Unsupported workflow inputs, trigger, control policy or target hints")
+    check_controls(plan["nodes"])
+    return {"mode": "compiled-plan-simulation", "planSha256": digest(canonical(plan)), "worlds": PROBES[name](plan)}

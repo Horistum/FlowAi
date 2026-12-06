@@ -118,7 +118,7 @@ def configure(args):
                          "maxCalls": 3, "maxRepairs": 1, "maxTotalTokens": 456144,
                          "inputMicrousdPerMillionTokens": 0, "outputMicrousdPerMillionTokens": 0,
                          "maxCostMicrousd": 0, "timeoutSeconds": 900}}
-    if profile in ("bindings", "bindings-v3"):
+    if profile in ("full", "bindings", "bindings-v3"):
         config["provider"]["includeModuleBindings"] = True
     payload = json.dumps(config, indent=2) + "\n"
     args.out.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -132,15 +132,106 @@ def configure(args):
     print("Start a chat with", shlex.join(["flow-author", "chat", "--config", str(args.out.absolute())]))
 
 
+def compact(value):
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def intent_guide(schema):
+    """Summarize the installed versions and admissible records. The decoder receives the full schema."""
+    forms = next((branch.get("properties", {}).get("normalizedIntent") for branch in schema.get("oneOf", [])
+                  if "normalizedIntent" in branch.get("properties", {})), None)
+    if not forms:
+        return None
+    versions, records = {}, {}
+    for choice in forms["oneOf"]:
+        definition = schema["$defs"][choice["$ref"].removeprefix("#/$defs/")]
+        version = definition["properties"]["intentVersion"]["const"]
+        definitions = definition["$defs"]
+        workflow = definitions["workflow"]
+        body = definitions.get("statement", {}).get("oneOf") or [definitions["step"]]
+        versions[version] = {"workflow": workflow["required"],
+                             "statements": [item["properties"].get("kind", {}).get("const", "step") for item in body]}
+        for item in body:
+            name = item["properties"].get("kind", {}).get("const", "step")
+            fields = {key: detail.get("enum") or detail.get("const") or detail.get("type") or "value"
+                      for key, detail in item["properties"].items()}
+            records[name] = {"required": item["required"], "fields": fields}
+    return {"intentVersions": versions, "statementForms": records}
+
+
 def model_messages(payload):
-    """All goals and decision turns use the same complete public contract."""
-    inputs = payload["input"].copy()
+    inputs = dict(payload["input"])
     request = inputs.pop("request")
-    def compact(value):
-        return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
-    return [{"role": "system", "content": payload["instructions"] +
-             "\nReturn a single JSON object. Response schema:\n" + compact(payload["output_schema"])},
-            {"role": "user", "content": compact({**inputs, "request": request})}]
+    guide = intent_guide(payload["output_schema"])
+    if guide is None:
+        # Older and non-dialogue protocols can supply an independent schema of any shape.
+        return [{"role": "system", "content": payload["instructions"] +
+                 "\nReturn a single JSON object. Response schema:\n" + compact(payload["output_schema"])},
+                {"role": "user", "content": compact({**inputs, "request": request})}]
+    catalog = inputs.pop("capabilityCatalog")
+    bindings = inputs.pop("moduleBindings", None)
+    operations = [[row["capability"], row.get("description", ""), row.get("requiredParams", []),
+                   row.get("optionalParams", [])] for row in catalog]
+    registry = {"operations [name, meaning, required params, optional params]": operations}
+    if bindings is not None:
+        # This is the installed Action inventory, including actual input/output types and system configuration.
+        # Older compilers with incomplete binding metadata retain the original module contracts as well.
+        registry["actions"] = [{k: row[k] for k in ("uses", "capabilities", "requiredSystemConfig", "inputs", "outputs",
+                                                    "requiredInputs", "sensitiveInputs", "additionalParams", "continuity") if k in row}
+                               for row in bindings]
+        if bindings and all("outputs" in row for row in bindings):
+            inputs.pop("capabilityContracts", None)
+    if "capabilityContracts" in inputs:
+        registry["moduleContracts"] = inputs.pop("capabilityContracts")
+    instructions = payload["instructions"] + (
+        "\nProduce a compact proposal. normalizedIntent has intentVersion, kind=FlowIntentDocument, name, workflows. "
+        "A workflow has a name, a kind (CUSTOM for mixed work), and steps or body according to its version. "
+        "Use exact resource names in params; name the produced values and use ref:NAME for consumers. "
+        "requires identifies prerequisite step IDs. Place failure-only work inside its own region. "
+        "A human approval is a future workflow operation. An on-demand workflow does not need a date. "
+        "Ask only about a necessary authoring decision missing from the ticket and all prior answers. "
+        "Use a cannot-plan reply if you cannot preserve the requested behavior. "
+        "Keep the report concise: mode, classification {type,confidence}, confidence "
+        "{overall,intentType,entities,dependencies,safety}. Unmeasured confidence is zero. "
+        "Use optional report fields only for relevant findings.\nInstalled Intent shapes:\n" + compact(guide))
+    # Original request context, scope, compiler feedback and every answer remain caller data.
+    context = {"registry": registry, **inputs, "request": {k: v for k, v in request.items() if k != "userText"}}
+    return [{"role": "system", "content": instructions},
+            {"role": "user", "content": compact(context) + "\n\n" + request["userText"]}]
+
+
+def dialogue_grammar(schema, catalog):
+    """Use the installed public contract as a decoding guide for ordinary authoring sessions."""
+    if not any(option.get("properties", {}).get("kind") == {"const": "clarify"} for option in schema.get("oneOf", [])):
+        return None  # Other protocols keep their existing JSON object decoding.
+    capabilities = sorted({entry["capability"] for entry in catalog if entry["capability"] != "SCHEDULE"})
+
+    def supported(node):
+        if not isinstance(node, dict):
+            return node
+        # Negations and unanchored patterns are unsupported. Large bounds expand into costly
+        # repetition rules. The host and compiler still enforce the unmodified contract.
+        result = dict(node)
+        result.pop("not", None)
+        if "pattern" in node and not (node["pattern"].startswith("^") and node["pattern"].endswith("$")):
+            del result["pattern"]
+        for key in ("maxItems", "maxLength"):
+            if node.get(key, 0) > 64:
+                del result[key]
+        for key in ("properties", "$defs"):
+            if key in node:
+                result[key] = {name: supported(value) for name, value in node[key].items()}
+        # Only Intent operation records require both an ID and a semantic capability.
+        if capabilities and {"id", "capability"} <= set(node.get("required", ())):
+            result["properties"]["capability"] = {"enum": capabilities}
+        for key in ("oneOf", "anyOf", "allOf"):
+            if key in node:
+                result[key] = [supported(value) for value in node[key]]
+        for key in ("items", "additionalProperties"):
+            if key in node:
+                result[key] = supported(node[key])
+        return result
+    return supported(schema)
 
 
 def completion_result(choice, dialogue, output_schema=None):
@@ -175,7 +266,9 @@ def generate(model, profile):
         decoding = {"grammar": LlamaGrammar.from_json_schema(json.dumps(dialogue.schema()), verbose=False)}
         messages = dialogue.messages()
     else:
-        decoding = {"response_format": {"type": "json_object"}}
+        schema = dialogue_grammar(payload["output_schema"], payload["input"]["capabilityCatalog"])
+        decoding = ({"grammar": LlamaGrammar.from_json_schema(json.dumps(schema), verbose=False)}
+                    if schema else {"response_format": {"type": "json_object"}})
         messages = model_messages(payload)
     llm = Llama(model_path=str(model), n_ctx=16384, n_threads=min(4, os.cpu_count() or 1),
                 n_threads_batch=min(4, os.cpu_count() or 1), verbose=False)

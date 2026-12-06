@@ -65,6 +65,9 @@ def show_result(view):
         print("Orchestration target:", _display(scope["targetSelection"] or "unspecified"))
         for field, value in scope["parameters"].items():
             print("  " + _display(field) + ":", _display(value))
+        if scope.get("operations"):
+            for index, step in enumerate(scope["operations"], 1):
+                print(f"  Step {index}", _display(step["selectedBinding"]), _display(step["parameters"]))
         if scope["candidateBindings"]:
             print("Candidate bindings:", ", ".join(scope["candidateBindings"]))
     if view.get("failure"):
@@ -121,7 +124,7 @@ def _xdg(variable, fallback):
 def chat(args):
     context = infrastructure.request_context(getattr(args, "subject", None), getattr(args, "using", None))
     if args.run is not None:
-        require(not context, "A resumed session retains its original scope")
+        require(not context and not getattr(args, "scope_file", None), "A resumed session retains its original scope")
         require(args.config is None and args.out is None, "Use --config and --out only for a new session")
         folder = args.run.absolute()
         require((folder / "state.json").is_file(),
@@ -146,7 +149,7 @@ def chat(args):
             folder = parent / uuid.uuid4().hex
         print("Session:", _display(str(folder)), flush=True)
         state = start(config, canonical({"userText": goal, "context": context, "mode": "DRAFT"}), None,
-                      folder, interactive=True)
+                      folder, interactive=True, scope_steps=infrastructure.read_declarations(getattr(args, "scope_file", None)))
 
     print("Goal:", _display(loads(read(folder / "request.json"))["userText"]))
     if state["status"] == release_reference.STATUS:

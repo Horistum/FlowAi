@@ -59,6 +59,19 @@ class InfrastructureGoalTests {
         assertEquals("warehouse named Bay-4", novel.cluster)
     }
 
+    @Test fun completeScopedClausesComposeAndQualifiersRemainUnresolved() {
+        val first = "Using Git, checkout url https://example.org/chart.git on the existing build host"
+        val second = "using Helm, deploy release Ledger on the existing production cluster"
+        val scoped = scope("$first, then $second.")
+        assertEquals("Git", scoped.implementation)
+        assertEquals("url https://example.org/chart.git", scoped.managedResource)
+        assertEquals("Helm", scoped.following.single().implementation)
+        assertEquals("release Ledger", scoped.following.single().managedResource)
+        val partial = SourceGoalContract.inspect(AiIntentRequest("$first, then $second if an operator approves"))
+        assertTrue(partial.partial)
+        assertNull(partial.infrastructure)
+    }
+
     @Test fun explicitHintsWorkWithUnparsedProseAndRetainNativeExportObligations() {
         val hint = org.flowlang.ai.normalization.OperationScopeHint("Frontier", "relay")
         val request = AiIntentRequest("Noční směna potřebuje výsledek po uzávěrce.", AiIntentContext(operationScope = hint))

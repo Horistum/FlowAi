@@ -6,6 +6,7 @@ import hashlib
 import os
 import tempfile
 from pathlib import Path
+import sys
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -13,6 +14,7 @@ from unittest.mock import patch
 
 SCRIPT = Path(__file__).resolve().parents[2] / "examples/goal-authoring/local_gguf.py"
 SPEC = importlib.util.spec_from_file_location("local_gguf", SCRIPT)
+sys.path.insert(0, str(SCRIPT.parents[2] / "tools"))
 PROVIDER = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(PROVIDER)
 
@@ -80,7 +82,8 @@ class LocalProviderSetupTests(unittest.TestCase):
                     provider = json.loads(original)["provider"]
                     self.assertEqual(operations, provider["argv"][-2:] == ["--profile", "operations"])
                     binding = profile in ("bindings", "bindings-v3")
-                    self.assertEqual(binding, provider.get("includeModuleBindings", False))
+                    self.assertEqual(binding or profile == "full" or (profile is None and not preset),
+                                     provider.get("includeModuleBindings", False))
                     if binding:
                         self.assertEqual(["--profile", profile], provider["argv"][-2:])
                         label = "bindings-v2" if profile == "bindings" else "bindings-v3"
@@ -96,6 +99,10 @@ class LocalProviderPromptTests(unittest.TestCase):
                    for name, description in (("CATALOG_FIRST", "First operation"), ("CATALOG_NEXT", "Next operation"))]
         request = {"userText": "Use only the stated resources", "context": {"owner": "archive-team"}}
         observed = {"capabilityContracts": {"custom.yaml": "custom module contract"},
+                    "infrastructureScope": {"operations": [
+                        {"selectedBinding": "store.capture", "parameters": {"source": "Invoices"}},
+                        {"selectedBinding": "reader.check", "regionPath": ["attempt", "body"],
+                         "valueFrom": {"source": {"step": 1, "output": "snapshot"}}}]},
                     "compilerFeedback": {"diagnostic": "a missing dependency"},
                     "userAnswers": [{"id": "1:scope", "answer": "agreed scope"}],
                     "previousResponse": {"draft": "prior proposal"}}
@@ -106,6 +113,43 @@ class LocalProviderPromptTests(unittest.TestCase):
         self.assertEqual(payload["output_schema"], json.loads(system["content"].split("Response schema:\n")[1]))
         self.assertEqual({"capabilityCatalog": entries, "request": request, **observed}, json.loads(user["content"]))
         self.assertEqual(before, json.dumps(payload))
+
+        from authoring_host.contracts import public_contracts
+        from authoring_host.dialogue import output_schema, VERSION
+        payload["output_schema"] = output_schema(public_contracts(SCRIPT.parents[2])["outputSchema"], VERSION)
+        binding = {"uses": "reader.check", "capabilities": ["CATALOG_NEXT"], "inputs": {"source": "text"},
+                   "outputs": {"result": "boolean"}, "requiredSystemConfig": {"remote": ["address"]}}
+        payload["input"]["moduleBindings"] = [binding]
+        system, user = PROVIDER.model_messages(payload)
+        self.assertNotIn("custom module contract", user["content"])
+        self.assertNotIn("agreed scope", system["content"])
+        context, ticket = user["content"].rsplit("\n\n", 1)
+        context = json.loads(context)
+        registry = context.pop("registry")
+        self.assertEqual([binding], registry["actions"])
+        self.assertEqual([e["capability"] for e in entries], [r[0] for r in next(iter(registry.values()))])
+        self.assertEqual(request["userText"], ticket)
+        self.assertEqual({"context": request["context"]}, context.pop("request"))
+        self.assertEqual({k: v for k, v in observed.items() if k != "capabilityContracts"}, context)
+        self.assertIn("onFailure", system["content"])
+        self.assertNotIn('"$defs"', system["content"])
+        del binding["outputs"]
+        self.assertIn("custom module contract", PROVIDER.model_messages(payload)[1]["content"])
+
+    def test_full_dialogue_grammar_preserves_literal_field_names_and_native_checks(self):
+        self.assertIsNone(PROVIDER.dialogue_grammar({"type": "object"}, []))
+        schema = {"oneOf": [{"properties": {"kind": {"const": "clarify"}, "pattern": {"type": "string"}},
+                             "not": {"maxItems": 2001}}],
+                  "$defs": {"question": {"type": "string", "pattern": r"\S", "maxLength": 1000},
+                            "operation": {"required": ["id", "capability"],
+                                          "properties": {"id": {"type": "string"}, "capability": {"type": "string"}}}}}
+        original = json.dumps(schema)
+        guide = PROVIDER.dialogue_grammar(schema, [{"capability": "NEW_CAPABILITY"}])
+        self.assertIn("pattern", guide["oneOf"][0]["properties"])
+        self.assertNotIn("not", guide["oneOf"][0])
+        self.assertEqual({"type": "string"}, guide["$defs"]["question"])
+        self.assertEqual({"enum": ["NEW_CAPABILITY"]}, guide["$defs"]["operation"]["properties"]["capability"])
+        self.assertEqual(original, json.dumps(schema))
 
     def test_model_identity_covers_every_gguf_shard_in_order(self):
         with tempfile.TemporaryDirectory() as work:

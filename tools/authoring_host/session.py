@@ -18,11 +18,14 @@ def _now():
     return datetime.now(timezone.utc).isoformat()
 
 
-def start(config, request_data, requirements_data, directory, *, target=None, render=False, expected_settings=None, interactive=False, from_scope=None):
+def start(config, request_data, requirements_data, directory, *, target=None, render=False, expected_settings=None, interactive=False, from_scope=None, scope_steps=None):
     request = loads(request_data)
     keys(request, ("userText",), ("context", "mode"))
     require(isinstance(request["userText"], str) and bool(request["userText"].strip()), "Empty original request")
-    eligible_reference = (interactive and requirements_data is None and not render and target in (None, "jenkins")
+    if scope_steps is not None:
+        require(interactive and from_scope is None and requirements_data is None and not render,
+                "A scope file can only start a scoped planning session")
+    eligible_reference = (scope_steps is None and interactive and requirements_data is None and not render and target in (None, "jenkins")
                           and release_reference.covers(request))
     if from_scope is not None:
         require(config and interactive and not (eligible_reference or config.get("investigation") or requirements_data or render),
@@ -31,7 +34,7 @@ def start(config, request_data, requirements_data, directory, *, target=None, re
         if eligible_reference:
             return release_reference.offer(directory, request_data)
         require(interactive and requirements_data is None, "This goal requires a provider configuration")
-        return _start_scope_only(request, request_data, directory, target, render)
+        return _start_scope_only(request, request_data, directory, target, render, scope_steps)
     config = validate_config(loads(canonical(config)))
     original_requirements = requirements(requirements_data, request) if requirements_data is not None else None
     context = request.get("context", {})
@@ -58,6 +61,7 @@ def start(config, request_data, requirements_data, directory, *, target=None, re
         validate_context(investigation_config, request)
     if investigation_config is not None:
         investigation.verify_sources(investigation_config, environment)
+    require(scope_steps is None or investigation_config is None, "Use a scope file only with a planning provider")
     contracts = public_contracts(config["compiler"]["contracts"])
     compiler_digest = compiler_fingerprint(config)
     contracts["capabilityCatalog"] = capability_catalog(config)
@@ -65,12 +69,13 @@ def start(config, request_data, requirements_data, directory, *, target=None, re
     scope = None
     if investigation_config is None and (interactive or requirements_data is None):
         source, unconsumed, infrastructure_goal = source_goal_coverage(config["compiler"]["argv"], request, config["budget"]["timeoutSeconds"])
-        if context.get("operationScope") is not None and interactive and requirements_data is None:
+        if (context.get("operationScope") is not None or scope_steps is not None) and interactive and requirements_data is None:
             require(infrastructure_goal, "The supplied scope conflicts with the original goal or requires independent review")
         if infrastructure_goal and interactive and requirements_data is None:
             require(not render, "Infrastructure scope requires independent review before target export")
             contracts["scopeTargets"] = target_ids(config)
-            scope = infrastructure.capture(infrastructure_goal, target, requested_target, contracts["scopeTargets"])
+            scope = infrastructure.capture(infrastructure_goal, target, requested_target, contracts["scopeTargets"], scope_steps,
+                                           request["userText"] if context.get("operationScope") else None)
             contracts["infrastructureGoal"] = scope
         if unconsumed and not scope:
             contracts["unconsumedSourceClauses"] = unconsumed
@@ -92,6 +97,8 @@ def start(config, request_data, requirements_data, directory, *, target=None, re
                 "Target selection requires independently reviewed requirements")
     if scope or config["provider"].get("includeModuleBindings"):
         contracts["moduleBindings"] = module_bindings(config)
+        if scope:
+            infrastructure.retain_named_fields(scope, contracts["moduleBindings"], request["userText"])
     if investigation_config is not None and investigation_config["formatVersion"] == 2:
         from . import discovery_bindings
         discovery_bindings.validate_context(investigation_config["bindingRequirements"], loads(requirements_data), contracts["capabilityCatalog"])
@@ -168,7 +175,7 @@ def _installed_compiler():
             "budget": {"timeoutSeconds": 120}}
 
 
-def _start_scope_only(request, request_data, directory, target, render):
+def _start_scope_only(request, request_data, directory, target, render, scope_steps=None):
     compiler = _installed_compiler()
     missing = "This goal requires a provider configuration. Use --config or configure flow-author chat."
     require(Path(compiler["compiler"]["argv"][0]).is_file(), missing)
@@ -182,8 +189,10 @@ def _start_scope_only(request, request_data, directory, target, render):
     require(source is not None, "The supplied scope conflicts with the goal or requires independent review" if "operationScope" in context else missing)
     require(not render, "Infrastructure scope requires independent review before target export")
     targets = target_ids(compiler)
-    contracts = {"infrastructureGoal": infrastructure.capture(source, target, context.get("target"), targets),
+    contracts = {"infrastructureGoal": infrastructure.capture(source, target, context.get("target"), targets, scope_steps,
+                                                                request["userText"] if context.get("operationScope") else None),
                  "moduleBindings": module_bindings(compiler), "scopeTargets": targets, "capabilityCatalog": capability_catalog(compiler)}
+    infrastructure.retain_named_fields(contracts["infrastructureGoal"], contracts["moduleBindings"], request["userText"])
     require(compiler_fingerprint(compiler) == before, "Compiler distribution changed")
     root = Path(directory).absolute()
     root.mkdir(mode=0o700, exist_ok=False)
@@ -201,12 +210,33 @@ def _scope_packets(state):
     return sorted(names, key=lambda name: int(name.removeprefix("scope-answer-").removesuffix(".json")))
 
 
-def _scope_review(root, state, extra=()):
+def _scope_review(root, state, extra=(), *, refresh_operands=False):
     contracts = loads(read(root / "contracts.json"))
+    source = contracts["infrastructureGoal"]
+    if (refresh_operands or state.get("scopeOperandReview")) and "operandEvidence" not in source:
+        request = loads(read(root / "request.json"))
+        if request.get("context", {}).get("operationScope"):
+            source["operandEvidence"] = infrastructure.source_operands(request["userText"])
+            infrastructure.retain_named_fields(source, contracts["moduleBindings"], request["userText"])
     decisions = []
     for name in _scope_packets(state):
         decisions.extend(loads(read(root / name))["answers"])
     return infrastructure.assess(contracts["infrastructureGoal"], contracts, [*decisions, *extra])
+
+
+def _selected_bindings_match(scope, previous, current):
+    operations = scope.get("operations", [scope])
+    selected = {operation["selectedBinding"] for operation in operations}
+    current = {row["uses"]: row for row in current}
+    for row in previous:
+        if row["uses"] not in selected:
+            continue
+        fresh = current.get(row["uses"])
+        # Older captures only reviewed input declarations. Compare all recorded fields.
+        if fresh is None or any(key not in fresh or fresh[key] != value for key, value in row.items()):
+            return False
+        selected.remove(row["uses"])
+    return not selected
 
 
 def _restore_scope(root, request_data, source, contracts):
@@ -216,12 +246,19 @@ def _restore_scope(root, request_data, source, contracts):
             and state.get("provider") is None, "Select a completed infrastructure scope without a provider")
     require(read(root / "request.json") == request_data, "The original request changed during continuation")
     previous = _scope_review(root, state)
-    require(previous == state["infrastructureReview"], "The retained scope differs from its decisions")
+    require(previous == state["infrastructureReview"], "The stored scope needs new operand decisions. Start flow-author plan with its original --request and a new --out directory.")
     # Carry the explicitly selected target from the old CLI invocation across a new installation.
-    old = loads(read(root / "contracts.json"))["infrastructureGoal"]
+    captured = loads(read(root / "contracts.json"))
+    old = captured["infrastructureGoal"]
     if source["orchestrationTarget"] is None:
         source["orchestrationTarget"] = old["orchestrationTarget"]
-    require(source == old, "The original source interpretation or selected target has changed")
+    if "declarations" in old:
+        source["declarations"] = old["declarations"]
+    legacy_operands = "operandEvidence" in source and "operandEvidence" not in old
+    unchanged_source = {k: v for k, v in source.items() if not (legacy_operands and k in ("operandEvidence", "fieldEvidence"))}
+    require(unchanged_source == old, "The original source interpretation or selected target has changed")
+    require(_selected_bindings_match(previous["scope"], captured["moduleBindings"], contracts["moduleBindings"]),
+            "The selected action changed since clarification")
     history = [loads(read(root / n)) for n in _scope_packets(state)]
     restored = []
     for packet in history:
@@ -229,7 +266,17 @@ def _restore_scope(root, request_data, source, contracts):
         pending = infrastructure.assess(source, contracts, restored)["questions"]
         require(pending and pending[0]["id"] == packet["answers"][0]["id"], "The binding inventory changed the outstanding decision")
         restored.extend(dialogue.answered_questions(pending, packet["answers"]))
-    require(infrastructure.assess(source, contracts, restored) == previous, "The installed scope or binding inventory has changed")
+    current = infrastructure.assess(source, contracts, restored)
+    if legacy_operands and not state.get("scopeOperandReview"):
+        # Let an older complete capture collect newly required operand evidence in the new session.
+        checked = dict(current["scope"])
+        checked.pop("operandEvidence", None)
+        checked.pop("fieldEvidence", None)
+        require(checked == previous["scope"] and (current["status"] == infrastructure.READY or
+                [q["id"] for q in current["questions"]] == ["scope-named-inputs"]),
+                "The installed scope or binding inventory has changed")
+    else:
+        require(current == previous, "The installed scope or binding inventory has changed")
     return history, restored
 
 
@@ -258,23 +305,26 @@ def _answer_scope(root, state, answers_data, requirements_data):
     keys(answer, ("id", "answer"))
     require(answer["id"] == prior["questions"][0]["id"], "Answer the pending infrastructure decision")
     nonblank(answer["answer"])
-    review = _scope_review(root, state, [answer])
+    # Existing run directories retain immutable contracts. Replay old decisions against the
+    # original prose before a clarified session can spend a provider call.
+    review = _scope_review(root, state, [answer], refresh_operands=True)
     config = validate_config(loads(read(root / "config.json"))) if "config.json" in state["files"] else None
     compiler = config or _installed_compiler()
-    require(compiler_fingerprint(compiler) == state["compilerDigest"], "Compiler distribution changed")
+    require(compiler_fingerprint(compiler) == state["compilerDigest"],
+            "Compiler distribution changed. Start flow-author plan with the original --request and a new --out directory.")
     captured = loads(read(root / "contracts.json"))
     if review["status"] == infrastructure.READY and "scopeTargets" in captured:
-        selected = review["scope"]["selectedBinding"]
-        before = next(row for row in captured["moduleBindings"] if row["uses"] == selected)
-        current = next((row for row in module_bindings(compiler) if row["uses"] == selected), None)
+        matches = _selected_bindings_match(review["scope"], captured["moduleBindings"], module_bindings(compiler))
         target = review["scope"]["orchestrationTarget"]
-        if before != current or (target is not None and target not in target_ids(compiler)):
+        if not matches or (target is not None and target not in target_ids(compiler)):
             review = {**review, "status": "scope-inventory-changed",
                       "reason": "The selected action or target changed during clarification. Start a new session with the current inventory."}
     environment = credentials(config) if config is not None else {}
     require(not contains_credential(answers_data, environment), "A credential appears in the scope answer")
     name = f"scope-answer-{len(state['answers']) + 1}.json"
     save(root, name, answers_data, state["files"])
+    if "operandEvidence" not in captured["infrastructureGoal"] and "operandEvidence" in review["scope"]:
+        state["scopeOperandReview"] = True
     state["answers"].extend(dialogue.answered_questions(prior["questions"], [answer]))
     return _apply_scope(root, state, config, environment, review)
 
@@ -284,9 +334,9 @@ def _captured_questions(root, state, reviewed_requirements):
     if last["status"] == "investigation-awaiting-user":
         return investigation.pending(investigation.load(root, state))
     if last["status"] == "clarification-requested":
-        require(state.get("dialogueProtocol") == dialogue.VERSION, "Invalid captured dialogue protocol")
+        require(state.get("dialogueProtocol") in (dialogue.LEGACY_VERSION, dialogue.VERSION), "Invalid captured dialogue protocol")
         raw = loads(read(root / last["directory"] / "provider-response.json"))
-        questions = dialogue.read_questions(raw["result"])
+        questions = dialogue.read_questions(raw["result"], state["dialogueProtocol"], state["answers"])
     else:
         require(_needs_answers(last["review"], reviewed_requirements), "Captured compiler review does not request a user decision")
         previous = loads(read(root / last["directory"] / "proposal.json"))
@@ -572,9 +622,9 @@ def _advance(root, state, config, environment, kind):
     output_schema = (investigation.output_schema(contracts["outputSchema"], investigation_config)
                      if investigation_config is not None else contracts["outputSchema"])
     protocol = state.get("dialogueProtocol")
-    require(protocol in (None, dialogue.VERSION), "Unsupported goal dialogue protocol")
+    require(protocol in (None, dialogue.LEGACY_VERSION, dialogue.VERSION), "Unsupported goal dialogue protocol")
     if protocol:
-        output_schema = dialogue.output_schema(output_schema)
+        output_schema = dialogue.output_schema(output_schema, protocol)
     for attempt in reversed(state["attempts"]):
         name = attempt["directory"] + "/proposal.json"
         if name in state["files"]:
@@ -678,7 +728,14 @@ def _advance(root, state, config, environment, kind):
             reply = value["result"]
             if protocol and "kind" in reply:
                 if reply["kind"] == "clarify":
-                    questions = dialogue.read_questions(reply)
+                    questions = dialogue.read_questions(reply, protocol, state["answers"])
+                    if not questions:
+                        attempt["status"] = "answered-questions-repeated"
+                        attempt["reason"] = "The requested decisions already have answers."
+                        feedback = {**(feedback or {}), "dialogue": attempt["reason"]}
+                        kind = "repair"
+                        checkpoint(root, state)
+                        continue
                     state["pending"] = dialogue.scope_questions(questions, number + 1)
                     attempt["status"] = "clarification-requested"
                     return _finish(root, state, "awaiting-user")

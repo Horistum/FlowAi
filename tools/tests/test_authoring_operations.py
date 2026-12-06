@@ -157,3 +157,19 @@ class OperationsProfileTests(unittest.TestCase):
         self.payload["output_schema"] = {"properties": {}}
         with self.assertRaisesRegex(ValueError, "draft goal dialogue"):
             PROFILE.OperationDialogue(self.payload)
+
+    def test_scoped_repeated_action_keeps_each_steps_values_and_output_reference(self):
+        self.module_dialogue()
+        literal = dict(requiredCapability="EXAMINE", selectedBinding="sensor.inspect", parameters={"object": "Café-42"})
+        reference = dict(requiredCapability="EXAMINE", selectedBinding="sensor.inspect", parameters={},
+                         valueFrom={"object": {"step": 1, "output": "name"}})
+        self.payload["input"]["infrastructureScope"] = {**literal, "operations": [literal, reference]}
+        dialogue = PROFILE.SourceOperationDialogue(self.payload)
+        choice = {"uses": "sensor.inspect", "systemType": "sensor"}
+        result = dialogue.reply({"step1": choice, "step2": choice})["normalizedIntent"]["workflows"][0]["steps"]
+        self.assertEqual(result[0]["params"]["object"], "Café-42")
+        self.assertEqual(result[1]["params"]["object"], "ref:step_1.name")
+        self.assertEqual(result[1]["requires"], [result[0]["id"]])
+        reference["regionPath"] = ["otherwise"]
+        dialogue = PROFILE.SourceOperationDialogue(self.payload)
+        self.assertEqual(dialogue.reply({"unavailable": True})["kind"], "cannot-plan")

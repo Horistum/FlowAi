@@ -10,7 +10,8 @@ data class InfrastructureGoal(
     val clusterRole: String?,
     val operation: String?,
     val managedResource: String?,
-    val orchestrationTarget: String?
+    val orchestrationTarget: String?,
+    val following: List<InfrastructureGoal> = emptyList()
 )
 
 /** Compose a deliverable, tool, location and operation; only the compiler inventory decides availability. */
@@ -52,6 +53,19 @@ internal object InfrastructureGoalReader {
 
     fun inspect(original: String): SourceGoalCoverage? {
         val text = original.trim().removeSuffix(".").replace(whitespace, " ")
+        val parts = text.split(pattern(""" (?:and )?then """), limit = 17)
+        if (parts.size in 2..16) {
+            val steps = parts.map { read(it.trim().removeSuffix(",").removeSuffix(".")) }
+            if (steps.all { it != null }) {
+                val sequence = steps.filterNotNull()
+                val targets = sequence.mapNotNull { it.orchestrationTarget }.distinct()
+                if (targets.size <= 1) {
+                    val first = sequence.first().copy(orchestrationTarget = targets.firstOrNull(), following = sequence.drop(1))
+                    return SourceGoalCoverage(null, listOf(original), partial = true, infrastructure = first)
+                }
+                return SourceGoalCoverage(null, listOf(original), partial = true)
+            }
+        }
         val goal = read(text)
         if (goal != null) return SourceGoalCoverage(null, listOf(original), partial = true, infrastructure = goal)
         // A complete scoped prefix remains an obligation when an extra clause qualifies it.

@@ -1,11 +1,13 @@
 import copy
+import tempfile
 import unittest
 from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from authoring_host import infrastructure as scope
+from authoring_host import infrastructure as scope, session
+from authoring_host.contracts import canonical, digest
 
 
 class ScopeInventoryTests(unittest.TestCase):
@@ -56,3 +58,143 @@ class ScopeInventoryTests(unittest.TestCase):
         self.inventory["scopeTargets"].clear()
         with self.assertRaisesRegex(scope.HostError, "no longer installed"):
             self.review()
+
+
+class ScopedSequenceTests(unittest.TestCase):
+    def setUp(self):
+        self.repository = "https://github.com/field-ops/report-pack.git"
+        self.branch = "release/audit-27"
+        self.source = {"cluster": "Praha", "implementation": "git", "operation": None, "managedResource": None,
+                       "clusterRole": None, "clusterState": None, "orchestrationTarget": "jenkins"}
+        def binding(name, cap, fields):
+            return {"uses": name, "capabilities": [cap], "inputs": fields, "requiredInputs": [], "sensitiveInputs": [],
+                    "requiredSystemConfig": {name.split(".")[0]: []}, "literalKinds": {"text": ["text"]}}
+        self.contracts = {"moduleBindings": [binding("git.checkout", "CHECKOUT", {"url": "text", "branch": "text"}),
+                                              binding("helm.upgrade", "DEPLOY", {"chart": "text", "namespace": "text"})],
+                          "scopeTargets": ["jenkins"], "capabilityCatalog": [{"capability": c} for c in ("CHECKOUT", "DEPLOY")]}
+        self.declarations = [{"uses": "git.checkout", "capability": "CHECKOUT",
+                              "inputs": {"url": self.repository, "branch": self.branch}},
+                             {"uses": "helm.upgrade", "capability": "DEPLOY", "inputs": {"chart": "./chart", "namespace": "audit"}}]
+
+    def review(self, source, *answers):
+        return scope.assess(source, self.contracts, [{"id": key, "answer": value} for key, value in answers])
+
+    def test_original_operands_survive_free_prose_and_refuse_substitutions(self):
+        prose = f"Připrav ruční checkout repozitáře {self.repository} z větve {self.branch} pro audit."
+        source = scope.capture(self.source, None, None, ["jenkins"], original_prose=prose)
+        role = ("scope-cluster-role", "runner to checkout url " + self.repository)
+        pending = self.review(source, role)
+        self.assertEqual("scope-named-inputs", pending["questions"][0]["id"])
+        self.assertIn(self.branch, pending["questions"][0]["question"])
+        for wrong in ("{}", '{"branch":"main"}'):
+            with self.assertRaises(scope.InvalidScopeAnswer):
+                self.review(source, role, ("scope-named-inputs", wrong))
+        complete = self.review(source, role, ("scope-named-inputs", '{"branch":"release/audit-27"}'))
+        self.assertEqual(scope.READY, complete["status"])
+        self.assertEqual(self.declarations[0]["inputs"], complete["scope"]["parameters"])
+
+    def test_unmapped_resource_must_select_a_field(self):
+        source = {**self.source, "operation": "checkout", "managedResource": "repository " + self.repository,
+                  "clusterRole": "runner", "clusterState": "existing"}
+        self.assertEqual(self.review(source)["questions"][0]["id"], "scope-resource-field")
+        resolved = self.review(source, ("scope-resource-field", "url"))
+        self.assertEqual(resolved["scope"]["parameters"], {"url": self.repository})
+
+    def test_sequence_collects_installed_actions_and_checks_the_compiled_edges(self):
+        entry = ("scope-cluster-role", "runner sequence")
+        answers = [entry]
+        for index, item in enumerate(self.declarations, 1):
+            answers.append((f"scope-step-{index}", scope.canonical(item).decode()))
+        result = self.review(self.source, *answers, ("scope-step-3", "done"))
+        self.assertEqual(scope.READY, result["status"])
+        steps = result["scope"]["operations"]
+        self.assertEqual([row["selectedBinding"] for row in steps], ["git.checkout", "helm.upgrade"])
+        nodes = [dict(kind="task", id=str(i), dependencies=[] if i == 0 else [str(i-1)], module=d["uses"].split(".")[0],
+                      action=d["uses"].split(".")[1], semanticCapability=d["capability"],
+                      inputs={k: scope.canonical(v) for k, v in d["inputs"].items()}) for i, d in enumerate(self.declarations)]
+        plan = {"workflows": [{"canonicalPlan": {"nodes": nodes}}]}
+        self.assertIsNone(scope.candidate_mismatch(result["scope"], plan))
+        nodes[1]["dependencies"] = []
+        self.assertIsNotNone(scope.candidate_mismatch(result["scope"], plan))
+        nodes[1]["dependencies"] = ["0"]
+        del nodes[1]["inputs"]["namespace"]
+        self.assertIsNotNone(scope.candidate_mismatch(result["scope"], plan))
+        with self.assertRaises(scope.HostError):
+            self.review(self.source, entry, ("scope-step-1", '{"uses":"git.checkout","capability":"CHECKOUT","inputs":{"token":"secret"}}'))
+
+    def test_source_resource_and_tool_constraints_also_apply_to_declared_steps(self):
+        source = {**self.source, "operation": "checkout", "managedResource": "url " + self.repository,
+                  "clusterRole": "runner", "clusterState": "existing"}
+        wrong = copy.deepcopy(self.declarations)
+        wrong[0]["inputs"]["url"] = "https://example.org/incorrect.git"
+        with self.assertRaises(scope.HostError):
+            self.review(scope.capture(source, None, None, ["jenkins"], wrong))
+        self.assertEqual(scope.READY, self.review(scope.capture(source, None, None, ["jenkins"], self.declarations))["status"])
+
+    def test_typed_reference_needs_a_matching_native_expression_and_value_edge(self):
+        self.contracts["moduleBindings"][0]["outputs"] = {"path": "text", "ok": "boolean"}
+        first, second = copy.deepcopy(self.declarations)
+        second["inputs"].pop("chart")
+        second["valueFrom"] = {"chart": {"step": 1, "output": "path"}}
+        source = {**self.source, "clusterRole": "runner"}
+        get = lambda: self.review(scope.capture(source, None, None, ["jenkins"], [first, second]))["scope"]
+        captured = get()
+        first_node = {"id": "a", "module": "git", "action": "checkout", "resultName": "fetched",
+                      "semanticCapability": "CHECKOUT", "inputs": {k: scope.canonical(v) for k, v in first["inputs"].items()}}
+        second_node = {"id": "b", "module": "helm", "action": "upgrade", "semanticCapability": "DEPLOY", "dependencies": ["a"],
+                       "inputs": {"chart": "fetched.path", "namespace": '"audit"'}}
+        edge = {"sourceNodeId": "a", "targetNodeId": "b", "kind": "VALUE", "resolution": "RESOLVED", "channel": "fetched"}
+        plan = {"workflows": [{"canonicalPlan": {"nodes": [first_node, second_node], "dependencyRelations": [edge]}}]}
+        self.assertIsNone(scope.candidate_mismatch(captured, plan))
+        edge["resolution"] = "AMBIGUOUS"
+        self.assertIsNotNone(scope.candidate_mismatch(captured, plan))
+        edge["resolution"] = "RESOLVED"
+        second_node["inputs"]["chart"] = '"fetched.path"'
+        self.assertIsNotNone(scope.candidate_mismatch(captured, plan))
+        for field in ("ok", "other"):
+            second["valueFrom"]["chart"]["output"] = field
+            with self.assertRaisesRegex(scope.HostError, "unavailable or has an incompatible"):
+                get()
+        second["valueFrom"]["chart"] = {"step": 2, "output": "path"}
+        with self.assertRaisesRegex(scope.HostError, "preceding producer"):
+            get()
+
+    def test_named_optional_field_must_be_bound_even_without_path_punctuation(self):
+        prose = "Install our chart in namespace audit."
+        source = scope.capture({**self.source, "implementation": "helm"}, None, None, ["jenkins"], original_prose=prose)
+        scope.retain_named_fields(source, self.contracts["moduleBindings"], prose)
+        role = ("scope-cluster-role", "runner to deploy chart ledger")
+        self.assertEqual(self.review(source, role)["questions"][0]["id"], "scope-named-inputs")
+        for answer in ("{}", '{"namespace":"production"}'):
+            with self.assertRaises(scope.InvalidScopeAnswer):
+                self.review(source, role, ("scope-named-inputs", answer))
+        result = self.review(source, role, ("scope-named-inputs", '{"namespace":"audit"}'))
+        self.assertEqual(result["scope"]["parameters"], {"chart": "ledger", "namespace": "audit"})
+
+    def test_old_completed_scope_reconfirms_omitted_branch_and_compares_recorded_binding_fields(self):
+        request = {"userText": f"Checkout {self.repository}, branch {self.branch}.",
+                   "context": {"operationScope": {"subject": "Praha", "implementation": "git"}}}
+        old_source = scope.capture(self.source, None, None, ["jenkins"])
+        old = {**self.contracts, "infrastructureGoal": old_source}
+        packet = {"runId": "old", "reviewerId": "operator",
+                  "answers": [{"id": "scope-cluster-role", "answer": "runner to checkout url " + self.repository}]}
+        previous = scope.assess(old_source, old, packet["answers"])
+        self.assertEqual(previous["status"], scope.READY)
+        current_source = scope.capture(self.source, None, None, ["jenkins"], original_prose=request["userText"])
+        updated = copy.deepcopy(old)
+        updated["moduleBindings"][0]["outputs"] = {"path": "text"}
+        scope.retain_named_fields(current_source, updated["moduleBindings"], request["userText"])
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work)
+            files = {"request.json": request, "contracts.json": old, "scope-answer-1.json": packet}
+            state = {"runId": "old", "hostVersion": "bounded-authoring-host/6", "status": scope.READY, "provider": None,
+                     "infrastructureReview": previous, "files": {name: digest(canonical(value)) for name, value in files.items()}}
+            for name, value in {**files, "state.json": state}.items():
+                (folder / name).write_bytes(canonical(value))
+            _, restored = session._restore_scope(folder, canonical(request), current_source, updated)
+            pending = scope.assess(current_source, updated, restored)
+            self.assertEqual(pending["questions"][0]["id"], "scope-named-inputs")
+            self.assertIn(self.branch, pending["questions"][0]["question"])
+            updated["moduleBindings"][0]["inputs"].pop("url")
+            with self.assertRaisesRegex(scope.HostError, "selected action changed"):
+                session._restore_scope(folder, canonical(request), current_source, updated)

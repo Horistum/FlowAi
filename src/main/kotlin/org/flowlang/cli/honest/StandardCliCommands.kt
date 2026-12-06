@@ -103,6 +103,7 @@ internal object StandardCliCommands {
         val capabilities: List<String>,
         val requiredSystemConfig: Map<String, List<String>>,
         val inputs: Map<String, String>,
+        val outputs: Map<String, String>,
         val requiredInputs: List<String>,
         val sensitiveInputs: List<String>,
         val literalKinds: Map<String, List<String>>,
@@ -129,6 +130,8 @@ internal object StandardCliCommands {
                     capabilities = action.implementedCapabilities.sorted(),
                     requiredSystemConfig = systems,
                     inputs = (action.input - CanonicalIntentMeaningAuthority.BINDING_METADATA_PARAMS)
+                        .mapValues { it.value.type.wireName }.toSortedMap(),
+                    outputs = action.output.filterValues { !it.sensitive && it.type != SchemaType.SECRET }
                         .mapValues { it.value.type.wireName }.toSortedMap(),
                     requiredInputs = action.input.filterValues { it.required && it.defaultValue == null }.keys.sorted(),
                     sensitiveInputs = action.input.filterValues { it.sensitive || it.type == SchemaType.SECRET }.keys.sorted(),

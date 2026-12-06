@@ -130,7 +130,7 @@
             {
               "capability": "NOTIFY",
               "parameters": {
-                "subject": "worker-b-failure"
+                "to": "worker-b-failure"
               }
             }
           ],
@@ -140,7 +140,8 @@
       "declaredCounts": {
         "VERIFY": 1,
         "NOTIFY": 1
-      }
+      },
+      "planProbe": "readiness"
     },
     {
       "id": "restore",
@@ -202,6 +203,196 @@
           }
         }
       }
+    },
+    {
+      "id": "backup-handle",
+      "goals": [
+        "Back up ledger to archive-store, retaining it for 7d. Verify the copy using the identity returned by this backup run. Stop on backup failure."
+      ],
+      "counts": {
+        "BACKUP": 1,
+        "VERIFY": 1
+      },
+      "checks": {
+        "source": {
+          "kind": "literal-parameter",
+          "selector": {
+            "capability": "BACKUP",
+            "parameters": {}
+          },
+          "parameter": "subject",
+          "expected": "ledger"
+        },
+        "destination": {
+          "kind": "literal-parameter",
+          "selector": {
+            "capability": "BACKUP",
+            "parameters": {}
+          },
+          "parameter": "destination",
+          "expected": "archive-store"
+        },
+        "retention": {
+          "kind": "literal-parameter",
+          "selector": {
+            "capability": "BACKUP",
+            "parameters": {}
+          },
+          "parameter": "retention",
+          "expected": "7d"
+        },
+        "order": {
+          "kind": "before",
+          "before": {
+            "capability": "BACKUP",
+            "parameters": {}
+          },
+          "after": {
+            "capability": "VERIFY",
+            "parameters": {}
+          }
+        },
+        "produced-copy": {
+          "kind": "value-from",
+          "producer": {
+            "capability": "BACKUP"
+          },
+          "consumer": {
+            "capability": "VERIFY"
+          },
+          "parameter": "resource"
+        }
+      },
+      "planProbe": "backup-handle"
+    },
+    {
+      "id": "repository-validation",
+      "goals": [
+        "In our maintenance workflow handle atlas-config PR 17 and boreal-config PR 24 independently. Both propose values-update into main. Wait up to 600 seconds for each validation. Merge only on success, delete the source branch only after the merge succeeds. On validation failure, timeout or merge failure keep the branch and continue with the other repository. Send the result for each repository to config-ops. The repository service at https://maintenance.example.test accepts GET /repos/{repo}/pulls/{pr}/validation?timeout=600 (errors on failed checks or timeout), PUT /repos/{repo}/pulls/{pr}/merge, and DELETE /repos/{repo}/branches/{branch}. Use the repository name and success or failure as the notification subject."
+      ],
+      "checks": {},
+      "planProbe": "repository-validation",
+      "allowedCapabilities": [
+        "CALL_API",
+        "NOTIFY"
+      ]
+    },
+    {
+      "id": "recovery-rehearsal",
+      "goals": [
+        "Back up orders-production to retained-vault for P30D. After manual approval, restore orders-rehearsal from the copy created in this run and verify the restored database using the state returned by the restore. Stop on any failed operation or declined approval. Never restore production."
+      ],
+      "counts": {
+        "BACKUP": 1,
+        "APPROVE": 1,
+        "RESTORE": 1,
+        "VERIFY": 1
+      },
+      "checks": {
+        "backup-subject": {
+          "kind": "literal-parameter",
+          "selector": {
+            "capability": "BACKUP"
+          },
+          "parameter": "subject",
+          "expected": "orders-production"
+        },
+        "backup-destination": {
+          "kind": "literal-parameter",
+          "selector": {
+            "capability": "BACKUP"
+          },
+          "parameter": "destination",
+          "expected": "retained-vault"
+        },
+        "backup-retention": {
+          "kind": "literal-parameter",
+          "selector": {
+            "capability": "BACKUP"
+          },
+          "parameter": "retention",
+          "expected": "P30D"
+        },
+        "restore-subject": {
+          "kind": "literal-parameter",
+          "selector": {
+            "capability": "RESTORE"
+          },
+          "parameter": "subject",
+          "expected": "orders-rehearsal"
+        },
+        "verify-resource": {
+          "kind": "literal-parameter",
+          "selector": {
+            "capability": "VERIFY"
+          },
+          "parameter": "resource",
+          "expected": "orders-rehearsal"
+        },
+        "before-approve": {
+          "kind": "before",
+          "before": {
+            "capability": "BACKUP"
+          },
+          "after": {
+            "capability": "APPROVE"
+          }
+        },
+        "before-restore": {
+          "kind": "before",
+          "before": {
+            "capability": "APPROVE"
+          },
+          "after": {
+            "capability": "RESTORE"
+          }
+        },
+        "before-verify": {
+          "kind": "before",
+          "before": {
+            "capability": "RESTORE"
+          },
+          "after": {
+            "capability": "VERIFY"
+          }
+        },
+        "current-recovery-point": {
+          "kind": "value-from",
+          "producer": {
+            "capability": "BACKUP"
+          },
+          "consumer": {
+            "capability": "RESTORE"
+          },
+          "parameter": "recoveryPoint"
+        },
+        "restored-state": {
+          "kind": "value-from",
+          "producer": {
+            "capability": "RESTORE"
+          },
+          "consumer": {
+            "capability": "VERIFY"
+          },
+          "parameter": "criteria"
+        }
+      },
+      "planProbe": "recovery-rehearsal"
+    },
+    {
+      "id": "helm-regression",
+      "goals": [
+        "Potřebuji ručně spouštěnou Jenkins pipeline pro regresi Helmu. Z repozitáře https://github.com/horistum-example/infra-charts.git stáhni větev release/harbor. V tom checkoutu vyrenderuj chart charts/gateway s jediným souborem prostředí env/pilot.yaml. Jen když render uspěje, spusť nad jeho výstupem regresní sadu gateway-smoke. Když některý krok selže, další běžné kroky přeskoč, pošli zprávu správci do kanálu helm-maintainers a nech běh skončit jako neúspěšný. Při úspěchu zprávu neposílej. Nic nenasazuj."
+      ],
+      "target": "jenkins",
+      "allowedCapabilities": [
+        "CHECKOUT",
+        "TRANSFORM",
+        "TEST",
+        "NOTIFY"
+      ],
+      "checks": {},
+      "planProbe": "helm-regression"
     }
   ],
   "parameterAliases": {

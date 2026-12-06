@@ -62,7 +62,8 @@ def main():
             request = (read(args.from_scope / "request.json") if args.from_scope else read(args.request) if args.request else
                        canonical({"userText": args.goal, "context": context, "mode": "DRAFT"}))
             state = start(loads(read(args.config)) if args.config else None, request, read(args.requirements) if args.requirements else None,
-                          directory, target=args.target, render=args.render, interactive=True, from_scope=args.from_scope)
+                          directory, target=args.target, render=args.render, interactive=True, from_scope=args.from_scope,
+                          scope_steps=infrastructure.read_declarations(args.scope_file))
         else:
             directory = args.run.absolute()
             if args.command == "answer":

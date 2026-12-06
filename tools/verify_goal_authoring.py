@@ -527,20 +527,24 @@ def verify_independent_scenarios(root, cli, work, config, sequence):
     """Regression-test scoring independently of the live author benchmark."""
     from authoring_host.transport import read_capability_catalog
     from evaluate_goal_scenarios import cases, trial
+    from probe_scenario_plan import probe
+    from authoring_host.contracts import HostError
 
     catalog = {row["capability"] for row in read_capability_catalog([str(cli)], 120)}
     portfolio = loads(read(root / "conformance/goal-scenarios/portfolio.json"))
-    registered = {name: (criteria, declared) for name, criteria, _, _, declared in
-                  cases(portfolio, catalog)}
+    registered = {name: (criteria, declared, plan_probe) for name, criteria, _, _, declared, plan_probe in
+                  cases(portfolio, catalog, include_probes=True)}
     author = cli.with_name("flow-author")
 
-    def assess(label, scenario, candidate, expected, unmet=()):
-        criteria, declared = scenario
+    def assess(label, scenario, candidate, expected, unmet=(), target=None):
+        criteria, declared, plan_probe = scenario
         candidate["request"] = criteria["request"]
         sequence([candidate])
         location = work / label
-        result = trial(author, location, config, criteria, None, declared=declared, aliases=portfolio["parameterAliases"])
-        require(result["status"] == expected and set(unmet) <= set(result.get("unmet", [])),
+        result = trial(author, location, config, criteria, target, declared=declared, aliases=portfolio["parameterAliases"],
+                       plan_probe=plan_probe)
+        statuses = (expected,) if isinstance(expected, str) else expected
+        require(result["status"] in statuses and set(unmet) <= set(result.get("unmet", [])),
                 f"Unexpected independent assessment of {label}: {result}")
         payload = loads(read(location / "session/attempt-000/provider-request.json"))
         require(payload["input"]["request"] == criteria["request"] and
@@ -560,6 +564,14 @@ def verify_independent_scenarios(root, cli, work, config, sequence):
     steps[0]["params"]["destination"] = "ledger-backup"
     assess("archive-swapped", registered["archive-2"], archive, "properties-failed", ["destination"])
 
+    produced = loads(read(root / "conformance/authoring/backup-specified.proposal.json"))
+    capture, verify = produced["response"]["normalizedIntent"]["workflows"][0]["steps"]
+    capture["produces"] = ["fresh_copy"]
+    verify["params"]["resource"] = "ref:fresh_copy"
+    assess("archive-produced", registered["backup-handle-1"], produced, "plan-simulated")
+    verify["params"]["resource"] = "ledger-backup"
+    assess("archive-stale-literal", registered["backup-handle-1"], produced, "properties-failed", ["produced-copy"])
+
     candidate = loads(read(root / "conformance/failure-regions/infrastructure-readiness.proposal.json"))
     workflow = candidate["response"]["normalizedIntent"]["workflows"][0]
     region = workflow["body"].pop()
@@ -568,10 +580,103 @@ def verify_independent_scenarios(root, cli, work, config, sequence):
     region["body"] = [retry]
     retry["body"][0]["params"]["resource"] = "worker-b"
     region["onFailure"][0]["params"]["subject"] = "worker-b-failure"
-    assess("readiness-paraphrase", registered["readiness-2"], candidate, "plan-verified")
+    recipient = region["onFailure"][0]["params"]
+    assess("readiness-subject-only", registered["readiness-2"], candidate, "properties-failed", ["failure"])
+    recipient["to"] = "wrong-worker-mailbox"
+    assess("readiness-wrong-recipient", registered["readiness-2"], candidate, "properties-failed", ["failure"])
+    recipient.update(to="worker-b-failure", subject="Readiness alert")
+    assess("readiness-paraphrase", registered["readiness-2"], candidate, "plan-simulated")
     retry["maxAttempts"] = 2
     region["disposition"] = "recover"
     assess("readiness-swallowed", registered["readiness-2"], candidate, "properties-failed", ["failure", "retry"])
+    recovery = loads(read(root / "examples/system-automation/data-recovery-rehearsal.proposal.json"))
+    steps = recovery["response"]["normalizedIntent"]["workflows"][0]["steps"]
+    del steps[4:]  # Rehearsal through verification, without a migration.
+    assess("recovery-rehearsal", registered["recovery-rehearsal-1"], recovery, "plan-simulated")
+    original_point = steps[2]["params"]["recoveryPoint"]
+    steps[2]["params"]["recoveryPoint"] = "last-night"
+    assess("recovery-stale", registered["recovery-rehearsal-1"], recovery, "properties-failed", ["current-recovery-point"])
+    steps[2]["params"].update(recoveryPoint=original_point, subject="orders-production")
+    assess("recovery-production", registered["recovery-rehearsal-1"], recovery, "properties-failed", ["restore-subject"])
+    # Exercise the original Czech ticket on a compiled candidate, including the render's text field.
+    helm = loads(read(root / "conformance/failure-regions/infrastructure-readiness.proposal.json"))
+    helm_intent = helm["response"]["normalizedIntent"]
+    helm_intent["systems"] = [{"name": "sources", "type": "git", "config": {}},
+                              {"name": "charts", "type": "helm", "config": {}}]
+    helm_intent["triggers"] = [{"id": "manual", "type": "MANUAL", "workflows": ["main"]}]
+    protected = [
+        {"kind": "operation", "id": "source", "capability": "CHECKOUT", "uses": "git.checkout",
+         "params": {"system": "sources", "url": "https://github.com/horistum-example/infra-charts.git", "branch": "release/harbor"}},
+        {"kind": "operation", "id": "render", "capability": "TRANSFORM", "uses": "helm.template", "requires": ["source"],
+         "params": {"system": "charts", "chart": "charts/gateway", "values": "env/pilot.yaml"}},
+        {"kind": "operation", "id": "regress", "capability": "TEST", "requires": ["render"],
+         "params": {"suite": "gateway-smoke", "target": "ref:render.text"}},
+    ]
+    helm_intent["workflows"][0]["body"] = [{"kind": "attempt", "id": "regression", "body": protected,
+        "onFailure": [{"kind": "operation", "id": "alarm", "capability": "NOTIFY",
+                       "params": {"channel": "helm-maintainers", "subject": "Helm regression failed"}}], "disposition": "propagate"}]
+    assess("helm-regression", registered["helm-regression-1"], helm, "plan-simulated")
+    assess("helm-jenkins", registered["helm-regression-1"], helm,
+           ("export-withheld", "runtime-unverified"), target="jenkins")
+    protected[2]["params"]["target"] = "ref:render.ok"
+    assess("helm-wrong-output", registered["helm-regression-1"], helm, "plan-outcomes-failed")
+    protected[2]["params"]["target"] = "manifests.yaml"
+    assess("helm-stale-output", registered["helm-regression-1"], helm, "plan-outcomes-failed")
+    protected[2]["params"]["target"] = "ref:render.text"
+    protected.append({"kind": "operation", "id": "deploy", "capability": "DEPLOY", "uses": "helm.upgrade",
+                      "params": {"system": "charts", "chart": "charts/gateway", "release": "gateway"}})
+    assess("helm-extra-deploy", registered["helm-regression-1"], helm, "properties-failed", ["scope-deploy"])
+
+    # Commission the plan probe against real compiler output from two independently handled PRs.
+    # The service API is supplied in the original ticket. Neither plans nor scorecards reach the service.
+    batch = loads(read(root / "conformance/failure-regions/infrastructure-readiness.proposal.json"))
+    intent = batch["response"]["normalizedIntent"]
+    intent["systems"] = [{"name": "repositories", "type": "rest", "config": {"baseUrl": "https://maintenance.example.test"}}]
+    body = intent["workflows"][0]["body"] = []
+    for repo, pr in (("atlas-config", "17"), ("boreal-config", "24")):
+        def request(action, method, path):
+            return {"kind": "operation", "id": repo + "-" + action, "capability": "CALL_API", "uses": "rest.call",
+                    "params": {"system": "repositories", "method": method, "path": f"/repos/{repo}/{path}"}}
+
+        def report(status):
+            return {"kind": "operation", "id": repo + "-" + status, "capability": "NOTIFY",
+                    "params": {"to": "config-ops", "subject": repo + " " + status}}
+
+        body.append({"kind": "attempt", "id": repo, "disposition": "recover",
+                     "body": [request("wait", "GET", f"pulls/{pr}/validation?timeout=600"),
+                              request("merge", "PUT", f"pulls/{pr}/merge"),
+                              request("delete", "DELETE", "branches/values-update"), report("success")],
+                     "onFailure": [report("failure")]})
+    assess("repo-validation", registered["repository-validation-1"], batch, "plan-simulated")
+    # Mutate the emitted graph itself. All operations are still declared, so inventory-only
+    # assertions cannot detect deletion before a failing merge or an incorrect service address.
+    reviewed = next((work / "repo-validation/session").glob("attempt-*/review/workflow-execution-plan-set.json"))
+    mutations = {"early-delete": "Incorrect call sequence", "cancel-second-repo": "Incorrect merge or branch deletion effects",
+                 "wrong-host": "requested repository service", "wrong-deadline": "Incorrect method, deadline, PR or branch"}
+    for change, diagnostic in mutations.items():
+        output = loads(read(reviewed))
+        block = output["workflows"][0]["canonicalPlan"]["nodes"][0]
+        operations = block["body"]
+        if change == "early-delete":
+            operations[1], operations[2] = operations[2], operations[1]
+        elif change == "cancel-second-repo":
+            block["errorHandler"].append({"id": "abort", "kind": "fail", "detail": "error", "dependencies": []})
+        elif change == "wrong-host":
+            operations[1]["inputs"]["baseUrl"] = '"https://other.example.test"'
+        else:
+            operations[0]["inputs"]["path"] = operations[0]["inputs"]["path"].replace("600", "60")
+        try:
+            probe(output, "repository-validation")
+        except HostError as error:
+            require(diagnostic in str(error), f"{change} stopped before its outcome was checked: {error}")
+        else:
+            raise AssertionError("Repository outcome probe accepted " + change)
+
+    body.reverse()  # Repository order is immaterial; both failure directions must stay isolated.
+    assess("repo-reordered", registered["repository-validation-1"], batch, "plan-simulated")
+    body[0]["body"][1]["params"]["path"] = "/repos/atlas-config/pulls/17/merge"
+    assess("repo-misdirected-merge", registered["repository-validation-1"], batch, "plan-outcomes-failed")
+
     wrong = work / "wrong-goal.json"
     wrong.write_bytes(canonical(registered["readiness-1"][0]))
     invalid = subprocess.run([author, "check", "--run", work / "readiness-paraphrase/session",
