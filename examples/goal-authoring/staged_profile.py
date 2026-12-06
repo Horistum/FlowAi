@@ -339,7 +339,11 @@ class ClauseSelection:
         self.clauses = {f"c{i}": s for i, s in enumerate(clauses, 1)}
 
     def schema(self):
-        decision = {"type": "array", "minItems": 1, "items": {"enum": [*self.outline.choices, *self.markers]}}
+        choices = [*self.outline.choices, *(marker for marker in self.markers if marker != "@context")]
+        decision = {"oneOf": [
+            {"type": "array", "minItems": 1, "maxItems": 1, "items": {"const": "@context"}},
+            {"type": "array", "minItems": 1, "items": {"enum": choices}},
+        ]}
         return {"oneOf": [record({k: decision for k in self.clauses}), QUESTION, LIMITATION]}
 
     def messages(self):

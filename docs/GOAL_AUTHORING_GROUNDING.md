@@ -103,3 +103,5 @@ and a handler on another. Intent 3.1 rejects failure handlers inside a retry. Op
 checks preserve the model's selected structure, but do not validate its
 interpretation of the original request. Independent request review is still
 needed before export.
+
+Fresh Qwen3.5-2B sessions at `cc94ce5a` completed none of four requests under independent review. The Czech Helm draft contained seven API calls and seven rollbacks. The recovery request exhausted the completion-token budget, the two-repository request asked for a Docker push setting, and the Italian policy request stopped on an ungrounded argument. A separate Qwen2.5-7B recovery run labeled two sentences both context and action. The provider declined to produce a plan. The staged decoding grammar now restricts `@context` to a decision by itself and permits repeated actions for distinct requested resources.

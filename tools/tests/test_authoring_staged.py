@@ -113,6 +113,21 @@ class StagedProviderTests(unittest.TestCase):
             with self.subTest(decisions=decisions), self.assertRaises(ValueError):
                 clauses.next({"c1": ["READ"], "c2": ["INSPECT"], "c3": decisions})
 
+    def test_context_is_a_singleton_and_the_same_action_can_serve_two_targets(self):
+        self.payload["input"]["request"]["userText"] = "Read atlas and boreal. Both belong to the night shift."
+        clauses = ClauseSelection(StagedDialogue(self.payload))
+        context, actions = clauses.schema()["oneOf"][0]["properties"]["c1"]["oneOf"]
+        self.assertEqual({"type": "array", "minItems": 1, "maxItems": 1, "items": {"const": "@context"}}, context)
+        self.assertNotIn("@context", actions["items"]["enum"])
+        self.assertIn("READ", actions["items"]["enum"])
+        self.assertFalse(actions.get("uniqueItems", False))
+        for mixed in (["@context", "READ"], ["READ", "@context"], ["@context", "@context"]):
+            with self.subTest(mixed=mixed), self.assertRaisesRegex(ValueError, "context-only"):
+                clauses.next({"c1": mixed, "c2": ["@context"]})
+        fields = clauses.next({"c1": ["READ", "READ"], "c2": ["@context"]})
+        intent = fields.reply({"s1": {"item": "atlas"}, "s2": {"item": "boreal"}})["normalizedIntent"]
+        self.assertEqual(["atlas", "boreal"], [step["params"]["item"] for step in intent["workflows"][0]["body"]])
+
     def test_selected_retry_and_failure_handler_compose_without_model_placing_occurrences(self):
         clauses = ClauseSelection(self.dialogue)
         layout = clauses.next({"c1": ["READ"], "c2": ["@retry"], "c3": ["@handler", "NOTICE"]})
