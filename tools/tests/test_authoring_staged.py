@@ -9,13 +9,17 @@ from unittest.mock import Mock, patch
 EXAMPLES = Path(__file__).resolve().parents[2] / "examples/goal-authoring"
 sys.path.insert(0, str(EXAMPLES))
 from local_gguf import staged_completion
-from staged_profile import ClauseSelection, StagedDialogue
+from staged_profile import ClauseSelection, SlotArguments, StagedDialogue
 
 
 def capability(name, fields, *, lowering="standard"):
     return {"capability": name, "requiredParams": fields, "optionalParams": [],
             "description": name, "bindingOnlyParams": [], "requiredDesignQuestions": [],
             "loweringStrategy": lowering}
+
+
+def clause(*actions, on_failure=(), controls=()):
+    return {"actions": list(actions), "onFailure": list(on_failure), "controls": list(controls)}
 
 
 def operation(name, evidence):
@@ -93,9 +97,9 @@ class StagedProviderTests(unittest.TestCase):
     def test_multisentence_coverage_preserves_handler_membership_and_rejects_incomplete_layout(self):
         clauses = ClauseSelection(self.dialogue)
         self.assertEqual(3, len(clauses.clauses))
-        selected = {"c1": "catalog.read@catalog",
-                    "c2": [{"at": "2:approval,", "do": "APPROVE"}, {"at": "3:inspect", "do": "INSPECT"}],
-                    "c3": ["@handler", {"at": "3:notify", "do": "NOTICE"}]}
+        selected = {"c1": clause("catalog.read@catalog"),
+                    "c2": clause({"at": "2:approval,", "do": "APPROVE"}, {"at": "3:inspect", "do": "INSPECT"}),
+                    "c3": clause(on_failure=[{"at": "3:notify", "do": "NOTICE"}])}
         with self.assertRaisesRegex(ValueError, "sentence"):
             clauses.next({"c1": selected["c1"]})
         layout = clauses.next(selected)
@@ -105,29 +109,28 @@ class StagedProviderTests(unittest.TestCase):
         self.assertEqual(["NOTICE"], [step["capability"] for step in protected["onFailure"]])
         with self.assertRaises(ValueError):
             layout.next({"c3": {"first": "s3", "last": "s1", "disposition": "propagate"}})
-        reorder = clauses.next({**selected, "c2": [*selected["c2"], "@order"]})
+        reorder = clauses.next({**selected, "c2": {**selected["c2"], "controls": ["@order"]}})
         with self.assertRaises(ValueError):
             reorder.next({"body": ["s1", "s1", "s2", "s3"]})
 
-    def test_context_and_empty_handlers_cannot_add_work(self):
+    def test_control_fields_cannot_displace_or_invent_handler_actions(self):
         clauses = ClauseSelection(self.dialogue)
-        for decisions in (["@context", {"at": "3:notify", "do": "NOTICE"}], "@handler"):
-            with self.subTest(decisions=decisions), self.assertRaises(ValueError):
-                clauses.next({"c1": "READ", "c2": "INSPECT", "c3": decisions})
+        for bad in (clause(controls=["@handler"]), clause(on_failure=["@context"]),
+                    clause(controls=["@retry", "@retry"]), clause(controls=["@branch"]),
+                    {"controls": [], "actions": []}):
+            with self.subTest(row=bad), self.assertRaises(ValueError):
+                clauses.next({"c1": clause("READ"), "c2": clause("INSPECT"), "c3": bad})
 
-    def test_context_is_a_singleton_and_the_same_action_can_serve_two_targets(self):
+    def test_background_adds_no_work_and_the_same_action_can_serve_two_targets(self):
         self.payload["input"]["request"]["userText"] = "Read atlas and boreal. Both belong to the night shift."
         clauses = ClauseSelection(StagedDialogue(self.payload))
         schema = clauses.schema()
-        _, compound = schema["oneOf"][0]["properties"]["c1"]["oneOf"]
-        self.assertIn("@context", schema["$defs"]["simple"]["enum"])
-        self.assertNotIn("@context", compound["items"]["oneOf"][1]["enum"])
+        row = schema["oneOf"][0]["properties"]["c1"]
+        self.assertEqual({"actions", "onFailure", "controls"}, set(row["required"]))
+        self.assertNotIn("@handler", row["properties"]["controls"]["items"]["enum"])
         self.assertIn("READ", schema["$defs"]["action"]["enum"])
         read = {"at": "2:atlas", "do": "READ"}
-        for mixed in (["@context", read], [read, "@context"], ["@context", "@context"]):
-            with self.subTest(mixed=mixed), self.assertRaises(ValueError):
-                clauses.next({"c1": mixed, "c2": "@context"})
-        fields = clauses.next({"c1": [read, {"at": "4:boreal.", "do": "READ"}], "c2": "@context"})
+        fields = clauses.next({"c1": clause(read, {"at": "4:boreal.", "do": "READ"}), "c2": clause()})
         intent = fields.reply({"s1": {"item": "atlas"}, "s2": {"item": "boreal"}})["normalizedIntent"]
         self.assertEqual(["atlas", "boreal"], [step["params"]["item"] for step in intent["workflows"][0]["body"]])
 
@@ -135,7 +138,7 @@ class StagedProviderTests(unittest.TestCase):
         self.payload["input"]["request"]["userText"] = "Read catalog-east and if it fails notify duty-team."
         clauses = ClauseSelection(StagedDialogue(self.payload))
         read, notice = {"at": "1:Read", "do": "READ"}, {"at": "7:notify", "do": "NOTICE"}
-        selection = clauses.next({"c1": [read, "@handler", notice]})
+        selection = clauses.next({"c1": clause(read, on_failure=[notice])})
         self.assertEqual(["s1"], selection.ordinary)
         self.assertEqual({"c1": ["s2"]}, selection.handlers)
         fields = selection.next({"c1": {"first": "s1", "last": "s1", "disposition": "propagate"}})
@@ -145,14 +148,15 @@ class StagedProviderTests(unittest.TestCase):
                          [(op["capability"], op["params"]) for op in region["body"]])
         self.assertEqual([("NOTICE", {"recipient": "duty-team"})],
                          [(op["capability"], op["params"]) for op in region["onFailure"]])
-        with self.assertRaisesRegex(ValueError, "at least one operation"):
-            clauses.next({"c1": [read, notice, "@handler"]})
+        with self.assertRaisesRegex(ValueError, "own word occurrence"):
+            clauses.next({"c1": clause(read, on_failure=[{**notice, "at": read["at"]}])})
 
     def test_reordering_repeated_verbs_preserves_source_positions_and_operands(self):
         sentence = "read catalog-east then read mirror-west."
         self.payload["input"]["request"]["userText"] = sentence
         clauses = ClauseSelection(StagedDialogue(self.payload))
-        layout = clauses.next({"c1": [{"at": "1:read", "do": "READ"}, {"at": "4:read", "do": "READ"}, "@order"]})
+        two_reads = clause({"at": "1:read", "do": "READ"}, {"at": "4:read", "do": "READ"}, controls=["@order"])
+        layout = clauses.next({"c1": two_reads})
         fields = layout.next({"body": ["s2", "s1"]})
         for key, anchor in (("s1", "4:read"), ("s2", "1:read")):
             prompt = fields.messages(key)[0]["content"]
@@ -166,7 +170,8 @@ class StagedProviderTests(unittest.TestCase):
 
     def test_selected_retry_and_failure_handler_compose_without_model_placing_occurrences(self):
         clauses = ClauseSelection(self.dialogue)
-        layout = clauses.next({"c1": "READ", "c2": "@retry", "c3": ["@handler", {"at": "3:notify", "do": "NOTICE"}]})
+        layout = clauses.next({"c1": clause("READ"), "c2": clause(controls=["@retry"]),
+                               "c3": clause(on_failure=["NOTICE"])})
         bounds = {"first": "s1", "last": "s1", "maxAttempts": 4, "delaySeconds": 6,
                   "disposition": "propagate"}
         fields = layout.next(bounds)
@@ -185,7 +190,7 @@ class StagedProviderTests(unittest.TestCase):
         self.payload["input"]["request"]["userText"] = (
             "Read catalog-east up to three times. Inspect mirror-west once. If inspection fails, notify duty-team.")
         selection = ClauseSelection(StagedDialogue(self.payload)).next({
-            "c1": [{"at": "1:Read", "do": "READ"}, "@retry"], "c2": "INSPECT", "c3": ["@handler", {"at": "4:notify", "do": "NOTICE"}]})
+            "c1": clause("READ", controls=["@retry"]), "c2": clause("INSPECT"), "c3": clause(on_failure=["NOTICE"])})
         self.assertIn("body", selection.schema()["oneOf"][0]["properties"])
         fields = selection.next({"body": [
             {"retry": ["s1"], "maxAttempts": 3, "delaySeconds": 0},
@@ -196,8 +201,8 @@ class StagedProviderTests(unittest.TestCase):
                          (attempt["kind"], attempt["body"][0]["capability"], attempt["onFailure"][0]["capability"]))
 
     def test_explicit_retry_layout_preserves_native_handler_scope(self):
-        layout = ClauseSelection(self.dialogue).next({"c1": [{"at": "1:Read", "do": "READ"}, "@retry"], "c2": "@context",
-                                                      "c3": ["@handler", {"at": "3:notify", "do": "NOTICE"}]})
+        layout = ClauseSelection(self.dialogue).next({"c1": clause({"at": "1:Read", "do": "READ"}, controls=["@retry"]), "c2": clause(),
+                                                      "c3": clause(on_failure=[{"at": "3:notify", "do": "NOTICE"}])})
         self.assertTrue(any("body" in v.get("properties", {}) for v in layout.schema()["oneOf"]))
         retry = {"retry": ["s1"], "maxAttempts": 3, "delaySeconds": 0}
         after = {"attempt": [retry], "onFailure": ["s2"], "disposition": "propagate"}
@@ -212,34 +217,34 @@ class StagedProviderTests(unittest.TestCase):
 
     def test_general_layout_rejects_lost_or_unrequested_controls(self):
         clauses = ClauseSelection(self.dialogue)
-        layout = clauses.next({"c1": "READ", "c2": "@retry", "c3": "@context"})
+        layout = clauses.next({"c1": clause("READ"), "c2": clause(controls=["@retry"]), "c3": clause()})
         with self.assertRaisesRegex(ValueError, "omitted selected controls"):
             layout.next({"body": ["s1"]})
         self.assertEqual("retry", layout.next({"body": [
             {"retry": ["s1"], "maxAttempts": 2, "delaySeconds": 1}]}).body[0]["kind"])
-        reorder = clauses.next({"c1": "READ", "c2": "@order", "c3": "@context"})
+        reorder = clauses.next({"c1": clause("READ"), "c2": clause(controls=["@order"]), "c3": clause()})
         with self.assertRaisesRegex(ValueError, "added or omitted"):
             reorder.next({"body": [{"retry": ["s1"], "maxAttempts": 2, "delaySeconds": 1}]})
 
-    def test_repeated_actions_require_distinct_occurrences_in_the_same_sentence(self):
+    def test_repeated_actions_require_distinct_occurrences_in_the_same_clause(self):
         self.payload["input"]["request"]["userText"] = "Read north and read south. Leave west alone."
         reader = ClauseSelection(StagedDialogue(self.payload))
         first = {"at": "1:Read", "do": "READ"}
         second = {"at": "4:read", "do": "READ"}
-        fields = reader.next({"c1": [first, second], "c2": "@context"})
+        fields = reader.next({"c1": clause(first, second), "c2": clause()})
         reply = fields.reply({"s1": {"item": {"quote": "north"}}, "s2": {"item": {"quote": "south"}}})
         steps = reply["normalizedIntent"]["workflows"][0]["body"]
         self.assertEqual(["north", "south"], [s["params"]["item"] for s in steps])
         for invalid in ([first, first], [first, {**first, "do": "catalog.read@catalog"}],
                         [first, {"at": "2:west", "do": "READ"}], [first, "READ"]):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
-                reader.next({"c1": invalid, "c2": "@context"})
+                reader.next({"c1": clause(*invalid), "c2": clause()})
 
     def test_two_retries_cannot_collapse_into_one_shared_retry(self):
         self.payload["input"]["request"]["userText"] = "Read north twice. Inspect south three times."
         selections = ClauseSelection(StagedDialogue(self.payload))
-        layout = selections.next({"c1": [{"at": "1:Read", "do": "READ"}, "@retry"],
-                                  "c2": [{"at": "1:Inspect", "do": "INSPECT"}, "@retry"]})
+        layout = selections.next({"c1": clause({"at": "1:Read", "do": "READ"}, controls=["@retry"]),
+                                  "c2": clause({"at": "1:Inspect", "do": "INSPECT"}, controls=["@retry"])})
         def retry(ids, maximum):
             return {"retry": ids, "maxAttempts": maximum, "delaySeconds": 0}
         for candidate in ([retry(["s1", "s2"], 2)], [retry(["s1"], 2), "s2"]):
@@ -252,9 +257,12 @@ class StagedProviderTests(unittest.TestCase):
         self.payload["input"]["request"]["userText"] = (
             "Read north. On failure inspect north and notify duty. Read south. On failure notify south.")
         clauses = ClauseSelection(StagedDialogue(self.payload))
-        layout = clauses.next({"c1": "READ", "c2": ["@handler", {"at": "3:inspect", "do": "INSPECT"},
-                                                    {"at": "6:notify", "do": "NOTICE"}],
-                               "c3": "READ", "c4": ["@order", "@handler", {"at": "3:notify", "do": "NOTICE"}]})
+        layout = clauses.next({
+            "c1": clause("READ"),
+            "c2": clause(on_failure=[{"at": "3:inspect", "do": "INSPECT"}, {"at": "6:notify", "do": "NOTICE"}]),
+            "c3": clause("READ"),
+            "c4": clause(on_failure=["NOTICE"], controls=["@order"]),
+        })
         def region(task, handler):
             return {"attempt": [task], "onFailure": handler, "disposition": "recover"}
         with self.assertRaisesRegex(ValueError, "distinct failure handlers"):
@@ -268,7 +276,7 @@ class StagedProviderTests(unittest.TestCase):
         action["inputs"]["flagged"] = "boolean"
         action["requiredInputs"].append("flagged")
         action["literalKinds"]["boolean"] = ["boolean"]
-        plan = ClauseSelection(StagedDialogue(self.payload)).next({"c1": "catalog.read@catalog", "c2": "@context"})
+        plan = ClauseSelection(StagedDialogue(self.payload)).next({"c1": clause("catalog.read@catalog"), "c2": clause()})
         alternatives = plan.schema("s1")["$defs"]["booleanArgument"]["oneOf"]
         self.assertIn({"enum": ["false"]}, alternatives)
         step = plan.reply({"s1": {"item": "north", "flagged": "false"}})["normalizedIntent"]["workflows"][0]["body"][0]
@@ -283,6 +291,54 @@ class StagedProviderTests(unittest.TestCase):
         result = details.reply({"s1": {"item": "catalog-east"}})
         self.assertEqual({"item": "catalog-east"},
                          result["normalizedIntent"]["workflows"][0]["body"][0]["params"])
+
+    def test_sparse_optional_roles_accept_absence_and_an_explicit_environment(self):
+        self.payload["input"]["capabilityCatalog"].append({
+            **capability("SURVEY", []), "optionalParams": ["destination", "environment"]})
+        sentence = "Observe west-bay inside Potom."
+        self.payload["input"]["request"]["userText"] = sentence
+        author = StagedDialogue(self.payload)
+        fields = author.details({"manual": False, "body": [operation("SURVEY", sentence)]})
+        for bindings, expected in (
+            ([], {}),
+            ([{"value": "west-bay", "field": "destination"}], {"destination": "west-bay"}),
+            ([{"value": "west-bay", "field": "destination"}, {"value": "Potom", "field": "environment"}],
+             {"destination": "west-bay", "environment": "Potom"}),
+        ):
+            intent = SlotArguments(fields).accept({"s1": {"bindings": bindings}})["normalizedIntent"]
+            self.assertEqual(expected, intent["workflows"][0]["body"][0]["params"])
+
+    def test_sparse_rows_cannot_duplicate_fields_or_introduce_values(self):
+        self.payload["input"]["capabilityCatalog"].append({
+            **capability("SURVEY", []), "optionalParams": ["label"]})
+        fields = StagedDialogue(self.payload).details({"manual": False, "body": [operation("SURVEY", "catalog-east")]})
+        label = {"field": "label", "value": "catalog-east"}
+        for bindings in ([label, label], [dict(label, value="invented")], [dict(label, value=None)],
+                         [dict(label, field="unknown")], {}, [dict(label, extra=True)]):
+            with self.subTest(bindings=bindings), self.assertRaises(ValueError):
+                SlotArguments(fields).accept({"s1": {"bindings": bindings}})
+
+    def test_sparse_value_and_field_must_share_a_compatible_visible_output(self):
+        action = self.payload["input"]["moduleBindings"][0]
+        action["inputs"].update(note="text", signal="boolean")
+        action["literalKinds"]["boolean"] = ["boolean"]
+        action["requiredInputs"] = []
+        self.payload["input"]["capabilityCatalog"][0]["requiredParams"] = []
+        fields = StagedDialogue(self.payload).details({"manual": False, "body": [
+            operation("catalog.read@catalog", "catalog-east"), operation("catalog.read@catalog", "duty-team")]})
+        def bind_last(output):
+            binder = SlotArguments(fields)
+            binder.accept({"s1": {"bindings": [{"field": "item", "value": "catalog-east"}]}})
+            return binder.accept({"s2": {"bindings": [{"value": {"from": output}, "field": "signal"}]}})
+        result = bind_last("s1.ok")["normalizedIntent"]["workflows"][0]["body"][1]
+        self.assertEqual("ref:s1.ok", result["params"]["signal"])
+        for output in ("s1.record", "s2.ok", "unknown.ok"):
+            with self.subTest(output=output), self.assertRaisesRegex(ValueError, "compatible"):
+                bind_last(output)
+        types = fields.schema("s2")["properties"]["s2"]["properties"]["bindings"]["items"]["oneOf"]
+        options = {tuple(t["properties"]["field"]["enum"]): json.dumps(t["properties"]["value"]) for t in types}
+        self.assertIn("s1.ok", options[("signal",)])
+        self.assertNotIn("s1.record", options[("signal",)])
 
     def run_model(self, decisions, budget=80, source="Notify duty-team."):
         self.payload["input"]["request"]["userText"] = source
@@ -320,7 +376,7 @@ class StagedProviderTests(unittest.TestCase):
                 self.assertEqual(len(turns), len(calls))
 
     def test_each_operation_gets_its_own_fields_producers_and_token_accounting(self):
-        turns = [({"c1": "catalog.read@catalog", "c2": "INSPECT"}, 13, "stop"),
+        turns = [({"c1": clause("catalog.read@catalog"), "c2": clause("INSPECT")}, 13, "stop"),
                  ({"s1": {"item": "stock-east"}}, 10, "stop"),
                  ({"s2": {"source": {"from": "s1.record"}}}, 9, "stop")]
         result, usage, calls = self.run_model(turns, source="Read stock-east. Inspect its result.")
@@ -333,6 +389,27 @@ class StagedProviderTests(unittest.TestCase):
         self.assertIn("s1.record", json.dumps(second))
         self.assertNotIn('"ask"', json.dumps(second))
         self.assertEqual("ref:s1.record", result["normalizedIntent"]["workflows"][0]["body"][1]["params"]["source"])
+
+    def test_one_sentence_can_be_corrected_without_replacing_accepted_steps(self):
+        source = "Read north. On failure notify duty."
+        selection = {"c1": clause("READ"), "c2": clause("NOTICE", on_failure=["NOTICE"])}
+        corrected = clause(on_failure=["NOTICE"])
+        bounds = {"c2": {"first": "s1", "last": "s1", "disposition": "propagate"}}
+        turns = [(selection, 12, "stop"), (corrected, 7, "stop"), (bounds, 8, "stop"),
+                 ({"s1": {"item": "north"}}, 5, "stop"), ({"s2": {"recipient": "duty"}}, 6, "stop")]
+        result, usage, calls = self.run_model(turns, source=source)
+        protected = result["normalizedIntent"]["workflows"][0]["body"][0]
+        self.assertEqual(["READ"], [step["capability"] for step in protected["body"]])
+        self.assertEqual(["NOTICE"], [step["capability"] for step in protected["onFailure"]])
+        self.assertEqual(38, usage["completion_tokens"])
+        self.assertEqual([80, 68, 61, 53, 48], [call.kwargs["max_tokens"] for call in calls])
+        self.assertEqual({"actions", "onFailure", "controls"},
+                         set(calls[1].kwargs["grammar"]["oneOf"][0]["required"]))
+        for invalid in ({"c1": clause("NOTICE"), "c2": corrected}, selection["c2"]):
+            result, _, attempts = self.run_model([(selection, 10, "stop"), (invalid, 7, "stop")], source=source)
+            self.assertEqual(("cannot-plan", 2), (result["kind"], len(attempts)))
+        result, _, attempts = self.run_model([(selection, 80, "stop")], source=source)
+        self.assertEqual(("cannot-plan", 1), (result["kind"], len(attempts)))
 
     def test_only_explicit_missing_fields_can_prompt_during_binding_and_source_echoes_are_declined(self):
         result, _, _ = self.run_model([({"question": "Notify duty-team?"}, 5, "stop")])

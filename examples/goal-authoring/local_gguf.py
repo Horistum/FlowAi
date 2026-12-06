@@ -108,7 +108,7 @@ def configure(args):
     if profile != "full":
         argv.extend(["--profile", profile])
         version_label += "/" + {"operations": "operations-v2", "bindings": "bindings-v2",
-                                "bindings-v3": "bindings-v3", "staged": "staged-v2"}[profile]
+                                "bindings-v3": "bindings-v3", "staged": "staged-v3"}[profile]
     config = {"formatVersion": 1,
               "provider": {"id": "local-gguf", "model": model_id, "version": version_label,
                            "evidenceKind": "live", "credentialEnv": [],
@@ -408,7 +408,8 @@ def authored_profile(profile, inputs):
 
 def staged_completion(llm, payload, output_tokens=2048):
     from llama_cpp import LlamaGrammar
-    from staged_profile import ClauseSelection, MAX_STATEMENTS, OperationFields, SlotArguments, StagedDialogue, terminal
+    from staged_profile import (ClauseCorrection, ClauseSelection, InvalidClauseDecision, MAX_STATEMENTS,
+                                OperationFields, SlotArguments, StagedDialogue, terminal)
 
     outline = StagedDialogue(payload)
     clauses = ClauseSelection(outline)
@@ -441,7 +442,13 @@ def staged_completion(llm, payload, output_tokens=2048):
             else:
                 if result := terminal(value, outline.arguments.texts):
                     return result, usage, answer["id"]
-                dialogue = outline.details(value) if dialogue is outline else dialogue.next(value)
+                if dialogue is clauses:
+                    try:
+                        dialogue = clauses.next(value)
+                    except InvalidClauseDecision as error:
+                        dialogue = ClauseCorrection(clauses, value, error)
+                else:
+                    dialogue = outline.details(value) if dialogue is outline else dialogue.next(value)
                 if isinstance(dialogue, OperationFields):
                     dialogue = SlotArguments(dialogue)
         except ValueError as error:

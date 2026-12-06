@@ -102,6 +102,10 @@ class Slot:
     sources: dict
     anchor: str | None = None
 
+    @property
+    def optional_only(self):
+        return bool(self.choice.fields) and not self.choice.required
+
 
 class OperationFields:
     def __init__(self, dialogue, outline):
@@ -182,56 +186,81 @@ class OperationFields:
         kind = slot.choice.fields[field]
         return [name for name, produced in slot.sources.items() if kind in (produced, "any")]
 
-    def schema(self, key=None):
+    def schema(self, key):
+        slot = self.slots[key]
         missing = record({"missing": {"const": True}})
-        arguments = self.dialogue.arguments
-        if key:
-            original = self.dialogue.inputs
-            # The current clause gives the decoder a small first-choice vocabulary;
-            # exact quoted spans elsewhere in the request are still admissible.
-            arguments = GroundedArguments({**original, "request": {**original["request"], "userText": self.slots[key].evidence}})
+        original = self.dialogue.inputs
+        arguments = GroundedArguments({**original, "request": {**original["request"], "userText": slot.evidence}})
         definitions = arguments.definitions(missing)
-        if key:
-            # Boolean decoding admits only grounded literals. Another clause can supply their value.
-            definitions["booleanArgument"] = self.dialogue.arguments.boolean_definition(missing)
-        steps = {}
-        for name, slot in self.slots.items():
-            if key and name != key:
-                continue
-            fields = {}
+        # A later sentence or a typed context pointer can supply a Boolean.
+        definitions["booleanArgument"] = self.dialogue.arguments.boolean_definition(missing)
+        if not slot.optional_only:
+            # A fixed signature can ask for a missing required field by name.
+            properties = {}
             for field, kind in slot.choice.fields.items():
-                literal = {"$ref": "#/$defs/" + ("booleanArgument" if kind == "boolean" else "argument")}
-                forms = [literal]
-                if outputs := self.sources(slot, field):
-                    forms.append(record({"from": {"enum": outputs}}))
-                if field not in slot.choice.required:
-                    forms.insert(0, {"type": "null"})
-                fields[field] = {"oneOf": forms} if len(forms) > 1 else literal
-            steps[name] = record(fields, required=list(slot.choice.required))
-        return {"$defs": definitions, **record(steps)}
+                shape = "booleanArgument" if kind == "boolean" else "argument"
+                properties[field] = self.value_schema(shape, self.sources(slot, field), field not in slot.choice.required)
+            fields = record(properties, required=slot.choice.required)
+        else:
+            # An all-optional signature has no required input to guide decoding.
+            # Select a value first, then choose one of its compatible roles.
+            groups = {}
+            for field, kind in slot.choice.fields.items():
+                shape = "booleanArgument" if kind == "boolean" else "argument"
+                groups.setdefault((shape, tuple(self.sources(slot, field))), []).append(field)
+            rows = [record({"value": self.value_schema(shape, outputs), "field": {"enum": names}})
+                    for (shape, outputs), names in groups.items()]
+            bindings = {"type": "array", "items": rows[0] if len(rows) == 1 else {"oneOf": rows}}
+            if len(slot.choice.fields) <= 64:
+                bindings["maxItems"] = len(slot.choice.fields)
+            fields = record({"bindings": bindings})
+        return {"$defs": definitions, **record({key: fields})}
 
-    def messages(self, key=None):
-        rows = []
-        for name, slot in self.slots.items():
-            if key and name != key:
-                continue
+    @staticmethod
+    def value_schema(shape, outputs, nullable=False):
+        forms = [{"type": "null"}] if nullable else []
+        forms.append({"$ref": "#/$defs/" + shape})
+        if outputs:
+            forms.append(record({"from": {"enum": list(outputs)}}))
+        return {"oneOf": forms} if len(forms) > 1 else forms[0]
+
+    def messages(self, key):
+        slot = self.slots[key]
+        if not slot.optional_only:
             occurrence = f" at source word {slot.anchor!r}" if slot.anchor else ""
-            rows.append(f"{name}{occurrence} in {slot.evidence!r}: {slot.choice.row()}. Available earlier results: "
-                        + json.dumps({ref: [self.slots[ref.partition(".")[0]].choice.selector, kind]
-                                      for ref, kind in slot.sources.items()}))
-        return self.dialogue.conversation(
-            "Fill the named input fields of these exact operation slots. Read the original request, every "
-            "previous answer, and the purpose of each occurrence. Bind every requested detail to its actual "
-            "field, including optional fields when requested. Omit unspecified optional fields. Use literal "
-            "words from the request, {\"quote\":\"exact multiword phrase\"}, or {\"context\":\"/pointer\"}. "
-            "To consume a result from this run, put {\"from\":\"producer or producer.field\"} in the receiving "
-            "field. Ordering alone does not pass data. Use the output that contains the requested data, not "
-            "a success flag. Reuse the actual producer, even if approval or another operation intervenes. "
-            'If the operation needs an unknown value, put {"missing":true} in its specific argument slot. '
-            "Never fill missing data with an arbitrary word from the request. Never create a URL, "
-            "command, resource or credential. "
-            "Operation slots in control context:\n" + json.dumps(self.body, ensure_ascii=False)
-            + "\nFields (? optional):\n" + "\n".join(rows))
+            outputs = {ref: [self.slots[ref.partition(".")[0]].choice.selector, kind] for ref, kind in slot.sources.items()}
+            row = f"{key}{occurrence} in {slot.evidence!r}: {slot.choice.row()}. Available earlier results: " + json.dumps(outputs)
+            return self.dialogue.conversation(
+                "Fill the named input fields of these exact operation slots. Read the original request, every "
+                "previous answer, and the purpose of each occurrence. Bind every requested detail to its actual "
+                "field, including optional fields when requested. Omit unspecified optional fields. Use literal "
+                "words from the request, {\"quote\":\"exact multiword phrase\"}, or {\"context\":\"/pointer\"}. "
+                "To consume a result from this run, put {\"from\":\"producer or producer.field\"} in the receiving "
+                "field. Ordering alone does not pass data. Use the output that contains the requested data, not "
+                "a success flag. Reuse the actual producer, even if approval or another operation intervenes. "
+                'If the operation needs an unknown value, put {"missing":true} in its specific argument slot. '
+                "Never fill missing data with an arbitrary word from the request. Never create a URL, "
+                "command, resource or credential. "
+                "Operation slots in control context:\n" + json.dumps(self.body, ensure_ascii=False)
+                + "\nFields (? optional):\n" + row)
+
+        instructions = (
+            "Extract only the data values the sentence explicitly supplies for the selected operation. "
+            "Fill its required fields. For optional bindings first copy the value, then assign its single "
+            "most appropriate field. Stop after the last requested value. Grammar, negation and ordering "
+            "words are not data. Do not treat the operation name as an input. "
+            'Use {"quote":"exact phrase"} or {"context":"/pointer"} for supplied values. '
+            'Use {"from":"earlier output"} when the request requires the data returned by that operation. '
+            'Use {"missing":true} for a necessary unknown. Omit unused optional fields.')
+        messages = self.dialogue.conversation(instructions)
+        focus = {"slot": key, "operation": slot.choice.selector, "required": slot.choice.required,
+                 "fields": list(slot.choice.fields), "sentence": slot.evidence, "occurrence": slot.anchor,
+                 "previousOutputs": {ref: {"operation": self.slots[ref.partition(".")[0]].choice.selector, "type": kind}
+                                     for ref, kind in slot.sources.items()}}
+        if self.controls:
+            focus["workflow"] = self.body
+        messages[-1]["content"] += "\nOperation to bind:\n" + json.dumps(focus, ensure_ascii=False)
+        return messages
 
     def reply(self, fields):
         if outcome := terminal(fields, self.dialogue.arguments.texts):
@@ -309,18 +338,37 @@ class SlotArguments:
         if not isinstance(value, dict) or set(value) != {self.key} or not isinstance(value[self.key], dict):
             raise ValueError("Expected the named arguments of the current operation.")
         args = value[self.key]
-        slot = self.plan.slots[self.key].choice
-        if set(slot.required) - args.keys() or args.keys() - slot.fields.keys():
+        slot = self.plan.slots[self.key]
+        choice = slot.choice
+        if slot.optional_only:
+            if args.keys() != {"bindings"} or not isinstance(args["bindings"], list):
+                raise ValueError("Expected a list of optional bindings.")
+            bound = {}
+            for binding in args["bindings"]:
+                if not isinstance(binding, dict) or set(binding) != {"value", "field"}:
+                    raise ValueError("Expected an optional value and its field.")
+                field = binding["field"]
+                if not isinstance(field, str) or field not in choice.fields or field in bound or binding["value"] is None:
+                    raise ValueError("Unknown or repeated field, or empty optional value.")
+                bound[field] = binding["value"]
+            args = bound
+        if set(choice.required) - args.keys() or args.keys() - choice.fields.keys():
             raise ValueError("Unexpected or missing catalog parameter.")
         for field, selected in args.items():
             if isinstance(selected, dict) and selected == {"missing": True}:
-                operation = slot.selector.get("uses", slot.selector["capability"])
+                operation = choice.selector.get("uses", choice.selector["capability"])
                 return OperationDialogue.clarification([f"What value should {operation} use for '{field}'?"])
-        self.fields.update(value)
+        self.fields[self.key] = args
         self.key = next(self.keys, None)
         if self.key is None:
             return self.plan.reply(self.fields)
         return None
+
+
+class InvalidClauseDecision(ValueError):
+    def __init__(self, clause, message):
+        self.clause = clause
+        super().__init__(f"{clause}: {message}")
 
 
 class ClauseSelection:
@@ -328,7 +376,7 @@ class ClauseSelection:
 
     def __init__(self, outline):
         self.outline = outline
-        self.markers = ("@context", "@manual", "@handler", "@retry", "@order")
+        self.markers = ("@manual", "@retry", "@order")
         if any(outline.predicates.values()):
             self.markers += ("@branch",)
         text = outline.inputs["request"]["userText"]
@@ -353,99 +401,118 @@ class ClauseSelection:
         # Two occurrences of the same word can introduce work on different resources.
         return {f"{i}:{word}": word for i, word in enumerate(sentence.split(), 1)}
 
-    def schema(self):
-        simple = {"enum": [*self.outline.choices, *self.markers]}
-        fields = {}
-        for key, sentence in self.clauses.items():
-            anchors = self.anchors(sentence)
-            operation = record({"at": {"enum": list(anchors)}, "do": {"$ref": "#/$defs/action"}})
-            compound = {"type": "array", "minItems": 2,
-                        "items": {"oneOf": [operation, {"enum": list(self.markers[1:])}]}}
-            # Each action needs its own source occurrence and each control can appear once.
-            # Large native bounded repetitions are expensive. The reader enforces this limit too.
-            maximum = len(anchors) + len(self.markers) - 1
-            if maximum <= 64:
-                compound["maxItems"] = maximum
-            fields[key] = {"oneOf": [{"$ref": "#/$defs/simple"}, compound]}
-        return {"$defs": {"simple": simple, "action": {"enum": list(self.outline.choices)}},
-                "oneOf": [record(fields), QUESTION, LIMITATION]}
+    def row_schema(self, sentence):
+        action = {"$ref": "#/$defs/action"}
+        anchors = self.anchors(sentence)
+        occurrence = record({"at": {"enum": list(anchors)}, "do": action})
+        actions = {"type": "array", "items": {"oneOf": [action, occurrence]}}
+        # Large bounded repetitions are expensive in the native grammar.
+        if len(anchors) <= 64:
+            actions["maxItems"] = len(anchors)
+        controls = {"type": "array", "items": {"enum": list(self.markers)}, "maxItems": len(self.markers)}
+        return record({"actions": actions, "onFailure": actions, "controls": controls})
+
+    def schema(self, clause=None):
+        form = self.row_schema(self.clauses[clause]) if clause else record({
+            key: self.row_schema(sentence) for key, sentence in self.clauses.items()})
+        return {"$defs": {"action": {"enum": list(self.outline.choices)}}, "oneOf": [form, QUESTION, LIMITATION]}
 
     def messages(self):
-        inventory = [f"{name}: {self.outline.capabilities[choice.selector['capability']]['description']}"
-                     for name, choice in self.outline.choices.items()]
+        inventory = {name: self.outline.capabilities[choice.selector["capability"]]["description"]
+                     for name, choice in self.outline.choices.items()}
         instructions = (
-            "Read the ticket and label each numbered sentence. For one action return a single inventory name as "
-            "a JSON string. For a prohibition, background or simple stop on failure return '@context'. "
-            "Choose one implementation per occurrence. Prefer a portable action unless the ticket needs a named "
-            "implementation. A manual trigger is @manual, repeated attempts @retry, a failure-only action @handler, "
-            "a decision based on a Boolean output @branch, and rearrangement for execution order @order. "
-            "Only for multiple actions or controls in one sentence use an array. Each action in the array has "
-            "an at key (one-based word position, colon, exact word) and a do key naming its operation. "
-            'The usual response looks like {"c1":"<action name>","c2":"@context"}. '
-            'Use {"at":"2:word","do":"<action name>"} only inside a compound decision. '
-            "Anchor distinct actions at distinct verbs or resources. Put ordinary actions first, then @handler, "
-            "then just the actions to run on failure. Use a single control string for a control alone. "
-            "An instruction that repeats an earlier step adds @retry without a second copy of the action. "
-            "Ask one focused question when required information is missing. State a limitation for unsupported work. "
-            "Use all previous answers.\nInventory:\n" + "\n".join(inventory))
+            "Translate each numbered sentence into the requested workflow. actions lists normal work, onFailure "
+            "lists only work to run on error. controls lists a manual trigger (@manual), repeat attempts (@retry), "
+            "changed execution order (@order) or Boolean decision (@branch) when supported. "
+            "An error handler is an action too. Use empty arrays for absent work or policy. Do not add prohibited "
+            "operations. Select the best matching catalog action for each verb; a resource name can be unrelated "
+            "to the action on it. For multiple actions in a sentence give each a distinct indexed source word "
+            "as at and choose its do. For a single action its catalog name suffices. "
+            "Use a clarification for missing decisions or a limitation for unsupported work. Catalog: "
+            + json.dumps(inventory, ensure_ascii=False))
         messages = self.outline.conversation(instructions)
-        messages[1]["content"] += "\n\nSentences to label:\n" + json.dumps(self.clauses, ensure_ascii=False)
+        messages[1]["content"] += "\nNumbered sentences: " + json.dumps(self.clauses, ensure_ascii=False)
         return messages
 
-    def decisions(self, sentence, value):
-        if isinstance(value, str) and (value in self.markers or value in self.outline.choices):
-            return [(value, None)]
+    def occurrences(self, clause, row):
+        sentence = self.clauses[clause]
+        if (not isinstance(row, dict) or set(row) != {"actions", "onFailure", "controls"}
+                or not all(isinstance(v, list) for v in row.values())):
+            raise InvalidClauseDecision(clause, "Expected ordinary actions, failure actions and controls for every sentence.")
+        controls = row["controls"]
+        if any(not isinstance(v, str) or v not in self.markers for v in controls) or len(controls) != len(set(controls)):
+            raise InvalidClauseDecision(clause, "Unknown or repeated workflow control.")
+        total = len(row["actions"]) + len(row["onFailure"])
         anchors = self.anchors(sentence)
-        if not isinstance(value, list) or not 2 <= len(value) <= len(anchors) + len(self.markers) - 1:
-            raise ValueError("Expected one decision or a compound source sentence.")
-        selected = []
+        if total > len(anchors):
+            raise InvalidClauseDecision(clause, "Too many operations for the source sentence.")
         seen = set()
-        for item in value:
-            if isinstance(item, str) and item in self.markers[1:]:
-                identity, name, anchor = item, item, None
-            elif (isinstance(item, dict) and set(item) == {"at", "do"} and isinstance(item["at"], str)
-                  and item["at"] in anchors and isinstance(item["do"], str) and item["do"] in self.outline.choices):
-                identity, name, anchor = item["at"], item["do"], item["at"]
-            else:
-                raise ValueError("Every compound operation needs an anchor in its own sentence and an installed choice.")
-            if identity in seen:
-                raise ValueError("A source occurrence or control was selected twice in one sentence.")
-            seen.add(identity)
-            selected.append((name, anchor))
-        return selected
+        for arm in ("actions", "onFailure"):
+            for item in row[arm]:
+                anchor = None
+                if total == 1 and isinstance(item, str):
+                    name = item
+                elif isinstance(item, dict) and set(item) == {"at", "do"}:
+                    name, anchor = item["do"], item["at"]
+                    if not isinstance(anchor, str) or anchor not in anchors or anchor in seen:
+                        raise InvalidClauseDecision(clause, "Each compound operation needs its own word occurrence in the source sentence.")
+                    seen.add(anchor)
+                else:
+                    raise InvalidClauseDecision(clause, "Each compound operation needs a distinct source anchor.")
+                if not isinstance(name, str) or name not in self.outline.choices:
+                    raise InvalidClauseDecision(clause, "Unknown operation in the source sentence.")
+                step = {"do": name, "for": sentence}
+                if anchor is not None:
+                    step["at"] = anchor
+                yield arm, step
 
     def next(self, selection):
         if not isinstance(selection, dict) or selection.keys() != self.clauses.keys():
             raise ValueError("Expected an operation selection for every source sentence.")
         operations, handlers, markers = {}, {}, Counter()
-        for clause, sentence in self.clauses.items():
-            selected = []
-            handler_start = None
-            for name, anchor in self.decisions(sentence, selection[clause]):
-                if name in self.markers:
-                    markers[name] += 1
-                    if name == "@handler":
-                        handler_start = len(selected)
-                else:
-                    if len(operations) >= MAX_STATEMENTS:
-                        raise ValueError("Selected workflow exceeds the Intent statement limit.")
-                    key = f"s{len(operations) + 1}"
-                    operations[key] = {"do": name, "for": sentence}
-                    if anchor is not None:
-                        operations[key]["at"] = anchor
-                    selected.append(key)
-            if handler_start is not None:
-                # A sole action has unambiguous ownership on either side of the marker.
-                failure_actions = selected if len(selected) == 1 else selected[handler_start:]
-                if not failure_actions:
-                    raise ValueError("A failure handler must select at least one operation.")
-                handlers[clause] = failure_actions
+        for clause in self.clauses:
+            row = selection[clause]
+            for arm, operation in self.occurrences(clause, row):
+                if len(operations) >= MAX_STATEMENTS:
+                    raise ValueError("Selected workflow exceeds the Intent statement limit.")
+                key = f"s{len(operations) + 1}"
+                operations[key] = operation
+                if arm == "onFailure":
+                    handlers.setdefault(clause, []).append(key)
+            markers.update(row["controls"])
+        if handlers:
+            markers["@handler"] = len(handlers)
         if not operations:
             raise ValueError("No requested operation was identified across the source sentences.")
         manual = "@manual" in markers
         if {"@handler", "@retry", "@branch", "@order"}.isdisjoint(markers):
             return self.outline.details({"manual": manual, "body": list(operations.values())})
         return OutlineLayout(self.outline, operations, handlers, manual, markers)
+
+
+class ClauseCorrection:
+    """Re-decode one malformed sentence while retaining every other selection."""
+    def __init__(self, selection, decisions, error):
+        self.selection = selection
+        self.decisions = decisions
+        self.clause = error.clause
+        self.issue = str(error)
+
+    def schema(self):
+        return self.selection.schema(self.clause)
+
+    def messages(self):
+        messages = self.selection.messages()
+        sentence = self.selection.clauses[self.clause]
+        correction = {"sentence": sentence, "sourceWords": list(self.selection.anchors(sentence)),
+                      "previousDecision": self.decisions[self.clause], "issue": self.issue}
+        messages[-1]["content"] += ("\nCorrect only this sentence. Return its actions, onFailure and controls. "
+                                    "Other sentences retain their decisions. Include only work that this sentence "
+                                    "requests.\n" + json.dumps(correction, ensure_ascii=False))
+        return messages
+
+    def next(self, row):
+        return self.selection.next({**self.decisions, self.clause: row})
 
 
 class OutlineLayout:
