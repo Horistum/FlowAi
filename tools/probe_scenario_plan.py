@@ -209,6 +209,44 @@ def readiness(plan, run=run_plan):
     return rows
 
 
+def independent_readiness(plan, run=run_plan):
+    policies = {"relay-east": (2, "2s", "east-duty"), "relay-west": (3, "7s", "west-duty")}
+    rows = []
+    # Exercise each failure independently, one short transient per relay and both exhausted.
+    for initial_failures in ((0, 0), (1, 0), (0, 2), (2, 0), (0, 3), (2, 3)):
+        failures = dict(zip(policies, initial_failures))
+        attempts = dict.fromkeys(policies, 0)
+        events = []
+
+        def dispatch(node, inputs):
+            cap = node["semanticCapability"]
+            if cap == "VERIFY":
+                resource = [inputs[field] for field in ("resource", "subject", "target") if field in inputs]
+                require(len(resource) == 1 and resource[0] in policies and inputs.get("criteria") == "ready",
+                        "Incorrect independent readiness resource")
+                relay = resource[0]
+                events.append(("check", relay))
+                attempts[relay] += 1
+                if attempts[relay] <= failures[relay]:
+                    raise OperationFailure("not-ready-" + relay)
+            else:
+                require(cap == "NOTIFY" and inputs.get("to") in ("east-duty", "west-duty") and not inputs.get("channel"),
+                        "Incorrect independent readiness recipient")
+                events.append(("notify", inputs["to"]))
+
+        status, delays = run(plan, dispatch)
+        expected_events, expected_delays = [], []
+        for relay, (maximum, delay, recipient) in policies.items():
+            expected_events += [("check", relay)] * min(maximum, failures[relay] + 1)
+            expected_delays += [delay] * min(maximum - 1, failures[relay])
+            if failures[relay] >= maximum:
+                expected_events.append(("notify", recipient))
+        require(events == expected_events and delays == expected_delays and status == "success",
+                "Wrong per-resource retry, notification or recovery outcome")
+        rows.append(dict(initialFailures=failures, events=events, delays=delays, status=status))
+    return rows
+
+
 def recovery(plan, run=run_plan):
     stages = ["BACKUP", "APPROVE", "RESTORE", "VERIFY"]
     rows = []
@@ -342,7 +380,7 @@ def repositories(plan, run=run_plan):
     return rows
 
 
-PROBES = {"readiness": readiness, "backup-handle": archive, "repository-validation": repositories,
+PROBES = {"readiness": readiness, "independent-readiness": independent_readiness, "backup-handle": archive, "repository-validation": repositories,
           "recovery-rehearsal": recovery, "helm-regression": helm_regression}
 
 

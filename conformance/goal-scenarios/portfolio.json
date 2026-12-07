@@ -99,6 +99,100 @@
       }
     },
     {
+      "id": "independent-readiness",
+      "goals": [
+        "Check relay-east for the ready criterion, at most 2 attempts with 2 seconds between attempts. Only on exhaustion notify east-duty and recover. Then check relay-west for the ready criterion, at most 3 attempts with 7 seconds between attempts. Only on exhaustion notify west-duty and recover. Do not check relay-north."
+      ],
+      "checks": {
+        "east-retry": {
+          "kind": "retry-region",
+          "operations": [
+            {
+              "capability": "VERIFY",
+              "parameters": {
+                "resource": "relay-east",
+                "criteria": "ready"
+              }
+            }
+          ],
+          "maxAttempts": 2,
+          "delaySeconds": 2
+        },
+        "east-handler": {
+          "kind": "failure-region",
+          "protected": [
+            {
+              "capability": "VERIFY",
+              "parameters": {
+                "resource": "relay-east",
+                "criteria": "ready"
+              }
+            }
+          ],
+          "handler": [
+            {
+              "capability": "NOTIFY",
+              "parameters": {
+                "to": "east-duty"
+              }
+            }
+          ],
+          "disposition": "RECOVER"
+        },
+        "west-retry": {
+          "kind": "retry-region",
+          "operations": [
+            {
+              "capability": "VERIFY",
+              "parameters": {
+                "resource": "relay-west",
+                "criteria": "ready"
+              }
+            }
+          ],
+          "maxAttempts": 3,
+          "delaySeconds": 7
+        },
+        "west-handler": {
+          "kind": "failure-region",
+          "protected": [
+            {
+              "capability": "VERIFY",
+              "parameters": {
+                "resource": "relay-west",
+                "criteria": "ready"
+              }
+            }
+          ],
+          "handler": [
+            {
+              "capability": "NOTIFY",
+              "parameters": {
+                "to": "west-duty"
+              }
+            }
+          ],
+          "disposition": "RECOVER"
+        }
+      },
+      "declaredCounts": {
+        "VERIFY": 2,
+        "NOTIFY": 2
+      },
+      "allowedParameters": {
+        "VERIFY": [
+          "resource",
+          "criteria"
+        ],
+        "NOTIFY": [
+          "to",
+          "subject",
+          "body"
+        ]
+      },
+      "planProbe": "independent-readiness"
+    },
+    {
       "id": "readiness",
       "goals": [
         "Check worker-b for ready. Try at most three times with five seconds between attempts. Only if they all fail, notify worker-b-failure and propagate the failure. Leave worker-a alone.",

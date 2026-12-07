@@ -11,6 +11,28 @@ from operations_profile import GroundedArguments, OperationDialogue, StepChoice,
 MAX_STATEMENTS = 2000
 MAX_DEPTH = 64
 
+# Recognize only clause-local total invocations. "Retry twice" and an
+# arbitrary bound elsewhere can mean different things; do not infer them.
+ATTEMPT_WORDS = dict(zip("one two three four five six seven eight nine ten".split(), range(1, 11)))
+LOCAL_ATTEMPTS = re.compile(
+    r"(?P<verb>[\w-]+) [\w./:-]+ (?:(?P<adverb>once|twice)|"
+    r"(?:up to |at most )?(?P<count>[1-9][0-9]?|100|"
+    + "|".join(ATTEMPT_WORDS)
+    + r") times)[.!?;]?", re.IGNORECASE)
+POSTFIX_HANDLER = re.compile(r"^on failure,?\s+(?!of\b|in\b|during\b|if\b|while\b|to\b|after\b|before\b)",
+                             re.IGNORECASE)
+
+
+def local_attempt_bound(sentence):
+    match = LOCAL_ATTEMPTS.fullmatch(sentence)
+    if not match or match["verb"].casefold() in {"retry", "repeat", "redo", "rerun"}:
+        return None
+    if adverb := match["adverb"]:
+        return 1 if adverb.casefold() == "once" else 2
+    count = match["count"].casefold()
+    return int(count) if count.isascii() and count.isdigit() else ATTEMPT_WORDS[count]
+
+
 TEXT = {"type": "string", "minLength": 1}
 QUESTION = record({"question": TEXT})
 LIMITATION = record({"limitation": TEXT})
@@ -482,9 +504,10 @@ class ClauseSelection:
     def plan(self, selection):
         if not isinstance(selection, dict) or selection.keys() != self.clauses.keys():
             raise ValueError("Expected an operation selection for every source sentence.")
-        operations, handlers, markers = {}, {}, Counter()
+        operations, handlers, markers, retry_bounds = {}, {}, Counter(), {}
         for clause in self.clauses:
             row = selection[clause]
+            ordinary = []
             for arm, operation in self.occurrences(clause, row):
                 if len(operations) >= MAX_STATEMENTS:
                     raise ValueError("Selected workflow exceeds the Intent statement limit.")
@@ -492,6 +515,11 @@ class ClauseSelection:
                 operations[key] = operation
                 if arm == "onFailure":
                     handlers.setdefault(clause, []).append(key)
+                else:
+                    ordinary.append(key)
+            if "@retry" in row["controls"] and len(ordinary) == 1 and not row["onFailure"]:
+                if (bound := local_attempt_bound(self.clauses[clause])) is not None:
+                    retry_bounds[ordinary[0]] = (clause, bound)
             markers.update(row["controls"])
         if handlers:
             markers["@handler"] = len(handlers)
@@ -500,7 +528,7 @@ class ClauseSelection:
         manual = "@manual" in markers
         if {"@handler", "@retry", "@branch", "@order"}.isdisjoint(markers):
             return self.outline.details({"manual": manual, "body": list(operations.values())})
-        return OutlineLayout(self.outline, operations, handlers, manual, markers)
+        return OutlineLayout(self.outline, operations, handlers, manual, markers, self.clauses, retry_bounds)
 
 
 class OccurrenceReview:
@@ -570,7 +598,7 @@ class ClauseCorrection:
 class OutlineLayout:
     """Compose selected occurrences without asking the model to enumerate their arguments again."""
 
-    def __init__(self, dialogue, operations, handlers, manual, markers):
+    def __init__(self, dialogue, operations, handlers, manual, markers, clauses, retry_bounds):
         self.dialogue = dialogue
         self.operations = operations
         self.handlers = handlers
@@ -581,6 +609,27 @@ class OutlineLayout:
         self.failure_only = bool(handlers and self.ordinary and {"@retry", "@branch", "@order"}.isdisjoint(markers))
         self.retry_with_handler = (markers["@retry"] == len(handlers) == len(self.ordinary) == 1
                                    and {"@branch", "@order"}.isdisjoint(markers))
+
+        self.retry_bounds = retry_bounds
+        self.position = {key: i for i, key in enumerate(operations)}
+        self.postfix_handlers = {
+            frozenset(group): clause for clause, group in handlers.items()
+            if POSTFIX_HANDLER.match(clauses[clause]) and self.ordinary
+            and self.position[self.ordinary[0]] < self.position[group[0]]
+        }
+
+    def check_retry_bounds(self, retries):
+        for slot, (clause, expected) in self.retry_bounds.items():
+            if not any(protected == [slot] and type(maximum) is int and maximum == expected
+                       for protected, maximum in retries):
+                raise ValueError(f"Retry must protect {slot} with {expected} total attempts from source {clause}.")
+
+    def check_postfix_handler(self, members, protected):
+        clause = self.postfix_handlers.get(frozenset(members))
+        if clause is not None:
+            start = min(self.position[slot] for slot in members)
+            if any(self.position[slot] >= start for slot in protected):
+                raise ValueError(f"Failure handler in source {clause} cannot protect a later operation.")
 
     def schema(self):
         if self.failure_only:
@@ -620,9 +669,13 @@ class OutlineLayout:
                "when requested. Preserve the intended order. The body is an array of operation numbers or regions. ")
             + " Ask if a required decision is missing.\nSelected operations:\n"
             + json.dumps(self.operations, ensure_ascii=False))
+        if self.retry_bounds:
+            instructions += "\nClause-local retry limits (total): " + json.dumps(
+                {slot: bound for slot, (_, bound) in self.retry_bounds.items()})
         return self.dialogue.conversation(instructions)
 
     def next(self, layout):
+        retries = []
         if self.retry_with_handler and not (isinstance(layout, dict) and "body" in layout):
             if (not isinstance(layout, dict)
                     or set(layout) != {"first", "last", "maxAttempts", "delaySeconds", "disposition"}
@@ -632,7 +685,10 @@ class OutlineLayout:
             if last < first:
                 raise ValueError("The selected retry range is reversed.")
             handler = next(iter(self.handlers.values()))
-            node = {"attempt": [{"retry": [self.operations[k] for k in self.ordinary[first:last + 1]],
+            protected = self.ordinary[first:last + 1]
+            self.check_postfix_handler(handler, protected)
+            retries.append((protected, layout["maxAttempts"]))
+            node = {"attempt": [{"retry": [self.operations[k] for k in protected],
                                  "maxAttempts": layout["maxAttempts"], "delaySeconds": layout["delaySeconds"]}],
                     "onFailure": [self.operations[k] for k in handler], "disposition": layout["disposition"]}
             body = [self.operations[k] for k in self.ordinary[:first]] + [node] + [
@@ -651,6 +707,7 @@ class OutlineLayout:
                 protected = self.ordinary[first:last + 1]
                 if not protected or covered.intersection(protected):
                     raise ValueError("The selected failure handler ranges overlap or are reversed.")
+                self.check_postfix_handler(handler_ids, protected)
                 covered.update(protected)
                 by_start[protected[0]] = {"attempt": [self.operations[k] for k in protected],
                                           "onFailure": [self.operations[k] for k in handler_ids],
@@ -660,7 +717,7 @@ class OutlineLayout:
             used, predicates, controls = [], [], Counter()
             handlers = {key for group in self.handlers.values() for key in group}
 
-            handler_groups = []
+            handler_groups, protected_groups = [], []
 
             def expand(group, handler_members=None, depth=0):
                 if depth > MAX_DEPTH:
@@ -679,17 +736,25 @@ class OutlineLayout:
                     elif isinstance(node, dict):
                         expanded = dict(node)
                         # JSON object member order has no control-flow meaning.
+                        arm_slots = {}
+                        members_of_handler = None
                         for arm in ("attempt", "retry", "onFailure", "then", "otherwise"):
                             if arm in node:
                                 members = handler_members
                                 if arm == "onFailure":
                                     members = set()
                                     handler_groups.append(members)
+                                    members_of_handler = members
+                                offset = len(used)
                                 expanded[arm] = expand(node[arm], members, depth + 1)
+                                if arm in ("attempt", "retry"):
+                                    arm_slots[arm] = [slot for slot in used[offset:] if slot not in handlers]
                         if "retry" in expanded:
                             controls["@retry"] += 1
+                            retries.append((arm_slots["retry"], node.get("maxAttempts")))
                         if "onFailure" in expanded:
                             controls["@handler"] += 1
+                            protected_groups.append((members_of_handler, arm_slots.get("attempt", [])))
                         if "if" in expanded:
                             controls["@branch"] += 1
                             predicates.append(expanded)
@@ -707,6 +772,8 @@ class OutlineLayout:
                 raise ValueError("The operation layout omitted or repeated a selected occurrence.")
             if {frozenset(group) for group in handler_groups} != {frozenset(group) for group in self.handlers.values()}:
                 raise ValueError("The operation layout mixed occurrences from distinct failure handlers.")
+            for members, protected in protected_groups:
+                self.check_postfix_handler(members, protected)
             ordinal = {key: f"s{i}" for i, key in enumerate(used, 1)}
             for predicate in predicates:
                 ref = predicate["if"]
@@ -714,4 +781,5 @@ class OutlineLayout:
                 if not separator or source not in ordinal:
                     raise ValueError("The condition does not name a selected producer field.")
                 predicate["if"] = ordinal[source] + "." + field
+        self.check_retry_bounds(retries)
         return self.dialogue.details({"manual": self.manual, "body": body})

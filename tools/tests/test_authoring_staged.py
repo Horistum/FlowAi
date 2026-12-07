@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 EXAMPLES = Path(__file__).resolve().parents[2] / "examples/goal-authoring"
 sys.path.insert(0, str(EXAMPLES))
 from local_gguf import staged_completion
-from staged_profile import ClauseSelection, SlotArguments, StagedDialogue
+from staged_profile import ClauseSelection, SlotArguments, StagedDialogue, local_attempt_bound
 
 
 def capability(name, fields, *, lowering="standard"):
@@ -291,6 +291,40 @@ class StagedProviderTests(unittest.TestCase):
         fields = layout.next({"body": [retry(["s1"], 2), retry(["s2"], 3)]})
         self.assertEqual([2, 3], [region["maxAttempts"] for region in fields.body])
 
+    def test_retry_uses_the_source_operation_and_its_attempt_count(self):
+        self.payload["input"]["request"]["userText"] = (
+            "Read north twice. Inspect south three times. Read east.")
+        layout = ClauseSelection(StagedDialogue(self.payload)).next({
+            "c1": clause("READ", controls=["@retry"]), "c2": clause("INSPECT", controls=["@retry"]),
+            "c3": clause("READ"),
+        })
+
+        def retry(slot, maximum):
+            return {"retry": [slot], "maxAttempts": maximum, "delaySeconds": 0}
+
+        for wrong in ([retry("s1", 3), retry("s2", 2), "s3"],
+                      [retry("s1", 2), "s2", retry("s3", 3)]):
+            with self.subTest(wrong=wrong), self.assertRaisesRegex(ValueError, "Retry.*source"):
+                layout.next({"body": wrong})
+        result = layout.next({"body": [retry("s1", 2), retry("s2", 3), "s3"]})
+        self.assertEqual(["retry", "retry", "operation"], [node["kind"] for node in result.body])
+
+    def test_local_retry_requires_an_explicit_total_not_an_inferred_or_cross_clause_bound(self):
+        for text, expected in (("Read north twice.", 2), ("Inspect south at most 12 times.", 12),
+                               ("Retry north twice.", None), ("Read north at least 3 times.", None),
+                               ("Read north and south twice.", None), ("Zkontroluj server dvakrát.", None)):
+            with self.subTest(text=text):
+                self.assertEqual(expected, local_attempt_bound(text))
+
+    def test_named_forward_reference_and_multiple_protected_actions_remain_valid(self):
+        self.payload["input"]["request"]["userText"] = (
+            "On failure of the checks below, notify duty. Read north. Inspect south.")
+        layout = ClauseSelection(StagedDialogue(self.payload)).next({
+            "c1": clause(on_failure=["NOTICE"]), "c2": clause("READ"), "c3": clause("INSPECT"),
+        })
+        result = layout.next({"c1": {"first": "s2", "last": "s3", "disposition": "propagate"}})
+        self.assertEqual(["READ", "INSPECT"], [node["capability"] for node in result.body[0]["body"]])
+
     def test_handler_membership_survives_general_layout(self):
         self.payload["input"]["request"]["userText"] = (
             "Read north. On failure inspect north and notify duty. Read south. On failure notify south.")
@@ -305,6 +339,8 @@ class StagedProviderTests(unittest.TestCase):
             return {"attempt": [task], "onFailure": handler, "disposition": "recover"}
         with self.assertRaisesRegex(ValueError, "distinct failure handlers"):
             layout.next({"body": [region("s1", ["s2", "s5"]), region("s4", ["s3"])]})
+        with self.assertRaisesRegex(ValueError, "Failure handler.*source"):
+            layout.next({"body": [region("s1", ["s5"]), region("s4", ["s2", "s3"])]})
         plan = layout.next({"body": [region("s1", ["s2", "s3"]), region("s4", ["s5"])]})
         self.assertEqual([2, 1], [len(region["onFailure"]) for region in plan.body])
 

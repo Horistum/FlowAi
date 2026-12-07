@@ -704,6 +704,46 @@ def verify_independent_scenarios(root, cli, work, config, sequence):
                       "params": {"system": "charts", "chart": "charts/gateway", "release": "gateway"}})
     assess("helm-extra-deploy", registered["helm-regression-1"], helm, "properties-failed", ["scope-deploy"])
 
+    # Keep inventory and handler membership unchanged in both controlled mutations.
+    dual = loads(read(root / "conformance/failure-regions/infrastructure-readiness.proposal.json"))
+    dual_body = dual["response"]["normalizedIntent"]["workflows"][0]["body"]
+    dual_body.clear()
+    for side, maximum, delay in (("east", 2, 2), ("west", 3, 7)):
+        verify = {"kind": "operation", "id": side + "-verify", "capability": "VERIFY",
+                  "params": {"resource": "relay-" + side, "criteria": "ready"}}
+        retry = {"kind": "retry", "id": side + "-retry", "body": [verify],
+                 "maxAttempts": maximum, "delaySeconds": delay}
+        alert = {"kind": "operation", "id": side + "-notify", "capability": "NOTIFY",
+                 "params": {"to": side + "-duty"}}
+        dual_body.append({"kind": "attempt", "id": side + "-watch", "disposition": "recover",
+                          "body": [retry], "onFailure": [alert]})
+    case = registered["independent-readiness-1"]
+    assess("independent-readiness", case, dual, "plan-simulated")
+
+    for label, fields in (("swapped-bounds", ["maxAttempts", "delaySeconds"]), ("swapped-handlers", ["onFailure"])):
+        changed = copy.deepcopy(dual)
+        east, west = changed["response"]["normalizedIntent"]["workflows"][0]["body"]
+        if label == "swapped-bounds":
+            east, west = east["body"][0], west["body"][0]
+        for field in fields:
+            east[field], west[field] = west[field], east[field]
+        expected = ["east-handler", "west-handler"] if label == "swapped-handlers" else ["east-retry", "west-retry"]
+        assess("independent-readiness-" + label, case, changed, "properties-failed", expected)
+    # Check that the outcome oracle also catches the independently compilable mutations.
+    reviewed = next((work / "independent-readiness/session").glob("attempt-*/review/workflow-execution-plan-set.json"))
+    for arm, field in (("body", "max"), ("body", "delay"), (None, "errorHandler")):
+        plans = loads(read(reviewed))
+        east, west = plans["workflows"][0]["canonicalPlan"]["nodes"]
+        if arm is not None:
+            east, west = east[arm][0], west[arm][0]
+        east[field], west[field] = west[field], east[field]
+        try:
+            probe(plans, "independent-readiness")
+        except HostError as error:
+            require("Wrong per-resource retry" in str(error), f"Unexpected independent readiness failure: {error}")
+        else:
+            raise AssertionError("Independent readiness outcome probe accepted exchanged " + field)
+
     # Commission the plan probe against real compiler output from two independently handled PRs.
     # The service API is supplied in the original ticket. Neither plans nor scorecards reach the service.
     batch = loads(read(root / "conformance/failure-regions/infrastructure-readiness.proposal.json"))
