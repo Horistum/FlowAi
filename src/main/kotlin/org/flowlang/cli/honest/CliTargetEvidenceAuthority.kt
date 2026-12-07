@@ -31,6 +31,7 @@ import org.flowlang.capabilities.TargetDecisionTraceAnalyzer
 import org.flowlang.capabilities.TargetDecisionTraceReport
 import org.flowlang.capabilities.TargetSelectionAnalyzer
 import org.flowlang.capabilities.TargetSelectionReport
+import org.flowlang.compiler.CompilationAuthorization
 import org.flowlang.compiler.CompilationUnit
 import org.flowlang.generators.manifest.TargetCompatibilityReadinessAnalyzer
 import org.flowlang.generators.manifest.TargetManifest
@@ -130,7 +131,8 @@ class CliTargetEvidenceAuthority(
             strict = strict,
             renderRequested = renderRequested,
             materializationRequest = { materialization },
-            diagnosticRequest = { diagnostic }
+            diagnosticRequest = { diagnostic },
+            compiledAuthorization = compilation.authorization
         )
     }
 
@@ -167,7 +169,8 @@ class CliTargetEvidenceAuthority(
         strict: Boolean,
         renderRequested: Boolean,
         materializationRequest: () -> TargetMaterializationRequest,
-        diagnosticRequest: () -> TargetDiagnosticMaterializationRequest
+        diagnosticRequest: () -> TargetDiagnosticMaterializationRequest,
+        compiledAuthorization: CompilationAuthorization? = null
     ): CliTargetEvidence {
         val target = explicitSelection.target
         require(target in targets) {
@@ -183,9 +186,10 @@ class CliTargetEvidenceAuthority(
         val diagnostics = mutableListOf<CliTargetDiagnostic>()
         var fallbackUsed = false
         val controlAssessment by lazy(LazyThreadSafetyMode.NONE) {
-            if (target == "jenkins")
-                ReferenceAdapterEvidence.assessControl(rootDir, targets, projections, materialization.value.authorization, target)
-            else controlAuthority.assess(materialization.value.authorization, target)
+            // The compatibility overload has no authored-source authority and cannot borrow scoped support.
+            compiledAuthorization?.let {
+                ReferenceAdapterEvidence.assessControl(rootDir, targets, projections, it, target)
+            } ?: controlAuthority.assess(materialization.value.authorization, target)
         }
         val manifest = try {
             if (controlAssessment.decision != AdapterControlDecision.MATCHED) {

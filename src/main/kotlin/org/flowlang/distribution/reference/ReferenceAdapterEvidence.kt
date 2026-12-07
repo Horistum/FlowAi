@@ -159,9 +159,7 @@ object ReferenceAdapterEvidence {
         authorization: CompilationAuthorization,
         target: String
     ): AdapterControlAssessment =
-        ReferenceTargetProjections.control(rootDir, targets, projections,
-            scopedJenkinsAuthorization = authorization.takeIf { target == "jenkins" })
-            .assess(authorization, target)
+        ReferenceTargetProjections.assessControl(rootDir, targets, projections, authorization, target)
 
     fun topology(
         rootDir: File = File("."),

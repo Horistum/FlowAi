@@ -2,6 +2,7 @@ package org.flowlang.distribution.reference
 
 import java.io.File
 import org.flowlang.adapters.continuity.AdapterContinuityScopedCapabilityResolver
+import org.flowlang.adapters.control.AdapterControlAssessment
 import org.flowlang.adapters.control.AdapterControlMaterializationAuthority
 import org.flowlang.adapters.control.AdapterControlMaterializationDocument
 import org.flowlang.adapters.control.AdapterControlMaterializationLoader
@@ -110,6 +111,17 @@ object ReferenceTargetProjections {
         })
         return AdapterControlMaterializationAuthority(rootDir, targets, projections, composed)
     }
+
+    internal fun assessControl(
+        rootDir: File,
+        targets: Map<String, TargetCapability>,
+        projections: AdapterCatalog<TargetProjectionProvider>,
+        authorization: CompilationAuthorization,
+        target: String
+    ): AdapterControlAssessment =
+        control(rootDir, targets, projections,
+            scopedJenkinsAuthorization = authorization.takeIf { target == "jenkins" })
+            .assess(authorization, target)
 
     fun pipeline(
         targets: Map<String, org.flowlang.capabilities.TargetCapability>,

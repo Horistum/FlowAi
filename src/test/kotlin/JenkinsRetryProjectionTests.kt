@@ -66,8 +66,9 @@ class JenkinsRetryProjectionTests {
         assertEquals(SupportLevel.UNSUPPORTED, declared.features["retry.task"])
     }
 
-    @Test fun delayedOrVariableBackoffPoliciesRemainUnsupported() {
-        for (text in listOf(source.replace("0s", "1s"), source.replace("backoff: fixed", "backoff: exponential")))
+    @Test fun unsupportedUnitsOrVariableBackoffPoliciesRemainUnsupported() {
+        assertEquals(SupportLevel.SUPPORTED, scoped(source.replace("0s", "1s")).features["retry.task"])
+        for (text in listOf(source.replace("0s", "1ms"), source.replace("backoff: fixed", "backoff: exponential")))
             assertEquals(declared, scoped(text))
     }
 
@@ -90,7 +91,7 @@ class JenkinsRetryProjectionTests {
             "retry { max: 3 delay: \"0s\" backoff: fixed } { retry { max: 2 delay: \"0s\" backoff: fixed } {")
             .replace("} -> attemptedCheckout", "} -> attemptedCheckout }")
         assertEquals(SupportLevel.SUPPORTED, scoped(nested).features["retry.task"])
-        assertEquals(declared, scoped(nested.replace("max: 2 delay: \"0s\"", "max: 2 delay: \"1s\"")))
+        assertEquals(declared, scoped(nested.replace("max: 2 delay: \"0s\"", "max: 2 delay: \"1ms\"")))
         val profile = declared.topologyProfile!!
         for (candidate in listOf(declared.copy(topologyProfile = null),
             declared.copy(topologyProfile = profile.copy(declarations = profile.declarations.filter { it.kind != ExecutionTopologyKind.ATTEMPT_ISOLATION })),
@@ -105,9 +106,10 @@ class JenkinsRetryProjectionTests {
             id = "retry", type = "retry", params = params, children = listOf(jenkinsCheckoutStep("body")),
             materialization = resolved.materialization, rendererPayload = resolved.rendererPayload), supportedJenkinsCompatibility(), true))
         assertContains(render(valid), "retry(3) {")
+        assertContains(render(valid + ("delay" to "1s")), "sleep(time: 1, unit: 'SECONDS')")
         assertContains(render(valid + ("max" to "1")), "retry(1) {")
         for (params in listOf(valid - "delay", valid + ("extra" to "ignored"), valid + ("max" to "0"),
-            valid + ("max" to "-1"), valid + ("max" to "4294967297"), valid + ("delay" to "1s"), valid + ("backoff" to "exponential")))
+            valid + ("max" to "-1"), valid + ("max" to "4294967297"), valid + ("delay" to "1ms"), valid + ("backoff" to "exponential")))
             assertFails { render(params) }
     }
 
