@@ -170,7 +170,6 @@ class WorkflowDraft:
             return " | ".join(map(literal, values))
 
         rules = [
-
             'assignment ::= variable " = " invocation',
             'variable ::= "result" [1-9] [0-9]{0,2}',
             'integer ::= [0-9]{1,4}',
@@ -224,8 +223,11 @@ class WorkflowDraft:
             if choice.fields:
                 field = f"arg-{i}"
                 rules.append(field + " ::= (" + alternatives(sorted(choice.fields)) + ') "=" value')
-                args = ('", " ' if bound else "") + field + ' (", " ' + field + ')*'
-                calls.append(literal(start) + " (" + args + ')? ")"')
+                args = ('", " ' if bound else "") + field
+                if len(choice.fields) > 1:
+                    args += ' (", " ' + field + ')*'
+                group = "(" + args + ")" + ("" if choice.required else "?")
+                calls.append(literal(start) + " " + group + ' ")"')
             else:
                 calls.append(literal(start + ")"))
         rules.append("invocation ::= " + " | ".join(calls))
@@ -354,9 +356,16 @@ class WorkflowDraft:
 
     @staticmethod
     def keywords(call):
-        fields = {kw.arg: kw.value for kw in call.keywords}
-        if None in fields or len(fields) != len(call.keywords):
-            raise ValueError("Expected distinct named parameters.")
+        fields = {}
+        for keyword in call.keywords:
+            if keyword.arg is None:
+                raise ValueError("Expected named parameters.")
+            existing = fields.get(keyword.arg)
+            if existing is not None and ast.dump(existing) != ast.dump(keyword.value):
+                raise ValueError(f"Conflicting values for parameter {keyword.arg!r}.")
+            # Identical data occasionally repeats in a model sketch. A single
+            # binding carries exactly the same operand into the Intent.
+            fields[keyword.arg] = keyword.value
         return fields
 
     @staticmethod

@@ -75,6 +75,13 @@ class StagedProviderTests(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 draft.read(bad)
 
+    def test_repeated_same_operand_is_lossless_and_conflicting_operands_are_rejected(self):
+        draft = WorkflowDraft(self.dialogue)
+        intent = draft.read('READ(item="catalog-east", item="catalog-east")')["normalizedIntent"]
+        self.assertEqual({"item": "catalog-east"}, intent["workflows"][0]["body"][0]["params"])
+        with self.assertRaisesRegex(ValueError, "Conflicting"):
+            draft.read('READ(item="catalog-east", item="result")')
+
     def test_unrequested_implementation_and_display_fields_do_not_enter_the_sketch(self):
         request = self.payload["input"]["request"]
         request["userText"] = "Inspect catalog-east. Ask for approval."
