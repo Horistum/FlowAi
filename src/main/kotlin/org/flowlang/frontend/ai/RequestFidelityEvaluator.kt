@@ -11,6 +11,7 @@ import org.flowlang.intent.IntentString
 import org.flowlang.intent.StandardCapability
 import org.flowlang.intent.operations
 import org.flowlang.parser.ExpressionParser
+import org.flowlang.planner.ExpressionRenderer
 
 internal enum class TextParameterMatch { MATCH, MISMATCH, ABSENT, NON_TEXT, DYNAMIC }
 
@@ -20,7 +21,7 @@ internal fun CanonicalExecutionNode.matchTextParameter(name: String, expected: S
     if (this is CanonicalApprovalNode && name == "message") {
         val value = message ?: return TextParameterMatch.ABSENT
         // Admission reserves interpolation syntax for actual template references.
-        return if (value.contains("\${")) TextParameterMatch.DYNAMIC else match(value)
+        return if (value.contains("\${")) TextParameterMatch.DYNAMIC else match(ExpressionRenderer.approvalDisplayText(value))
     }
     val source = semantics.parameters[name] ?: return TextParameterMatch.ABSENT
     return when (val value = runCatching { ExpressionParser.parseSource(source) }.getOrNull()) {

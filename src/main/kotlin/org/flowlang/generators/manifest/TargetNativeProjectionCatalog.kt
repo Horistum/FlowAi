@@ -4,6 +4,7 @@ import org.flowlang.capabilities.TargetProjectionMode
 import org.flowlang.capabilities.TargetProjectionRule
 import org.flowlang.capabilities.TargetRendererPayloadTemplate
 import org.flowlang.planner.ApprovalNode
+import org.flowlang.planner.ExpressionRenderer
 import org.flowlang.planner.TaskNode
 import org.flowlang.projection.ProjectionBinding
 import org.flowlang.projection.ProjectionBindingContract
@@ -263,7 +264,7 @@ class TargetNativeProjectionCatalog private constructor(
             val value = when (contract.field) {
                 TargetApprovalProjectionField.NODE_ID -> node.id
                 TargetApprovalProjectionField.MODE -> node.mode
-                TargetApprovalProjectionField.MESSAGE -> node.message ?: "Approval required"
+                TargetApprovalProjectionField.MESSAGE -> node.message?.let(ExpressionRenderer::approvalDisplayText) ?: "Approval required"
             }.takeIf(String::isNotBlank)
             if (value == null) {
                 require(!contract.required) {

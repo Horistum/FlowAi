@@ -26,13 +26,18 @@ object ExpressionRenderer {
         is SecretRefNode -> specialReference(e.name)
     }
 
-    /** Approval prompts are display text. Only interpolations carry expression syntax. */
-    fun approvalMessage(value: ExpressionNode): String = when (value) {
-        is StringLiteralNode -> value.value
-        is TemplateStringNode -> value.parts.joinToString("") { part ->
-            if (part is StringLiteralNode) part.value else "\${${render(part)}}"
+    /** Keep the graph's established escape encoding and omit the outer expression quotes. */
+    fun approvalMessage(value: ExpressionNode): String = render(value).removeSurrounding("\"")
+
+    private val displayEscapes = Regex("""\\(["\\nt])""")
+
+    /** Decode one layer at the display boundary. A literal backslash followed by n stays two characters. */
+    fun approvalDisplayText(encoded: String): String = displayEscapes.replace(encoded) { escape ->
+        when (val character = escape.value.last()) {
+            'n' -> "\n"
+            't' -> "\t"
+            else -> character.toString()
         }
-        else -> render(value)
     }
 
     private fun renderCall(e: CallExpressionNode): String {
