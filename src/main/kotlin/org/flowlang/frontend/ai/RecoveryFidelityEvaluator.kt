@@ -1,12 +1,10 @@
 package org.flowlang.frontend.ai
 
-import org.flowlang.ast.*
 import org.flowlang.compiler.*
 import org.flowlang.core.FlowAvailabilityLimits
 import org.flowlang.effects.EffectOperation
 import org.flowlang.effects.EffectDomain
 import org.flowlang.intent.StandardCapability
-import org.flowlang.parser.ExpressionParser
 
 /** Structural obligations over the authorized graph; never a recovery executor or runtime-success claim. */
 internal class RecoveryFidelityEvaluator(private val graph: CanonicalExecutionGraph) {
@@ -29,11 +27,10 @@ internal class RecoveryFidelityEvaluator(private val graph: CanonicalExecutionGr
                 selector.workflow != null && workflows.getValue(node.workflow).name != selector.workflow) return@filter false
             var uncertain = false
             for ((key, expected) in selector.parameters) {
-                val source = node.semantics.parameters[key] ?: return@filter false
-                when (val expression = runCatching { ExpressionParser.parseSource(source) }.getOrNull()) {
-                    is StringLiteralNode -> if (expression.value != expected) return@filter false
-                    is NumberLiteralNode, is BooleanLiteralNode, is NullLiteralNode -> return@filter false
-                    else -> uncertain = true
+                when (node.matchTextParameter(key, expected)) {
+                    TextParameterMatch.MATCH -> Unit
+                    TextParameterMatch.DYNAMIC -> uncertain = true
+                    else -> return@filter false
                 }
             }
             if (uncertain) dynamic = true

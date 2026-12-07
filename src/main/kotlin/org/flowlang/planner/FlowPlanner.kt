@@ -392,7 +392,7 @@ class FlowPlanner(registry: ModuleCatalog) {
         return ApprovalNode(
             id = id,
             mode = approval.mode,
-            message = approval.params["message"]?.let(ExpressionRenderer::render)?.removeSurrounding("\""),
+            message = approval.params["message"]?.let(ExpressionRenderer::approvalMessage),
             resultName = approval.result?.name,
             sourceId = approval.sourceId,
             sourceDescription = approval.sourceDescription,

@@ -42,6 +42,26 @@ class RequestFidelityTests {
         }
     }
 
+    @Test fun approvalDisplayIsComparedAsTextOnTheCompiledGate() = workspace { root ->
+        val proposal = tree("deployment-specified")
+        val params = (steps(proposal)[0] as ObjectNode).putObject("params")
+        val message = "Review \"invoice\" before release"
+        params.put("message", message)
+        val packet = tree("deployment-specified", "requirements").put("formatVersion", 2)
+        val rules = packet.putArray("requirements")
+        val check = rules.addObject().put("id", "display").put("sourceQuote", "manual approval")
+            .putObject("check").put("kind", "literal-parameter").put("parameter", "message").put("expected", message)
+        check.putObject("selector").put("capability", "APPROVE")
+        val count = rules.addObject().put("id", "matching-gate").put("sourceQuote", "manual approval")
+            .putObject("check").put("kind", "capability-count").put("minimum", 1).put("maximum", 1)
+        count.putObject("selector").put("capability", "APPROVE").putObject("parameters").put("message", message)
+
+        fun states() = evaluate(root, proposal, packet).requirements.map { it.state }
+        assertEquals(List(2) { FidelityRequirementState.SATISFIED }, states())
+        params.put("message", "Review another invoice")
+        assertEquals(List(2) { FidelityRequirementState.VIOLATED }, states())
+    }
+
     @Test fun independentOracleDetectsChangedDigestRemovedStepAndBroadenedEnvironment() = workspace { root ->
         val expected = tree("deployment-specified", "requirements")
         val digest = tree("deployment-specified").also { (steps(it)[1].path("params") as ObjectNode).put("image", "registry.example.invalid/other@sha256:" + "b".repeat(64)) }

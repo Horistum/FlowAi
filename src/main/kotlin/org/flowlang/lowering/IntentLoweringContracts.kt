@@ -433,7 +433,7 @@ object IntentLoweringAuthority {
             val targetIdentity = "$targetRoot/$targetField/${segment(key)}"
             if (step.capability.name == "APPROVE" && key == "message") {
                 val sourceMessage = value.asTextOrNull().orEmpty()
-                val message = ExpressionRenderer.render(IntentValueExpressionLowering.lower(value, expressions)).removeSurrounding("\"")
+                val message = ExpressionRenderer.approvalMessage(IntentValueExpressionLowering.lower(value, expressions))
                 if (sourceMessage == message) {
                     add(preserved("step/$stepId/param/${segment(key)}", "$sourcePath.params.$key", targetIdentity, value.kind, message))
                 } else {

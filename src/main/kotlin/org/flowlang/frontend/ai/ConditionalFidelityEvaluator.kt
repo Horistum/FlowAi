@@ -50,11 +50,10 @@ internal class ConditionalFidelityEvaluator(private val graph: CanonicalExecutio
                 selector.workflow != null && workflows[node.workflow]?.name != selector.workflow) return@filter false
             var dynamic = false
             for ((name, expected) in selector.parameters) {
-                val source = node.semantics.parameters[name] ?: return@filter false
-                when (val value = expression(source)) {
-                    is StringLiteralNode -> if (value.value != expected) return@filter false
-                    is NumberLiteralNode, is BooleanLiteralNode, is NullLiteralNode -> return@filter false
-                    else -> dynamic = true
+                when (node.matchTextParameter(name, expected)) {
+                    TextParameterMatch.MATCH -> Unit
+                    TextParameterMatch.DYNAMIC -> dynamic = true
+                    else -> return@filter false
                 }
             }
             if (dynamic) uncertain = true
@@ -154,11 +153,10 @@ internal class ConditionalFidelityEvaluator(private val graph: CanonicalExecutio
                 node.semantics.effects.any { it.domain == check.domain && it.operation == check.operation && (check.resource == null || it.resource == check.resource) }
             } }
             is LiteralParameter -> on(check.selector, path).let { selected -> selected.isNotEmpty() && selected.all { node ->
-                val source = node.semantics.parameters[check.parameter] ?: return@all false
-                when (val value = expression(source)) {
-                    is StringLiteralNode -> value.value == check.expected
-                    is NumberLiteralNode, is BooleanLiteralNode, is NullLiteralNode -> false
-                    else -> review()
+                when (node.matchTextParameter(check.parameter, check.expected)) {
+                    TextParameterMatch.MATCH -> true
+                    TextParameterMatch.DYNAMIC -> review()
+                    else -> false
                 }
             } }
             is RequiredOrdering -> {

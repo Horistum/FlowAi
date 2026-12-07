@@ -26,6 +26,15 @@ object ExpressionRenderer {
         is SecretRefNode -> specialReference(e.name)
     }
 
+    /** Approval prompts are display text. Only interpolations carry expression syntax. */
+    fun approvalMessage(value: ExpressionNode): String = when (value) {
+        is StringLiteralNode -> value.value
+        is TemplateStringNode -> value.parts.joinToString("") { part ->
+            if (part is StringLiteralNode) part.value else "\${${render(part)}}"
+        }
+        else -> render(value)
+    }
+
     private fun renderCall(e: CallExpressionNode): String {
         val first = e.args.firstOrNull()
         if (e.function == specialName() && first is StringLiteralNode) return specialReference(first.value)
