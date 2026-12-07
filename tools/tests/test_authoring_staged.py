@@ -626,6 +626,16 @@ class StagedProviderTests(unittest.TestCase):
                          (work["capability"], work["params"], retry["maxAttempts"], retry["delaySeconds"]))
         self.assertEqual(("NOTICE", {"recipient": "duty"}, "propagate"),
                          (handler["capability"], handler["params"], protected["disposition"]))
+        ambiguous = turns[:4] + [({"afterHandler": "unspecified"}, 3, "stop")] * 2
+        clarification, spent, asked = self.run_model(ambiguous, source=source)
+        self.assertEqual(("clarify", 6, 35), (clarification["kind"], len(asked), spent["completion_tokens"]))
+        self.assertEqual("Only on exhaustion alert duty and fail.", asked[4].args[0][-1]["content"])
+        self.assertEqual(source, asked[5].args[0][-1]["content"])
+        later = turns[:4] + [({"afterHandler": "unspecified"}, 3, "stop")] + turns[4:]
+        later_result, _, _ = self.run_model(later, source=source)
+        self.assertEqual("propagate", later_result["normalizedIntent"]["workflows"][0]["body"][0]["disposition"])
+        question, = clarification["questions"]
+        self.assertIn("remain failed or continue", question["question"])
         self.assertEqual(39, usage["completion_tokens"])
         self.assertEqual([80, 68, 62, 57, 51, 49, 45], [c.kwargs["max_tokens"] for c in calls])
         self.assertEqual({"sentence": "Read north.", "proposedOperations": ["READ", "NOTICE"]},

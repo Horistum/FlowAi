@@ -752,24 +752,30 @@ class ClauseCorrection:
 class RetryHandlerOutcome:
     """Resolve the post-handler result separately from the retry count and timing."""
 
-    def __init__(self, layout, bounds):
+    def __init__(self, layout, bounds, *, whole_request=False):
         self.layout = layout
         self.bounds = bounds
+        self.whole_request = whole_request
 
     def schema(self):
-        return {"oneOf": [record({"afterHandler": {"enum": ["failed", "continue"]}}), QUESTION, LIMITATION]}
+        return record({"afterHandler": {"enum": ["failed", "continue", "unspecified"]}})
 
     def messages(self):
         handler = next(iter(self.layout.handlers.values()))
         sentence = self.layout.operations[handler[0]]["for"]
-        return self.layout.dialogue.conversation(
-            "Choose what happens once the error handler finishes. failed preserves the original failure. "
-            "continue consumes it and resumes the workflow. Ask if the outcome is ambiguous. "
-            "The selected handler comes from this sentence: " + sentence)
+        instructions = ("Choose what happens once the error handler finishes. failed preserves the original failure. "
+                        "continue consumes it and resumes the workflow. unspecified means the request does not say.")
+        if self.whole_request:
+            return self.layout.dialogue.conversation(instructions + " The selected handler comes from this sentence: " + sentence)
+        return self.layout.dialogue.conversation(instructions, goal=sentence)
 
     def next(self, value):
         if not isinstance(value, dict) or set(value) != {"afterHandler"}:
             raise ValueError("Expected the workflow outcome after the handler.")
+        if value["afterHandler"] == "unspecified":
+            if not self.whole_request:
+                return RetryHandlerOutcome(self.layout, self.bounds, whole_request=True)
+            return OperationDialogue.clarification(["After the failure handler completes, should the workflow remain failed or continue?"])
         return self.layout.compose({**self.bounds, **value})
 
 
