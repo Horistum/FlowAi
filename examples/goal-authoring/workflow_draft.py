@@ -1,9 +1,9 @@
 """Read a model's declarative sketch without evaluating Python or loading user code."""
 import ast
+from collections import Counter
+from dataclasses import replace
 import json
 import re
-
-from dataclasses import replace
 
 from operations_profile import record
 from staged_profile import MAX_DEPTH, MAX_STATEMENTS, OperationFields, terminal
@@ -20,8 +20,8 @@ class WorkflowDraft:
         for name, choice in dialogue.choices.items():
             uses = choice.selector.get("uses")
             if uses:
-                names = {uses, choice.selector["systemType"], uses.partition(".")[0]} - capabilities
-                if not any(re.search(r"(?<![\w-])" + re.escape(hint.casefold()) + r"(?![\w-])", evidence)
+                names = {x.casefold() for x in (uses, choice.selector["systemType"], uses.partition(".")[0])} - capabilities
+                if not any(re.search(r"(?<![\w-])" + re.escape(hint) + r"(?![\w-])", evidence)
                            for hint in names):
                     continue
             self.choices[name] = choice
@@ -66,7 +66,64 @@ class WorkflowDraft:
                          if scope.get(self.display_roles.get((name, field)), True)}
             self.choices[name] = replace(choice, fields=available)
         self.controls = {key for key in self.controls if scope[key]}
+        if not any(self.dialogue.predicates.get(name) for name in self.choices):
+            self.controls.discard("dataBranch")
         self.scoped = True
+
+    def accepts_sequence(self, result):
+        """Check the independently selected launch, operation bindings and display policy."""
+        intent = result.get("normalizedIntent", {})
+        if self.controls or intent.get("triggers") or not intent.get("workflows"):
+            return False
+        systems = {system["name"]: system["type"] for system in intent.get("systems", [])}
+        for workflow in intent["workflows"]:
+            if not workflow.get("body"):
+                return False
+            for step in workflow["body"]:
+                if step.get("kind") != "operation":
+                    return False
+                params = step.get("params", {})
+                available = [choice for choice in self.choices.values()
+                             if choice.selector["capability"] == step["capability"]
+                             and choice.selector.get("uses") == step.get("uses")
+                             and (not step.get("uses") or choice.selector.get("systemType") == systems.get(params.get("system")))]
+                if not any(params.keys() - {"system"} <= choice.fields.keys() for choice in available):
+                    return False
+        return True
+
+    def optional_text(self, result):
+        instructions = {
+            "approvalWording": "Copy the exact wording explicitly supplied for the approval prompt. Return null when the request only asks for approval and supplies no display text. Never create or summarize a message.",
+            "notificationBody": "Copy the exact text explicitly specified as the body of the outgoing notification. Return null if only a recipient, sending condition or subject was specified. Never generate a message.",
+            "notificationSubject": "Copy the exact title explicitly supplied for the outgoing notification. Return null when the request specifies no subject line. Never generate a subject.",
+            "criteria": "What specific condition or state must the verification test establish? Copy its exact literal from the request. Return null when the user only identifies what to check or when to check it, without stating an expected state. Do not return the target, verification verb or preceding operation.",
+        }
+        def operations(group):
+            for node in group:
+                if node.get("kind") == "operation":
+                    yield node
+                for key in ("body", "onFailure", "then", "otherwise"):
+                    yield from operations(node.get(key, []))
+
+        intent = result.get("normalizedIntent", {})
+        nodes = [node for workflow in intent.get("workflows", []) for node in operations(workflow["body"])]
+        counts = Counter(node["capability"] for node in nodes)
+        for node in nodes:
+            name, params = node["capability"], node["params"]
+            choice = self.dialogue.choices.get(name)
+            if "uses" in node or not choice:
+                continue
+            for field in list(params):
+                role = self.display_roles.get((name, field), field if field == "criteria" else None)
+                if role not in instructions or field in choice.required:
+                    continue
+                if not isinstance(params[field], str) or params[field].startswith("ref:"):
+                    continue
+                focus = ""
+                if counts[name] > 1:
+                    other_args = {k: v for k, v in params.items() if k != field}
+                    focus = " This occurrence uses these other inputs: " + json.dumps(other_args, ensure_ascii=False)
+                yield params, field, choice, instructions[role], focus
 
     def messages(self):
         rows = []
@@ -99,7 +156,7 @@ class WorkflowDraft:
             "notification recipient goes in to. Never repeat an operand across synonymous fields. "
             "For a result from this run assign result1 = OP(...), then use result1 or result1.output as a later keyword value. "
             "quote('exact span') copies multiword text. context('/pointer') reads supplied context. Call action('installed.implementation', ...) for a specific installed implementation. "
-            "For a missing essential decision use question('...'); for unsupported work use limitation('...'). "
+            "A requested data-dependent branch needs a guaranteed Boolean output; state a limitation if none are available. For a missing essential decision use question('...'); for unsupported work use limitation('...'). "
             "A simple sequence is result1 = FIRST(item='input') followed by SECOND(value=result1). No wrapper is needed. "
             "Use only the following actual catalog and the user's actual values and policy:\n" + "\n".join(rows))
 

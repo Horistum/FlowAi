@@ -1,0 +1,255 @@
+{
+  "formatVersion": 1,
+  "scenarios": [
+    {
+      "id": "approval-and-restore",
+      "goals": [
+        "With operator approval, restore qa-east from snap-42. Check qa-east after the restore. Keep production untouched.",
+        "Nejprve si vyžádej schválení operátora a pak obnov qa-east ze zálohy snap-42. Po obnově ověř qa-east."
+      ],
+      "counts": {
+        "RESTORE": 1,
+        "VERIFY": 1,
+        "APPROVE": 1
+      },
+      "checks": {
+        "backup": {
+          "kind": "literal-parameter",
+          "selector": {
+            "capability": "RESTORE",
+            "parameters": {}
+          },
+          "parameter": "recoveryPoint",
+          "expected": "snap-42"
+        },
+        "target": {
+          "kind": "literal-parameter",
+          "selector": {
+            "capability": "RESTORE",
+            "parameters": {}
+          },
+          "parameter": "subject",
+          "expected": "qa-east"
+        },
+        "verify-target": {
+          "kind": "literal-parameter",
+          "selector": {
+            "capability": "VERIFY",
+            "parameters": {}
+          },
+          "parameter": "resource",
+          "expected": "qa-east"
+        },
+        "verify-after": {
+          "kind": "before",
+          "before": {
+            "capability": "RESTORE",
+            "parameters": {}
+          },
+          "after": {
+            "capability": "VERIFY",
+            "parameters": {}
+          }
+        },
+        "approved-before": {
+          "kind": "before",
+          "before": {
+            "capability": "APPROVE"
+          },
+          "after": {
+            "capability": "RESTORE"
+          }
+        }
+      },
+      "allowedParameters": {
+        "APPROVE": [],
+        "RESTORE": [
+          "subject",
+          "recoveryPoint"
+        ],
+        "VERIFY": [
+          "resource"
+        ]
+      }
+    },
+    {
+      "id": "limited-check",
+      "goals": [
+        "Check press-west for healthy. Make at most four attempts, seven seconds apart. Only on exhaustion notify press-ops and keep the workflow failed.",
+        "Check whether press-west is healthy, at most four attempts with seven seconds between attempts. Only on exhaustion notify press-ops and propagate the failure."
+      ],
+      "checks": {
+        "retry": {
+          "kind": "retry-region",
+          "operations": [
+            {
+              "capability": "VERIFY",
+              "parameters": {
+                "resource": "press-west",
+                "criteria": "healthy"
+              }
+            }
+          ],
+          "maxAttempts": 4,
+          "delaySeconds": 7
+        },
+        "failure": {
+          "kind": "failure-region",
+          "protected": [
+            {
+              "capability": "VERIFY",
+              "parameters": {
+                "resource": "press-west",
+                "criteria": "healthy"
+              }
+            }
+          ],
+          "handler": [
+            {
+              "capability": "NOTIFY",
+              "parameters": {
+                "to": "press-ops"
+              }
+            }
+          ],
+          "disposition": "PROPAGATE"
+        }
+      },
+      "declaredCounts": {
+        "VERIFY": 1,
+        "NOTIFY": 1
+      },
+      "allowedParameters": {
+        "VERIFY": [
+          "resource",
+          "criteria"
+        ],
+        "NOTIFY": [
+          "to"
+        ]
+      }
+    },
+    {
+      "id": "approved-inspection",
+      "goals": [
+        "Before inspecting turbine-31, obtain human approval. Inspect turbine-31. Leave turbine-13 alone."
+      ],
+      "counts": {
+        "APPROVE": 1,
+        "VERIFY": 1
+      },
+      "allowedParameters": {
+        "APPROVE": [],
+        "VERIFY": [
+          "resource"
+        ]
+      },
+      "checks": {
+        "resource": {
+          "kind": "literal-parameter",
+          "selector": {
+            "capability": "VERIFY"
+          },
+          "parameter": "resource",
+          "expected": "turbine-31"
+        },
+        "approval-order": {
+          "kind": "before",
+          "before": {
+            "capability": "APPROVE"
+          },
+          "after": {
+            "capability": "VERIFY"
+          }
+        }
+      }
+    },
+    {
+      "id": "check-returned-copy",
+      "goals": [
+        "Save a backup of forecasts to winter-storage for 36h. Inspect the copy by its returned identifier. If capture fails, stop."
+      ],
+      "counts": {
+        "BACKUP": 1,
+        "VERIFY": 1
+      },
+      "checks": {
+        "source": {
+          "kind": "literal-parameter",
+          "selector": {
+            "capability": "BACKUP"
+          },
+          "parameter": "subject",
+          "expected": "forecasts"
+        },
+        "storage": {
+          "kind": "literal-parameter",
+          "selector": {
+            "capability": "BACKUP"
+          },
+          "parameter": "destination",
+          "expected": "winter-storage"
+        },
+        "duration": {
+          "kind": "literal-parameter",
+          "selector": {
+            "capability": "BACKUP"
+          },
+          "parameter": "retention",
+          "expected": "36h"
+        },
+        "copy": {
+          "kind": "value-from",
+          "producer": {
+            "capability": "BACKUP"
+          },
+          "consumer": {
+            "capability": "VERIFY"
+          },
+          "parameter": "resource"
+        },
+        "order": {
+          "kind": "before",
+          "before": {
+            "capability": "BACKUP"
+          },
+          "after": {
+            "capability": "VERIFY"
+          }
+        }
+      }
+    },
+    {
+      "id": "localized-display",
+      "goals": [
+        "Vyžádej schválení se zprávou „Přezkoumat fakturu“."
+      ],
+      "counts": {
+        "APPROVE": 1
+      },
+      "checks": {
+        "display": {
+          "kind": "literal-parameter",
+          "selector": {
+            "capability": "APPROVE"
+          },
+          "parameter": "message",
+          "expected": "Přezkoumat fakturu"
+        }
+      },
+      "allowedParameters": {
+        "APPROVE": [
+          "message"
+        ]
+      }
+    }
+  ],
+  "parameterAliases": {
+    "VERIFY": {
+      "resource": [
+        "subject",
+        "target"
+      ]
+    }
+  }
+}

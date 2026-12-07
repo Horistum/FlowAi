@@ -108,7 +108,7 @@ def configure(args):
     if profile != "full":
         argv.extend(["--profile", profile])
         version_label += "/" + {"operations": "operations-v2", "bindings": "bindings-v2",
-                                "bindings-v3": "bindings-v3", "staged": "staged-v6"}[profile]
+                                "bindings-v3": "bindings-v3", "staged": "staged-v6.1"}[profile]
     config = {"formatVersion": 1,
               "provider": {"id": "local-gguf", "model": model_id, "version": version_label,
                            "evidenceKind": "live", "credentialEnv": [],
@@ -406,7 +406,7 @@ def authored_profile(profile, inputs):
     return profile
 
 
-def staged_completion(llm, payload, output_tokens=2048):
+def staged_completion(llm, payload, output_tokens=2048, *, stop_only=()):
     from llama_cpp import LlamaGrammar
     from staged_profile import (ClauseSelection, InvalidClauseDecision, MAX_STATEMENTS,
                                 OperationFields, SlotArguments, StagedDialogue, terminal)
@@ -440,9 +440,13 @@ def staged_completion(llm, payload, output_tokens=2048):
                             "constructed the Intent from those decisions. Confidence is unmeasured."]
                     return result, usage, answer["id"]
             else:
-                if result := terminal(value, outline.arguments.texts):
+                if result := terminal(value, (*outline.arguments.texts, *clauses.clauses.values())):
                     return result, usage, answer["id"]
                 if dialogue is clauses:
+                    # The source review identified these as intrinsic failure disposition only.
+                    if stop_only and isinstance(value, dict) and value.keys() == clauses.clauses.keys():
+                        value = {key: ({"actions": [], "onFailure": [], "controls": []} if key in stop_only else row)
+                                 for key, row in value.items()}
                     try:
                         dialogue = clauses.next(value)
                     except InvalidClauseDecision as error:
@@ -461,10 +465,11 @@ def staged_completion(llm, payload, output_tokens=2048):
 
 
 def structured_workflow_completion(llm, payload, output_tokens=2048):
-    """Try the complete workflow before decomposing a multi-sentence request into local selections."""
+    """Choose the first decoder from the requested control flow and share one bounded allowance."""
     from staged_profile import ClauseSelection, MAX_STATEMENTS, StagedDialogue
     from llama_cpp import LlamaGrammar
     from workflow_draft import WorkflowDraft
+    from workflow_source_review import confirm_optional_text, review_failure_scope
 
     outline = StagedDialogue(payload)
     clauses = ClauseSelection(outline)
@@ -479,12 +484,26 @@ def structured_workflow_completion(llm, payload, output_tokens=2048):
                                        seed=42, max_tokens=min(128, allowance))
     usage = {key: scope["usage"][key] for key in ("prompt_tokens", "completion_tokens")}
     scope_choice = scope["choices"][0]
+    stop_only = set()
     try:
         if scope_choice["finish_reason"] != "stop":
             raise ValueError("Incomplete workflow scope.")
-        draft.select_scope(json.loads(scope_choice["message"]["content"]))
+        flags = json.loads(scope_choice["message"]["content"])
+        if isinstance(flags, dict) and flags.get("failureHandler") is True:
+            flags["failureHandler"], stop_only = review_failure_scope(llm, clauses, usage, allowance)
+        draft.select_scope(flags)
     except ValueError:
         allowance = 0
+    tried_sequence = bool(allowance) and not draft.controls
+    if tried_sequence:
+        reserved = (output_tokens - usage["completion_tokens"]) // 2
+        previous, earlier, previous_id = staged_completion(llm, payload, reserved, stop_only=stop_only)
+        for key in usage:
+            usage[key] += earlier[key]
+        if previous.get("kind") == "clarify" or draft.accepts_sequence(previous):
+            return confirm_optional_text(llm, draft, clauses, previous, usage, previous_id, output_tokens)
+        allowance = output_tokens
+    issue = "The model did not complete a valid workflow within the output budget."
     messages = draft.messages()
     grammar = LlamaGrammar.from_string(draft.grammar(), verbose=False)
     for attempt in range(2):
@@ -503,13 +522,18 @@ def structured_workflow_completion(llm, payload, output_tokens=2048):
             if "report" in result:
                 result["report"]["explanation"] = ["The model authored the workflow structure and operands. "
                     "The provider validated catalog arguments and result visibility. Confidence is unmeasured."]
-            return result, usage, answer["id"]
+            return confirm_optional_text(llm, draft, clauses, result, usage, answer["id"], output_tokens)
         except ValueError as error:
+            issue = str(error)
             if attempt == 0:
                 messages = [*messages, {"role": "assistant", "content": sketch}, {"role": "user", "content":
                     "Correct the whole draft against the original request. The reader reported: " + str(error)}]
-    result, later, request_id = staged_completion(llm, payload, output_tokens - usage["completion_tokens"])
-    return result, {key: value + later[key] for key, value in usage.items()}, request_id
+    if tried_sequence:
+        return {"kind": "cannot-plan", "reason": issue}, usage, previous_id
+    result, later, request_id = staged_completion(llm, payload, output_tokens - usage["completion_tokens"], stop_only=stop_only)
+    for key in usage:
+        usage[key] += later[key]
+    return confirm_optional_text(llm, draft, clauses, result, usage, request_id, output_tokens)
 
 
 def generate(model, profile):

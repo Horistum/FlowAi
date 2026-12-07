@@ -1,0 +1,91 @@
+"""Check source meaning independently of the proposed runnable workflow."""
+import json
+
+from staged_profile import TEXT, record
+
+
+def request_fields(llm, usage, budget, messages, fields, limit):
+    from llama_cpp import LlamaGrammar
+
+    remaining = min(limit, budget - usage["completion_tokens"])
+    if remaining < 16:
+        raise ValueError("Insufficient output budget to complete source review.")
+    grammar = LlamaGrammar.from_json_schema(json.dumps(record(fields)), verbose=False)
+    answer = llm.create_chat_completion(messages, grammar=grammar, temperature=0, seed=42, max_tokens=remaining)
+    for key in usage:
+        usage[key] += answer["usage"][key]
+    reply = answer["choices"][0]
+    if reply["finish_reason"] != "stop":
+        raise ValueError("Incomplete source review.")
+    packet = json.loads(reply["message"]["content"])
+    if not isinstance(packet, dict) or packet.keys() != fields.keys():
+        raise ValueError("Missing or unexpected source review fields.")
+    return packet, answer["id"]
+
+
+def review_failure_scope(llm, clauses, usage, budget):
+    """Disambiguate additional handler work from a request to stop on ordinary failure."""
+    source = clauses.clauses
+    if len(source) > 64:
+        return True, set()
+    dialogue = clauses.outline
+    prompt = ("Classify each numbered sentence separately by its role on failure. ordinary means ordinary work, "
+              "background, a success condition, or a retry limit. stop means it only says to stop, fail or skip "
+              "later normal work after an error or decline. handle means it requests an additional action "
+              "exclusively after failure. Do not turn default stop-on-failure into extra work. Use handle "
+              "only for an explicit action in that sentence that executes on error.")
+    roles, _ = request_fields(llm, usage, budget, dialogue.conversation(prompt, goal=json.dumps(source, ensure_ascii=False)),
+                dict.fromkeys(source, {"enum": ["ordinary", "stop", "handle"]}), 16 + 12 * len(source))
+    if any(role not in ("ordinary", "stop", "handle") for role in roles.values()):
+        raise ValueError("Unknown failure scope decision.")
+    stopped = {key for key, role in roles.items() if role == "stop"}
+    if "handle" in roles.values():
+        return True, stopped
+    prompt = ("Copy the exact phrase stating what additional work the workflow must perform after an error. "
+              "Merely failing, stopping or skipping later steps is the default and requires no extra work; "
+              "in that case return null. Never return normal-path work. Do not repeat the request.")
+    evidence, _ = request_fields(llm, usage, budget, dialogue.conversation(prompt),
+                                 {"extraWork": {"oneOf": [{"type": "null"}, TEXT]}}, 192)
+    phrase = evidence["extraWork"]
+    if phrase is None:
+        return False, stopped
+    if not isinstance(phrase, str) or not phrase.strip():
+        raise ValueError("Invalid failure evidence.")
+    matched = {key for key, text in source.items() if phrase in text}
+    if not matched:
+        # The review did not localize the work. Preserve the original scope.
+        return True, set()
+    return bool(matched & stopped), stopped - matched
+
+
+def confirm_optional_text(llm, draft, clauses, result, usage, request_id, budget):
+    """Independently extract audience wording and check criteria without showing the proposed value."""
+    def normalize(text):
+        return text.strip().rstrip(".!?;").strip().casefold()
+
+    source = draft.dialogue.inputs["request"]["userText"]
+    echoes = {normalize(text) for text in [source, *clauses.clauses.values()]}
+    supplied = {x["answer"] for x in draft.dialogue.inputs["userAnswers"]}
+    supplied.update(x for x in draft.dialogue.arguments.context.values() if isinstance(x, str))
+    for params, field, choice, instructions, focus in draft.optional_text(result):
+        try:
+            packet, request_id = request_fields(llm, usage, budget, draft.dialogue.conversation(instructions + focus),
+                                                {field: {"oneOf": [{"type": "null"}, TEXT]}}, 256)
+            value = packet[field]
+            echoed = isinstance(value, str) and normalize(value) in echoes and value not in supplied
+            if value is None or echoed:
+                if draft.display_roles.get((choice.selector["capability"], field)) == "approvalWording":
+                    question = draft.dialogue.conversation("Does the request explicitly require custom wording for "
+                        "the approval prompt? Asking for approval alone does not require a custom message.")
+                    decision, request_id = request_fields(llm, usage, budget, question,
+                                                          {"requiresCustomMessage": {"type": "boolean"}}, 32)
+                    if decision == {"requiresCustomMessage": True}:
+                        return draft.dialogue.clarification(["What exact message should the approval prompt display?"]), usage, request_id
+                    if decision != {"requiresCustomMessage": False}:
+                        raise ValueError("Incomplete approval wording decision.")
+                params.pop(field, None)
+            else:
+                params[field] = draft.dialogue.argument_value(choice, field, {"quote": value})
+        except ValueError as error:
+            return {"kind": "cannot-plan", "reason": str(error)}, usage, request_id
+    return result, usage, request_id

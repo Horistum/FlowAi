@@ -776,27 +776,73 @@ class RetryPathReview:
 
 class ClauseCorrection:
     """Re-decode one malformed sentence while retaining every other selection."""
-    def __init__(self, selection, decisions, error):
+    def __init__(self, selection, decisions, error, corrected=frozenset()):
         self.selection = selection
         self.decisions = decisions
         self.clause = error.clause
         self.issue = str(error)
+        self.corrected = corrected | {self.clause}
 
     def schema(self):
-        return self.selection.schema(self.clause)
+        anchors = self.selection.anchors(self.selection.clauses[self.clause])
+        action = {"enum": list(self.selection.outline.choices)}
+        path = {"enum": ["normal", "failure"]}
+        if len(anchors) <= 64:
+            occurrence = record({"do": action, "path": path})
+            selected = record(dict.fromkeys(anchors, {"$ref": "#/$defs/occurrence"}), required=[])
+        else:
+            occurrence = record({"at": {"enum": list(anchors)}, "do": action, "path": path})
+            selected = {"type": "array", "items": occurrence}
+        controls = self.selection.row_schema(self.selection.clauses[self.clause])["properties"]["controls"]
+        return {"$defs": {"occurrence": occurrence}, "oneOf": [record({"occurrences": selected, "controls": controls})]}
 
     def messages(self):
-        messages = self.selection.messages()
         sentence = self.selection.clauses[self.clause]
-        correction = {"sentence": sentence, "sourceWords": list(self.selection.anchors(sentence)),
-                      "previousDecision": self.decisions[self.clause], "issue": self.issue}
-        messages[-1]["content"] += ("\nCorrect only this sentence. Return its actions, onFailure and controls. "
-                                    "Other sentences retain their decisions. Include only work that this sentence "
-                                    "requests.\n" + json.dumps(correction, ensure_ascii=False))
-        return messages
+        anchors = list(self.selection.anchors(sentence))
+        context = {"sentence": sentence, "sourceWords": anchors, "issue": self.issue}
+        directions = ("Choose only the indexed source words that introduce actual work in the selected "
+                      "sentence. Assign one catalog operation and its normal or failure path to each selected "
+                      "word. Do not assign work to the other words. Stopping automatically on error requires "
+                      "no separate operation. Preserve the control decisions that this sentence requests. ")
+        if len(anchors) > 64:
+            directions += "Return occurrences in source order, each with its own at. "
+        return self.selection.outline.conversation(
+            directions + "Catalog: " + ", ".join(self.selection.outline.choices) + "\n" +
+            json.dumps(context, ensure_ascii=False))
 
-    def next(self, row):
-        return self.selection.next({**self.decisions, self.clause: row})
+    def next(self, answer):
+        if not isinstance(answer, dict) or set(answer) != {"occurrences", "controls"}:
+            raise ValueError("Expected source-word occurrences and controls for the corrected sentence.")
+        anchors = self.selection.anchors(self.selection.clauses[self.clause])
+        selected = answer["occurrences"]
+        if len(anchors) <= 64:
+            if not isinstance(selected, dict) or not selected.keys() <= anchors.keys():
+                raise ValueError("A corrected operation must have an original source word.")
+            entries = [(at, selected[at]) for at in anchors if at in selected]
+        else:
+            if not isinstance(selected, list) or any(not isinstance(item, dict) or set(item) != {"at", "do", "path"}
+                                                     for item in selected):
+                raise ValueError("Expected anchored operation records.")
+            indexed = {}
+            for item in selected:
+                at = item["at"]
+                if not isinstance(at, str) or at not in anchors or at in indexed:
+                    raise ValueError("A corrected occurrence needs its own original source word.")
+                indexed[at] = {"do": item["do"], "path": item["path"]}
+            entries = [(at, indexed[at]) for at in anchors if at in indexed]
+        row = {"actions": [], "onFailure": [], "controls": answer["controls"]}
+        for at, entry in entries:
+            if not isinstance(entry, dict) or set(entry) != {"do", "path"} or entry["path"] not in ("normal", "failure"):
+                raise ValueError("Each corrected occurrence needs a catalog action and an execution path.")
+            arm = "actions" if entry["path"] == "normal" else "onFailure"
+            row[arm].append({"at": at, "do": entry["do"]})
+        decisions = {**self.decisions, self.clause: row}
+        try:
+            return self.selection.next(decisions)
+        except InvalidClauseDecision as error:
+            if error.clause in self.corrected:
+                raise
+            return ClauseCorrection(self.selection, decisions, error, self.corrected)
 
 
 class RetryHandlerPolicy:

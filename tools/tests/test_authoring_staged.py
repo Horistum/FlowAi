@@ -9,6 +9,7 @@ from unittest.mock import Mock, patch
 EXAMPLES = Path(__file__).resolve().parents[2] / "examples/goal-authoring"
 sys.path.insert(0, str(EXAMPLES))
 from local_gguf import staged_completion, structured_workflow_completion
+from workflow_source_review import confirm_optional_text, review_failure_scope
 from workflow_draft import WorkflowDraft
 from staged_profile import ClauseSelection, SlotArguments, StagedDialogue, local_retry_policy
 
@@ -104,6 +105,48 @@ class StagedProviderTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "earlier result"):
             draft.read('with retry(attempts=2, delay=1):\n    result1 = READ(item="catalog-east")\nINSPECT(source=result1)')
 
+    def test_error_scope_localizes_handler_work_before_removing_stop_only_sentences(self):
+        grammar = SimpleNamespace(from_json_schema=lambda value, verbose: value)
+        for last, phrase, expected in (
+                ("Stop on failure.", "Read catalog-east.", (False, {"c2"})),
+                ("On failure notify duty and stop.", "notify duty", (True, set())),
+                ("On failure notify duty and stop.", "unmentioned", (True, set()))):
+            self.payload["input"]["request"]["userText"] = "Read catalog-east. " + last
+            clauses = ClauseSelection(StagedDialogue(self.payload))
+            model = Mock()
+            model.create_chat_completion.side_effect = [
+                {"id": "test", "usage": {"prompt_tokens": 8, "completion_tokens": 4},
+                 "choices": [{"finish_reason": "stop", "message": {"content": json.dumps(value)}}]}
+                for value in ({"c1": "ordinary", "c2": "stop"}, {"extraWork": phrase})]
+            usage = {"prompt_tokens": 0, "completion_tokens": 0}
+            with self.subTest(last=last, phrase=phrase), patch.dict(sys.modules, llama_cpp=SimpleNamespace(LlamaGrammar=grammar)):
+                self.assertEqual(expected, review_failure_scope(model, clauses, usage, 128))
+                self.assertEqual({"prompt_tokens": 16, "completion_tokens": 8}, usage)
+
+    def test_role_extraction_rejects_echoes_and_requires_requested_display_wording(self):
+        cap = self.payload["input"]["capabilityCatalog"][-1]
+        cap["optionalParams"] = ["message"]
+        self.payload["input"]["request"]["userText"] = 'First get approval. Read catalog-east.'
+        draft = WorkflowDraft(StagedDialogue(self.payload))
+        grammar = SimpleNamespace(from_json_schema=lambda value, verbose: value)
+        for value, required, status in (("First get approval", False, "draft"), (None, True, "clarify"),
+                                        ("fabricated", None, "cannot-plan")):
+            proposed = draft.read('APPROVE(message="First")')
+            turns = [{"message": value}]
+            if required is not None:
+                turns.append({"requiresCustomMessage": required})
+            model = Mock()
+            model.create_chat_completion.side_effect = [
+                {"id": "test", "usage": {"prompt_tokens": 3, "completion_tokens": 4},
+                 "choices": [{"finish_reason": "stop", "message": {"content": json.dumps(data)}}]} for data in turns]
+            with self.subTest(value=value), patch.dict(sys.modules, llama_cpp=SimpleNamespace(LlamaGrammar=grammar)):
+                result, usage, _ = confirm_optional_text(model, draft, ClauseSelection(draft.dialogue), proposed,
+                    {"prompt_tokens": 0, "completion_tokens": 0}, "initial", 128)
+                self.assertEqual(status, result.get("kind", "draft"))
+                if status == "draft":
+                    self.assertEqual({}, result["normalizedIntent"]["workflows"][0]["body"][0]["params"])
+                self.assertEqual(4 * len(turns), usage["completion_tokens"])
+
     def test_whole_request_draft_repairs_against_the_original_budget(self):
         self.payload["input"]["request"]["userText"] = "Read catalog-east. Inspect the result."
         grammar = SimpleNamespace(from_string=lambda value, verbose: value, from_json_schema=lambda value, verbose: value)
@@ -114,13 +157,14 @@ class StagedProviderTests(unittest.TestCase):
         model.create_chat_completion.side_effect = [
             {"id": str(i), "usage": {"prompt_tokens": 11, "completion_tokens": 20},
              "choices": [{"finish_reason": "stop", "message": {"content": reply}}]} for i, reply in enumerate(answers)]
-        with patch.dict(sys.modules, llama_cpp=SimpleNamespace(LlamaGrammar=grammar)):
+        prior = ({"kind": "cannot-plan", "reason": "ambiguous operation"}, {"prompt_tokens": 4, "completion_tokens": 7}, "previous")
+        with patch.dict(sys.modules, llama_cpp=SimpleNamespace(LlamaGrammar=grammar)), patch("local_gguf.staged_completion", return_value=prior):
             result, usage, _ = structured_workflow_completion(model, self.payload, output_tokens=200)
         steps = result["normalizedIntent"]["workflows"][0]["body"]
         self.assertEqual("ref:s1", steps[1]["params"]["source"])
-        self.assertEqual({"prompt_tokens": 33, "completion_tokens": 60}, usage)
+        self.assertEqual({"prompt_tokens": 37, "completion_tokens": 67}, usage)
         calls = model.create_chat_completion.call_args_list
-        self.assertEqual([100, 80, 60], [c.kwargs["max_tokens"] for c in calls])
+        self.assertEqual([100, 173, 153], [c.kwargs["max_tokens"] for c in calls])
         self.assertIn("exact supplied value", calls[2].args[0][-1]["content"])
 
     def test_bound_result_survives_approval_and_failure_handler_has_separate_scope(self):
@@ -769,7 +813,7 @@ class StagedProviderTests(unittest.TestCase):
     def test_one_sentence_can_be_corrected_without_replacing_accepted_steps(self):
         source = "Read north. On failure notify duty."
         selection = {"c1": clause("READ"), "c2": clause("NOTICE", on_failure=["NOTICE"])}
-        corrected = clause(on_failure=["NOTICE"])
+        corrected = {"occurrences": {"3:notify": {"do": "NOTICE", "path": "failure"}}, "controls": []}
         bounds = {"c2": {"first": "s1", "last": "s1", "disposition": "propagate"}}
         turns = [(selection, 12, "stop"), (corrected, 7, "stop"), (bounds, 8, "stop"),
                  ({"s1": {"item": "north"}}, 5, "stop"), ({"s2": {"recipient": "duty"}}, 6, "stop")]
@@ -779,7 +823,7 @@ class StagedProviderTests(unittest.TestCase):
         self.assertEqual(["NOTICE"], [step["capability"] for step in protected["onFailure"]])
         self.assertEqual(38, usage["completion_tokens"])
         self.assertEqual([80, 68, 61, 53, 48], [call.kwargs["max_tokens"] for call in calls])
-        self.assertEqual({"actions", "onFailure", "controls"},
+        self.assertEqual({"occurrences", "controls"},
                          set(calls[1].kwargs["grammar"]["oneOf"][0]["required"]))
         for invalid in ({"c1": clause("NOTICE"), "c2": corrected}, selection["c2"]):
             result, _, attempts = self.run_model([(selection, 10, "stop"), (invalid, 7, "stop")], source=source)
