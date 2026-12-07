@@ -667,6 +667,19 @@ def verify_independent_scenarios(root, cli, work, config, sequence):
     region["disposition"] = "recover"
     assess("readiness-swallowed", registered["readiness-2"], candidate, "properties-failed", ["failure", "retry"])
     recovery = loads(read(root / "examples/system-automation/data-recovery-rehearsal.proposal.json"))
+    restore_ticket = copy.deepcopy(recovery)
+    restore_workflow = restore_ticket["response"]["normalizedIntent"]["workflows"][0]
+    restore_workflow["steps"] = [
+        {"id": "gate", "capability": "APPROVE", "params": {}},
+        {"id": "restore", "capability": "RESTORE", "requires": ["gate"],
+         "params": {"subject": "isolated-lab", "recoveryPoint": "vault-17"}},
+        {"id": "check", "capability": "VERIFY", "requires": ["restore"], "params": {"target": "isolated-lab"}},
+    ]
+    assess("restore-bare-approval", registered["restore-1"], restore_ticket, "plan-verified")
+    restore_workflow["steps"][0]["params"]["message"] = "After"
+    assess("restore-invented-approval-text", registered["restore-1"], restore_ticket, "properties-failed",
+           ["unexpected-parameter:APPROVE.message"])
+
     steps = recovery["response"]["normalizedIntent"]["workflows"][0]["steps"]
     del steps[4:]  # Rehearsal through verification, without a migration.
     assess("recovery-rehearsal", registered["recovery-rehearsal-1"], recovery, "plan-simulated")

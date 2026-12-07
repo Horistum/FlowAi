@@ -256,6 +256,11 @@
         "VERIFY": 1,
         "APPROVE": 1
       },
+      "allowedParameters": {
+        "APPROVE": [],
+        "RESTORE": ["subject", "recoveryPoint"],
+        "VERIFY": ["resource"]
+      },
       "checks": {
         "backup": {
           "kind": "literal-parameter",

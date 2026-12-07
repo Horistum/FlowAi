@@ -369,14 +369,60 @@ class SlotArguments:
         self.keys = iter(plan.slots)
         self.key = next(self.keys)
         self.fields = {}
+        inputs = plan.dialogue.inputs
+        gates = [key for key, slot in plan.slots.items()
+                 if plan.dialogue.capabilities[slot.choice.selector["capability"]].get("loweringStrategy") == "approval-gate"]
+        self.display_gate = None
+        self.check_message_required = False
+        if len(gates) == 1:
+            key, = gates
+            gate = plan.slots[key]
+            if (gate.optional_only and gate.choice.fields.keys() == {"message"} and "uses" not in gate.choice.selector
+                    and not gate.sources and not inputs["request"]["context"] and not inputs["userAnswers"]
+                    and not inputs.get("previousResponse") and not inputs.get("compilerFeedback")):
+                self.display_gate = key
 
     def schema(self):
+        if self.key == self.display_gate:
+            if self.check_message_required:
+                return record({"requiresCustomMessage": {"type": "boolean"}})
+            return record({"message": {"oneOf": [{"type": "null"}, TEXT]}})
         return self.plan.schema(self.key)
 
     def messages(self):
+        if self.key == self.display_gate:
+            instructions = ("Does the request explicitly require custom wording for the approval prompt? Asking "
+                            "for approval alone does not require a custom message." if self.check_message_required else
+                            "Copy the exact wording explicitly supplied for the approval prompt. Return null when "
+                            "the request only asks for approval and supplies no display text. Never create or summarize a message.")
+            return self.plan.dialogue.conversation(instructions)
         return self.plan.messages(self.key)
 
+    def gate_message(self, value):
+        if self.check_message_required:
+            if (not isinstance(value, dict) or set(value) != {"requiresCustomMessage"}
+                    or type(value["requiresCustomMessage"]) is not bool):
+                raise ValueError("Expected a decision about custom approval wording.")
+            if value["requiresCustomMessage"]:
+                return OperationDialogue.clarification(["What exact message should the approval prompt display?"])
+            return self.store({})
+        if not isinstance(value, dict) or set(value) != {"message"}:
+            raise ValueError("Expected the requested approval wording.")
+        text = value["message"]
+        request = self.plan.dialogue.inputs["request"]["userText"]
+        if text is None or text == request:
+            # Repeating the entire request supplies no distinct display text.
+            self.check_message_required = True
+            return None
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError("Expected nonempty approval wording.")
+        quote = {"quote": text}
+        self.plan.dialogue.arguments.resolve(quote)
+        return self.store({"message": quote})
+
     def accept(self, value):
+        if self.key == self.display_gate:
+            return self.gate_message(value)
         if not isinstance(value, dict) or set(value) != {self.key} or not isinstance(value[self.key], dict):
             raise ValueError("Expected the named arguments of the current operation.")
         args = value[self.key]
@@ -400,6 +446,9 @@ class SlotArguments:
             if isinstance(selected, dict) and selected == {"missing": True}:
                 operation = choice.selector.get("uses", choice.selector["capability"])
                 return OperationDialogue.clarification([f"What value should {operation} use for '{field}'?"])
+        return self.store(args)
+
+    def store(self, args):
         self.fields[self.key] = args
         self.key = next(self.keys, None)
         if self.key is None:
@@ -749,33 +798,48 @@ class ClauseCorrection:
         return self.selection.next({**self.decisions, self.clause: row})
 
 
-class RetryHandlerOutcome:
-    """Resolve the post-handler result separately from the retry count and timing."""
+class RetryHandlerPolicy:
+    """Resolve timing and the final outcome from the handler, consulting the full request when needed."""
 
     def __init__(self, layout, bounds, *, whole_request=False):
         self.layout = layout
         self.bounds = bounds
         self.whole_request = whole_request
+        self.field = "afterHandler" if "handlerTiming" in bounds else "timing"
 
     def schema(self):
-        return record({"afterHandler": {"enum": ["failed", "continue", "unspecified"]}})
+        choices = (["after exhaustion", "after each failed attempt", "retry the handler"] if self.field == "timing"
+                   else ["failed", "continue"])
+        return record({self.field: {"enum": [*choices, "unspecified"]}})
 
     def messages(self):
         handler = next(iter(self.layout.handlers.values()))
         sentence = self.layout.operations[handler[0]]["for"]
-        instructions = ("Choose what happens once the error handler finishes. failed preserves the original failure. "
+        instructions = ("When does the requested handler run relative to the attempts? after exhaustion means "
+                        "all tries failed. after each failed attempt means one notice on every failed try. "
+                        "retry the handler means the handler itself is repeated. Use unspecified if this "
+                        "sentence supplies no timing." if self.field == "timing" else
+                        "Choose what happens once the error handler finishes. failed preserves the original failure. "
                         "continue consumes it and resumes the workflow. unspecified means the request does not say.")
         if self.whole_request:
             return self.layout.dialogue.conversation(instructions + " The selected handler comes from this sentence: " + sentence)
         return self.layout.dialogue.conversation(instructions, goal=sentence)
 
     def next(self, value):
-        if not isinstance(value, dict) or set(value) != {"afterHandler"}:
-            raise ValueError("Expected the workflow outcome after the handler.")
-        if value["afterHandler"] == "unspecified":
+        if (not isinstance(value, dict) or set(value) != {self.field}
+                or value[self.field] not in self.schema()["properties"][self.field]["enum"]):
+            raise ValueError("Expected the requested retry handler policy.")
+        decision = value[self.field]
+        if decision == "unspecified":
             if not self.whole_request:
-                return RetryHandlerOutcome(self.layout, self.bounds, whole_request=True)
-            return OperationDialogue.clarification(["After the failure handler completes, should the workflow remain failed or continue?"])
+                return RetryHandlerPolicy(self.layout, self.bounds, whole_request=True)
+            question = ("When should the failure handler run relative to retry attempts?" if self.field == "timing" else
+                        "After the failure handler completes, should the workflow remain failed or continue?")
+            return OperationDialogue.clarification([question])
+        if self.field == "timing":
+            if decision != "after exhaustion":
+                raise ValueError("Only an exhaustion handler is supported around retry.")
+            return RetryHandlerPolicy(self.layout, {**self.bounds, "handlerTiming": decision})
         return self.layout.compose({**self.bounds, **value})
 
 
@@ -846,7 +910,8 @@ class OutlineLayout:
                       "delaySeconds": {"type": "integer", "minimum": 0, "maximum": 3600},
                       "handlerTiming": {"enum": ["after exhaustion", "after each failed attempt", "retry the handler"]}}
             if self.fixed_retry_paths:
-                return {"oneOf": [record(fields), QUESTION, LIMITATION]}
+                return record({key: {"oneOf": [fields[key], {"type": "null"}]}
+                               for key in ("maxAttempts", "delaySeconds")})
             bounds = record({**fields, "afterHandler": {"enum": ["failed", "continue"]}})
         outline = self.dialogue.schema()
         controls = {"attempt": "@handler", "retry": "@retry", "if": "@branch"}
@@ -861,13 +926,16 @@ class OutlineLayout:
         return outline
 
     def messages(self):
+        if self.fixed_retry_paths:
+            return self.dialogue.conversation(
+                "Extract the retry policy from the original request. Give the total number of attempts and the "
+                "delay in seconds. Use zero for no delay. Use null for a required number that was not supplied.")
         instructions = (
             "The operations have been selected from the request. Each s-number is one occurrence. "
             "Use the original request to decide the control flow. "
             + ("There is one ordinary operation. Give its total attempts and delay in seconds. Decide whether "
                "the handler runs after exhaustion, after each failed attempt, or is itself the retried action. "
-               + ("" if self.fixed_retry_paths else
-                  "Choose failed to remain failed after the handler or continue to resume. Use body for other layouts. ")
+               "Choose failed to remain failed after the handler or continue to resume. Use body for other layouts. "
                if self.retry_with_handler else
                "For each failure handler select the FIRST and LAST ordinary operations it protects. These are "
                "inclusive. Use propagate to stop with the original failure or recover to continue. "
@@ -888,11 +956,13 @@ class OutlineLayout:
 
     def next(self, layout):
         if self.fixed_retry_paths:
-            if not isinstance(layout, dict) or set(layout) != {"maxAttempts", "delaySeconds", "handlerTiming"}:
-                raise ValueError("Expected retry bounds and handler timing.")
-            if layout["handlerTiming"] != "after exhaustion":
-                raise ValueError("Only an exhaustion handler is supported around retry.")
-            return RetryHandlerOutcome(self, layout)
+            if not isinstance(layout, dict) or set(layout) != {"maxAttempts", "delaySeconds"}:
+                raise ValueError("Expected retry bounds.")
+            if layout["maxAttempts"] is None:
+                return OperationDialogue.clarification(["How many total attempts should the workflow allow?"])
+            if layout["delaySeconds"] is None:
+                return OperationDialogue.clarification(["How many seconds should elapse between attempts?"])
+            return RetryHandlerPolicy(self, layout)
         return self.compose(layout)
 
     def compose(self, layout):

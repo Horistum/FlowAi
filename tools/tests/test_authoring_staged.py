@@ -193,14 +193,20 @@ class StagedProviderTests(unittest.TestCase):
         selection = ClauseSelection(self.dialogue)
         layout = selection.plan({"c1": clause("READ"), "c2": clause(controls=["@retry"]),
                                  "c3": clause(on_failure=["NOTICE"])}, reviewed_paths=True)
-        self.assertFalse(any("body" in item["properties"] for item in layout.schema()["oneOf"]))
+        self.assertEqual({"maxAttempts", "delaySeconds"}, set(layout.schema()["properties"]))
         self.assertNotIn("$defs", layout.schema())
-        policy = {"maxAttempts": 2, "delaySeconds": 1, "handlerTiming": "after exhaustion"}
-        outcome = layout.next(policy)
+        policy = {"maxAttempts": 2, "delaySeconds": 1}
+        for field, value, wording in (("maxAttempts", None, "total attempts"), ("delaySeconds", None, "seconds")):
+            reply = layout.next({**policy, field: value})
+            self.assertEqual("clarify", reply["kind"])
+            self.assertIn(wording, reply["questions"][0]["question"])
+        timing = layout.next(policy)
+        self.assertEqual("clarify", timing.next({"timing": "unspecified"}).next({"timing": "unspecified"})["kind"])
+        outcome = timing.next({"timing": "after exhaustion"})
         self.assertEqual("recover", outcome.next({"afterHandler": "continue"}).body[0]["disposition"])
         self.assertEqual("propagate", outcome.next({"afterHandler": "failed"}).body[0]["disposition"])
         with self.assertRaisesRegex(ValueError, "exhaustion handler"):
-            layout.next({**policy, "handlerTiming": "retry the handler"})
+            timing.next({"timing": "retry the handler"})
         with self.assertRaisesRegex(ValueError, "retry bounds"):
             layout.next({"body": ["s1", "s2"]})
 
@@ -536,6 +542,35 @@ class StagedProviderTests(unittest.TestCase):
             result, usage, _ = staged_completion(llm, self.payload, output_tokens=budget)
         return result, usage, llm.create_chat_completion.call_args_list
 
+    def test_standalone_gate_message_needs_distinct_source_text(self):
+        self.payload["input"]["capabilityCatalog"][-1]["optionalParams"] = ["message"]
+        def run(goal, decisions):
+            outline = {"manual": False, "body": [operation("APPROVE", goal)]}
+            return self.run_model([(outline, 5, "stop"), *((value, 3, "stop") for value in decisions)], source=goal)
+        bare = "Require operator approval."
+        for first in ({"message": None}, {"message": bare}):
+            result, _, calls = run(bare, [first, {"requiresCustomMessage": False}])
+            self.assertEqual({}, result["normalizedIntent"]["workflows"][0]["body"][0]["params"])
+            self.assertEqual(3, len(calls))
+        unknown = "Ask for approval with a custom message to be supplied later."
+        result, _, _ = run(unknown, [{"message": unknown}, {"requiresCustomMessage": True}])
+        self.assertEqual("clarify", result["kind"])
+        explicit = 'Require approval with the message "After".'
+        result, _, _ = run(explicit, [{"message": "After"}])
+        self.assertEqual({"message": "After"}, result["normalizedIntent"]["workflows"][0]["body"][0]["params"])
+        result, _, _ = run(explicit, [{"message": "Invented message"}])
+        self.assertEqual("cannot-plan", result["kind"])
+
+    def test_gate_with_available_data_keeps_context_and_output_bindings(self):
+        self.payload["input"]["capabilityCatalog"][-1]["optionalParams"] = ["message"]
+        for context, steps, key in (({"note": "review"}, [operation("APPROVE", "approval")], "s1"),
+                                    ({}, self.body[:2], "s2")):
+            self.payload["input"]["request"]["context"] = context
+            plan = StagedDialogue(self.payload).details({"manual": False, "body": steps})
+            args = SlotArguments(plan)
+            self.assertIsNone(args.display_gate)
+            self.assertIn("bindings", plan.schema(key)["properties"][key]["properties"])
+
     def test_two_inferences_share_the_output_budget_and_charge_actual_inputs(self):
         outline = {"manual": False, "body": [operation("NOTICE", "duty-team")]}
         result, usage, calls = self.run_model([(outline, 13, "stop"), ({"s1": {"recipient": "duty-team"}}, 11, "stop")])
@@ -611,9 +646,10 @@ class StagedProviderTests(unittest.TestCase):
         source = "Read north. Try no more than four times seven seconds apart. Only on exhaustion alert duty and fail."
         draft = {"c1": clause("READ", on_failure=["NOTICE"], controls=["@retry", "@manual"]),
                  "c2": clause(controls=["@retry"]), "c3": clause("NOTICE", controls=["@manual"])}
-        bounds = {"maxAttempts": 4, "delaySeconds": 7, "handlerTiming": "after exhaustion"}
+        bounds = {"maxAttempts": 4, "delaySeconds": 7}
         turns = [(draft, 12, "stop"), ({"path": "normal", "retry": False, "manualLaunch": False}, 6, "stop"),
-                 ({"path": "failure only", "manualLaunch": False}, 5, "stop"), (bounds, 6, "stop"), ({"afterHandler": "failed"}, 2, "stop"),
+                 ({"path": "failure only", "manualLaunch": False}, 5, "stop"), (bounds, 4, "stop"), ({"timing": "after exhaustion"}, 2, "stop"),
+                 ({"afterHandler": "failed"}, 2, "stop"),
                  ({"s1": {"item": "north"}}, 4, "stop"), ({"s2": {"recipient": "duty"}}, 4, "stop")]
         result, usage, calls = self.run_model(turns, source=source)
         intent = result["normalizedIntent"]
@@ -626,18 +662,18 @@ class StagedProviderTests(unittest.TestCase):
                          (work["capability"], work["params"], retry["maxAttempts"], retry["delaySeconds"]))
         self.assertEqual(("NOTICE", {"recipient": "duty"}, "propagate"),
                          (handler["capability"], handler["params"], protected["disposition"]))
-        ambiguous = turns[:4] + [({"afterHandler": "unspecified"}, 3, "stop")] * 2
+        ambiguous = turns[:5] + [({"afterHandler": "unspecified"}, 3, "stop")] * 2
         clarification, spent, asked = self.run_model(ambiguous, source=source)
-        self.assertEqual(("clarify", 6, 35), (clarification["kind"], len(asked), spent["completion_tokens"]))
-        self.assertEqual("Only on exhaustion alert duty and fail.", asked[4].args[0][-1]["content"])
-        self.assertEqual(source, asked[5].args[0][-1]["content"])
-        later = turns[:4] + [({"afterHandler": "unspecified"}, 3, "stop")] + turns[4:]
+        self.assertEqual(("clarify", 7, 35), (clarification["kind"], len(asked), spent["completion_tokens"]))
+        self.assertEqual("Only on exhaustion alert duty and fail.", asked[5].args[0][-1]["content"])
+        self.assertEqual(source, asked[6].args[0][-1]["content"])
+        later = turns[:5] + [({"afterHandler": "unspecified"}, 3, "stop")] + turns[5:]
         later_result, _, _ = self.run_model(later, source=source)
         self.assertEqual("propagate", later_result["normalizedIntent"]["workflows"][0]["body"][0]["disposition"])
         question, = clarification["questions"]
         self.assertIn("remain failed or continue", question["question"])
         self.assertEqual(39, usage["completion_tokens"])
-        self.assertEqual([80, 68, 62, 57, 51, 49, 45], [c.kwargs["max_tokens"] for c in calls])
+        self.assertEqual([80, 68, 62, 57, 53, 51, 49, 45], [c.kwargs["max_tokens"] for c in calls])
         self.assertEqual({"sentence": "Read north.", "proposedOperations": ["READ", "NOTICE"]},
                          json.loads(calls[1].args[0][-1]["content"]))
 
