@@ -256,14 +256,23 @@ class JenkinsManifestRenderer : TargetManifestRenderer {
     private fun renderJenkinsRetry(step: TargetStep, manifest: TargetManifest, sb: StringBuilder, indent: String, bindings: JenkinsConditionValueScope.Bindings) {
         requireJenkinsStructure(step, "retry")
         require(JenkinsRetryProjectionScope.supportsRenderedBody(step.children, manifest.inputs.map { it.name }.toSet())) {
-            "Jenkins retry requires sequential tasks, conditions, literal matches, finite loops and fixed zero-delay retries; other control mappings need explicit replay evidence."
+            "Jenkins retry requires sequential tasks, conditions, literal matches, finite loops and fixed whole-second or zero-delay retries; other control mappings need explicit replay evidence."
         }
         require(step.params.keys == setOf("max", "delay", "backoff")) { "Jenkins retry requires the complete authored policy." }
         val max = requireNotNull(step.params["max"]?.toIntOrNull()) { "Jenkins retry requires an integer total attempt limit." }
         require(JenkinsRetryProjectionScope.supports(max, step.params.getValue("delay"), step.params.getValue("backoff"))) {
-            "Jenkins retry supports only a positive total attempt limit with fixed zero delay."
+            "Jenkins retry requires a positive total attempt limit and a fixed zero or whole-second delay."
         }
+        val delay = requireNotNull(JenkinsRetryProjectionScope.delaySeconds(step.params.getValue("delay")))
+        // The script-builder position is unique per declaration. The dollar-prefixed
+        // variable is outside the Flow identifier grammar and persists across CPS re-entry.
+        val entered = "\$flowRetryEntered_${sb.length}"
+        if (delay > 0) sb.appendLine("${indent}def $entered = false")
         sb.appendLine("${indent}retry($max) {")
+        if (delay > 0) {
+            sb.appendLine("${indent}  if ($entered) { sleep(time: $delay, unit: 'SECONDS') }")
+            sb.appendLine("${indent}  $entered = true")
+        }
         step.children.forEach { renderJenkinsStep(it, manifest, sb, "$indent  ", bindings) }
         sb.appendLine("${indent}}")
     }
@@ -279,7 +288,7 @@ class JenkinsManifestRenderer : TargetManifestRenderer {
             "Jenkins loop supports only an authored string-literal list."
         }
         require(JenkinsLoopProjectionScope.supportsRenderedBody(step.children, manifest.inputs.map { it.name }.toSet() + item)) {
-            "Jenkins loop requires sequential tasks, conditions, literal matches, fixed zero-delay retries and finite nested loops with distinct lexical item bindings."
+            "Jenkins loop requires sequential tasks, conditions, literal matches, fixed whole-second or zero-delay retries and finite nested loops with distinct lexical item bindings."
         }
         sb.appendLine("${indent}for (def $item in ${items.joinToString(", ", "[", "]") { groovyString(it) }}) {")
         step.children.forEach { renderJenkinsStep(it, manifest, sb, "$indent  ", bindings) }
@@ -290,7 +299,7 @@ class JenkinsManifestRenderer : TargetManifestRenderer {
         requireJenkinsStructure(step, "literal-match")
         val cases = step.children.filter { it.type == "match-case" }
         require(JenkinsMatchProjectionScope.supportsRenderedMatch(step, manifest.inputs.map { it.name }.toSet())) {
-            "Jenkins match requires exclusive literal cases, an empty error branch and sequential tasks, conditions, fixed zero-delay retries, finite loops or nested matches."
+            "Jenkins match requires exclusive literal cases, an empty error branch and sequential tasks, conditions, fixed whole-second or zero-delay retries, finite loops or nested matches."
         }
         // The source is an inert literal; no implicit result is introduced into the native scope.
         cases.forEachIndexed { index, branch ->

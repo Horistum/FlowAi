@@ -8,6 +8,7 @@ import org.flowlang.adapters.continuity.AdapterContinuitySatisfactionAuthority
 import org.flowlang.adapters.continuity.AdapterContinuityScopedSupport
 import org.flowlang.adapters.continuity.AdapterContinuityScopedSupportIntegrityAuthority
 import org.flowlang.adapters.continuity.BuiltInAdapterContinuityScopedSupport
+import org.flowlang.adapters.control.AdapterControlAssessment
 import org.flowlang.adapters.control.AdapterControlMaterializationAuthority
 import org.flowlang.adapters.control.AdapterControlMaterializationDocument
 import org.flowlang.adapters.portfolio.AdapterExecutableReferencePromotionAuthority
@@ -23,6 +24,7 @@ import org.flowlang.adapters.trigger.AdapterTriggerEvidenceDocument
 import org.flowlang.adapters.trigger.AdapterTriggerEvidenceIntegrityAuthority
 import org.flowlang.adapters.trigger.AdapterTriggerMaterializationAuthority
 import org.flowlang.capabilities.TargetCapability
+import org.flowlang.compiler.CompilationAuthorization
 import org.flowlang.adapters.contract.AdapterCatalog
 import org.flowlang.generators.manifest.TargetProjectionProvider
 import org.flowlang.targets.TargetRegistryYamlLoader
@@ -148,6 +150,18 @@ object ReferenceAdapterEvidence {
         documentOverride: AdapterControlMaterializationDocument? = null
     ): AdapterControlMaterializationAuthority =
         ReferenceTargetProjections.control(rootDir, targets, projections, documentOverride)
+
+    /** Evaluate scoped evidence and its exact authorization together; no reusable uplift escapes. */
+    fun assessControl(
+        rootDir: File,
+        targets: Map<String, TargetCapability>,
+        projections: AdapterCatalog<TargetProjectionProvider>,
+        authorization: CompilationAuthorization,
+        target: String
+    ): AdapterControlAssessment =
+        ReferenceTargetProjections.control(rootDir, targets, projections,
+            scopedJenkinsAuthorization = authorization.takeIf { target == "jenkins" })
+            .assess(authorization, target)
 
     fun topology(
         rootDir: File = File("."),

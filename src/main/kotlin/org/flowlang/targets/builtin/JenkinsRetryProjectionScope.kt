@@ -35,11 +35,11 @@ class JenkinsRetryProjectionScope(private val catalog: TargetNativeProjectionCat
             if (declaration.kind != ExecutionTopologyKind.ATTEMPT_ISOLATION) declaration else declaration.copy(
                 status = ExecutionTopologySupportStatus.SUPPORTED,
                 evidenceReference = "src/test/kotlin/JenkinsRetryCompositionTests.kt#sequentialCompositionUsesIndependentLeafAndControlContracts",
-                detail = "Each fixed zero-delay attempt re-enters the complete sequential body; no fresh workspace, rollback, value or state isolation claim.")
+                detail = "Each fixed-delay attempt re-enters the complete sequential body; no fresh workspace, rollback, value or state isolation claim.")
         })
         return declared.copy(features = declared.features + ("retry.task" to SupportLevel.SUPPORTED),
             topologyProfile = scopedTopology,
-            notes = declared.notes + "Jenkins retry replays sequential independently materialized tasks, conditions, literal matches, finite literal-string loops and nested retries with a positive total attempt limit and fixed zero delay; other controls and policies remain unsupported.")
+            notes = declared.notes + "Jenkins retry replays sequential independently materialized tasks, conditions, literal matches, finite literal-string loops and nested retries with a positive total attempt limit and fixed zero or whole-second delay; other controls and policies remain unsupported.")
     }
 
     companion object {
@@ -47,7 +47,16 @@ class JenkinsRetryProjectionScope(private val catalog: TargetNativeProjectionCat
         internal fun supportsRenderedBody(steps: List<TargetStep>, bindings: Set<String>): Boolean =
             JenkinsSequentialControlScope.supportsRenderedBody(steps, bindings)
 
-        fun supports(max: Int, delay: String, backoff: String): Boolean = max > 0 &&
-            delay.trim().lowercase() in setOf("0", "0s", "0m", "0h", "0ms") && backoff.equals("fixed", ignoreCase = true)
+        private val wholeSeconds = Regex("([1-9][0-9]*)s")
+        private val zero = setOf("0", "0s", "0m", "0h", "0ms")
+
+        internal fun delaySeconds(delay: String): Int? {
+            val normalized = delay.trim().lowercase()
+            if (normalized in zero) return 0
+            return wholeSeconds.matchEntire(normalized)?.groupValues?.get(1)?.toIntOrNull()
+        }
+
+        fun supports(max: Int, delay: String, backoff: String): Boolean =
+            max > 0 && delaySeconds(delay) != null && backoff.equals("fixed", ignoreCase = true)
     }
 }

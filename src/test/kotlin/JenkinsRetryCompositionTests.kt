@@ -8,6 +8,8 @@ import org.flowlang.ast.ActionNode
 import org.flowlang.ast.IfNode
 import org.flowlang.ast.RetryNode
 import org.flowlang.distribution.reference.ReferenceTargetProjections
+import org.flowlang.distribution.reference.ReferenceAdapterEvidence
+import org.flowlang.adapters.control.AdapterControlDecision
 import org.flowlang.generators.manifest.*
 import org.flowlang.materialization.TargetMaterializationRequest
 import org.flowlang.modules.ModuleRegistry
@@ -85,7 +87,7 @@ class JenkinsRetryCompositionTests {
 
     @Test fun everyNestedPolicyAndProviderScopeMustBeProven() {
         val original = RetryCompositionFixture.source()
-        for (source in listOf(original.replace("max: 3 delay: \"0s\"", "max: 3 delay: \"1s\""),
+        for (source in listOf(original.replace("max: 3 delay: \"0s\"", "max: 3 delay: \"1ms\""),
             original.replace("backoff: fixed", "backoff: exponential"))) assertFails { manifest(source) }
         val declared = targets.getValue("jenkins")
         val catalog = provider.nativeProjectionCatalog
@@ -95,6 +97,39 @@ class JenkinsRetryCompositionTests {
         assertEquals(declared, JenkinsRetryProjectionScope(broad).resolve(compile(original).authorization, "jenkins", declared))
     }
 
+    @Test fun fixedPositiveDelayIsExplicitAndNestedCountersAreIndependent() {
+        val zero = source("""retry { max: 3 delay: "0s" backoff: fixed } { ${RetryCompositionFixture.checkout("nested")} }""")
+        assertFalse(provider.render(manifest(zero)).contains("sleep("))
+        val timed = zero.replace("max: 2 delay: \"0s\"", "max: 2 delay: \"5s\"")
+            .replace("max: 3 delay: \"0s\"", "max: 3 delay: \"2s\"")
+        val artifact = provider.render(manifest(timed))
+        val counters = artifact.lineSequence().map { it.trim() }
+            .filter { it.startsWith("def \$flowRetryEntered_") }.toList()
+        assertEquals(2, counters.distinct().size)
+        assertContains(artifact, "sleep(time: 5, unit: 'SECONDS')")
+        assertContains(artifact, "sleep(time: 2, unit: 'SECONDS')")
+        assertTrue(JenkinsRetryProjectionScope.supports(3, "2147483647s", "fixed"))
+        for (invalid in listOf("1ms", "1m", "1.5s", "-1s", "2147483648s", "5s\nabort")) {
+            assertFalse(JenkinsRetryProjectionScope.supports(3, invalid, "fixed"))
+        }
+        assertFalse(JenkinsRetryProjectionScope.supports(3, "5s", "exponential"))
+    }
+
+    @Test fun authorizationsCannotLendFixedDelayEvidenceToOtherPlans() {
+        val zero = source(RetryCompositionFixture.checkout("retryBody"))
+        val timed = zero.replace("delay: \"0s\"", "delay: \"5s\"")
+        val malformed = timed.replace("delay: \"5s\"", "delay: \"5ms\"")
+        val eligible = compile(timed)
+        val blocked = compile(malformed)
+        val registry = ReferenceTargetProjections.registry
+        assertEquals(AdapterControlDecision.MATCHED,
+            ReferenceAdapterEvidence.assessControl(root, targets, registry, eligible.authorization, "jenkins").decision)
+        assertEquals(AdapterControlDecision.BLOCKED,
+            ReferenceAdapterEvidence.assessControl(root, targets, registry, blocked.authorization, "jenkins").decision)
+        assertEquals(AdapterControlDecision.BLOCKED,
+            ReferenceAdapterEvidence.control(root, targets, registry).assess(eligible.authorization, "jenkins").decision)
+    }
+
     @Test fun unsupportedLeafBindingsAndControlMappingsCannotBorrowRetrySupport() {
         val missingLeaf = manifest(source("docker.push builder { image: \"example/app:test\" }"))
         assertEquals(TargetRenderMode.REVIEW_ONLY, TargetRenderPolicy.evaluate(missingLeaf).mode)
@@ -102,13 +137,13 @@ class JenkinsRetryCompositionTests {
         assertFailsWith<TargetRenderBlockedException> { provider.render(missingLeaf) }
         assertFalse(provider.renderer.render(missingLeaf).contains("retry(2)"))
         for (body in listOf("approve manual { message: \"Replay decision\" }",
-            "retry { max: 2 delay: \"1s\" backoff: fixed } { ${RetryCompositionFixture.checkout("child")} }"))
+            "retry { max: 2 delay: \"1ms\" backoff: fixed } { ${RetryCompositionFixture.checkout("child")} }"))
             assertFails { manifest(source(body)) }
         val m = manifest(); val job = m.jobs.single(); val retry = job.steps.first()
         val child = retry.children.first()
         for (replacement in listOf(child.copy(rendererPayload = child.rendererPayload!!.copy(reference = "missing")),
             child.copy(type = "approval", children = emptyList()),
-            retry.copy(id = "nested", params = retry.params + ("delay" to "1s"), children = listOf(child)))) {
+            retry.copy(id = "nested", params = retry.params + ("delay" to "1ms"), children = listOf(child)))) {
             val forged = m.copy(jobs = listOf(job.copy(steps = listOf(retry.copy(children = listOf(replacement))) + job.steps.drop(1))))
             assertFails { provider.renderer.render(forged) }
         }

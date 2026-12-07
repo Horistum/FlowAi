@@ -8,6 +8,7 @@ import org.flowlang.adapters.control.AdapterControlMaterializationLoader
 import org.flowlang.adapters.control.AdapterControlClaimStatus
 import org.flowlang.adapters.control.AdapterControlFamily
 import org.flowlang.capabilities.TargetCapability
+import org.flowlang.compiler.CompilationAuthorization
 import org.flowlang.adapters.contract.AdapterCatalog
 import org.flowlang.generators.manifest.TargetProjectionCapabilityResolver
 import org.flowlang.generators.manifest.TargetStructuralProjectionKind
@@ -65,7 +66,8 @@ object ReferenceTargetProjections {
         rootDir: File = File("."),
         targets: Map<String, TargetCapability>,
         projections: AdapterCatalog<TargetProjectionProvider> = registry,
-        documentOverride: AdapterControlMaterializationDocument? = null
+        documentOverride: AdapterControlMaterializationDocument? = null,
+        scopedJenkinsAuthorization: CompilationAuthorization? = null
     ): AdapterControlMaterializationAuthority {
         val declared = AdapterControlMaterializationAuthority(rootDir, targets, projections, documentOverride)
         // Historical profile sources remain byte-pinned. Explicit caller documents retain
@@ -75,6 +77,13 @@ object ReferenceTargetProjections {
             it.structure == TargetStructuralProjectionKind.RETRY && it.kind == "JENKINS_STRUCTURE" &&
                 it.reference == "retry" && it.supportScope == TargetStructuralProjectionSupportScope.PLAN_SCOPED
         } ?: return declared
+        val declaredJenkins = targets.getValue("jenkins")
+        val verifiedFixedDelay = scopedJenkinsAuthorization?.let {
+            JenkinsRetryProjectionScope(projections.providerFor("jenkins")?.nativeProjectionCatalog)
+                .resolve(it, "jenkins", declaredJenkins) !== declaredJenkins
+        } == true
+        val admittedRetrySemantics = setOf("retry.attempt-limit") +
+            if (verifiedFixedDelay) setOf("retry.delay.fixed") else emptySet()
         val source = AdapterControlMaterializationLoader.load(rootDir)
         val active = source.copy(targets = source.targets.filter { it.target in targets })
         if (declared.analyze(active).status != "PASS") return declared
@@ -83,14 +92,19 @@ object ReferenceTargetProjections {
                 if (claim.family != AdapterControlFamily.RETRY) claim else claim.copy(
                     status = AdapterControlClaimStatus.PARTIAL,
                     mechanism = "Native Jenkins retry(count) re-enters the complete sequential body and preserves the attempt limit and early success; leaf materialization and lexical bindings remain independently required.",
-                    semantics = claim.semantics.copy(supported = claim.semantics.supported + "retry.attempt-limit",
-                        unsupported = claim.semantics.unsupported - "retry.attempt-limit"),
+                    semantics = claim.semantics.copy(supported = claim.semantics.supported + admittedRetrySemantics,
+                        unsupported = claim.semantics.unsupported - admittedRetrySemantics),
                     evidenceReferences = (claim.evidenceReferences + listOf(retry.implementationEvidenceReference,
                         retry.behavioralEvidenceReference,
                         "src/main/kotlin/org/flowlang/targets/builtin/JenkinsRetryProjectionScope.kt")).distinct(),
                     prerequisites = claim.prerequisites + "The composed provider and authorized plan must satisfy JenkinsRetryProjectionScope.",
-                    limitations = listOf("Only fixed zero-delay sequential tasks, conditions and nested retries are executable; each leaf still requires its own native mapping.",
-                        "No delay, variable backoff, failure-filter, transient-recovery or cancellation certification.")
+                    limitations = if (verifiedFixedDelay) listOf(
+                        "Plan-scoped fixed zero or whole-second delay for the supported sequential controls; each leaf still needs its own mapping.",
+                        "No target-wide delay, variable backoff, failure-filter or cancellation certification."
+                    ) else listOf(
+                        "Only fixed zero-delay sequential tasks, conditions and nested retries are executable; each leaf still requires its own native mapping.",
+                        "No delay, variable backoff, failure-filter, transient-recovery or cancellation certification."
+                    )
                 )
             })
         })

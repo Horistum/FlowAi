@@ -7,6 +7,7 @@ import java.io.File
 import org.flowlang.adapters.continuity.AdapterContinuitySatisfactionAuthority
 import org.flowlang.adapters.continuity.UnresolvedAdapterContinuitySatisfactionException
 import org.flowlang.adapters.control.AdapterControlMaterializationAuthority
+import org.flowlang.adapters.control.AdapterControlDecision
 import org.flowlang.adapters.control.UnresolvedAdapterControlMaterializationException
 import org.flowlang.adapters.contract.AdapterDiagnosticIssue
 import org.flowlang.adapters.contract.AdapterDiagnosticSeverity
@@ -99,7 +100,7 @@ data class CliTargetEvidence(
 class CliTargetEvidenceAuthority(
     private val targets: Map<String, TargetCapability>,
     private val projections: TargetProjectionRegistry,
-    rootDir: File = File(".")
+    private val rootDir: File = File(".")
 ) {
     private val pipeline = ReferenceTargetProjections.pipeline(targets, rootDir, projections,
         ModuleRegistry.fromDirectory(File(rootDir, "modules")))
@@ -181,11 +182,15 @@ class CliTargetEvidenceAuthority(
 
         val diagnostics = mutableListOf<CliTargetDiagnostic>()
         var fallbackUsed = false
+        val controlAssessment by lazy(LazyThreadSafetyMode.NONE) {
+            if (target == "jenkins")
+                ReferenceAdapterEvidence.assessControl(rootDir, targets, projections, materialization.value.authorization, target)
+            else controlAuthority.assess(materialization.value.authorization, target)
+        }
         val manifest = try {
-            val controlAssessment = controlAuthority.requireMatched(
-                materialization.value.authorization,
-                target
-            )
+            if (controlAssessment.decision != AdapterControlDecision.MATCHED) {
+                throw UnresolvedAdapterControlMaterializationException(controlAssessment)
+            }
             val continuityAssessment = continuityAuthority.requireMatched(plan, target)
             val triggerAssessment = triggerAuthority.requireMatched(plan, target)
             val generated = pipeline.generate(materialization.value)
@@ -202,10 +207,10 @@ class CliTargetEvidenceAuthority(
                 causeType = failure::class.simpleName
             )
             val diagnostic = pipeline.generateDiagnosticEvidence(diagnosticRequest())
-            val controlAssessment = when (failure) {
+            val assessedControls = when (failure) {
                 is UnresolvedAdapterControlMaterializationException -> failure.assessment
-                    else -> controlAuthority.assess(materialization.value.authorization, target)
-                }
+                else -> controlAssessment
+            }
             val continuityAssessment = when (failure) {
                 is UnresolvedAdapterContinuitySatisfactionException -> failure.assessment
                 else -> continuityAuthority.assess(plan, target)
@@ -214,7 +219,7 @@ class CliTargetEvidenceAuthority(
                 is UnresolvedAdapterTriggerMaterializationException -> failure.assessment
                 else -> triggerAuthority.assess(plan, target)
             }
-            val withControls = controlAuthority.reconcileDiagnostic(diagnostic, controlAssessment)
+            val withControls = controlAuthority.reconcileDiagnostic(diagnostic, assessedControls)
             val withContinuity = continuityAuthority.reconcileDiagnostic(withControls, continuityAssessment)
             triggerAuthority.reconcileDiagnostic(withContinuity, triggerAssessment)
         }
