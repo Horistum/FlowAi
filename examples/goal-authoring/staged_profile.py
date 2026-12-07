@@ -13,14 +13,25 @@ MAX_DEPTH = 64
 
 # Recognize only clause-local total invocations. "Retry twice" and an
 # arbitrary bound elsewhere can mean different things; do not infer them.
-ATTEMPT_WORDS = dict(zip("one two three four five six seven eight nine ten".split(), range(1, 11)))
+ATTEMPT_WORDS = dict(zip("zero one two three four five six seven eight nine ten".split(), range(11)))
 LOCAL_ATTEMPTS = re.compile(
     r"(?P<verb>[\w-]+) [\w./:-]+ (?:(?P<adverb>once|twice)|"
     r"(?:up to |at most )?(?P<count>[1-9][0-9]?|100|"
-    + "|".join(ATTEMPT_WORDS)
+    + "|".join(list(ATTEMPT_WORDS)[1:])
     + r") times)[.!?;]?", re.IGNORECASE)
-POSTFIX_HANDLER = re.compile(r"^on failure,?\s+(?!of\b|in\b|during\b|if\b|while\b|to\b|after\b|before\b)",
+# An explicit total and fixed interval at the end of the same clause.
+NUMBER = r"(?:[0-9]+|" + "|".join(ATTEMPT_WORDS) + ")"
+FIXED_RETRY = re.compile(
+    r"\S.+?\s+(?:up to|at most) (?P<count>" + NUMBER + r") attempts? with "
+    r"(?P<delay>" + NUMBER + r") seconds? between attempts[.!?;]?", re.IGNORECASE)
+POSTFIX_HANDLER = re.compile(r"^on failure,?\s+(?=\S)(?!of\b|in\b|during\b|if\b|while\b|to\b|after\b|before\b)",
                              re.IGNORECASE)
+EXHAUSTION_HANDLER = re.compile(r"^(?:only )?(?:on|after) exhaustion,?\s+(?=\S)(?!of\b)", re.IGNORECASE)
+
+
+def attempt_number(value):
+    value = value.casefold()
+    return int(value) if value.isascii() and value.isdigit() else ATTEMPT_WORDS[value]
 
 
 def local_attempt_bound(sentence):
@@ -29,8 +40,15 @@ def local_attempt_bound(sentence):
         return None
     if adverb := match["adverb"]:
         return 1 if adverb.casefold() == "once" else 2
-    count = match["count"].casefold()
-    return int(count) if count.isascii() and count.isdigit() else ATTEMPT_WORDS[count]
+    return attempt_number(match["count"])
+
+
+def local_retry_policy(sentence):
+    if match := FIXED_RETRY.fullmatch(sentence):
+        return attempt_number(match["count"]), attempt_number(match["delay"])
+    if (maximum := local_attempt_bound(sentence)) is not None:
+        return maximum, None
+    return None
 
 
 TEXT = {"type": "string", "minLength": 1}
@@ -504,7 +522,7 @@ class ClauseSelection:
     def plan(self, selection):
         if not isinstance(selection, dict) or selection.keys() != self.clauses.keys():
             raise ValueError("Expected an operation selection for every source sentence.")
-        operations, handlers, markers, retry_bounds = {}, {}, Counter(), {}
+        operations, handlers, markers, retry_policies = {}, {}, Counter(), {}
         for clause in self.clauses:
             row = selection[clause]
             ordinary = []
@@ -518,8 +536,8 @@ class ClauseSelection:
                 else:
                     ordinary.append(key)
             if "@retry" in row["controls"] and len(ordinary) == 1 and not row["onFailure"]:
-                if (bound := local_attempt_bound(self.clauses[clause])) is not None:
-                    retry_bounds[ordinary[0]] = (clause, bound)
+                if (policy := local_retry_policy(self.clauses[clause])) is not None:
+                    retry_policies[ordinary[0]] = (clause, *policy)
             markers.update(row["controls"])
         if handlers:
             markers["@handler"] = len(handlers)
@@ -528,7 +546,7 @@ class ClauseSelection:
         manual = "@manual" in markers
         if {"@handler", "@retry", "@branch", "@order"}.isdisjoint(markers):
             return self.outline.details({"manual": manual, "body": list(operations.values())})
-        return OutlineLayout(self.outline, operations, handlers, manual, markers, self.clauses, retry_bounds)
+        return OutlineLayout(self.outline, operations, handlers, manual, markers, self.clauses, retry_policies)
 
 
 class OccurrenceReview:
@@ -598,7 +616,7 @@ class ClauseCorrection:
 class OutlineLayout:
     """Compose selected occurrences without asking the model to enumerate their arguments again."""
 
-    def __init__(self, dialogue, operations, handlers, manual, markers, clauses, retry_bounds):
+    def __init__(self, dialogue, operations, handlers, manual, markers, clauses, retry_policies):
         self.dialogue = dialogue
         self.operations = operations
         self.handlers = handlers
@@ -610,7 +628,7 @@ class OutlineLayout:
         self.retry_with_handler = (markers["@retry"] == len(handlers) == len(self.ordinary) == 1
                                    and {"@branch", "@order"}.isdisjoint(markers))
 
-        self.retry_bounds = retry_bounds
+        self.retry_policies = retry_policies
         self.position = {key: i for i, key in enumerate(operations)}
         self.postfix_handlers = {
             frozenset(group): clause for clause, group in handlers.items()
@@ -618,14 +636,33 @@ class OutlineLayout:
             and self.position[self.ordinary[0]] < self.position[group[0]]
         }
 
-    def check_retry_bounds(self, retries):
-        for slot, (clause, expected) in self.retry_bounds.items():
-            if not any(protected == [slot] and type(maximum) is int and maximum == expected
-                       for protected, maximum in retries):
-                raise ValueError(f"Retry must protect {slot} with {expected} total attempts from source {clause}.")
+        # Only a plain follow-up about exhaustion immediately after a clause
+        # with one grounded local retry has a deterministic antecedent.
+        previous = {clause: prior for prior, clause in zip(clauses, list(clauses)[1:])}
+        retry_slots = {clause: slot for slot, (clause, _, _) in retry_policies.items()}
+        self.exhaustion_handlers = {
+            frozenset(group): (clause, retry_slots[previous[clause]])
+            for clause, group in handlers.items()
+            if EXHAUSTION_HANDLER.match(clauses[clause]) and previous.get(clause) in retry_slots
+        }
 
-    def check_postfix_handler(self, members, protected):
-        clause = self.postfix_handlers.get(frozenset(members))
+    def check_retry_policies(self, retries):
+        for slot, (clause, expected, interval) in self.retry_policies.items():
+            if not any(protected == [slot] and type(maximum) is int and maximum == expected
+                       and (interval is None or type(delay) is int and delay == interval)
+                       for protected, maximum, delay in retries):
+                detail = f"{expected} total attempts"
+                if interval is not None:
+                    detail += f" with {interval}s between attempts"
+                raise ValueError(f"Retry must protect {slot} with {detail} from source {clause}.")
+
+    def check_handler_scope(self, members, protected):
+        members = frozenset(members)
+        if evidence := self.exhaustion_handlers.get(members):
+            clause, slot = evidence
+            if protected != [slot]:
+                raise ValueError(f"Failure handler in source {clause} must protect the exhausted retry of {slot}.")
+        clause = self.postfix_handlers.get(members)
         if clause is not None:
             start = min(self.position[slot] for slot in members)
             if any(self.position[slot] >= start for slot in protected):
@@ -669,9 +706,13 @@ class OutlineLayout:
                "when requested. Preserve the intended order. The body is an array of operation numbers or regions. ")
             + " Ask if a required decision is missing.\nSelected operations:\n"
             + json.dumps(self.operations, ensure_ascii=False))
-        if self.retry_bounds:
-            instructions += "\nClause-local retry limits (total): " + json.dumps(
-                {slot: bound for slot, (_, bound) in self.retry_bounds.items()})
+        if self.retry_policies:
+            instructions += "\nClause-local retry policies: " + json.dumps({
+                slot: {"maxAttempts": maximum, **({"delaySeconds": delay} if delay is not None else {})}
+                for slot, (_, maximum, delay) in self.retry_policies.items()})
+        if self.exhaustion_handlers:
+            instructions += "\nExhaustion handlers belong to these retried operations: " + json.dumps({
+                clause: slot for clause, slot in self.exhaustion_handlers.values()})
         return self.dialogue.conversation(instructions)
 
     def next(self, layout):
@@ -686,8 +727,8 @@ class OutlineLayout:
                 raise ValueError("The selected retry range is reversed.")
             handler = next(iter(self.handlers.values()))
             protected = self.ordinary[first:last + 1]
-            self.check_postfix_handler(handler, protected)
-            retries.append((protected, layout["maxAttempts"]))
+            self.check_handler_scope(handler, protected)
+            retries.append((protected, layout["maxAttempts"], layout["delaySeconds"]))
             node = {"attempt": [{"retry": [self.operations[k] for k in protected],
                                  "maxAttempts": layout["maxAttempts"], "delaySeconds": layout["delaySeconds"]}],
                     "onFailure": [self.operations[k] for k in handler], "disposition": layout["disposition"]}
@@ -707,7 +748,7 @@ class OutlineLayout:
                 protected = self.ordinary[first:last + 1]
                 if not protected or covered.intersection(protected):
                     raise ValueError("The selected failure handler ranges overlap or are reversed.")
-                self.check_postfix_handler(handler_ids, protected)
+                self.check_handler_scope(handler_ids, protected)
                 covered.update(protected)
                 by_start[protected[0]] = {"attempt": [self.operations[k] for k in protected],
                                           "onFailure": [self.operations[k] for k in handler_ids],
@@ -751,7 +792,7 @@ class OutlineLayout:
                                     arm_slots[arm] = [slot for slot in used[offset:] if slot not in handlers]
                         if "retry" in expanded:
                             controls["@retry"] += 1
-                            retries.append((arm_slots["retry"], node.get("maxAttempts")))
+                            retries.append((arm_slots["retry"], node.get("maxAttempts"), node.get("delaySeconds")))
                         if "onFailure" in expanded:
                             controls["@handler"] += 1
                             protected_groups.append((members_of_handler, arm_slots.get("attempt", [])))
@@ -773,7 +814,7 @@ class OutlineLayout:
             if {frozenset(group) for group in handler_groups} != {frozenset(group) for group in self.handlers.values()}:
                 raise ValueError("The operation layout mixed occurrences from distinct failure handlers.")
             for members, protected in protected_groups:
-                self.check_postfix_handler(members, protected)
+                self.check_handler_scope(members, protected)
             ordinal = {key: f"s{i}" for i, key in enumerate(used, 1)}
             for predicate in predicates:
                 ref = predicate["if"]
@@ -781,5 +822,5 @@ class OutlineLayout:
                 if not separator or source not in ordinal:
                     raise ValueError("The condition does not name a selected producer field.")
                 predicate["if"] = ordinal[source] + "." + field
-        self.check_retry_bounds(retries)
+        self.check_retry_policies(retries)
         return self.dialogue.details({"manual": self.manual, "body": body})

@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 EXAMPLES = Path(__file__).resolve().parents[2] / "examples/goal-authoring"
 sys.path.insert(0, str(EXAMPLES))
 from local_gguf import staged_completion
-from staged_profile import ClauseSelection, SlotArguments, StagedDialogue, local_attempt_bound
+from staged_profile import ClauseSelection, SlotArguments, StagedDialogue, local_retry_policy
 
 
 def capability(name, fields, *, lowering="standard"):
@@ -310,20 +310,76 @@ class StagedProviderTests(unittest.TestCase):
         self.assertEqual(["retry", "retry", "operation"], [node["kind"] for node in result.body])
 
     def test_local_retry_requires_an_explicit_total_not_an_inferred_or_cross_clause_bound(self):
-        for text, expected in (("Read north twice.", 2), ("Inspect south at most 12 times.", 12),
-                               ("Retry north twice.", None), ("Read north at least 3 times.", None),
-                               ("Read north and south twice.", None), ("Zkontroluj server dvakrát.", None)):
+        for text, expected in (
+            ("Read north twice.", (2, None)), ("Inspect south at most 12 times.", (12, None)),
+            ("Validate staging, up to 2 attempts with zero seconds between attempts.", (2, 0)),
+            ("Verify west at most four attempts with one second between attempts.", (4, 1)),
+            ("Retry north twice.", None), ("Read north at least 3 times.", None),
+            ("Read north and south twice.", None), ("Zkontroluj server dvakrát.", None),
+        ):
             with self.subTest(text=text):
-                self.assertEqual(expected, local_attempt_bound(text))
+                self.assertEqual(expected, local_retry_policy(text))
 
     def test_named_forward_reference_and_multiple_protected_actions_remain_valid(self):
         self.payload["input"]["request"]["userText"] = (
-            "On failure of the checks below, notify duty. Read north. Inspect south.")
+            "Read west. On failure  of the checks below, notify duty. Read north. Inspect south.")
         layout = ClauseSelection(StagedDialogue(self.payload)).next({
-            "c1": clause(on_failure=["NOTICE"]), "c2": clause("READ"), "c3": clause("INSPECT"),
+            "c1": clause("READ"), "c2": clause(on_failure=["NOTICE"]),
+            "c3": clause("READ"), "c4": clause("INSPECT"),
         })
-        result = layout.next({"c1": {"first": "s2", "last": "s3", "disposition": "propagate"}})
-        self.assertEqual(["READ", "INSPECT"], [node["capability"] for node in result.body[0]["body"]])
+        result = layout.next({"c2": {"first": "s3", "last": "s4", "disposition": "propagate"}})
+        self.assertEqual(["READ", "INSPECT"], [node["capability"] for node in result.body[1]["body"]])
+
+    def test_portfolio_readiness_cannot_exchange_retry_policies_or_alerts(self):
+        # Only supply the selected operations, never the independent scenario checks.
+        portfolio = json.loads((EXAMPLES.parents[1] / "conformance/goal-scenarios/portfolio.json").read_text())
+        self.payload["input"]["request"]["userText"] = next(
+            case["goals"][0] for case in portfolio["scenarios"] if case["id"] == "independent-readiness")
+        self.payload["input"]["capabilityCatalog"].append(capability("VERIFY", ["resource", "criteria"]))
+        layout = ClauseSelection(StagedDialogue(self.payload)).next({
+            "c1": clause("VERIFY", controls=["@retry"]), "c2": clause(on_failure=["NOTICE"]),
+            "c3": clause("VERIFY", controls=["@retry"]), "c4": clause(on_failure=["NOTICE"]),
+            "c5": clause(),
+        })
+
+        def policy(operation, maximum, delay):
+            return {"retry": [operation], "maxAttempts": maximum, "delaySeconds": delay}
+
+        def review(east, west, east_alert="s2", west_alert="s4"):
+            def region(retry, alert):
+                return {"attempt": [retry], "onFailure": [alert], "disposition": "recover"}
+            return layout.next({"body": [region(east, east_alert), region(west, west_alert)]})
+
+        east, west = policy("s1", 2, 2), policy("s3", 3, 7)
+        plan = review(east, west)
+        for label, e, w, e_alert, w_alert, diagnostic in (
+            ("bound", policy("s1", 3, 2), policy("s3", 2, 7), "s2", "s4", "Retry.*source"),
+            ("delay", policy("s1", 2, 7), policy("s3", 3, 2), "s2", "s4", "Retry.*source"),
+            ("alert", east, west, "s4", "s2", "Failure handler.*source"),
+        ):
+            with self.subTest(label=label), self.assertRaisesRegex(ValueError, diagnostic):
+                review(e, w, e_alert, w_alert)
+        args = {
+            "s1": {"resource": "relay-east", "criteria": "ready"}, "s2": {"recipient": "east-duty"},
+            "s3": {"resource": "relay-west", "criteria": "ready"}, "s4": {"recipient": "west-duty"},
+        }
+        regions = plan.reply(args)["normalizedIntent"]["workflows"][0]["body"]
+        self.assertEqual([(2, 2, "relay-east", "east-duty"), (3, 7, "relay-west", "west-duty")], [
+            (r["body"][0]["maxAttempts"], r["body"][0]["delaySeconds"],
+             r["body"][0]["body"][0]["params"]["resource"], r["onFailure"][0]["params"]["recipient"])
+            for r in regions
+        ])
+
+    def test_short_retry_exhaustion_layout_preserves_explicit_delay(self):
+        self.payload["input"]["request"]["userText"] = (
+            "Read north, up to 2 attempts with zero seconds between attempts. Only on exhaustion notify duty.")
+        layout = ClauseSelection(StagedDialogue(self.payload)).next({
+            "c1": clause("READ", controls=["@retry"]), "c2": clause(on_failure=["NOTICE"]),
+        })
+        bounds = {"first": "s1", "last": "s1", "maxAttempts": 2, "delaySeconds": 0, "disposition": "propagate"}
+        self.assertEqual(0, layout.next(bounds).body[0]["body"][0]["delaySeconds"])
+        with self.assertRaisesRegex(ValueError, "Retry.*0s.*source"):
+            layout.next({**bounds, "delaySeconds": 1})
 
     def test_handler_membership_survives_general_layout(self):
         self.payload["input"]["request"]["userText"] = (
