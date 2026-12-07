@@ -1,5 +1,11 @@
 package org.flowlang.effects
 
+import org.flowlang.intent.CanonicalIntentMeaningAuthority
+import org.flowlang.intent.IntentDocument
+import org.flowlang.intent.operations
+import org.flowlang.lowering.IntentExpressionParser
+import org.flowlang.lowering.IntentValueExpressionLowering
+import org.flowlang.planner.RuntimeParamRenderer
 import org.flowlang.intent.IntentValue
 import org.flowlang.intent.StandardCapability
 import org.flowlang.intent.asTextOrNull
@@ -23,6 +29,36 @@ object CanonicalIntentEffectAuthority {
     ): List<BoundSemanticEffect> = contractsForText(
         capability, params.mapValues { (_, value) -> value.trim().removeSurrounding("\"") }
     )
+
+    /**
+     * Capture the authored meaning and the exact runtime spelling together before projection.
+     * Distinct operands (a literal, a reference and an expression) can render identically.
+     */
+    class PlanOperands(intent: IntentDocument?, expressions: IntentExpressionParser) {
+        private data class Operand(val rendered: String, val text: String?)
+        private data class Step(val capability: StandardCapability, val parameters: Map<String, Operand>)
+
+        private val steps = intent?.let {
+            val inputs = it.inputs.mapTo(mutableSetOf()) { input -> input.name }
+            it.workflows.flatMap { workflow -> workflow.operations() }.associate { step ->
+                step.id to Step(step.capability, CanonicalIntentMeaningAuthority.semanticParameters(step).mapValues { (_, value) ->
+                    val expression = IntentValueExpressionLowering.lower(value, expressions)
+                    Operand(RuntimeParamRenderer.render(expression, inputs), value.asTextOrNull())
+                })
+            }
+        }.orEmpty()
+
+        /** A mismatch is invalid evidence. Legacy plans have only rendered operands. */
+        fun contracts(capability: StandardCapability, sourceId: String?, params: Map<String, String>): List<BoundSemanticEffect>? {
+            val step = steps[sourceId] ?: return contractsForRendered(capability, params)
+            if (step.capability != capability || step.parameters.any { (key, value) -> params[key] != value.rendered }) {
+                return null
+            }
+            return contractsForText(capability, params.mapValues { (key, value) ->
+                if (key in step.parameters) step.parameters.getValue(key).text else value.trim().removeSurrounding("\"")
+            })
+        }
+    }
 
     private fun contractsForText(
         capability: StandardCapability,

@@ -1,0 +1,24 @@
+version: AI-A3
+name: Preserve selected controls and explicit omissions in staged authoring
+status: candidate
+stream: architecture-recovery
+roadmapReference: .flow-agent/roadmap-architecture-recovery.yaml#AI-A3
+parentWorkPackage: .flow-agent/work-packages/bounded-authoring-host.yaml
+authorization:
+  source: Maintainer asked to continue PR 286 until a functional review is possible.
+  baseline: 33aafdf74db7091d63ea5332b4dd8bdabffa6a78
+objective: Prevent staged layout from dropping selected failure controls or forcing invented optional values.
+architecturePurpose: Preserve the separation of model interpretation, deterministic composition and independent request review.
+universalInvariant: A staged layout cannot add or omit controls relative to its selected clause decisions.
+scope:
+- Preserve explicit context-only decisions and selected control kinds.
+- Compose a bounded retry and its exhaustion handler from selected occurrence ranges.
+- Permit omitted optional arguments in the decoder and check required arguments as before.
+forbiddenScope:
+- No task-specific operation vocabulary, runtime execution, or new target bindings.
+- No claims that staged interpretation is faithful without independent checks.
+completionEvidence:
+- Process regressions reject missing or extra retry, branch and failure controls.
+- A retry followed by an exhaustion handler composes with the selected bounds and disposition.
+validationPlan:
+- Python regressions and bilingual live authoring with the same model and budget where available.

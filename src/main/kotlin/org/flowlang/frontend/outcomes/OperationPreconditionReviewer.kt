@@ -3,9 +3,10 @@ package org.flowlang.frontend.outcomes
 import java.time.Instant
 import java.time.Duration
 import org.flowlang.compiler.*
+import org.flowlang.frontend.intent.FlowIntentExpressionParser
 import org.flowlang.effects.EffectDomain
 import org.flowlang.effects.EffectOperation
-import org.flowlang.effects.CanonicalIntentEffectAuthority
+import org.flowlang.effects.CanonicalIntentEffectAuthority.PlanOperands
 import org.flowlang.intent.StandardCapability
 import org.flowlang.frontend.outcomes.OperationOutcomeReviewer.Inspector
 import org.flowlang.frontend.outcomes.OperationOutcomeReviewer.ResourceOperand
@@ -16,13 +17,14 @@ object OperationPreconditionReviewer {
     private data class ResourceEffect(val parameter: String, val identity: ResourceIdentity, val operation: EffectOperation)
     private data class OperandKey(val node: CanonicalNodeId, val parameter: String)
 
-    private fun resourceEffects(node: CanonicalTaskNode, inspector: Inspector): List<ResourceEffect> {
+    private fun resourceEffects(node: CanonicalTaskNode, inspector: Inspector, operands: PlanOperands, sourceId: String?): List<ResourceEffect> {
         val effects = node.semantics.effects
         if (effects.isEmpty() || effects.any { it.domain == EffectDomain.UNKNOWN || it.operation == EffectOperation.UNKNOWN })
             throw UnresolvedOutcome("PRECONDITION_UNKNOWN_EFFECTS")
         val capability = StandardCapability.entries.singleOrNull { it.name == node.semantics.capability?.value }
             ?: throw UnresolvedOutcome("PRECONDITION_UNKNOWN_EFFECTS")
-        val contracts = CanonicalIntentEffectAuthority.contractsForRendered(capability, node.semantics.parameters)
+        val contracts = operands.contracts(capability, sourceId, node.semantics.parameters)
+            ?: throw UnresolvedOutcome("PRECONDITION_EFFECT_CONTRACT_MISMATCH")
         if (contracts.map { it.effect } != effects)
             throw UnresolvedOutcome("PRECONDITION_EFFECT_CONTRACT_MISMATCH")
         return contracts.map { contract ->
@@ -39,7 +41,9 @@ object OperationPreconditionReviewer {
                  observations: CapturedOutcomeInput<PreconditionObservationBundle>? = null,
                  trust: CapturedOutcomeInput<PreconditionObservationTrust>? = null,
                  evaluatedAt: Instant = Instant.now()): OperationPreconditionReview {
-        unit.authorization.requireIntegrity()
+        val projection = unit.authorization.inspectionView().bindings
+        val sourceIds = projection.nodeMetadata.associate { it.nodeId to it.sourceId }
+        val operands = PlanOperands((unit.frontendEvidence as? IntentCompilationEvidence)?.intent, FlowIntentExpressionParser)
         val contract = requirements.document()
         if (contract.graphDigest != unit.graphDigest.value) throw PreconditionInputException("PRECONDITION_GRAPH_MISMATCH")
         if (evaluatedAt < Instant.parse(contract.issuedAt)) throw PreconditionInputException("PRECONDITION_INVALID_EVALUATION_TIME")
@@ -59,7 +63,7 @@ object OperationPreconditionReviewer {
         val bindings = mutableSetOf<OperandKey>()
         val effectsByNode = mutableMapOf<CanonicalNodeId, Result<List<ResourceEffect>>>()
         fun effects(node: CanonicalTaskNode) = effectsByNode.getOrPut(node.id) {
-            runCatching { resourceEffects(node, inspector) }
+            runCatching { resourceEffects(node, inspector, operands, sourceIds[node.id]) }
         }.getOrThrow()
         val covered = mutableSetOf<OperandKey>()
         val results = contract.operations.map { operation ->

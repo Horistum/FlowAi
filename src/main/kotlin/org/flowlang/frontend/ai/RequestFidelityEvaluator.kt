@@ -22,6 +22,10 @@ object RequestFidelityEvaluator {
         val graph = unit.graph
         val withinBudget = graph.nodes.size <= 2000 && graph.dependencyEdges.size <= 10000
         val workflows = graph.workflows.associateBy { it.id }
+        val triggerKindsByWorkflow by lazy {
+            graph.triggers.flatMap { trigger -> trigger.workflows.map { it to trigger.kind } }
+                .groupBy({ it.first }, { it.second }).mapValues { (_, kinds) -> kinds.sorted() }
+        }
         val predecessors = graph.dependencyEdges.filter { it.kind == CanonicalDependencyKind.ORDERING &&
             it.resolution == CanonicalDependencyResolution.RESOLVED }.groupBy { it.targetNodeId }
         val ancestors = mutableMapOf<CanonicalNodeId, Set<CanonicalNodeId>>()
@@ -94,6 +98,11 @@ object RequestFidelityEvaluator {
             if (selectors.any { selection(it).uncertain })
                 return result(FidelityRequirementState.REVIEW_REQUIRED, "FIDELITY_DYNAMIC_SELECTION")
             return when (check) {
+                is TriggerKinds -> {
+                    val selected = workflows.values.filter { check.workflow == null || it.name == check.workflow }
+                    val expected = check.kinds.sorted()
+                    boolean(selected.isNotEmpty() && selected.all { triggerKindsByWorkflow[it.id].orEmpty() == expected })
+                }
                 is DisabledOption -> boolean(graph.nodes.filter { capability(it) == check.capability.name }.all {
                     it.semantics.parameters[check.parameter].let { value -> value == null || value == "false" }
                 })
@@ -171,13 +180,15 @@ object RequestFidelityEvaluator {
                                 when {
                                     value is StringLiteralNode || value is NumberLiteralNode ||
                                         value is BooleanLiteralNode || value is NullLiteralNode -> boolean(false)
-                                    value !is ReferenceNode || value.path.size != 1 || value.safe || value.scope != "auto" -> review()
+                                    value !is ReferenceNode || value.path.isEmpty() || value.safe || value.scope != "auto" -> review()
+                                    check.producerPath == null && value.path.size != 1 -> review()
+                                    check.producerPath != null && value.path.drop(1) != check.producerPath -> boolean(false)
                                     else -> boolean(producer.workflow == consumer.workflow && producer.id != consumer.id &&
-                                        value.path.single() in producer.semantics.outputs && graph.dependencyEdges.any { edge ->
+                                        value.path.first() in producer.semantics.outputs && graph.dependencyEdges.any { edge ->
                                             edge.kind == CanonicalDependencyKind.VALUE &&
                                                 edge.resolution == CanonicalDependencyResolution.RESOLVED &&
                                                 edge.sourceNodeId == producer.id && edge.targetNodeId == consumer.id &&
-                                                edge.channel == value.path.single()
+                                                edge.channel == value.path.first()
                                         })
                                 }
                             }

@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import tempfile
 
-from .contracts import HostError, canonical, digest, loads, read, require
+from .contracts import HostError, canonical, digest, loads, read, require, requirements
 from .operation_expectations import expected_checks
 from .presentation import describe_selector, display_value, load_session, proposed_arguments
 from .target_output import export_result
@@ -16,6 +16,7 @@ def add_command(commands):
     parser = commands.add_parser("check", help="Check operations, literal arguments and order in a saved plan")
     parser.add_argument("--only", action="store_true", help="Require exactly the listed operation occurrences")
     parser.add_argument("--run", type=Path, required=True, help="Existing flow-author session directory")
+    parser.add_argument("--json", action="store_true", help="Print the compiler assessment and individual findings as JSON")
     _review_arguments(parser)
     export = commands.add_parser("export", help="Review a proposal and write its compiler-authorized target file")
     export.set_defaults(only=True)
@@ -28,11 +29,24 @@ def add_command(commands):
 
 
 def _review_arguments(parser):
+    parser.add_argument("--requirements", type=Path, help="Independent confirmed requirements for this exact request")
     parser.add_argument("--expect", action="append", nargs="+", metavar="TERM", default=[],
                         help="Required capability followed by optional name=value arguments. Repeat for more operations")
     parser.add_argument("--forbid", action="append", default=[], metavar="CAPABILITY",
                         help="Reject a plan containing this operation. Repeat for additional exclusions")
     parser.add_argument("--in-order", action="store_true", help="Require each listed operation to precede the next")
+
+
+def _checked_capabilities(value):
+    if isinstance(value, list):
+        for item in value:
+            yield from _checked_capabilities(item)
+    elif isinstance(value, dict):
+        if "capability" in value:
+            yield value["capability"]
+        for key, item in value.items():
+            if key != "parameters":
+                yield from _checked_capabilities(item)
 
 
 def _show_findings(rules, results, mode, intent):
@@ -44,8 +58,13 @@ def _show_findings(rules, results, mode, intent):
                 print(state, "source requirement:", display_value(check["parameter"]), "=", display_value(check["expected"]))
             else:
                 print(state, "source requirement:", display_value(rule["id"]), display_value(rule["sourceQuote"]))
-        elif mode == "retained":
+        elif mode in ("retained", "independent"):
             print(state, "requirement:", display_value(rule["id"]), display_value(check["kind"]))
+            if state not in ("SATISFIED", "NOT_EVALUATED"):
+                print("  Expected:", display_value(check))
+                if result.get("code"):
+                    print("  Compiler finding:", display_value(result["code"]))
+                mismatched.update(_checked_capabilities(check))
         elif check["kind"] == "before":
             print(state, "order:", describe_selector(check["before"]), "before", describe_selector(check["after"]))
         elif check["kind"] == "forbid-capability":
@@ -79,15 +98,28 @@ def _expected_criteria(args, compiler, request, folder=None):
                       "reviewerId": getpass.getuser(), "confirmation": "CONFIRMED", "requirements": rules})
 
 
+def _independent(args, request):
+    require(not (args.expect or args.forbid or args.in_order or (args.command == "check" and args.only)),
+            "Use either a requirements file or inline expectations")
+    criteria = read(args.requirements)
+    document = requirements(criteria, request)
+    require(canonical(document["request"]) == canonical(request) and
+            document["origin"] == "REVIEWER_AUTHORED" and document["confirmation"] == "CONFIRMED",
+            "Independent requirements must be confirmed by a reviewer for this exact request")
+    return criteria, "independent"
+
+
 def _criteria(args, compiler, request, folder=None):
     source, unresolved, _ = source_goal_coverage([str(compiler)], request, 120)
     supplied = args.expect or args.forbid or args.in_order
-    if unresolved and (args.command == "export" or not supplied):
+    if unresolved and (args.command == "export" or not (supplied or args.requirements)):
         detail = ", ".join(display_value(text) for text in unresolved)
         raise HostError("Automatic review does not cover this whole goal. Unconsumed: " + detail +
                         ". Revise the goal before exporting. Use check --expect to inspect individual operations.")
-    if unresolved:
+    if unresolved and not getattr(args, "json", False):
         print("Source clauses outside this check:", ", ".join(display_value(text) for text in unresolved))
+    if args.requirements:
+        return _independent(args, request)
     if not supplied:
         require(source is not None, "Automatic review does not cover this whole goal. Supply independent expectations with --expect.")
         return canonical(source["requirements"]), "source"
@@ -123,6 +155,15 @@ def _saved_inputs(args, compiler):
             statuses.add("fidelity-violation")
         require(state["status"] in statuses, "Resolve the outstanding session review before exporting a target file")
         require(not args.out.resolve().is_relative_to(folder.resolve()), "Choose an output directory outside the session")
+    if args.requirements:
+        criteria, mode = _independent(args, request)
+        require(not retained or source or digest(criteria) == state["files"].get(retained),
+                "This session already has independent criteria. Use the retained requirements")
+        if exporting:
+            require(not state.get("infrastructureReview"),
+                    "The saved infrastructure decisions require independent role evidence before export")
+            require(not state["requirementsFile"] or retained, "Missing the criteria for this attempt")
+        return ReviewInputs(proposal, criteria, mode, graph, state["status"])
     if retained and (exporting or not supplied):
         receipt_name = attempt["directory"] + "/review/request-fidelity-review.json"
         require(retained in state["files"] and receipt_name in state["files"], "Missing original requirements or receipt")
@@ -167,6 +208,9 @@ def run(args, compiler):
         review = loads(read(out / "proposal-review.json"))
         require(review.get("exitCode") == process["returncode"], "Compiler review and process status disagree")
         if review["stage"] == "INPUT" and review["exitCode"] == 2:
+            if getattr(args, "json", False):
+                print(json.dumps({"stage": "INPUT", "diagnostics": review["diagnostics"]}))
+                return 2
             for issue in review["diagnostics"]:
                 print("Compiler input error:", display_value(issue["code"]), display_value(issue["field"]))
             return 2
@@ -179,6 +223,24 @@ def run(args, compiler):
         require((graph is not None or rejected) and report.get("graphDigest") == graph and
                 report["requirementsSource"]["sha256"] == digest(inputs.criteria) and
                 [r["id"] for r in report["requirements"]] == [r["id"] for r in rules], "Incomplete operation review")
+        if getattr(args, "json", False):
+            assessment = {"sessionStatus": inputs.session_status, "criteria": inputs.mode,
+                          "graphDigest": graph, "proposalSha256": digest(inputs.proposal),
+                          "requirementsSha256": digest(inputs.criteria), "state": report["state"],
+                          "requirements": report["requirements"], "diagnostics": review["diagnostics"],
+                          "reviewItems": review["reviewItems"], "exitCode": process["returncode"]}
+            if graph:
+                assessment["planSetSha256"] = digest((out / "workflow-execution-plan-set.json").read_bytes())
+            assessment["unmetChecks"] = {rule["id"]: rule["check"] for rule, finding in zip(rules, report["requirements"])
+                                         if finding["state"] not in ("SATISFIED", "NOT_EVALUATED")}
+            if "source-goal-review.json" in review["artifacts"]:
+                floor = loads(read(out / "source-goal-review.json"))
+                require(floor["graphDigest"] == graph and floor["origin"] == "SOURCE_DECLARED", "Invalid source-goal review")
+                assessment["sourceGoalState"] = floor["state"]
+                assessment["unmetSourceRequirements"] = [item["id"] for item in floor["requirements"]
+                                                        if item["state"] != "SATISFIED"]
+            print(json.dumps(assessment, ensure_ascii=False))
+            return process["returncode"]
         if inputs.session_status:
             print("Saved session status:", json.dumps(inputs.session_status))
         intent = loads(inputs.proposal)["response"]["normalizedIntent"] if graph else None
@@ -192,6 +254,8 @@ def run(args, compiler):
                     print(display_value(item["state"]), "source requirement:", display_value(item["id"]))
         if graph and inputs.mode == "source":
             print("Checked the requirements from the original goal.")
+        elif graph and inputs.mode in ("independent", "retained"):
+            print("Checked the reviewed requirements on the saved proposal.")
         elif graph:
             print("Checked the caller's operation counts against the catalog." if inputs.mode == "complete"
                   else "Checked the listed expectations on the saved plan.")

@@ -33,8 +33,44 @@ class AdapterCapabilityBindingAuthorityTests {
         val report = AdapterCapabilityBindingAuthority().analyze()
 
         assertEquals("PASS", report.status, report.findings.joinToString())
-        assertEquals(10, report.recordCount)
+        val active = AdapterCapabilityBindingLoader.load()
+        assertEquals("1.2", active.version)
+        assertTrue(active.records.any { it.id == "helm.template#TRANSFORM" })
+        assertTrue(active.records.any { it.id == "kubernetes.get#CUSTOM" })
         assertEquals(report.recordCount, report.implementationClaimCount)
+    }
+
+    @Test
+    fun chartRenderingAndResourceLookupRetainTheirConcreteInputs() {
+        val registry = ModuleRegistry.fromDirectory(File("modules"))
+        val render = IntentStep(
+            id = "render", capability = StandardCapability.TRANSFORM, uses = "helm.template",
+            params = mapOf("system" to IntentString("charts"), "chart" to IntentString("charts/gateway"),
+                "values" to IntentString("env/pilot.yaml"))
+        )
+        val lookup = IntentStep(
+            id = "lookup", capability = StandardCapability.CUSTOM, uses = "kubernetes.get",
+            params = mapOf("system" to IntentString("cluster"), "resource" to IntentString("pods"),
+                "namespace" to IntentString("audit"), "selector" to IntentString("app=gateway"))
+        )
+        fun request(steps: List<IntentStep>) = IntentDocument(
+            name = "chart-and-lookup",
+            systems = listOf(IntentSystem("charts", "helm"), IntentSystem("cluster", "kubernetes")),
+            workflows = listOf(IntentWorkflow("inspect", IntentWorkflowKind.CUSTOM, steps))
+        )
+        val intent = request(listOf(render, lookup))
+        val bindings = CanonicalIntentMeaningAuthority(registry).resolve(intent).bindings
+        assertTrue(bindings.all { it.status == IntentBindingStatus.RESOLVED }, bindings.toString())
+        val actions = FrontendCompilerComposition.intentPlanner(registry).plan(intent).flow.steps.filterIsInstance<ActionNode>()
+        assertEquals(listOf("helm.template", "kubernetes.get"), actions.map { "${it.module}.${it.action}" })
+        assertEquals("env/pilot.yaml", (actions[0].params.getValue("values") as StringLiteralNode).value)
+        assertEquals("audit", (actions[1].params.getValue("namespace") as StringLiteralNode).value)
+        // Templates and resource reads cannot discharge deployment or health assertions.
+        for (changed in listOf(render.copy(capability = StandardCapability.DEPLOY),
+                               lookup.copy(capability = StandardCapability.VERIFY))) {
+            val binding = CanonicalIntentMeaningAuthority(registry).resolve(request(listOf(changed))).bindings.single()
+            assertTrue(binding.issues.any { it.code == "BINDING_CAPABILITY_NOT_IMPLEMENTED" })
+        }
     }
 
     @Test

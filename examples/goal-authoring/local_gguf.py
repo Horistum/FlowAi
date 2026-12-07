@@ -108,7 +108,7 @@ def configure(args):
     if profile != "full":
         argv.extend(["--profile", profile])
         version_label += "/" + {"operations": "operations-v2", "bindings": "bindings-v2",
-                                "bindings-v3": "bindings-v3"}[profile]
+                                "bindings-v3": "bindings-v3", "staged": "staged-v4.3"}[profile]
     config = {"formatVersion": 1,
               "provider": {"id": "local-gguf", "model": model_id, "version": version_label,
                            "evidenceKind": "live", "credentialEnv": [],
@@ -118,7 +118,7 @@ def configure(args):
                          "maxCalls": 3, "maxRepairs": 1, "maxTotalTokens": 456144,
                          "inputMicrousdPerMillionTokens": 0, "outputMicrousdPerMillionTokens": 0,
                          "maxCostMicrousd": 0, "timeoutSeconds": 900}}
-    if profile in ("bindings", "bindings-v3"):
+    if profile in ("full", "bindings", "bindings-v3", "staged"):
         config["provider"]["includeModuleBindings"] = True
     payload = json.dumps(config, indent=2) + "\n"
     args.out.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -132,22 +132,330 @@ def configure(args):
     print("Start a chat with", shlex.join(["flow-author", "chat", "--config", str(args.out.absolute())]))
 
 
+def compact(value):
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def intent_guide(schema):
+    """Summarize the installed versions and admissible records. The decoder receives the full schema."""
+    forms = next((branch.get("properties", {}).get("normalizedIntent") for branch in schema.get("oneOf", [])
+                  if "normalizedIntent" in branch.get("properties", {})), None)
+    if not forms:
+        return None
+    versions, records = {}, {}
+    for choice in forms["oneOf"]:
+        definition = schema["$defs"][choice["$ref"].removeprefix("#/$defs/")]
+        version = definition["properties"]["intentVersion"]["const"]
+        definitions = definition["$defs"]
+        workflow = definitions["workflow"]
+        body = definitions.get("statement", {}).get("oneOf") or [definitions["step"]]
+        versions[version] = {"workflow": workflow["required"],
+                             "statements": [item["properties"].get("kind", {}).get("const", "step") for item in body]}
+        for item in body:
+            name = item["properties"].get("kind", {}).get("const", "step")
+            fields = {key: detail.get("enum") or detail.get("const") or detail.get("type") or "value"
+                      for key, detail in item["properties"].items()}
+            records[name] = {"required": item["required"], "fields": fields}
+    return {"intentVersions": versions, "statementForms": records}
+
+
 def model_messages(payload):
-    """All goals and decision turns use the same complete public contract."""
-    inputs = payload["input"].copy()
+    inputs = dict(payload["input"])
     request = inputs.pop("request")
-    def compact(value):
-        return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
-    return [{"role": "system", "content": payload["instructions"] +
-             "\nReturn a single JSON object. Response schema:\n" + compact(payload["output_schema"])},
-            {"role": "user", "content": compact({**inputs, "request": request})}]
+    guide = intent_guide(payload["output_schema"])
+    if guide is None:
+        # Older and non-dialogue protocols can supply an independent schema of any shape.
+        return [{"role": "system", "content": payload["instructions"] +
+                 "\nReturn a single JSON object. Response schema:\n" + compact(payload["output_schema"])},
+                {"role": "user", "content": compact({**inputs, "request": request})}]
+    catalog = inputs.pop("capabilityCatalog")
+    bindings = inputs.pop("moduleBindings", None)
+    operations = [[row["capability"], row.get("description", ""), row.get("requiredParams", []),
+                   row.get("optionalParams", []), row.get("loweringStrategy", "")] for row in catalog]
+    registry = {"operations [name, meaning, required params, optional params, lowering strategy]": operations}
+    if bindings is not None:
+        # This is the installed Action inventory, including actual input/output types and system configuration.
+        # Older compilers with incomplete binding metadata retain the original module contracts as well.
+        registry["actions"] = [{k: row[k] for k in ("uses", "capabilities", "requiredSystemConfig", "inputs", "outputs",
+                                                    "requiredInputs", "sensitiveInputs", "additionalParams", "continuity") if k in row}
+                               for row in bindings]
+        if bindings and all("outputs" in row for row in bindings):
+            inputs.pop("capabilityContracts", None)
+    if "capabilityContracts" in inputs:
+        registry["moduleContracts"] = inputs.pop("capabilityContracts")
+    instructions = payload["instructions"] + (
+        "\nProduce a compact proposal. normalizedIntent has intentVersion, kind=FlowIntentDocument, name, workflows. "
+        "A workflow has a name, a kind (CUSTOM for mixed work), and steps or body according to its version. "
+        "Use exact resource names in params; name the produced values and use ref:NAME for consumers. "
+        "requires identifies prerequisite step IDs. Place failure-only work inside its own region. "
+        'For example, {"kind":"operation","id":"pack","capability":"PACKAGE","params":{"artifact":"bundle"},'
+        '"produces":["package_out"]} performs an action in a 3.1 body. '
+        "A kind=value statement assigns local data. An object nested in its value is literal data, "
+        "even if it contains action names. Describe requested work with operation statements. "
+        "Use value/merge for actual data bindings and joined results. "
+        "Plan unbound semantic operations directly from the catalog; supply uses only for an installed action. "
+        "Planning is independent of target export and operational credentials. The catalog's approval-gate "
+        "is a blocking human decision: make it a separate operation and give the protected operation its ID "
+        "in requires. Refusal stops that path. Do not ask for the human's decision during authoring. "
+        "For example, a packaging step can produce [\"package_out\"]. A gate after packaging requires "
+        "[\"pack\"]. A later release requires both [\"pack\",\"gate\"] and can use artifact=ref:package_out. "
+        "These are examples of two different relationships: prerequisites and actual produced values. "
+        "Use only operations and values called for by the ticket. Use failure.stopOnError=true for stopping "
+        "after failure, and attempt.onFailure with disposition=propagate for failure-only work. "
+        "An on-demand workflow does not need a date. "
+        "Ask only about a necessary authoring decision missing from the ticket and all prior answers. "
+        "Use a cannot-plan reply if you cannot preserve the requested behavior. "
+        "Return {\"normalizedIntent\":{...}} for a complete draft. The local provider adds the mandatory "
+        "report envelope with unmeasured confidence. Ask one concise question per missing decision. Give a concise, specific reason for actual "
+        "representability limits.\nInstalled Intent shapes:\n" + compact(guide))
+    # Original request context, scope, compiler feedback and every answer remain caller data.
+    context = {"registry": registry, **inputs, "request": {k: v for k, v in request.items() if k != "userText"}}
+    return [{"role": "system", "content": instructions},
+            {"role": "user", "content": compact(context) + "\n\n" + request["userText"]}]
 
 
-def completion_result(choice, dialogue):
-    if dialogue is not None and choice["finish_reason"] == "length":
-        return {"kind": "cannot-plan", "reason": "The local model reached its output token limit before completing the plan."}
+def flat_grammar_references(schema):
+    """Give each referenced definition one unique GBNF-safe name, including recursive versions."""
+    names = {}
+    definitions = {}
+
+    def rewrite(node):
+        if isinstance(node, list):
+            return [rewrite(item) for item in node]
+        if not isinstance(node, dict):
+            return node
+        rewritten = {k: rewrite(v) for k, v in node.items() if k not in ("$defs", "$ref")}
+        if "$ref" in node:
+            reference = node["$ref"]
+            if not reference.startswith("#/"):
+                raise ValueError("Expected a local JSON schema reference for constrained generation.")
+            if reference not in names:
+                name = names[reference] = f"flow-definition-{len(names)}"
+                target = schema
+                for segment in reference[2:].split("/"):
+                    target = target[segment.replace("~1", "/").replace("~0", "~")]
+                definitions[name] = rewrite(target)
+            rewritten["$ref"] = "#/$defs/" + names[reference]
+        return rewritten
+
+    result = rewrite(schema)
+    if definitions:
+        result["$defs"] = definitions
+    return result
+
+
+def operation_forms(operation, catalog, bindings):
+    """Constrain the full Intent operation with the same capability/action inventory as the compiler."""
+    value = operation["properties"]["params"]["additionalProperties"]
+    actions = {}
+    for binding in bindings:
+        for capability in binding["capabilities"]:
+            actions.setdefault(capability, []).append(binding)
+    # Combine capabilities only when all their parameter and binding requirements agree.
+    groups = {}
+    for row in catalog:
+        cap = row["capability"]
+        if cap == "SCHEDULE":
+            continue
+        required = set(row["requiredParams"])
+        public = (required | set(row["optionalParams"])) - set(row.get("bindingOnlyParams", []))
+        if required <= public:
+            signature = (None, tuple(sorted(required)), tuple(sorted(public)), cap == "CUSTOM")
+            groups.setdefault(signature, []).append(cap)
+        for binding in actions.get(cap, []):
+            required_bound = required | set(binding["requiredInputs"]) | {"system"}
+            fields = required_bound | public | set(binding["inputs"])
+            signature = (binding["uses"], tuple(sorted(required_bound)), tuple(sorted(fields)), binding["additionalParams"])
+            groups.setdefault(signature, []).append(cap)
+    choices = []
+    for (uses, required, fields, additional), capabilities in groups.items():
+        properties = dict(operation["properties"])
+        properties["capability"] = {"enum": sorted(capabilities)}
+        properties["params"] = {"type": "object", "properties": {field: value for field in fields},
+                                "required": list(required), "additionalProperties": value if additional else False}
+        required_fields = list(operation["required"])
+        if uses:
+            properties["uses"] = {"const": uses}
+            properties["params"]["properties"]["system"] = {"type": "string", "minLength": 1}
+            required_fields.append("uses")
+        else:
+            del properties["uses"]
+        if required:
+            required_fields.append("params")
+        choices.append({**operation, "properties": properties, "required": required_fields})
+    return {"oneOf": choices}
+
+
+def dialogue_grammar(schema, catalog, bindings=None):
+    """Use the installed public contract as a decoding guide for ordinary authoring sessions."""
+    if not any(option.get("properties", {}).get("kind") == {"const": "clarify"} for option in schema.get("oneOf", [])):
+        return None  # Other protocols keep their existing JSON object decoding.
+    capabilities = sorted({entry["capability"] for entry in catalog if entry["capability"] != "SCHEDULE"})
+    typed_inventory = (bindings is not None and all({"requiredParams", "optionalParams"} <= row.keys() for row in catalog)
+                       and all({"uses", "capabilities", "inputs", "requiredInputs", "additionalParams"} <= row.keys()
+                               for row in bindings))
+
+    def supported(node):
+        if not isinstance(node, dict):
+            return node
+        # Negations and unanchored patterns are unsupported. Large bounds expand into costly
+        # repetition rules. The host and compiler still enforce the unmodified contract.
+        result = dict(node)
+        result.pop("not", None)
+        if "pattern" in node and not (node["pattern"].startswith("^") and node["pattern"].endswith("$")):
+            del result["pattern"]
+            if node["pattern"] == r"\S":
+                result["minLength"] = max(1, result.get("minLength", 0))
+        if node.get("maxItems", 0) > 64:
+            del result["maxItems"]
+        for key in ("properties", "$defs"):
+            if key in node:
+                result[key] = {name: supported(value) for name, value in node[key].items()}
+        # Only Intent operation records require both an ID and a semantic capability.
+        if capabilities and {"id", "capability"} <= set(node.get("required", ())):
+            result["properties"]["capability"] = {"enum": capabilities}
+            if typed_inventory and {"uses", "params"} <= result["properties"].keys():
+                return operation_forms(result, catalog, bindings)
+        for key in ("oneOf", "anyOf", "allOf"):
+            if key in node:
+                result[key] = [supported(value) for value in node[key]]
+        for key in ("items", "additionalProperties"):
+            if key in node:
+                result[key] = supported(node[key])
+        return result
+    guide = supported(schema)
+    for form in guide["oneOf"]:
+        if "normalizedIntent" in form.get("properties", {}) and "report" in form.get("required", ()):
+            form["required"] = [name for name in form["required"] if name != "report"]
+    return flat_grammar_references(guide)
+
+
+def native_dialogue_grammar(schema):
+    """Keep the exact dialogue length limits within llama.cpp's grammar parser depth."""
+    from llama_cpp import LlamaGrammar
+    from llama_cpp.llama_grammar import json_schema_to_gbnf
+
+    # The Python converter represents a bounded string by nesting one optional per character.
+    # Match its emitted primitive rule by content and use llama.cpp's native counted repetition.
+    # Comparing the complete emitted rule leaves every other schema constraint unchanged.
+    replacements = {}
+    for form in schema["oneOf"]:
+        fields = form.get("properties", {})
+        text = fields.get("reason") or fields.get("questions", {}).get("items", {}).get("properties", {}).get("question")
+        if not text or text.get("type") != "string" or text.get("maxLength", 0) <= 64:
+            continue
+        primitive = json_schema_to_gbnf(json.dumps(text))
+        original = next(line.removeprefix("root ::= ") for line in primitive.splitlines() if line.startswith("root ::= "))
+        bounds = f"{{{text.get('minLength', 0)},{text['maxLength']}}}"
+        replacements[original] = r'"\"" char' + bounds + r' "\"" space'
+    lines = []
+    # The converter enforces a single object-key order. With the host's canonical
+    # alphabetical order, choosing 'id' first silently eliminates operation and
+    # attempt alternatives. Select the statement kind before committing to fields.
+    field_order = ["intentVersion", "kind", "id", "capability", "name", "workflows", "when", "then", "otherwise",
+                   "body", "onFailure", "disposition", "uses", "params", "produces", "requires"]
+    for line in json_schema_to_gbnf(json.dumps(schema), prop_order=field_order).splitlines():
+        name, separator, rule = line.partition(" ::= ")
+        lines.append(name + separator + replacements.get(rule, rule))
+    return LlamaGrammar.from_string("\n".join(lines), verbose=False)
+
+
+def complete_full_proposal(result, request):
+    """Attach the protocol report when the model supplied just the complete intent."""
+    if not isinstance(result, dict) or set(result) != {"normalizedIntent"}:
+        return result
+    return {**result, "report": {"mode": request.get("mode", "DRAFT"),
+                                 "classification": {"type": "workflow", "confidence": 0},
+                                 "confidence": {field: 0 for field in
+                                                ("overall", "intentType", "entities", "dependencies", "safety")},
+                                 "explanation": ["The model authored the intent. The local provider supplied the report. "
+                                                 "Confidence is unmeasured."]}}
+
+
+def completion_result(choice, dialogue, output_schema=None):
+    if choice["finish_reason"] == "length":
+        reason = "The local model reached its output token limit before completing the plan."
+        alternatives = (output_schema or {}).get("oneOf", [])
+        if dialogue is not None or any(option.get("properties", {}).get("kind") == {"const": "cannot-plan"}
+                                       for option in alternatives):
+            return {"kind": "cannot-plan", "reason": reason}
+        raise ValueError(reason)
     value = json.loads(choice["message"]["content"])
     return dialogue.reply(value) if dialogue is not None else value
+
+
+def authored_profile(profile, inputs):
+    if profile == "full":
+        return profile
+    scope = inputs.get("infrastructureScope")
+    if scope:
+        if profile in ("operations", "staged") and any(step.get("regionPath") for step in scope.get("operations", [scope])):
+            return "full"
+        return "source"
+    if profile == "staged" and ("sourceOperation" in inputs or "sourceSequence" in inputs):
+        from operations_profile import bound_choices
+        operations = inputs["sourceSequence"] if "sourceSequence" in inputs else [inputs["sourceOperation"]]
+        catalog = {row["capability"]: row for row in inputs["capabilityCatalog"]}
+        choices = list(bound_choices(catalog, inputs["moduleBindings"]))
+        if operations and all(any(choice.selector["capability"] == operation["capability"] and
+                                  set(choice.required) <= operation["parameters"].keys() <= choice.fields.keys()
+                                  for choice in choices) for operation in operations):
+            return "source"
+    if profile in ("bindings", "bindings-v3") and ("sourceOperation" in inputs or "sourceSequence" in inputs):
+        return "source"
+    return profile
+
+
+def staged_completion(llm, payload, output_tokens=2048):
+    from llama_cpp import LlamaGrammar
+    from staged_profile import (ClauseCorrection, ClauseSelection, InvalidClauseDecision, MAX_STATEMENTS,
+                                OperationFields, SlotArguments, StagedDialogue, terminal)
+
+    outline = StagedDialogue(payload)
+    clauses = ClauseSelection(outline)
+    dialogue = clauses if len(clauses.clauses) > 1 else outline
+    usage = {"prompt_tokens": 0, "completion_tokens": 0}
+    if len(clauses.clauses) > min(MAX_STATEMENTS, output_tokens):
+        return {"kind": "cannot-plan", "reason": "The number of source sentences exceeds the local "
+                "workflow or output budget."}, usage, "staged-input-limit"
+    while True:
+        remaining = output_tokens - usage["completion_tokens"]
+        grammar = LlamaGrammar.from_json_schema(json.dumps(dialogue.schema()), verbose=False)
+        answer = llm.create_chat_completion(dialogue.messages(), grammar=grammar,
+                                            temperature=0, seed=42, max_tokens=remaining)
+        for key in usage:
+            usage[key] += answer["usage"][key]
+        choice = answer["choices"][0]
+        if choice["finish_reason"] == "length":
+            return completion_result(choice, dialogue), usage, answer["id"]
+        try:
+            value = json.loads(choice["message"]["content"])
+            if isinstance(dialogue, SlotArguments):
+                result = dialogue.accept(value)
+                if result is not None:
+                    result = complete_full_proposal(result, payload["input"]["request"])
+                    if "report" in result:
+                        result["report"]["explanation"] = [
+                            "The model selected the operation outline and grounded its parameters. The local provider "
+                            "constructed the Intent from those decisions. Confidence is unmeasured."]
+                    return result, usage, answer["id"]
+            else:
+                if result := terminal(value, outline.arguments.texts):
+                    return result, usage, answer["id"]
+                if dialogue is clauses:
+                    try:
+                        dialogue = clauses.next(value)
+                    except InvalidClauseDecision as error:
+                        dialogue = ClauseCorrection(clauses, value, error)
+                else:
+                    dialogue = outline.details(value) if dialogue is outline else dialogue.next(value)
+                if isinstance(dialogue, OperationFields):
+                    dialogue = SlotArguments(dialogue)
+        except ValueError as error:
+            return {"kind": "cannot-plan", "reason": str(error)}, usage, answer["id"]
+        if usage["completion_tokens"] >= output_tokens:
+            return {"kind": "cannot-plan", "reason": "The local model exhausted its output token budget "
+                    "before binding the operation arguments."}, usage, answer["id"]
 
 
 def generate(model, profile):
@@ -156,31 +464,41 @@ def generate(model, profile):
     model_id = model_identity(model)
     if payload["schema"] != "command-reasoning/v2" or payload["model"] != model_id:
         raise ValueError("Provider protocol or GGUF digest changed.")
-    dialogue = None
-    if profile != "full":
-        if profile in ("bindings", "bindings-v3") and any(k in payload["input"] for k in ("sourceOperation", "sourceSequence", "infrastructureScope")):
-            from operations_profile import SourceOperationDialogue
-            dialogue = SourceOperationDialogue(payload)
-        elif profile == "bindings-v3":
-            from binding_profile import BindingDialogue
-            dialogue = BindingDialogue(payload)
-        else:
-            from operations_profile import OperationDialogue
-            dialogue = OperationDialogue(payload, bindings=profile == "bindings")
-        decoding = {"grammar": LlamaGrammar.from_json_schema(json.dumps(dialogue.schema()), verbose=False)}
-        messages = dialogue.messages()
-    else:
-        decoding = {"response_format": {"type": "json_object"}}
-        messages = model_messages(payload)
+    profile = authored_profile(profile, payload["input"])
     llm = Llama(model_path=str(model), n_ctx=16384, n_threads=min(4, os.cpu_count() or 1),
                 n_threads_batch=min(4, os.cpu_count() or 1), verbose=False)
-    answer = llm.create_chat_completion(messages, **decoding,
-                                        temperature=0, seed=42, max_tokens=2048)
-    result = completion_result(answer["choices"][0], dialogue)
-    usage = answer["usage"]
+    if profile == "staged":
+        result, usage, request_id = staged_completion(llm, payload)
+    else:
+        dialogue = None
+        schema = None
+        if profile != "full":
+            if profile == "source":
+                from operations_profile import SourceOperationDialogue
+                dialogue = SourceOperationDialogue(payload)
+            elif profile == "bindings-v3":
+                from binding_profile import BindingDialogue
+                dialogue = BindingDialogue(payload)
+            else:
+                from operations_profile import OperationDialogue
+                dialogue = OperationDialogue(payload, bindings=profile == "bindings")
+            decoding = {"grammar": LlamaGrammar.from_json_schema(json.dumps(dialogue.schema()), verbose=False)}
+            messages = dialogue.messages()
+        else:
+            schema = dialogue_grammar(payload["output_schema"], payload["input"]["capabilityCatalog"],
+                                      payload["input"].get("moduleBindings"))
+            decoding = ({"grammar": native_dialogue_grammar(schema)}
+                        if schema else {"response_format": {"type": "json_object"}})
+            messages = model_messages(payload)
+        answer = llm.create_chat_completion(messages, **decoding,
+                                            temperature=0, seed=42, max_tokens=2048)
+        result = completion_result(answer["choices"][0], dialogue, payload["output_schema"])
+        if schema:
+            result = complete_full_proposal(result, payload["input"]["request"])
+        usage, request_id = answer["usage"], answer["id"]
     print(json.dumps({"schema": "command-reasoning/v2", "result": result,
                       "usage": {"input_tokens": usage["prompt_tokens"], "output_tokens": usage["completion_tokens"]},
-                      "provider": {"id": "local-gguf", "model": model_id, "request_id": answer["id"]}}))
+                      "provider": {"id": "local-gguf", "model": model_id, "request_id": request_id}}))
 
 
 def main():
@@ -196,9 +514,9 @@ def main():
     setup.add_argument("--out", type=Path, default=default_config)
     inference = commands.add_parser("generate")
     inference.add_argument("model", type=Path)
-    setup.add_argument("--profile", choices=("full", "operations", "bindings", "bindings-v3"),
+    setup.add_argument("--profile", choices=("full", "operations", "bindings", "bindings-v3", "staged"),
                        help="Defaults to operations for a downloaded example and full for an existing model file")
-    inference.add_argument("--profile", choices=("full", "operations", "bindings", "bindings-v3"), default="full")
+    inference.add_argument("--profile", choices=("full", "operations", "bindings", "bindings-v3", "staged"), default="full")
     args = parser.parse_args()
     try:
         if args.command == "configure":

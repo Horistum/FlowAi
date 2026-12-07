@@ -10,6 +10,8 @@ from pathlib import Path
 import re
 
 MAX_BYTES = 2_000_000
+MAX_JSON_DEPTH = 64
+MAX_COLLECTION_ITEMS = 10_000
 PROMPT_VERSION = "bounded-authoring/5"
 INSTRUCTIONS = """Author a complete replacement Flow proposal response as JSON, using only the
 provided public Intent schema and capability contracts. The original request is
@@ -83,9 +85,9 @@ def loads(data):
     try:
         value = json.loads(data, object_pairs_hook=pairs, parse_constant=bad_number, parse_float=parse_decimal)
         def bounded(node, depth=0):
-            require(depth <= 64, "JSON nesting exceeds host limit")
+            require(depth <= MAX_JSON_DEPTH, "JSON nesting exceeds host limit")
             if isinstance(node, (dict, list)):
-                require(len(node) <= 10000, "JSON collection exceeds host limit")
+                require(len(node) <= MAX_COLLECTION_ITEMS, "JSON collection exceeds host limit")
                 for item in node.values() if isinstance(node, dict) else node:
                     bounded(item, depth + 1)
         bounded(value)
@@ -176,10 +178,15 @@ def reservation(config):
     return i + o, priced_usage(config, i, o)
 
 
+# Versions 6 and 7 are generated exclusively from the source grammar.
+SELECTED_OPERATION_VERSIONS = (5, 8)
+INDEPENDENT_REQUIREMENTS_VERSIONS = (1, 2, 3, 4, *SELECTED_OPERATION_VERSIONS)
+
+
 def requirements(data, request):
     value = loads(data)
     keys(value, ("formatVersion", "request", "origin", "confirmation", "requirements"), ("reviewerId",))
-    require(type(value["formatVersion"]) is int and value["formatVersion"] in (1, 2, 3, 4, 5, 6, 7) and value["request"] == request,
+    require(type(value["formatVersion"]) is int and value["formatVersion"] in (*INDEPENDENT_REQUIREMENTS_VERSIONS, 6, 7) and value["request"] == request,
             "Requirements must retain the complete original request")
     if value["formatVersion"] in (6, 7):
         require(value["origin"] == "SOURCE_DECLARED" and value["confirmation"] == "SOURCE_DEFINED" and
@@ -236,7 +243,12 @@ def validate_goal_context(request, root):
     fields = spec["context"]["properties"]
     keys(context, (), fields)
     for name, value in context.items():
-        if fields[name].get("type") == "object":
+        if name == "operationScope":
+            keys(value, ("subject", "implementation"))
+            require(isinstance(value["implementation"], str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,79}", value["implementation"])
+                    and isinstance(value["subject"], str) and 0 < len(value["subject"]) <= 160 and value["subject"].strip()
+                    and value["subject"].isprintable(), "Invalid operation scope")
+        elif fields[name].get("type") == "object":
             require(isinstance(value, dict) and all(isinstance(v, str) for v in value.values()),
                     "Request context requires a map of string values")
         else:
@@ -262,7 +274,9 @@ def public_contracts(root):
     schema = proposal["properties"]["response"]
     definitions = schema.setdefault("$defs", {})
     versions = []
-    for alternative in schema["properties"]["normalizedIntent"]["oneOf"]:
+    intent = schema["properties"]["normalizedIntent"]
+    canonical_kinds = intent.pop("x-flow-canonical-workflow-kinds", None)
+    for alternative in intent["oneOf"]:
         keys(alternative, ("$ref",))
         name = alternative["$ref"]
         require(isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*\.json", name)
@@ -271,11 +285,15 @@ def public_contracts(root):
         version = document["properties"]["intentVersion"]["const"]
         require(isinstance(version, str) and version not in versions, "Ambiguous Intent version")
         versions.append(version)
+        workflow_kind = document.get("$defs", {}).get("workflow", {}).get("properties", {}).get("kind", {})
+        if canonical_kinds and workflow_kind.get("type") == "string":
+            # Constrain newly generated output. The source loader also accepts historical spellings.
+            workflow_kind.setdefault("enum", canonical_kinds)
         definitions[name] = _embed_intent(document, name)
         alternative["$ref"] = "#/$defs/" + name
     modules = {p.name: p.read_text(encoding="utf-8") for p in sorted((root / "modules").glob("*.yaml"))}
     require(bool(modules), "Public module contracts are missing")
-    result = {"outputSchema": schema, "modules": modules, "proposalSchemaVersion": 1, "reviewSchemaVersion": 2, "intentVersions": versions, "requirementsVersions": [1, 2, 3, 4, 5]}
+    result = {"outputSchema": schema, "modules": modules, "proposalSchemaVersion": 1, "reviewSchemaVersion": 2, "intentVersions": versions, "requirementsVersions": list(INDEPENDENT_REQUIREMENTS_VERSIONS)}
     require(len(canonical(result)) <= MAX_BYTES, "Public contracts exceed host limit")
     return result
 

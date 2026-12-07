@@ -35,15 +35,18 @@ class GroundedArguments:
             starts, ends = set(), set()
             for match in re.finditer(r"\S+", text):
                 word = match.group()
-                bare = word.lstrip('([{"\'').rstrip('.,:;!?)]}"\'')
+                bare = word.lstrip("([{\"'`«‹„“‘‚「『").rstrip(".,:;!?)]}\"'`»›“”‘’」』")
                 if bare:
                     start = match.start() + word.index(bare)
                     starts.update((match.start(), start))
                     ends.update((match.end(), start + len(bare)))
                     self.atoms.add(bare)
             self.spans.append((text, starts, ends))
-            for match in re.finditer(r'''"([^"\n]+)"|(?<!\w)'([^'\n]+)'(?!\w)''', text):
-                self.atoms.add(match.group(1) or match.group(2))
+            for opening, closing in (('"', '"'), ("'", "'"), ("`", "`"), ("«", "»"), ("‹", "›"),
+                                     ("„", "“"), ("“", "”"), ("‚", "‘"), ("‘", "’"), ("「", "」"), ("『", "』")):
+                quoted = rf"(?<!\w){re.escape(opening)}([^{re.escape(closing)}\n]+){re.escape(closing)}(?!\w)"
+                for match in re.finditer(quoted, text):
+                    self.atoms.add(match.group(1))
         self.atoms.discard("")
 
     def _index(self, value, path):
@@ -73,6 +76,9 @@ class GroundedArguments:
         # Constrain the decoder before asking the model for a value. A word
         # such as "local" can be a text argument but cannot be a Boolean.
         missing = missing or record({"ask": {"type": "string", "minLength": 1}})
+        return {"argument": self.schema(missing), "booleanArgument": self.boolean_definition(missing)}
+
+    def boolean_definition(self, missing):
         forms = []
         values = sorted(self.atoms & {"true", "false"})
         if values:
@@ -82,7 +88,7 @@ class GroundedArguments:
         if pointers:
             forms.append(record({"context": {"enum": pointers}}))
         forms.append(missing)
-        return {"argument": self.schema(missing), "booleanArgument": {"oneOf": forms}}
+        return {"oneOf": forms}
 
     def resolve(self, ref):
         if isinstance(ref, str) and ref in self.atoms:
@@ -206,12 +212,15 @@ class OperationDialogue:
         catalog = {entry["capability"]: entry for entry in self.inputs["capabilityCatalog"]}
         scope = self.inputs.get("infrastructureScope")
         if scope:
-            catalog = {key: entry for key, entry in catalog.items() if key == scope["requiredCapability"]}
+            scoped_steps = scope.get("operations", [scope])
+            selected_capabilities = {step["requiredCapability"] for step in scoped_steps}
+            catalog = {key: entry for key, entry in catalog.items() if key in selected_capabilities}
         self.capabilities = catalog
         if bindings:
             self.actions = {action["uses"]: action for action in self.inputs["moduleBindings"]}
             if scope:
-                self.actions = {k: v for k, v in self.actions.items() if k == scope["selectedBinding"]}
+                selected_actions = {step["selectedBinding"] for step in scoped_steps}
+                self.actions = {k: v for k, v in self.actions.items() if k in selected_actions}
             choices = list(bound_choices(catalog, self.actions.values()))
         else:
             choices = []
@@ -303,20 +312,21 @@ class OperationDialogue:
             )
         return self.conversation(directions + examples + "\nAvailable operations:\n" + "\n".join(rows))
 
-    def conversation(self, instructions):
+    def conversation(self, instructions, *, goal=None):
         request = self.inputs["request"]
         context = {"context": request["context"], "previousResponse": self.inputs["previousResponse"],
                    "compilerFeedback": self.inputs["compilerFeedback"]}
         if "infrastructureScope" in self.inputs:
             context["infrastructureScope"] = self.inputs["infrastructureScope"]
         background = {k: v for k, v in context.items() if v}
-        goal = request["userText"]
+        if goal is None:
+            goal = request["userText"]
         if background:
             goal = "Session data: " + json.dumps(background, ensure_ascii=False) + "\n\n" + goal
         messages = [{"role": "system", "content": instructions},
                     {"role": "user", "content": goal}]
         for answer in self.inputs["userAnswers"]:
-            messages.extend([{"role": "assistant", "content": answer["question"]},
+            messages.extend([{"role": "assistant", "content": answer.get("question") or "Additional input for this goal?"},
                              {"role": "user", "content": answer["answer"]}])
         return messages
 
@@ -329,10 +339,12 @@ class OperationDialogue:
             {"id": f"decision-{i}", "question": q} for i, q in enumerate(questions, 1)]}
 
     def argument_value(self, choice, key, ref):
+        return self.validate_value(choice, key, self.arguments.resolve(ref))
+
+    def validate_value(self, choice, key, raw):
         field_type = choice.fields[key]
-        raw = self.arguments.resolve(ref)
         value = typed_literal(raw, field_type)
-        if self.bindings:
+        if "uses" in choice.selector:
             # Older saved v2 inventories predate literalKinds. Their compiler
             # still reviews the candidate with the contracts pinned to the run.
             kinds = self.actions[choice.selector["uses"]].get("literalKinds")
@@ -416,18 +428,34 @@ class SourceOperationDialogue(OperationDialogue):
     def __init__(self, payload):
         super().__init__(payload, bindings=True)
         self.sequence = "sourceSequence" in self.inputs
+        self.needs_regions = False
         if scope := self.inputs.get("infrastructureScope"):
-            operations = [{"capability": scope["requiredCapability"], "parameters": scope["parameters"]}]
+            self.sequence = "operations" in scope
+            self.needs_regions = any(step.get("regionPath") for step in scope.get("operations", [scope]))
+            operations = [{"capability": step["requiredCapability"], "parameters": step["parameters"],
+                           "uses": step["selectedBinding"], "valueFrom": step.get("valueFrom", {})} for step in scope.get("operations", [scope])]
         else:
             operations = self.inputs["sourceSequence"] if self.sequence else [self.inputs["sourceOperation"]]
         self.steps = {}
         for index, operation in enumerate(operations, 1):
-            params = operation["parameters"]
+            params = operation["parameters"].keys() | operation.get("valueFrom", {}).keys()
             choices = {(c.selector["uses"], c.selector["systemType"]): c for c in self.catalog.values()
-                       if c.selector["capability"] == operation["capability"] and set(c.required) <= params.keys() <= c.fields.keys()}
+                       if c.selector["capability"] == operation["capability"] and
+                       (not scope or c.selector["uses"] == operation["uses"]) and set(c.required) <= params <= c.fields.keys()}
             self.steps[f"step{index}"] = (operation, choices)
 
+    def argument_value(self, choice, key, ref):
+        if "infrastructureScope" in self.inputs:
+            # reply() constructs these inputs solely from retained, checked operator decisions.
+            if "valueFrom" in ref:
+                edge = ref["valueFrom"]
+                return f"ref:step_{edge['step']}.{edge['output']}"
+            return self.validate_value(choice, key, literal_value(ref["quote"]))
+        return super().argument_value(choice, key, ref)
+
     def schema(self):
+        if self.needs_regions:
+            return record({"unavailable": {"const": True}})
         fields = {}
         for key, (_, choices) in self.steps.items():
             if not choices:
@@ -437,6 +465,8 @@ class SourceOperationDialogue(OperationDialogue):
         return record(fields) if self.sequence else fields["step1"]
 
     def messages(self):
+        if self.needs_regions:
+            return self.conversation("This binding profile emits linear workflows. Structured control regions need the full profile. Return unavailable.")
         if not self.sequence:
             operation, choices = self.steps["step1"]
             return self.conversation(
@@ -450,6 +480,8 @@ class SourceOperationDialogue(OperationDialogue):
                                  "If any step has no choice, return unavailable.\n" + "\n".join(rows))
 
     def reply(self, result):
+        if self.needs_regions:
+            return {"kind": "cannot-plan", "reason": "The scoped control regions require the full profile."}
         missing = [operation["capability"] for operation, choices in self.steps.values() if not choices]
         if missing and result == {"unavailable": True}:
             return {"kind": "cannot-plan", "reason": "No eligible installed literal binding for " + ", ".join(missing) + "."}
@@ -465,7 +497,10 @@ class SourceOperationDialogue(OperationDialogue):
             if choice is None:
                 raise ValueError("Unknown implementation selection for the source operation")
             params = {name: {"quote": value} for name, value in operation["parameters"].items()}
-            steps.append({**choice.selector, "params": params, "after": [len(steps)] if steps else []})
+            references = operation.get("valueFrom", {})
+            params.update({field: {"valueFrom": source} for field, source in references.items()})
+            after = sorted({len(steps), *(source["step"] for source in references.values())}) if steps else []
+            steps.append({**choice.selector, "params": params, "after": after})
         reply = super().reply({"summary": self.inputs["request"]["userText"], "questions": [], "steps": steps})
         if "report" in reply:
             reply["report"]["explanation"] = ["The captured source and operator decisions supplied the operations, literal arguments and order. "

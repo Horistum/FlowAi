@@ -49,7 +49,7 @@ class AdapterCapabilityBindingMigrationAuthorityTests {
     private fun withBindingFixture(block: (File) -> Unit) {
         val root = createTempDirectory("flow-si03-binding").toFile()
         File("modules").copyRecursively(File(root, "modules"), overwrite = true)
-        listOf(AdapterCapabilityBindingLoader.C04_FROZEN_PATH, AdapterCapabilityBindingLoader.PATH).forEach { path ->
+        listOf(AdapterCapabilityBindingLoader.C04_FROZEN_PATH, AdapterCapabilityBindingLoader.PATH, AdapterCapabilityBindingLoader.ADDITIONS_PATH).forEach { path ->
             val source = File(path)
             val target = File(root, path)
             target.parentFile.mkdirs()

@@ -21,19 +21,25 @@ def child_blocks(statement):
     return [key for key in ("then", "otherwise", "body", "onFailure") if isinstance(statement.get(key), list)]
 
 
-def proposed_arguments(intent, capabilities):
-    """Describe the authored literals for a mismatch without using them to judge fidelity."""
-    def operations(statements):
+def workflow_operations(workflow):
+    """Visit authored operations, including both ordinary and failure paths."""
+    def visit(statements):
         for statement in statements:
-            if statement.get("capability") in capabilities:
+            if "capability" in statement:
                 yield statement
             for key in child_blocks(statement):
-                yield from operations(statement[key])
+                yield from visit(statement[key])
 
+    yield from visit(workflow.get("body", workflow.get("steps", [])))
+
+
+def proposed_arguments(intent, capabilities):
+    """Describe the authored literals for a mismatch without using them to judge fidelity."""
     for workflow in intent["workflows"]:
-        for step in operations(workflow.get("body", workflow.get("steps", []))):
-            yield (f"{display_value(workflow['name'])}/{display_value(step['id'])} "
-                   + describe_selector({"capability": step["capability"], "parameters": step.get("params", {})}))
+        for step in workflow_operations(workflow):
+            if step["capability"] in capabilities:
+                yield (f"{display_value(workflow['name'])}/{display_value(step['id'])} "
+                       + describe_selector({"capability": step["capability"], "parameters": step.get("params", {})}))
 
 
 def load_session(directory):
@@ -54,6 +60,11 @@ def session_view(directory, state):
         return release_reference.view(directory, request)
     result = {"goal": request["userText"], "status": state["status"], "provider": state["provider"],
               "evidenceKind": state["evidenceKind"]}
+    if state.get("reviewerRevisions"):
+        result["reviewerRevisions"] = len(state["reviewerRevisions"])
+    answered = len(state.get("answers", [])) - len(state.get("reviewerRevisions", []))
+    if answered:
+        result["answeredDecisions"] = answered
     if review := state.get("infrastructureReview"):
         result["infrastructureScope"] = review["scope"]
         if state["status"] == infrastructure.READY:

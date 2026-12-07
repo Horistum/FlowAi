@@ -8,7 +8,7 @@ from __future__ import annotations
 import copy
 
 from . import discovery_bindings, investigation
-from .contracts import MAX_BYTES, canonical, digest, keys, nonblank, require
+from .contracts import MAX_BYTES, SELECTED_OPERATION_VERSIONS, canonical, digest, keys, nonblank, require
 
 VERSION = "authoring-investigation/3"
 INSTRUCTIONS = """Use authoring-investigation/3. Start from the original request, allowed
@@ -41,8 +41,8 @@ Changed sources invalidate this run. No shell, network or write tool is availabl
 
 
 def prepare(action, ledger, original, catalog, run_id):
-    require(original["formatVersion"] == 5,
-            "Reviewed discovery requires explicit requirements version 5; implicit migration is forbidden")
+    require(original["formatVersion"] in SELECTED_OPERATION_VERSIONS,
+            "Reviewed discovery requires explicit requirements version 5 or 8; implicit migration is forbidden")
     interpretation = action["interpretation"]
     keys(interpretation, ("summary", "bindings"))
     nonblank(interpretation["summary"])

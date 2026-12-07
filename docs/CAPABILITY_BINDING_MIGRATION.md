@@ -38,7 +38,7 @@ The reference `checkout-build-image` flow proves that canonical capability, cano
 
 ## Adapter-owned certification manifest
 
-The original A0.3/C0.4 evidence remains frozen at `adapters/bindings/builtin-capability-bindings.yaml` version `1.0`. Post-C1 SI-03 current evidence lives at `adapters/bindings/builtin-capability-bindings-v1.1.yaml`; the exact migration is documented in `docs/CANONICAL_TECHNOLOGY_NEUTRALITY.md` and is machine-checked rather than rewriting the historical file.
+The original A0.3/C0.4 evidence remains frozen at `adapters/bindings/builtin-capability-bindings.yaml` version `1.0`. The SI-03 migration produced the v1.1 baseline at `adapters/bindings/builtin-capability-bindings-v1.1.yaml`. The active catalog combines that baseline with `adapters/bindings/authoring-bindings-v1.2.yaml` for the Helm render and Kubernetes lookup. The migration check and the full-catalog check run separately. See [Canonical technology neutrality](CANONICAL_TECHNOLOGY_NEUTRALITY.md).
 
 The current binding document contains exactly one record for every built-in `implements` claim.
 

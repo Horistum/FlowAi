@@ -45,7 +45,7 @@ internal object StandardCliCommands {
                 if (args.has(CliFlagOption.EXPLAIN)) output.section("FLOW SOURCE GOAL COVERAGE", listOf(coverage))
                 else output.section("FLOW SOURCE GOAL CONTRACT", listOfNotNull(coverage.contract))
             }
-            "targets" -> runTargets(output, requireNotNull(contractRoot))
+            "targets" -> runTargets(args, output, requireNotNull(contractRoot))
             "modules" -> runModules(args, output, requireNotNull(contractRoot))
             "scenarios" -> runScenarios(args, output)
             "scenario" -> runScenario(args, output)
@@ -80,8 +80,12 @@ internal object StandardCliCommands {
         }
     }
 
-    private fun runTargets(output: CliOutputCollector, contractRoot: File) {
+    private fun runTargets(args: CliArguments, output: CliOutputCollector, contractRoot: File) {
         val targets = targetRegistry(contractRoot)
+        if (args.has(CliFlagOption.IDS)) {
+            output.section("FLOW TARGET IDS", targets.keys.sorted())
+            return
+        }
         output.section("FLOW TARGET CAPABILITY DECLARATIONS", targets.values.sortedBy { it.target })
         output.section(
             "FLOW TARGET MATURITY REPORT",
@@ -99,6 +103,8 @@ internal object StandardCliCommands {
         val capabilities: List<String>,
         val requiredSystemConfig: Map<String, List<String>>,
         val inputs: Map<String, String>,
+        val outputs: Map<String, String>,
+        val requiredOutputs: List<String>,
         val requiredInputs: List<String>,
         val sensitiveInputs: List<String>,
         val literalKinds: Map<String, List<String>>,
@@ -120,12 +126,15 @@ internal object StandardCliCommands {
                     val system = module.systemTypes.getValue(IntentSystemTypeAuthority.bindingType(type))
                     system.input.filterValues { it.required }.keys.sorted()
                 }
+                val publicOutputs = action.output.filterValues { !it.sensitive && it.type != SchemaType.SECRET }
                 ModuleBindingChoice(
                     uses = "${module.name}.${action.name}",
                     capabilities = action.implementedCapabilities.sorted(),
                     requiredSystemConfig = systems,
                     inputs = (action.input - CanonicalIntentMeaningAuthority.BINDING_METADATA_PARAMS)
                         .mapValues { it.value.type.wireName }.toSortedMap(),
+                    outputs = publicOutputs.mapValues { it.value.type.wireName }.toSortedMap(),
+                    requiredOutputs = publicOutputs.filterValues { it.required }.keys.sorted(),
                     requiredInputs = action.input.filterValues { it.required && it.defaultValue == null }.keys.sorted(),
                     sensitiveInputs = action.input.filterValues { it.sensitive || it.type == SchemaType.SECRET }.keys.sorted(),
                     literalKinds = (action.input.values.map { it.type } + SchemaType.ANY).distinct().associate { fieldType ->

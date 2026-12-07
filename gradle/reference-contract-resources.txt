@@ -180,6 +180,7 @@ schemas/request-requirements-v4.schema.json
 schemas/request-requirements-v5.schema.json
 schemas/request-requirements-v6.schema.json
 schemas/request-requirements-v7.schema.json
+schemas/request-requirements-v8.schema.json
 schemas/request-requirements.schema.json
 schemas/scenario-pack.schema.json
 schemas/standard-bundle-verification.schema.json

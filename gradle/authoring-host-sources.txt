@@ -12,6 +12,7 @@ authoring_host/operation_check.py
 authoring_host/operation_expectations.py
 authoring_host/presentation.py
 authoring_host/release_reference.py
+authoring_host/scope_regions.py
 authoring_host/session.py
 authoring_host/target_output.py
 authoring_host/transport.py

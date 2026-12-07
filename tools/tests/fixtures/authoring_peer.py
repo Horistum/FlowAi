@@ -58,6 +58,8 @@ def compiler():
     # verify_system_discovery.py using the installed product, never this mock.
     if semantic != 'rejected':
         report['graphDigest'] = 'a' * 64
+        if sys.argv[1] == "compiler-with-graph":
+            report['graphDigest'] = hashlib.sha256(json.dumps(response.get("normalizedIntent"), sort_keys=True).encode()).hexdigest()
         report['compilationSource'] = {'sha256': 'c' * 64}
         (out / 'canonical-execution-plan.json').write_text(json.dumps({'testOnly': True}))
         (out / 'workflow-execution-plan-set.json').write_text(json.dumps({'testOnly': True, 'workflows': []}))
@@ -154,4 +156,4 @@ def provider():
 
 
 if __name__ == "__main__":
-    raise SystemExit(compiler() if sys.argv[1] == "compiler" else provider())
+    raise SystemExit(compiler() if sys.argv[1] in ("compiler", "compiler-with-graph") else provider())

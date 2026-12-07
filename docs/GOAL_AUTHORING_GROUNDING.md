@@ -17,6 +17,18 @@ The 4B model met three outcomes. The 2B model met one and the 1.5B model met non
 
 [Exact prompts, outputs, weight hashes and timings](../.flow-agent/reports/local-operations-qwen35.json) · [Run a chat and check its operations](GOAL_AUTHORING.md)
 
+## Staged multi-step trials
+
+Three fresh requests used the installed author and Qwen3.5-2B Q4_K_M with the `staged` provider at `ca8e7182`. Each request went to the model without an answer key. The reviewer assessed the compiled graph independently.
+
+| Request | Expected behavior | Observed graph |
+| --- | --- | --- |
+| Jenkins recovery rehearsal | Back up to the named vault, obtain human approval, restore the backup produced in this run and verify readability | Generated 16 operations, omitted the manual trigger and did not pass the backup identity to the restore. |
+| Czech Helm regression | Check out the release branch, render the chart, test its manifests and notify the maintainer on failure | Generated 21 operations repeating `CALL_API`, `RESTORE` and `NOTIFY`. The graph omitted checkout, render and test. |
+| Italian service policy check | Check the named policy, then notify one channel on success | Generated five operations. The subject and channel were present, but the policy check was absent and a second recipient field was populated. |
+
+The compiler accepted all three as portable drafts. Each failed the behavioral review. A Qwen3.5-4B run on the recovery request reached its 900-second provider timeout before it returned a candidate. The test machine shared CPU capacity between local jobs. The [scenario portfolio and review commands](GOAL_AUTHORING.md) cover checking the proposed work and requesting a revision.
+
 ## Earlier Qwen2.5 trials
 
 The measurements below describe the operations profile at commit `10e8ff19`. Use that revision to reproduce its prompts.
@@ -79,3 +91,17 @@ The [saved-plan review and export](GOAL_AUTHORING.md#check-the-complete-operatio
 ### Saved-plan review on a new goal
 
 A fresh Qwen3.5-4B operations session received “Synchronize data from incoming-ledger to retained-ledger. After synchronization, verify the health of retained-ledger.” Before inference, the reviewer specified `DATA_SYNC source=incoming-ledger destination=retained-ledger` followed by `VERIFY resource=retained-ledger`, with no additional operation. One provider call produced a compilable draft using `SYNC` followed by `VERIFY subject=retained-ledger target=retained-ledger`. The installed complete-list check returned 4. It exposed the unexpected operation and printed the proposed verification arguments. This single trial measures detection on that draft.
+
+
+### Staged control preservation
+
+A staged sentence marked as context cannot also introduce a new operation.
+The layout must retain selected retry, branch and failure controls. For one ordinary operation with a retry and exhaustion handler, the provider
+can select the attempt limit, delay and disposition. The host places the retry
+inside the failure region. The explicit layout can place a retry on one operation
+and a handler on another. Intent 3.1 rejects failure handlers inside a retry. Optional operation inputs may be omitted rather than guessed. These
+checks preserve the model's selected structure, but do not validate its
+interpretation of the original request. Independent request review is still
+needed before export.
+
+Fresh Qwen3.5-2B sessions at `cc94ce5a` completed none of four requests under independent review. The Czech Helm draft contained seven API calls and seven rollbacks. The recovery request exhausted the completion-token budget, the two-repository request asked for a Docker push setting, and the Italian policy request stopped on an ungrounded argument. A separate Qwen2.5-7B recovery run labeled two sentences both context and action. The provider declined to produce a plan. The staged decoding grammar now restricts `@context` to a decision by itself and permits repeated actions for distinct requested resources.

@@ -8,6 +8,7 @@ systemTypes:
 actions:
   template:
     kind: action
+    implements: [TRANSFORM]
     targetTypes:
       - helm
     input:

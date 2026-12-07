@@ -1,0 +1,35 @@
+# Additions to the v1.1 baseline. Existing implementations keep their evidence.
+version: "1.2"
+bindings:
+  - id: "helm.template#TRANSFORM"
+    class: CONCRETE_IMPLEMENTATION
+    capability: TRANSFORM
+    module: helm
+    action: template
+    systemTypes: [helm]
+    semanticParameters:
+      mapped: []
+      unsupported:
+        mapping: "The chart supplies its own template mapping."
+        operation: "The selected action fixes the transformation."
+        target: "The action returns rendered text without writing to an external target."
+    bindingParameters: [chart, namespace, values]
+    effectPolicy: PRESERVE_CANONICAL
+    evidenceReferences: ["modules/helm.yaml#actions.template"]
+    limitations: ["Rendering a chart produces manifests. It supplies no deployment or regression-test result."]
+
+  - id: "kubernetes.get#CUSTOM"
+    class: CONCRETE_IMPLEMENTATION
+    capability: CUSTOM
+    module: kubernetes
+    action: get
+    systemTypes: [kubernetes]
+    semanticParameters:
+      mapped: []
+      unsupported:
+        description: "Descriptions belong to the intent step metadata."
+        target: "Select the Kubernetes system explicitly."
+    bindingParameters: [name, namespace, resource, selector]
+    effectPolicy: PRESERVE_CANONICAL
+    evidenceReferences: ["modules/kubernetes.yaml#actions.get"]
+    limitations: ["This module-specific lookup returns Kubernetes JSON. Health or readiness requires an independent assertion on the result."]

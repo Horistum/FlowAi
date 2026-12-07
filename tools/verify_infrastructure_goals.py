@@ -67,6 +67,8 @@ def verify(root, cli, work, config, sequence, counter):
     request = loads(read(draft / "attempt-000/provider-request.json"))["input"]
     require(request["request"]["userText"] == configured and request["infrastructureScope"] == scope and
             len(request["userAnswers"]) == 3, "The provider did not receive the original goal and recorded decisions")
+    require([row["uses"] for row in request["moduleBindings"]] == ["helm.upgrade"] and
+            "chart" in request["moduleBindings"][0]["requiredInputs"], "The provider lost the selected implementation contract")
     require(final["status"] == "plan-ready-for-review" and not final["renderAuthorized"], "The Helm draft was not reviewed")
     plans = loads(read(Path(final["planFile"])))
     task, = plans["workflows"][0]["canonicalPlan"]["nodes"]
@@ -107,4 +109,203 @@ def verify(root, cli, work, config, sequence, counter):
     sequence([proposal])
     extra = command(4, "plan", "--from-scope", folder, "--config", cfg, "--out", work / "extra")
     require(extra["status"] == "scope-mismatch" and "planFile" not in extra, "The cluster name became an implicit namespace")
+    verify_scoped_sequence(work, cfg, sequence, command, proposal)
+    verify_scoped_branches(root, cli, work, cfg, sequence, command)
+    verify_external_scope(cli, work, config, sequence, command, proposal)
     counter.unlink(missing_ok=True)
+
+
+def verify_external_scope(cli, work, config, sequence, command, template):
+    """Load a fresh module declaration through the native external contract root, then remove its capability."""
+    import copy
+    import sys
+    import uuid
+    import zipfile
+
+    contracts = work / "external"
+    contracts.mkdir()
+    prefix = "flow/reference-contracts/"
+    for jar in (cli.parent.parent / "lib").glob("*.jar"):
+        with zipfile.ZipFile(jar) as archive:
+            if prefix + "index.tsv" not in archive.namelist():
+                continue
+            for line in archive.read(prefix + "index.tsv").decode().splitlines():
+                _, path = line.split("\t")
+                dest = contracts / path
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(archive.read(prefix + path))
+            break
+    # The distribution allows replacing the contents of the indexed module slots in an external root.
+    descriptor = contracts / "modules/notify.yaml"
+    require(descriptor.is_file(), "Missing installed reference contract index")
+    module = "relay" + uuid.uuid4().hex[:8]
+    action = {"kind": "action", "implements": ["NOTIFY"], "targetTypes": ["notify"],
+              "input": {"channel": {"type": "text", "required": True}, "receipt": {"type": "boolean", "required": True}},
+              "output": {"ok": {"type": "boolean"}}, "effects": {"writes": ["notification.record"]}, "safety": {"destructive": False}}
+    declaration = {"kind": "FlowModule", "name": module, "version": "1.0", "description": "Receipt service",
+                   "systemTypes": {"notify": {"input": {}}}, "actions": {"deliver": action}}
+    descriptor.write_text(json.dumps(declaration))
+    # Forward only commands whose native argument schema accepts --contracts.
+    wrapper = work / "external_compiler.py"
+    wrapper.write_text("import os, sys\ncli, root, *args = sys.argv[1:]\n"
+                       "if args[0] in ('modules', 'targets', 'proposal'): args.extend(['--contracts', root])\n"
+                       "os.execv(cli, [cli, *args])\n")
+    cfg = copy.deepcopy(config)
+    cfg["compiler"]["argv"] = [sys.executable, str(wrapper), str(cli), str(contracts)]
+    cfg_path = work / "external-provider.json"
+    cfg_path.write_bytes(canonical(cfg))
+    proposal = copy.deepcopy(template)
+    intent = proposal["response"]["normalizedIntent"]
+    intent["systems"] = [{"name": "team", "type": "notify", "config": {}}]
+    intent["workflows"] = [{"name": "dispatch", "kind": "CUSTOM", "steps": [
+        {"id": "delivery", "capability": "NOTIFY", "uses": module + ".deliver",
+         "params": {"system": "team", "channel": "Night", "receipt": False}, "requires": []}]}]
+    sequence([proposal])
+    goal = "The night shift needs a message when the books close."
+    folder = work / "free-prose"
+    options = ["--using", module, "--subject", "Ledger room", "--target", "local", "--config", cfg_path]
+    opened = command(3, "plan", goal, *options, "--out", folder)
+    require(opened["questions"][0]["id"] == "scope-cluster-role", "Free prose skipped the independent scope decision")
+    question = command(3, "answer", "--run", folder, "--reviewer", "operator", "--answer", "scope-cluster-role",
+                       "runner to notify channel Night")
+    require(question["questions"][0]["id"] == "scope-input-receipt" and not list(folder.glob("attempt-*")),
+            "An unseen module did not supply its own required input")
+    command(2, "answer", "--run", folder, "--reviewer", "operator", "--answer", "scope-input-receipt", "0")
+    final = command(3, "answer", "--run", folder, "--reviewer", "operator", "--answer", "scope-input-receipt", "false")
+    require(final["status"] == "plan-ready-for-review" and not final["renderAuthorized"], "Unseen module draft was not reviewed")
+    graph = loads(read(Path(final["planFile"])))["workflows"][0]["canonicalPlan"]["nodes"]
+    require(len(graph) == 1 and graph[0]["module"] == module and graph[0]["action"] == "deliver" and
+            {k: json.loads(v) for k, v in graph[0]["inputs"].items()} == {"channel": "Night", "receipt": False},
+            "Compiler did not observe the selected external action and its typed inputs")
+    native_out = work / "free-prose-export"
+    native = subprocess.run([cli, "proposal", final["proposalFile"], "--contracts", contracts, "--target", "local",
+                             "--render", "--out", native_out], capture_output=True, timeout=120)
+    report = loads(read(native_out / "proposal-review.json"))
+    require(native.returncode != 0 and not report["renderAuthorized"] and
+            any(d["code"] == "PROPOSAL_SOURCE_CLAUSE_UNREVIEWED" for d in report["diagnostics"]),
+            "Detaching the free-prose proposal bypassed its native review obligation")
+    stale = work / "stale-scope"
+    command(3, "plan", goal, *options, "--out", stale)
+    command(3, "answer", "--run", stale, "--reviewer", "operator", "--answer", "scope-cluster-role", "runner to notify channel Night")
+    action["implements"] = ["VERIFY"]
+    descriptor.write_text(json.dumps(declaration))
+    stale_result = command(4, "answer", "--run", stale, "--reviewer", "operator", "--answer", "scope-input-receipt", "true")
+    require(stale_result["status"] == "scope-inventory-changed" and not list(stale.glob("attempt-*")),
+            "A stale captured binding reached the provider after the installed contract changed")
+    changed = work / "changed-inventory"
+    command(3, "plan", goal, *options, "--out", changed)
+    blocked = command(4, "answer", "--run", changed, "--reviewer", "operator", "--answer", "scope-cluster-role",
+                      "runner to notify channel Night")
+    require(blocked["status"] == "implementation-unavailable" and not list(changed.glob("attempt-*")),
+            "Removing a capability did not change ordinary authoring behavior")
+
+
+def verify_scoped_sequence(work, config, sequence, command, template):
+    import copy
+
+    url = "https://github.com/field-ops/report-pack.git"
+    branch = "release/audit-27"
+    checkout = dict(id="source", uses="git.checkout", capability="CHECKOUT", params=dict(system="repo", url=url, branch=branch), requires=[])
+    deploy = dict(id="deploy", uses="helm.upgrade", capability="DEPLOY",
+                  params=dict(system="installer", release="ledger", namespace="audit", chart="ref:source.path"), requires=["source"])
+    proposal = copy.deepcopy(template)
+    intent = proposal["response"]["normalizedIntent"]
+    intent["systems"] = [{"name": "repo", "type": "git", "config": {}}]
+    intent["workflows"] = [dict(name="delivery", kind="CUSTOM", steps=[checkout])]
+    folder = work / "branch-scope"
+    goal = f"Připrav ruční checkout repozitáře {url} z větve {branch} pro audit."
+    command(3, "plan", goal, "--subject", "Praha", "--using", "git", "--target", "jenkins", "--out", folder)
+    def answer(path, key, text, code=3):
+        return command(code, "answer", "--run", path, "--reviewer", "operator", "--answer", key, text)
+    pending = answer(folder, "scope-cluster-role", "runner to checkout url " + url)
+    require(pending["questions"][0]["id"] == "scope-named-inputs" and branch in pending["questions"][0]["question"],
+            "Free-prose checkout lost its requested branch before dispatch")
+    answer(folder, "scope-named-inputs", "{}", 2)
+    answer(folder, "scope-named-inputs", '{"branch":"main"}', 2)
+    ready = answer(folder, "scope-named-inputs", json.dumps({"branch": branch}))
+    require(ready["infrastructureScope"]["parameters"] == {"url": url, "branch": branch}, "Named branch was not captured")
+    sequence([proposal])
+    complete = command(3, "plan", "--from-scope", folder, "--config", config, "--out", work / "branch-present")
+    require(complete["status"] == "plan-ready-for-review" and not complete["renderAuthorized"], "Complete scoped checkout was rejected")
+    checkout["params"].pop("branch")
+    sequence([proposal])
+    omitted = command(4, "plan", "--from-scope", folder, "--config", config, "--out", work / "branch-omitted")
+    require(omitted["status"] == "scope-mismatch", "Missing branch was accepted")
+    checkout["params"]["branch"] = branch
+
+    goal = "Fetch the chart repository and install its root chart into the audit namespace."
+    folder = work / "ordered-scope"
+    command(3, "plan", goal, "--subject", "Praha", "--using", "git", "--target", "jenkins", "--out", folder)
+    answer(folder, "scope-cluster-role", "runner sequence")
+    first = dict(uses="git.checkout", capability="CHECKOUT", inputs=dict(url=url, branch=branch))
+    second = dict(uses="helm.upgrade", capability="DEPLOY", inputs=dict(release="ledger", namespace="audit"),
+                  valueFrom={"chart": {"step": 1, "output": "path"}})
+    answer(folder, "scope-step-1", json.dumps(first))
+    answer(folder, "scope-step-2", json.dumps(second))
+    ready = answer(folder, "scope-step-3", "done")
+    require(ready["status"] == "scope-ready" and len(ready["infrastructureScope"]["operations"]) == 2, "Lost a declared operation")
+    declared = work / "ordered-steps.json"
+    declared.write_text(json.dumps([first, second]))
+    from_file = command(3, "plan", "Run git on the existing Praha to checkout url " + url,
+                        "--target", "jenkins", "--scope-file", declared, "--out", work / "file-scope")
+    require(from_file["status"] == "scope-ready" and
+            [step["parameters"] for step in from_file["infrastructureScope"]["operations"]] == [first["inputs"], second["inputs"]] and
+            from_file["infrastructureScope"]["operations"][1]["valueFrom"] == second["valueFrom"],
+            "Structured scope lost an optional operand or producer output")
+    intent["systems"].append({"name": "installer", "type": "helm", "config": {}})
+    intent["workflows"][0]["steps"].append(deploy)
+    sequence([proposal])
+    good = command(3, "plan", "--from-scope", folder, "--config", config, "--out", work / "resolved-transfer")
+    require(good["status"] == "plan-ready-for-review" and not good["renderAuthorized"], "Native producer output did not reach the consumer")
+    for name, substitute in (("literal", "source.path"), ("wrong-field", "ref:source.ok")):
+        deploy["params"]["chart"] = substitute
+        sequence([proposal])
+        bad = command(4, "plan", "--from-scope", folder, "--config", config, "--out", work / ("transfer-" + name))
+        require(bad["status"] != "plan-ready-for-review" and not bad.get("renderAuthorized"), "An incorrect value source was accepted")
+
+
+def verify_scoped_branches(root, cli, work, cfg, sequence, command):
+    """Exercise retained branch and retry scopes against actual compiler projections."""
+    from authoring_host.scope_regions import match_tasks
+    source = loads(read(root / "conformance/structured-authoring/maintenance-window.proposal.json"))
+    intent = source["response"]["normalizedIntent"]
+    intent["systems"] = [{"name": "endpoint", "type": "rest", "config": {}}]
+    conditional = intent["workflows"][0]["body"][0]
+    scope = []
+    for arm, path in (("then", "/active"), ("otherwise", "/deferred")):
+        inputs = {"method": "GET", "path": path}
+        conditional[arm] = [{"kind": "operation", "id": arm + "Call", "uses": "rest.call",
+                             "capability": "CALL_API", "params": dict(system="endpoint", **inputs)}]
+        scope.append({"uses": "rest.call", "capability": "CALL_API", "inputs": inputs,
+                      "regionPath": [{"node": 1, "kind": "condition", "condition": "window", "arm": arm}]})
+    declaration = work / "conditional-scope.json"
+    declaration.write_bytes(canonical(scope))
+    folder = work / "scoped-window"
+    command(3, "plan", "Read /active during the maintenance window and /deferred otherwise.",
+            "--subject", "Night", "--using", "rest", "--scope-file", declaration,
+            "--target", "jenkins", "--out", folder)
+    captured = command(3, "answer", "--run", folder, "--reviewer", "ops", "--answer", "scope-cluster-role", "runner")
+    require(captured["status"] == "scope-ready", "Conditional operation scope was lost")
+    for name, code in (("matched", 3), ("wrong-condition", 4), ("swapped", 4)):
+        conditional["when"] = "ref:extra" if name == "wrong-condition" else "ref:window"
+        if name == "swapped":
+            conditional["then"], conditional["otherwise"] = conditional["otherwise"], conditional["then"]
+        sequence([source])
+        view = command(code, "plan", "--from-scope", folder, "--config", cfg, "--out", work / ("window-" + name))
+        expected = "plan-ready-for-review" if code == 3 else "scope-mismatch"
+        require(view["status"] == expected and not view.get("renderAuthorized"), "Incorrect compiled branch review")
+
+    retry_review = work / "native-failure-region"
+    subprocess.run([cli, "proposal", root / "conformance/failure-regions/infrastructure-readiness.proposal.json",
+                    "--out", retry_review], check=True, stdout=subprocess.DEVNULL, timeout=120)
+    plan = loads(read(retry_review / "workflow-execution-plan-set.json"))["workflows"][0]["canonicalPlan"]
+    attempt, = [node for node in plan["nodes"] if node["kind"] == "try"]
+    protected = {"node": 1, "kind": "try", "arm": "body", "propagate": True}
+    retry = {"node": 2, "kind": "retry", "arm": "body", "max": 3, "delay": "5s", "backoff": "fixed"}
+    expected = [{"regionPath": [protected]}, {"regionPath": [protected, retry]},
+                {"regionPath": [dict(protected, arm="errorHandler")]}]
+    matched, problem = match_tasks([attempt], expected)
+    require(problem is None and [node["semanticCapability"] for node in matched] == ["PROVISION", "VERIFY", "NOTIFY"],
+            "The scoped author could not review the compiler's native retry and failure handler")
+    retry["max"] = 2
+    require(match_tasks([attempt], expected)[1], "The native retry limit was accepted under a different scope")

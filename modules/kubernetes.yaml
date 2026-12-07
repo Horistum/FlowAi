@@ -10,6 +10,7 @@ systemTypes:
 actions:
   get:
     kind: action
+    implements: [CUSTOM]
     targetTypes:
       - kubernetes
     input:

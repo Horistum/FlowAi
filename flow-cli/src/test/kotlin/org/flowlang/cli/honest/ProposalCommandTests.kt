@@ -6,7 +6,9 @@ import kotlin.test.*
 import org.flowlang.artifacts.ArtifactPublicationVerifier
 
 class ProposalCommandTests {
-    private fun fixture(name: String) = requireNotNull(javaClass.getResourceAsStream("/flow/reference-contracts/examples/proposals/$name.json")).bufferedReader().use { it.readText() }
+    private fun fixture(name: String, directory: String = "proposals") =
+        requireNotNull(javaClass.getResourceAsStream("/flow/reference-contracts/examples/$directory/$name.json"))
+            .bufferedReader().use { it.readText() }
     private val valid get() = fixture("accepted")
     private fun workspace(action: (File) -> Unit) {
         val root = createTempDirectory("proposal-cli-").toFile()
@@ -104,6 +106,20 @@ class ProposalCommandTests {
         for (action in listOf("actions/checkout@", "actions/upload-artifact@", "actions/download-artifact@", "docker/build-push-action@"))
             assertTrue(action in workflow, action)
         assertTrue("push: false" in workflow)
+    }
+
+    @Test fun recoveryFromProducedBackupReachesTheJenkinsTargetDecision() = workspace { root ->
+        val recovery = fixture("data-recovery-rehearsal.proposal", "system-automation")
+        val requirements = File(root, "requirements.json").apply {
+            writeText(fixture("data-recovery-rehearsal.requirements", "system-automation"))
+        }
+        val result = run(root, recovery, "--requirements", requirements.path, "--target", "jenkins")
+        assertEquals(0, result.exitCode)
+        assertEquals("accepted", result.review.semanticAcceptance)
+        assertEquals("requirements-satisfied", result.review.requestFidelity)
+        assertEquals("review_only", result.review.targetDisposition)
+        assertFalse(result.review.renderAuthorized)
+        assertTrue(result.artifacts.none { it.role == CliArtifactRole.RENDERED_TARGET })
     }
 
     @Test fun unsupportedTargetKeepsReviewEvidenceWithoutClaimingExecutableRendering() = workspace { root ->

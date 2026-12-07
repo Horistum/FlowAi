@@ -5,6 +5,81 @@ import kotlin.io.path.createTempDirectory
 import kotlin.test.*
 
 class RequestFidelityConformanceTests {
+    @Test fun triggerInventoryRequiresIndependentVersionEightAndRetainsVersionFiveChecks() {
+        val json = org.flowlang.serialization.FlowJson
+        val schema = json.readTree(File("schemas/request-requirements-v8.schema.json"))
+        val value = json.readTree(File("conformance/failure-regions/infrastructure-readiness.requirements.json")) as com.fasterxml.jackson.databind.node.ObjectNode
+        value.put("formatVersion", 8)
+        val check = (value["requirements"] as com.fasterxml.jackson.databind.node.ArrayNode).addObject().put("id", "activation")
+            .put("sourceQuote", value["request"]["userText"].asText()).putObject("check").put("kind", "trigger-kinds")
+        val kinds = check.putArray("kinds")
+        val root = createTempDirectory("requirements-triggers-").toFile()
+        try {
+            val file = File(root, "requirements.json")
+            fun read() = org.flowlang.frontend.ai.RequestRequirementsReader.read(file.apply { writeText(value.toString()) })
+            fun validate() = org.flowlang.artifacts.ArtifactSchemaValidator.validate(value, schema)
+            validate()
+            read()
+            kinds.add("MANUAL")
+            for (version in 1..7) {
+                value.put("formatVersion", version)
+                val suffix = if (version == 1) "" else "-v$version"
+                val legacy = json.readTree(File("schemas/request-requirements$suffix.schema.json"))
+                assertFailsWith<IllegalArgumentException> { org.flowlang.artifacts.ArtifactSchemaValidator.validate(value, legacy) }
+                assertFailsWith<org.flowlang.frontend.ai.RequestRequirementsException> { read() }
+            }
+            value.put("formatVersion", 8)
+            for (invalid in listOf("unknown-kind", "excessive-count", "blank-workflow")) {
+                kinds.removeAll()
+                when (invalid) {
+                    "unknown-kind" -> kinds.add("AUTOMATIC")
+                    "excessive-count" -> repeat(33) { kinds.add("MANUAL") }
+                    else -> check.put("workflow", "   ")
+                }
+                assertFailsWith<IllegalArgumentException> { validate() }
+                assertFailsWith<org.flowlang.frontend.ai.RequestRequirementsException> { read() }
+            }
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test fun producerPathIsANonemptyBoundedFieldSequenceInVersionEight() {
+        val json = org.flowlang.serialization.FlowJson
+        val value = json.readTree(File("examples/system-automation/data-recovery-rehearsal.requirements.json")) as com.fasterxml.jackson.databind.node.ObjectNode
+        val entry = value.path("requirements").single { it["id"].asText() == "restore-backup" }
+        value.putArray("requirements").add(entry)
+        val check = entry.path("check") as com.fasterxml.jackson.databind.node.ObjectNode
+        val root = createTempDirectory("requirements-producer-path-").toFile()
+        try {
+            val file = File(root, "requirements.json")
+            fun read() = org.flowlang.frontend.ai.RequestRequirementsReader.read(file.apply { writeText(value.toString()) })
+            fun schema(version: Int) = json.readTree(File("schemas/request-requirements" + (if (version == 1) "" else "-v$version") + ".schema.json"))
+            fun invalid(version: Int) {
+                value.put("formatVersion", version)
+                assertFailsWith<IllegalArgumentException> { org.flowlang.artifacts.ArtifactSchemaValidator.validate(value, schema(version)) }
+                assertFailsWith<org.flowlang.frontend.ai.RequestRequirementsException> { read() }
+            }
+            check.putArray("producerPath").add("metadata").add("name")
+            value.put("formatVersion", 8)
+            org.flowlang.artifacts.ArtifactSchemaValidator.validate(value, schema(8))
+            read()
+            for (version in 1..7) invalid(version)
+            check.putNull("producerPath")
+            invalid(8)
+            val fields = check.putArray("producerPath")
+            invalid(8)
+            fields.add(true)
+            invalid(8)
+            fields.removeAll().add(1)
+            invalid(8)
+            fields.removeAll()
+            fields.add("nested.field")
+            invalid(8)
+            fields.removeAll()
+            repeat(9) { fields.add("value") }
+            invalid(8)
+        } finally { root.deleteRecursively() }
+    }
+
     @Test fun versionFiveExplicitParameterScopeIsFrozenOutOfEarlierSchemasAndReaders() {
         val mapper = org.flowlang.serialization.FlowJson
         val schema = mapper.readTree(File("schemas/request-requirements-v5.schema.json"))

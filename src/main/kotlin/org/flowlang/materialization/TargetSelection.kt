@@ -3,6 +3,9 @@ package org.flowlang.materialization
 import org.flowlang.capabilities.TargetCapability
 import org.flowlang.compiler.CanonicalExecutionGraphGate
 import org.flowlang.compiler.CompilationAuthorization
+import org.flowlang.compiler.IntentCompilationEvidence
+import org.flowlang.effects.CanonicalIntentEffectAuthority.PlanOperands
+import org.flowlang.frontend.intent.FlowIntentExpressionParser
 import org.flowlang.compiler.CompilationUnit
 import org.flowlang.planner.ExecutionPlan
 import org.flowlang.planner.PlannedWorkflowFailurePolicy
@@ -210,6 +213,9 @@ class UnsupportedExplicitConfigurationSourceException(source: String) : IllegalA
     "Unsupported explicit target configuration source '$source'. Use a typed reference-snapshot, conformance or test source."
 )
 
+private fun CompilationUnit.intentEffectOperands() =
+    PlanOperands((frontendEvidence as? IntentCompilationEvidence)?.intent, FlowIntentExpressionParser)
+
 /**
  * A target request whose product form is bound to one exact graph authorization.
  *
@@ -221,6 +227,7 @@ class UnsupportedExplicitConfigurationSourceException(source: String) : IllegalA
  */
 class TargetMaterializationRequest private constructor(
     private val compilationAuthorization: CompilationAuthorization?,
+    internal val intentOperands: PlanOperands?,
     private val compatibilityPlan: ExecutionPlan?,
     private val compatibilityEvidenceId: String?,
     private val compatibilityFailurePolicy: PlannedWorkflowFailurePolicy,
@@ -265,6 +272,7 @@ class TargetMaterializationRequest private constructor(
             compilation.requireSingleTargetWorkflow(selection.target)
             return TargetMaterializationRequest(
                 compilationAuthorization = compilation.authorization,
+                intentOperands = compilation.intentEffectOperands(),
                 compatibilityPlan = null,
                 compatibilityEvidenceId = null,
                 compatibilityFailurePolicy = PlannedWorkflowFailurePolicy.none(),
@@ -281,6 +289,7 @@ class TargetMaterializationRequest private constructor(
             failurePolicy: PlannedWorkflowFailurePolicy = PlannedWorkflowFailurePolicy.none()
         ): TargetMaterializationRequest = TargetMaterializationRequest(
             compilationAuthorization = null,
+            intentOperands = null,
             compatibilityPlan = plan,
             compatibilityEvidenceId = requireSourceComponent(evidenceId, "Compatibility-plan evidence id"),
             compatibilityFailurePolicy = failurePolicy,
@@ -296,6 +305,7 @@ class TargetMaterializationRequest private constructor(
         strict: Boolean = false
     ) : this(
         compilationAuthorization = null,
+        intentOperands = null,
         compatibilityPlan = plan,
         compatibilityEvidenceId = selection.evidence.source,
         compatibilityFailurePolicy = PlannedWorkflowFailurePolicy.none(),
@@ -306,6 +316,7 @@ class TargetMaterializationRequest private constructor(
 
 class TargetDiagnosticMaterializationRequest private constructor(
     private val compilationAuthorization: CompilationAuthorization?,
+    internal val intentOperands: PlanOperands?,
     private val compatibilityPlan: ExecutionPlan?,
     private val compatibilityEvidenceId: String?,
     private val compatibilityFailurePolicy: PlannedWorkflowFailurePolicy,
@@ -348,6 +359,7 @@ class TargetDiagnosticMaterializationRequest private constructor(
             compilation.requireSingleTargetWorkflow(selection.target)
             return TargetDiagnosticMaterializationRequest(
                 compilationAuthorization = compilation.authorization,
+                intentOperands = compilation.intentEffectOperands(),
                 compatibilityPlan = null,
                 compatibilityEvidenceId = null,
                 compatibilityFailurePolicy = PlannedWorkflowFailurePolicy.none(),
@@ -362,6 +374,7 @@ class TargetDiagnosticMaterializationRequest private constructor(
             failurePolicy: PlannedWorkflowFailurePolicy = PlannedWorkflowFailurePolicy.none()
         ): TargetDiagnosticMaterializationRequest = TargetDiagnosticMaterializationRequest(
             compilationAuthorization = null,
+            intentOperands = null,
             compatibilityPlan = plan,
             compatibilityEvidenceId = requireSourceComponent(evidenceId, "Compatibility-plan evidence id"),
             compatibilityFailurePolicy = failurePolicy,
@@ -375,6 +388,7 @@ class TargetDiagnosticMaterializationRequest private constructor(
         selection: ExplicitTargetSelection
     ) : this(
         compilationAuthorization = null,
+        intentOperands = null,
         compatibilityPlan = plan,
         compatibilityEvidenceId = selection.evidence.source,
         compatibilityFailurePolicy = PlannedWorkflowFailurePolicy.none(),

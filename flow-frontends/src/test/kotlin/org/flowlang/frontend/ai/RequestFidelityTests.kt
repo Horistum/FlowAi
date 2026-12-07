@@ -107,6 +107,85 @@ class RequestFidelityTests {
         assertEquals(FidelityRequirementState.VIOLATED, evaluate(root, unrelated, expected).requirements.single { it.id == "approval-first" }.state)
     }
 
+    @Test fun triggerKindsCheckExactRoutesToEachSelectedWorkflow() = workspace { root ->
+        val candidate = tree("backup-specified")
+        val request = "Capture manually, once per request."
+        (candidate.path("request") as ObjectNode).put("userText", request)
+        val packet = tree("backup-specified", "requirements").put("formatVersion", 8)
+        (packet.path("request") as ObjectNode).put("userText", request)
+        val check = packet.putArray("requirements").addObject().put("id", "launch").put("sourceQuote", "manually")
+            .putObject("check").put("kind", "trigger-kinds")
+        val expected = check.putArray("kinds").add("MANUAL")
+        fun verify(state: RequestFidelityState) = assertEquals(state, evaluate(root, candidate, packet).state)
+        val intent = candidate.path("response").path("normalizedIntent") as ObjectNode
+        val routes = intent.putArray("triggers")
+        verify(RequestFidelityState.VIOLATED)
+        val manual = routes.addObject().put("id", "human").put("type", "MANUAL")
+        manual.putArray("workflows").add("capture")
+        verify(RequestFidelityState.REQUIREMENTS_SATISFIED)
+        val timer = routes.addObject().put("id", "timer").put("type", "SCHEDULE")
+        timer.putArray("workflows").add("capture")
+        timer.putObject("schedule").put("kind", "CRON").put("expression", "0 5 * * *")
+        verify(RequestFidelityState.VIOLATED)
+        expected.insert(0, "SCHEDULE")
+        verify(RequestFidelityState.REQUIREMENTS_SATISFIED)
+        routes.remove(1)
+        expected.remove(0)
+        routes.add(manual.deepCopy().put("id", "extra"))
+        verify(RequestFidelityState.VIOLATED)
+        routes.remove(1)
+        val other = (intent.path("workflows") as ArrayNode).addObject().put("name", "inspection").put("kind", "CUSTOM")
+        other.putArray("steps").addObject().put("id", "inspect").put("capability", "VERIFY")
+            .putObject("params").put("subject", "ledger")
+        verify(RequestFidelityState.VIOLATED)
+        check.put("workflow", "inspection")
+        verify(RequestFidelityState.VIOLATED)
+        check.put("workflow", "unknown")
+        verify(RequestFidelityState.VIOLATED)
+        check.put("workflow", "capture")
+        verify(RequestFidelityState.REQUIREMENTS_SATISFIED)
+        check.remove("workflow")
+        (manual.path("workflows") as ArrayNode).add("inspection")
+        verify(RequestFidelityState.REQUIREMENTS_SATISFIED)
+    }
+
+    @Test fun selectedProducerFieldRequiresTheExactResultAndOwner() = workspace { root ->
+        val candidate = Json.mapper.readTree(File("conformance/runtime-allocation/database.proposal.json")) as ObjectNode
+        val goal = "Test the manifest text from rendering the gateway chart."
+        (candidate.path("request") as ObjectNode).put("userText", goal)
+        val intent = candidate.path("response").path("normalizedIntent") as ObjectNode
+        intent.putArray("systems").addObject().put("name", "charts").put("type", "helm").putObject("config")
+        val body = (intent.path("workflows")[0] as ObjectNode).putArray("body")
+        for (chart in listOf("gateway", "other")) {
+            body.addObject().put("kind", "operation").put("id", chart).put("capability", "TRANSFORM").put("uses", "helm.template")
+                .putObject("params").put("system", "charts").put("chart", chart)
+        }
+        val test = body.addObject().put("kind", "operation").put("id", "verify").put("capability", "TEST")
+            .putObject("params").put("suite", "smoke")
+        val criteria = tree("backup-specified", "requirements").put("formatVersion", 8)
+        criteria.set<ObjectNode>("request", candidate.path("request"))
+        val check = criteria.putArray("requirements").addObject().put("id", "manifest").put("sourceQuote", goal)
+            .putObject("check").put("kind", "value-from").put("parameter", "target")
+        check.putObject("producer").put("capability", "TRANSFORM").putObject("parameters").put("chart", "gateway")
+        check.putObject("consumer").put("capability", "TEST")
+        check.putArray("producerPath").add("text")
+        fun assess(value: String, expected: RequestFidelityState) {
+            test.put("target", value)
+            assertEquals(expected, evaluate(root, candidate, criteria).state, value)
+        }
+        assess("ref:gateway.text", RequestFidelityState.REQUIREMENTS_SATISFIED)
+        assess("ref:gateway.ok", RequestFidelityState.VIOLATED)
+        assess("ref:other.text", RequestFidelityState.VIOLATED)
+        assess("manifests.yaml", RequestFidelityState.VIOLATED)
+        assess("ref:gateway", RequestFidelityState.VIOLATED)
+        check.remove("producerPath")
+        for (version in listOf(5, 8)) {
+            criteria.put("formatVersion", version)
+            assess("ref:gateway.text", RequestFidelityState.REVIEW_REQUIRED)
+            assess("ref:gateway", RequestFidelityState.REQUIREMENTS_SATISFIED)
+        }
+    }
+
     @Test fun identifiersDoNotSubstituteForCanonicalCapabilityMeaning() = workspace { root ->
         val renamed = tree("deployment-specified")
         steps(renamed).forEach {

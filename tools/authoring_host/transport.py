@@ -125,6 +125,12 @@ def source_goal_coverage(command, request, timeout):
     return {**source, "requirements": {**doc, "request": request}}, [], None
 
 
+def target_ids(config):
+    ids = _compiler_list([*config["compiler"]["argv"], "targets", "--ids"], b"FLOW TARGET IDS", config["budget"]["timeoutSeconds"])
+    require(all(isinstance(target, str) and target for target in ids) and len(ids) == len(set(ids)), "Invalid target inventory")
+    return ids
+
+
 def module_bindings(config):
     compiler = config["compiler"]
     return _compiler_list([*compiler["argv"], "modules", "--bindings"],

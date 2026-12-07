@@ -1,9 +1,9 @@
 package org.flowlang.frontend.ai
 
-import org.flowlang.io.BoundedIo
-import org.flowlang.serialization.FlowJson
+import org.flowlang.intent.IntentStructure
+import org.flowlang.intent.StandardCapability
 
-/** Roles named by a bounded infrastructure request. No module or target is authorized here. */
+/** Source literals for one operation. The historical cluster fields also carry other environments. */
 data class InfrastructureGoal(
     val cluster: String,
     val implementation: String,
@@ -11,75 +11,125 @@ data class InfrastructureGoal(
     val clusterRole: String?,
     val operation: String?,
     val managedResource: String?,
-    val orchestrationTarget: String?
+    val orchestrationTarget: String?,
+    val following: List<InfrastructureGoal> = emptyList()
 )
 
+/** Compose a deliverable, tool, location and operation; only the compiler inventory decides availability. */
 internal object InfrastructureGoalReader {
-    private const val VOCABULARY = "targets/authoring/infrastructure-terms-v1.json"
-    private val terms = checkNotNull(javaClass.classLoader.getResourceAsStream(VOCABULARY)).use {
-        FlowJson.readTree(BoundedIo.decodeUtf8(BoundedIo.readBytes(it, 8192)), VOCABULARY)
-    }
-    private fun alternatives(values: List<String>) =
-        values.sortedByDescending { it.length }.joinToString("|", "(?:", ")") { Regex.escape(it) }
-
-    private val platforms = alternatives(terms.required("platforms").map { it.textValue() })
-    private val implementations = alternatives(terms.required("implementations").map { it.textValue() })
-    private val targets = terms.required("targets").fields().asSequence().associate { it.key.lowercase() to it.value.textValue() }
-    private val deliverable = alternatives(targets.keys.toList() + listOf("pipeline", "workflow"))
-    private const val NAME = "[a-z0-9][a-z0-9._/-]{0,127}"
-    private const val ARTICLE = "(?:(?:an?|the|our) )?"
-    private const val RESOURCE = """(?<resource>(?:(?:release|namespace|workload|service|database|network|bucket|certificate) )?$NAME)"""
-    private const val WORK = """(?<operation>deploy|provision|verify) $ARTICLE$RESOURCE"""
-    private const val INTRO = """(?:(?:please )?(?:create|build|write|prepare|generate|give me) )?"""
-    private val cluster = """(?<cluster>(?:$platforms(?: cluster)?|cluster)(?: (?:named|called) $NAME)?)"""
-    private val header = """$INTRO$ARTICLE(?<deliverable>$deliverable) """
-    private val tool = """(?<tool>$implementations)(?![\w-])"""
-    private val using = """(?:with|using) $tool"""
-    private val forCluster = """(?:for|on) $ARTICLE(?:(?<state>new|existing) )?$cluster"""
-    private val atWork = """$WORK (?:to|on|in|inside) ${ARTICLE}existing $cluster"""
-    private fun form(text: String) = Regex("^$text", RegexOption.IGNORE_CASE)
-
-    private val unspecified = form("$header$forCluster $using")
-    private val toolFirst = form("$INTRO$ARTICLE$tool (?<deliverable>pipeline|workflow) $forCluster")
-    private val provision = form("""${header}to (?:provision|create) ${ARTICLE}(?:new )?$cluster $using""")
-    private val workload = form("""${header}to $atWork $using""")
-    private val inspectExisting = form("""${header}to verify ${ARTICLE}existing $cluster $using""")
-    private val runner = form("""(?:(?:${header}to )?run) $tool (?:on|inside) ${ARTICLE}existing $cluster to $WORK""")
+    private const val ID = """[a-z0-9][a-z0-9._/-]{0,127}"""
+    private const val TOOL = """[a-z][a-z0-9_-]{0,79}"""
+    private const val ARTICLE = """(?:(?:our|the|an?) )?"""
+    private fun pattern(value: String) = Regex(value, RegexOption.IGNORE_CASE)
     private val whitespace = Regex("""\s+""")
+    private val header = pattern("""^(?:(?:please )?(?:create|build|write|prepare|generate|give me) )?$ARTICLE(?:(?:(?<label>$TOOL(?: $TOOL){0,2}) )?(?<kind>pipeline|workflow)|(?<file>${TOOL}file)) (?:to )?""")
+    private val clauseBoundary = pattern("""[;,.!?](?= |$)| (?:and|or|but|then|when|if|unless|except|after|before|without|only|never|not|with|using|[-—]) """)
+    private val implementation = pattern("""(?:^| )(?:using|with) ($TOOL)(?=,|$)""")
+    private val runTool = pattern("""^run ($TOOL) (?:on|inside|in) (.+?) to (.+)$""")
+    private val location = pattern(""" (?:on|inside|in|to) """)
+    private val frontLocation = pattern("""^(?:on|inside|in) (.+?), (.+)$""")
+    private val environment = pattern("""$ARTICLE(?:(new|existing) )?($ID(?: $ID){0,3}(?: (?:named|called) $ID)?)""")
+    private const val VALUE = """[a-z0-9/][a-z0-9_./:@-]{0,255}"""
+    private val resource = pattern("""$ARTICLE((?:$ID )?$VALUE)""")
+    private val reserved = pattern("""(?:^| )(?:and|or|but|then|when|if|unless|except|after|before|without|only|never|not|using|with|on|inside|for|to|in|also)(?= |$)""")
+    private val capabilities = StandardCapability.entries.associateBy { it.name.lowercase().replace('_', ' ') }
+    private val operationNames = capabilities.keys.sortedByDescending(String::length)
+    private data class Place(val name: String, val state: String?)
+    private data class Work(val operation: String, val resource: String)
 
-    private val forms = listOf(workload to "reuse", inspectExisting to "manage-existing", provision to "provision",
-        runner to "runner", unspecified to null, toolFirst to null)
+    private fun place(text: String): Place? {
+        val match = environment.matchEntire(text) ?: return null
+        val name = match.groupValues[2]
+        if (reserved.containsMatchIn(name)) return null
+        return Place(name, match.groups[1]?.value?.lowercase())
+    }
+
+    private fun work(text: String): Work? {
+        val words = text.replaceFirst(pattern("^create "), "provision ")
+        val verb = operationNames.firstOrNull { words.startsWith("$it ", ignoreCase = true) } ?: return null
+        val argument = resource.matchEntire(words.drop(verb.length + 1))?.groupValues?.get(1) ?: return null
+        if (reserved.containsMatchIn(argument)) return null
+        return Work(capabilities.getValue(verb).name.lowercase(), argument)
+    }
 
     fun inspect(original: String): SourceGoalCoverage? {
-        val text = original.trim().replace(whitespace, " ").removeSuffix(".")
-        for ((pattern, declaredRole) in forms) {
-            val match = pattern.find(text) ?: continue
-            // A second clause can qualify or reverse the apparent lifecycle. Preserve it for review.
-            if (match.range.last != text.lastIndex)
+        val text = original.trim().removeSuffix(".").replace(whitespace, " ")
+        val parts = text.split(pattern(""" (?:and )?then """), limit = IntentStructure.MAX_STATEMENTS + 1)
+        if (parts.size > IntentStructure.MAX_STATEMENTS) return SourceGoalCoverage(null, listOf(original), partial = true)
+        if (parts.size > 1) {
+            val steps = parts.map { read(it.trim().removeSuffix(",").removeSuffix(".")) }
+            if (steps.all { it != null }) {
+                val sequence = steps.filterNotNull()
+                val targets = sequence.mapNotNull { it.orchestrationTarget }.distinct()
+                if (targets.size <= 1) {
+                    val first = sequence.first().copy(orchestrationTarget = targets.firstOrNull(), following = sequence.drop(1))
+                    return SourceGoalCoverage(null, listOf(original), partial = true, infrastructure = first)
+                }
                 return SourceGoalCoverage(null, listOf(original), partial = true)
-            fun literal(name: String) = match.groups[name]?.value
-            val subject = requireNotNull(literal("cluster"))
-            val state = when (declaredRole) {
-                null -> literal("state")?.lowercase()
-                "provision" -> "new"
-                else -> "existing"
             }
-            val role = declaredRole ?: "provision".takeIf { state == "new" }
-            val operation = when (role) {
-                "provision" -> "provision"
-                "manage-existing" -> "verify"
-                "reuse", "runner" -> requireNotNull(literal("operation")).lowercase()
-                else -> null
-            }
-            val resource = when (role) {
-                "provision", "manage-existing" -> subject
-                "reuse", "runner" -> literal("resource")
-                else -> null
-            }
-            val goal = InfrastructureGoal(subject, requireNotNull(literal("tool")), state, role, operation,
-                resource, literal("deliverable")?.let { targets[it.lowercase()] })
-            return SourceGoalCoverage(null, listOf(original), partial = true, infrastructure = goal)
         }
+        val goal = read(text)
+        if (goal != null) return SourceGoalCoverage(null, listOf(original), partial = true, infrastructure = goal)
+        // A complete scoped prefix remains an obligation when an extra clause qualifies it.
+        // Incidental words such as "on main" and "using the required input" do not establish a scope.
+        val qualified = clauseBoundary.findAll(text).any { read(text.substring(0, it.range.first)) != null }
+        return if (qualified) SourceGoalCoverage(null, listOf(original), partial = true) else null
+    }
+
+    private fun read(text: String): InfrastructureGoal? {
+        val heading = header.find(text)
+        var body = text.substring(heading?.range?.let { it.last + 1 } ?: 0)
+        val label = heading?.groups?.get("label")?.value
+        val file = heading?.groups?.get("file")?.value
+        val deliverable = file ?: listOfNotNull(label, heading?.groups?.get("kind")?.value).joinToString(" ")
+        val knownTarget = SourceGoalContract.deliverableTarget(deliverable)
+        val toolClauses = implementation.findAll(body).toList()
+        val runner = runTool.matchEntire(body)
+        val toolLabel = label != null && knownTarget == null && toolClauses.isEmpty() && runner == null
+        val tool = when {
+            runner != null -> runner.groupValues[1]
+            toolClauses.size == 1 -> toolClauses.single().groupValues[1]
+            toolLabel -> label
+            else -> null
+        }
+        if (tool == null) return null
+        val target = knownTarget ?: label?.takeUnless { toolLabel }?.lowercase()?.replace(' ', '-')
+        if (file != null && knownTarget == null) return null
+        if (runner != null) {
+            val host = place(runner.groupValues[2]) ?: return null
+            val action = work(runner.groupValues[3]) ?: return null
+            return InfrastructureGoal(host.name, tool, host.state, "runner", action.operation, action.resource, target)
+        }
+        if (toolClauses.isNotEmpty()) {
+            val clause = toolClauses.single()
+            if (clause.range.first != 0 && clause.range.last != body.lastIndex) return null
+            body = body.removeRange(clause.range).trim().removePrefix(",").trim()
+        }
+        return readRoles(body, tool, target)
+    }
+
+    private fun readRoles(body: String, tool: String, target: String?): InfrastructureGoal? {
+        fun scope(place: Place, role: String?, op: String?, managed: String?) =
+            InfrastructureGoal(place.name, tool, place.state, role, op, managed, target)
+        val subjectPrefix = pattern("^(?:for|on) ").find(body)
+        if (subjectPrefix != null && ',' !in body) {
+            val subject = place(body.drop(subjectPrefix.value.length)) ?: return null
+            return if (subject.state == "new") scope(subject, "provision", "provision", subject.name)
+                   else scope(subject, null, null, null)
+        }
+        val front = frontLocation.matchEntire(body)
+        val parts = if (front != null) listOf(front.groupValues[2], front.groupValues[1]) else location.split(body)
+        if (parts.size == 2) {
+            val action = work(parts[0]) ?: return null
+            val destination = place(parts[1]) ?: return null
+            return scope(destination, "reuse", action.operation, action.resource)
+        }
+        val verb = body.substringBefore(' ').lowercase()
+        val subject = place(body.substringAfter(' ', "")) ?: return null
+        if (verb in listOf("create", "provision") && subject.state != "existing")
+            return scope(subject.copy(state = "new"), "provision", "provision", subject.name)
+        if (subject.state == "existing" && verb in capabilities)
+            return scope(subject, "manage-existing", verb, subject.name)
         return null
     }
 }

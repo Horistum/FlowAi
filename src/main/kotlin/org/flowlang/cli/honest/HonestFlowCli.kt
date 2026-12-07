@@ -31,6 +31,7 @@ import org.flowlang.frontend.ai.ReviewedAiProposal
 import org.flowlang.frontend.ai.ReviewedAiProposalFrontend
 import org.flowlang.frontend.intent.IntentYamlFrontend
 import org.flowlang.generators.manifest.TargetRenderMode
+import org.flowlang.intent.IntentDocument
 import org.flowlang.intent.IntentDecisionAnalyzer
 import org.flowlang.intent.IntentDesignAnalyzer
 import org.flowlang.materialization.MissingExplicitTargetSelectionException
@@ -235,7 +236,7 @@ private fun runIntentCommand(
 
     output.section("INTENT DESIGN REPORT", design)
     output.section("INTENT DECISION REPORT", decision)
-    output.section("NORMALIZED INTENT JSON", intent)
+    output.section("NORMALIZED INTENT JSON", CliIntentDocument.wire(intent))
     output.section("INTENT CAPABILITY VALIDATION REPORT", intentValidation)
     if (compilation.workflowPlanSet.multiWorkflow) {
         return runMultiWorkflowIntentCompilation(
@@ -359,7 +360,7 @@ private fun runNormalizeCommand(
     }
     val response = ScenarioPackIntentNormalizer(StandardEnvironmentSafetyPolicyNotes.policy(contractRoot)).normalize(request)
     output.section("AI INTENT NORMALIZATION REPORT", response.report)
-    output.section("NORMALIZED INTENT JSON", response.normalizedIntent)
+    output.section("NORMALIZED INTENT JSON", CliIntentDocument.wire(response.normalizedIntent))
     val registry = moduleRegistry(contractRoot)
     val decision = IntentDecisionAnalyzer(registry, StandardEnvironmentSafetyPolicyNotes.policy(contractRoot)).analyze(response.normalizedIntent)
     output.section("INTENT DECISION REPORT", decision)
@@ -820,6 +821,7 @@ private fun writeMinimalBundle(
     values: LinkedHashMap<String, Any>,
     includeAiNormalization: Boolean
 ) {
+    val intent = values.getValue("normalized-intent.json") as IntentDocument
     val bundleAnalyzer = FlowArtifactBundleAnalyzer()
     val renderedArtifact = values.keys.firstOrNull { it !in knownJsonArtifacts && !it.endsWith(".json") }
     val catalog = (if (values.containsKey("workflow-execution-plan-set.json")) {
@@ -852,7 +854,7 @@ private fun writeMinimalBundle(
         FlowArtifactEntry(
             name = name,
             role = known?.role ?: if (name.endsWith(".json")) FlowArtifactRole.REPORT else FlowArtifactRole.RENDERED,
-            schema = known?.schema.orEmpty(),
+            schema = if (name == "normalized-intent.json") CliIntentDocument.schema(intent.intentVersion) else known?.schema.orEmpty(),
             required = true,
             derived = name != "standard-version.txt" && name != "standard-diagnostic-catalog.json",
             pipelineIndex = index + 1,
@@ -872,6 +874,7 @@ private fun writeMinimalBundle(
         "standard-version.txt" to FlowStandardVersions.FLOW_STANDARD_VERSION
     ).apply {
         putAll(values)
+        put("normalized-intent.json", CliIntentDocument.wire(intent))
         put("flow-artifact-bundle.json", bundle)
     }, bundle)
 }

@@ -63,7 +63,7 @@ data class ArtifactContent(val bytes: ByteArray, val schema: String = "", val op
 /** Only installed, uniquely resolved schemas; never a working-directory fallback. */
 object ArtifactSchemas {
     fun packaged(path: String): ByteArray {
-        require(path.matches(Regex("schemas/[a-z0-9-]+\\.schema\\.json"))) { "Invalid artifact schema path." }
+        require(path.matches(Regex("schemas/[a-z0-9-]+(?:\\.[0-9]+)?\\.schema\\.json"))) { "Invalid artifact schema path." }
         val urls = ArtifactSchemas::class.java.classLoader.getResources("flow/reference-contracts/$path")
             .asSequence().take(2).toList()
         check(urls.size == 1) { "Expected exactly one packaged artifact schema: $path" }

@@ -14,6 +14,7 @@ import org.flowlang.controls.ControlEvidenceStatus
 import org.flowlang.controls.ControlRequirement
 import org.flowlang.controls.PlanningControlAuthority
 import org.flowlang.effects.CanonicalIntentEffectAuthority
+import org.flowlang.effects.CanonicalIntentEffectAuthority.PlanOperands
 import org.flowlang.effects.ModuleEffectCanonicalizer
 import org.flowlang.effects.SemanticEffect
 import org.flowlang.planner.ApprovalNode
@@ -131,7 +132,7 @@ class MandatoryMaterializationAuthority(
     fun authorize(request: TargetMaterializationRequest): TargetProjectionAuthorization {
         val plan = request.plan
         val target = request.target
-        ExecutionPlanMaterializationValidator.requireValid(plan, modules)
+        ExecutionPlanMaterializationValidator.requireValid(plan, modules, request.intentOperands)
         val compilationAuthorization = request.authorization.also { it.requireIntegrity() }
         require(compilationAuthorization.executionPlan == plan) {
             "Validated planning evidence differs from canonical graph authorization."
@@ -163,7 +164,7 @@ class MandatoryMaterializationAuthority(
     ): TargetProjectionAuthorization {
         val plan = request.plan
         val target = request.target
-        ExecutionPlanMaterializationValidator.requireValid(plan, modules)
+        ExecutionPlanMaterializationValidator.requireValid(plan, modules, request.intentOperands)
         val compilationAuthorization = request.authorization.also { it.requireIntegrity() }
         require(compilationAuthorization.executionPlan == plan) {
             "Validated diagnostic planning evidence differs from canonical graph authorization."
@@ -224,12 +225,12 @@ class MandatoryMaterializationAuthority(
 }
 
 internal object ExecutionPlanMaterializationValidator {
-    fun requireValid(plan: ExecutionPlan, modules: ModuleCatalog) {
-        val issues = validate(plan, modules)
+    fun requireValid(plan: ExecutionPlan, modules: ModuleCatalog, operands: PlanOperands? = null) {
+        val issues = validate(plan, modules, operands)
         if (issues.isNotEmpty()) throw InvalidPlanningEvidenceException(issues)
     }
 
-    fun validate(plan: ExecutionPlan, modules: ModuleCatalog): List<PlanningEvidenceIssue> {
+    fun validate(plan: ExecutionPlan, modules: ModuleCatalog, operands: PlanOperands? = null): List<PlanningEvidenceIssue> {
         val issues = mutableListOf<PlanningEvidenceIssue>()
         if (plan.flowName.isBlank()) {
             issues += issue("planning.flow-name.missing", "flowName", "Flow name must not be blank.")
@@ -244,7 +245,7 @@ internal object ExecutionPlanMaterializationValidator {
 
         val seenNodeIds = mutableSetOf<String>()
         validateNodes(plan.nodes, "nodes", seenNodeIds, issues)
-        validateEffectEvidence(plan.nodes, "nodes", modules, issues)
+        validateEffectEvidence(plan.nodes, "nodes", modules, operands, issues)
 
         val duplicateInputs = plan.inputs.groupingBy { it.name }.eachCount().filterValues { it > 1 }.keys
         duplicateInputs.forEach { name ->
@@ -678,39 +679,42 @@ internal object ExecutionPlanMaterializationValidator {
         nodes: List<PlanNode>,
         path: String,
         modules: ModuleCatalog,
+        operands: PlanOperands?,
         issues: MutableList<PlanningEvidenceIssue>
     ) {
         nodes.forEachIndexed { index, node ->
             val location = "$path[$index]"
             when (node) {
-                is TaskNode -> validateTaskEffects(node, location, modules, issues)
+                is TaskNode -> validateTaskEffects(node, location, modules, operands, issues)
                 is DataOpNode -> validateCanonicalEffects(
                     semanticCapability = node.semanticCapability,
                     effectModel = node.effectModel,
                     legacyEffects = node.effects,
                     params = emptyMap(),
+                    sourceId = null,
+                    operands = operands,
                     location = location,
                     issues = issues
                 )
                 is ConditionNode -> {
-                    validateEffectEvidence(node.then, "$location.then", modules, issues)
-                    validateEffectEvidence(node.otherwise, "$location.otherwise", modules, issues)
+                    validateEffectEvidence(node.then, "$location.then", modules, operands, issues)
+                    validateEffectEvidence(node.otherwise, "$location.otherwise", modules, operands, issues)
                 }
-                is LoopNode -> validateEffectEvidence(node.body, "$location.body", modules, issues)
+                is LoopNode -> validateEffectEvidence(node.body, "$location.body", modules, operands, issues)
                 is ParallelGroupNode -> node.branches.forEachIndexed { branchIndex, branch ->
-                    validateEffectEvidence(branch.steps, "$location.branches[$branchIndex]", modules, issues)
+                    validateEffectEvidence(branch.steps, "$location.branches[$branchIndex]", modules, operands, issues)
                 }
                 is MatchPlanNode -> {
                     node.cases.forEachIndexed { caseIndex, case ->
-                        validateEffectEvidence(case.steps, "$location.cases[$caseIndex]", modules, issues)
+                        validateEffectEvidence(case.steps, "$location.cases[$caseIndex]", modules, operands, issues)
                     }
-                    validateEffectEvidence(node.errorCase, "$location.errorCase", modules, issues)
-                    validateEffectEvidence(node.defaultSteps, "$location.default", modules, issues)
+                    validateEffectEvidence(node.errorCase, "$location.errorCase", modules, operands, issues)
+                    validateEffectEvidence(node.defaultSteps, "$location.default", modules, operands, issues)
                 }
-                is RetryGroupNode -> validateEffectEvidence(node.body, "$location.body", modules, issues)
+                is RetryGroupNode -> validateEffectEvidence(node.body, "$location.body", modules, operands, issues)
                 is TryPlanNode -> {
-                    validateEffectEvidence(node.body, "$location.body", modules, issues)
-                    validateEffectEvidence(node.errorHandler, "$location.errorHandler", modules, issues)
+                    validateEffectEvidence(node.body, "$location.body", modules, operands, issues)
+                    validateEffectEvidence(node.errorHandler, "$location.errorHandler", modules, operands, issues)
                 }
                 is ApprovalNode, is ControlNode -> Unit
             }
@@ -721,6 +725,7 @@ internal object ExecutionPlanMaterializationValidator {
         task: TaskNode,
         location: String,
         modules: ModuleCatalog,
+        operands: PlanOperands?,
         issues: MutableList<PlanningEvidenceIssue>
     ) {
         val contract = modules.findAction(task.module, task.action)
@@ -736,6 +741,8 @@ internal object ExecutionPlanMaterializationValidator {
                     effectModel = task.effectModel,
                     legacyEffects = task.effects,
                     params = task.params.ifEmpty { task.inputs },
+                    sourceId = task.sourceId,
+                    operands = operands,
                     location = location,
                     issues = issues
                 )
@@ -751,6 +758,8 @@ internal object ExecutionPlanMaterializationValidator {
                 effectModel = task.effectModel,
                 legacyEffects = task.effects,
                 params = task.params.ifEmpty { task.inputs },
+                sourceId = task.sourceId,
+                operands = operands,
                 location = location,
                 issues = issues
             )
@@ -766,6 +775,8 @@ internal object ExecutionPlanMaterializationValidator {
         effectModel: List<SemanticEffect>,
         legacyEffects: List<String>,
         params: Map<String, String>,
+        sourceId: String?,
+        operands: PlanOperands?,
         location: String,
         issues: MutableList<PlanningEvidenceIssue>
     ) {
@@ -789,7 +800,14 @@ internal object ExecutionPlanMaterializationValidator {
             )
             return
         }
-        val expected = CanonicalIntentEffectAuthority.effectsForRendered(capability, params)
+        val contracts = if (operands == null) CanonicalIntentEffectAuthority.contractsForRendered(capability, params)
+            else operands.contracts(capability, sourceId, params)
+        if (contracts == null) {
+            issues += issue("planning.effect.evidence.invalid", "$location.effectModel",
+                "Task operands do not match the authored capability and its runtime parameter projection.")
+            return
+        }
+        val expected = contracts.map { it.effect }
         validateEffectList(expected, effectModel, legacyEffects, location, issues, "canonical intent")
     }
 

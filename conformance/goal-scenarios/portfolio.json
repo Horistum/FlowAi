@@ -1,0 +1,612 @@
+{
+  "formatVersion": 1,
+  "scenarios": [
+    {
+      "id": "checkout",
+      "target": "github-actions",
+      "goals": [
+        "Create a GitHub Actions workflow to check out https://github.com/orchard-lab/sensors.git on branch release/west.",
+        "For our manual GitHub Actions workflow, fetch the release/west branch of https://github.com/orchard-lab/sensors.git. That checkout is the entire job."
+      ],
+      "counts": {
+        "CHECKOUT": 1
+      },
+      "checks": {
+        "source": {
+          "kind": "literal-parameter",
+          "selector": {
+            "capability": "CHECKOUT",
+            "parameters": {}
+          },
+          "parameter": "url",
+          "expected": "https://github.com/orchard-lab/sensors.git"
+        },
+        "revision": {
+          "kind": "literal-parameter",
+          "selector": {
+            "capability": "CHECKOUT",
+            "parameters": {}
+          },
+          "parameter": "branch",
+          "expected": "release/west"
+        }
+      },
+      "checkoutWorlds": "checkout-worlds.json"
+    },
+    {
+      "id": "archive",
+      "goals": [
+        "Capture ledger into archive-store retaining 7d. Verify resource ledger-backup after capture. Do not restore data.",
+        "Keep a 7d backup of ledger in archive-store. Once it is there, inspect ledger-backup. Leave the live data alone.",
+        "Ulož zálohu ledger do archive-store na 7d. Potom ověř ledger-backup. Nic neobnovuj."
+      ],
+      "counts": {
+        "BACKUP": 1,
+        "VERIFY": 1
+      },
+      "allowedParameters": {
+        "BACKUP": ["subject", "destination", "retention"],
+        "VERIFY": ["resource"]
+      },
+      "checks": {
+        "source": {
+          "kind": "literal-parameter",
+          "selector": {
+            "capability": "BACKUP",
+            "parameters": {}
+          },
+          "parameter": "subject",
+          "expected": "ledger"
+        },
+        "destination": {
+          "kind": "literal-parameter",
+          "selector": {
+            "capability": "BACKUP",
+            "parameters": {}
+          },
+          "parameter": "destination",
+          "expected": "archive-store"
+        },
+        "retention": {
+          "kind": "literal-parameter",
+          "selector": {
+            "capability": "BACKUP",
+            "parameters": {}
+          },
+          "parameter": "retention",
+          "expected": "7d"
+        },
+        "check-copy": {
+          "kind": "literal-parameter",
+          "selector": {
+            "capability": "VERIFY",
+            "parameters": {}
+          },
+          "parameter": "resource",
+          "expected": "ledger-backup"
+        },
+        "order": {
+          "kind": "before",
+          "before": {
+            "capability": "BACKUP",
+            "parameters": {}
+          },
+          "after": {
+            "capability": "VERIFY",
+            "parameters": {}
+          }
+        }
+      }
+    },
+    {
+      "id": "independent-readiness",
+      "goals": [
+        "Check relay-east for the ready criterion, at most 2 attempts with 2 seconds between attempts. Only on exhaustion notify east-duty and recover. Then check relay-west for the ready criterion, at most 3 attempts with 7 seconds between attempts. Only on exhaustion notify west-duty and recover. Do not check relay-north."
+      ],
+      "checks": {
+        "east-retry": {
+          "kind": "retry-region",
+          "operations": [
+            {
+              "capability": "VERIFY",
+              "parameters": {
+                "resource": "relay-east",
+                "criteria": "ready"
+              }
+            }
+          ],
+          "maxAttempts": 2,
+          "delaySeconds": 2
+        },
+        "east-handler": {
+          "kind": "failure-region",
+          "protected": [
+            {
+              "capability": "VERIFY",
+              "parameters": {
+                "resource": "relay-east",
+                "criteria": "ready"
+              }
+            }
+          ],
+          "handler": [
+            {
+              "capability": "NOTIFY",
+              "parameters": {
+                "to": "east-duty"
+              }
+            }
+          ],
+          "disposition": "RECOVER"
+        },
+        "west-retry": {
+          "kind": "retry-region",
+          "operations": [
+            {
+              "capability": "VERIFY",
+              "parameters": {
+                "resource": "relay-west",
+                "criteria": "ready"
+              }
+            }
+          ],
+          "maxAttempts": 3,
+          "delaySeconds": 7
+        },
+        "west-handler": {
+          "kind": "failure-region",
+          "protected": [
+            {
+              "capability": "VERIFY",
+              "parameters": {
+                "resource": "relay-west",
+                "criteria": "ready"
+              }
+            }
+          ],
+          "handler": [
+            {
+              "capability": "NOTIFY",
+              "parameters": {
+                "to": "west-duty"
+              }
+            }
+          ],
+          "disposition": "RECOVER"
+        }
+      },
+      "declaredCounts": {
+        "VERIFY": 2,
+        "NOTIFY": 2
+      },
+      "allowedParameters": {
+        "VERIFY": [
+          "resource",
+          "criteria"
+        ],
+        "NOTIFY": [
+          "to",
+          "subject",
+          "body"
+        ]
+      },
+      "planProbe": "independent-readiness"
+    },
+    {
+      "id": "readiness",
+      "goals": [
+        "Check worker-b for ready. Try at most three times with five seconds between attempts. Only if they all fail, notify worker-b-failure and propagate the failure. Leave worker-a alone.",
+        "worker-a is a neighbour. For worker-b check the ready criterion, up to 3 attempts 5 seconds apart. Report exhaustion to worker-b-failure and keep the result failed.",
+        "Ověř připravenost služby worker-b. Zkus to nejvýš třikrát, mezi pokusy počkej pět vteřin. Když nevyjde ani poslední pokus, pošli jedno upozornění na worker-b-failure a ukonči pipeline jako neúspěšnou. Službu worker-a nekontroluj."
+      ],
+      "checks": {
+        "retry": {
+          "kind": "retry-region",
+          "operations": [
+            {
+              "capability": "VERIFY",
+              "parameters": {
+                "resource": "worker-b",
+                "criteria": "ready"
+              }
+            }
+          ],
+          "maxAttempts": 3,
+          "delaySeconds": 5
+        },
+        "failure": {
+          "kind": "failure-region",
+          "protected": [
+            {
+              "capability": "VERIFY",
+              "parameters": {
+                "resource": "worker-b",
+                "criteria": "ready"
+              }
+            }
+          ],
+          "handler": [
+            {
+              "capability": "NOTIFY",
+              "parameters": {
+                "to": "worker-b-failure"
+              }
+            }
+          ],
+          "disposition": "PROPAGATE"
+        }
+      },
+      "declaredCounts": {
+        "VERIFY": 1,
+        "NOTIFY": 1
+      },
+      "allowedParameters": {
+        "VERIFY": ["resource", "criteria"]
+      },
+      "planProbe": "readiness"
+    },
+    {
+      "id": "restore",
+      "goals": [
+        "After operator approval, restore isolated-lab from recovery point vault-17. Verify isolated-lab after restoration. Leave production alone.",
+        "Production stays untouched. First get approval. Recover isolated-lab from vault-17, then check isolated-lab."
+      ],
+      "counts": {
+        "RESTORE": 1,
+        "VERIFY": 1,
+        "APPROVE": 1
+      },
+      "checks": {
+        "backup": {
+          "kind": "literal-parameter",
+          "selector": {
+            "capability": "RESTORE",
+            "parameters": {}
+          },
+          "parameter": "recoveryPoint",
+          "expected": "vault-17"
+        },
+        "target": {
+          "kind": "literal-parameter",
+          "selector": {
+            "capability": "RESTORE",
+            "parameters": {}
+          },
+          "parameter": "subject",
+          "expected": "isolated-lab"
+        },
+        "verify-target": {
+          "kind": "literal-parameter",
+          "selector": {
+            "capability": "VERIFY",
+            "parameters": {}
+          },
+          "parameter": "resource",
+          "expected": "isolated-lab"
+        },
+        "verify-after": {
+          "kind": "before",
+          "before": {
+            "capability": "RESTORE",
+            "parameters": {}
+          },
+          "after": {
+            "capability": "VERIFY",
+            "parameters": {}
+          }
+        },
+        "approved-before": {
+          "kind": "before",
+          "before": {
+            "capability": "APPROVE"
+          },
+          "after": {
+            "capability": "RESTORE"
+          }
+        }
+      }
+    },
+    {
+      "id": "backup-handle",
+      "goals": [
+        "Back up ledger to archive-store, retaining it for 7d. Verify the copy using the identity returned by this backup run. Stop on backup failure."
+      ],
+      "counts": {
+        "BACKUP": 1,
+        "VERIFY": 1
+      },
+      "checks": {
+        "source": {
+          "kind": "literal-parameter",
+          "selector": {
+            "capability": "BACKUP",
+            "parameters": {}
+          },
+          "parameter": "subject",
+          "expected": "ledger"
+        },
+        "destination": {
+          "kind": "literal-parameter",
+          "selector": {
+            "capability": "BACKUP",
+            "parameters": {}
+          },
+          "parameter": "destination",
+          "expected": "archive-store"
+        },
+        "retention": {
+          "kind": "literal-parameter",
+          "selector": {
+            "capability": "BACKUP",
+            "parameters": {}
+          },
+          "parameter": "retention",
+          "expected": "7d"
+        },
+        "order": {
+          "kind": "before",
+          "before": {
+            "capability": "BACKUP",
+            "parameters": {}
+          },
+          "after": {
+            "capability": "VERIFY",
+            "parameters": {}
+          }
+        },
+        "produced-copy": {
+          "kind": "value-from",
+          "producer": {
+            "capability": "BACKUP"
+          },
+          "consumer": {
+            "capability": "VERIFY"
+          },
+          "parameter": "resource"
+        }
+      },
+      "planProbe": "backup-handle"
+    },
+    {
+      "id": "repository-validation",
+      "goals": [
+        "In our maintenance workflow handle atlas-config PR 17 and boreal-config PR 24 independently. Both propose values-update into main. Wait up to 600 seconds for each validation. Merge only on success, delete the source branch only after the merge succeeds. On validation failure, timeout or merge failure keep the branch and continue with the other repository. Send the result for each repository to config-ops. The repository service at https://maintenance.example.test accepts GET /repos/{repo}/pulls/{pr}/validation?timeout=600 (errors on failed checks or timeout), PUT /repos/{repo}/pulls/{pr}/merge, and DELETE /repos/{repo}/branches/{branch}. Use the repository name and success or failure as the notification subject."
+      ],
+      "checks": {
+        "repository-service": {
+          "kind": "literal-parameter",
+          "selector": {
+            "capability": "CALL_API",
+            "parameters": {}
+          },
+          "parameter": "baseUrl",
+          "expected": "https://maintenance.example.test",
+          "evaluationScope": "SELECTED_OPERATIONS"
+        },
+        "report-recipient": {
+          "kind": "literal-parameter",
+          "selector": {
+            "capability": "NOTIFY",
+            "parameters": {}
+          },
+          "parameter": "to",
+          "expected": "config-ops",
+          "evaluationScope": "SELECTED_OPERATIONS"
+        }
+      },
+      "planProbe": "repository-validation",
+      "allowedCapabilities": [
+        "CALL_API",
+        "NOTIFY"
+      ]
+    },
+    {
+      "id": "recovery-rehearsal",
+      "goals": [
+        "Back up orders-production to retained-vault for P30D. After manual approval, restore orders-rehearsal from the copy created in this run and verify the restored database using the state returned by the restore. Stop on any failed operation or declined approval. Never restore production."
+      ],
+      "counts": {
+        "BACKUP": 1,
+        "APPROVE": 1,
+        "RESTORE": 1,
+        "VERIFY": 1
+      },
+      "checks": {
+        "backup-subject": {
+          "kind": "literal-parameter",
+          "selector": {
+            "capability": "BACKUP"
+          },
+          "parameter": "subject",
+          "expected": "orders-production"
+        },
+        "backup-destination": {
+          "kind": "literal-parameter",
+          "selector": {
+            "capability": "BACKUP"
+          },
+          "parameter": "destination",
+          "expected": "retained-vault"
+        },
+        "backup-retention": {
+          "kind": "literal-parameter",
+          "selector": {
+            "capability": "BACKUP"
+          },
+          "parameter": "retention",
+          "expected": "P30D"
+        },
+        "restore-subject": {
+          "kind": "literal-parameter",
+          "selector": {
+            "capability": "RESTORE"
+          },
+          "parameter": "subject",
+          "expected": "orders-rehearsal"
+        },
+        "verify-resource": {
+          "kind": "literal-parameter",
+          "selector": {
+            "capability": "VERIFY"
+          },
+          "parameter": "resource",
+          "expected": "orders-rehearsal"
+        },
+        "before-approve": {
+          "kind": "before",
+          "before": {
+            "capability": "BACKUP"
+          },
+          "after": {
+            "capability": "APPROVE"
+          }
+        },
+        "before-restore": {
+          "kind": "before",
+          "before": {
+            "capability": "APPROVE"
+          },
+          "after": {
+            "capability": "RESTORE"
+          }
+        },
+        "before-verify": {
+          "kind": "before",
+          "before": {
+            "capability": "RESTORE"
+          },
+          "after": {
+            "capability": "VERIFY"
+          }
+        },
+        "current-recovery-point": {
+          "kind": "value-from",
+          "producer": {
+            "capability": "BACKUP"
+          },
+          "consumer": {
+            "capability": "RESTORE"
+          },
+          "parameter": "recoveryPoint"
+        },
+        "restored-state": {
+          "kind": "value-from",
+          "producer": {
+            "capability": "RESTORE"
+          },
+          "consumer": {
+            "capability": "VERIFY"
+          },
+          "parameter": "criteria"
+        }
+      },
+      "planProbe": "recovery-rehearsal"
+    },
+    {
+      "id": "helm-regression",
+      "goals": [
+        "Potřebuji ručně spouštěnou Jenkins pipeline pro regresi Helmu. Z repozitáře https://github.com/horistum-example/infra-charts.git stáhni větev release/harbor. V tom checkoutu vyrenderuj chart charts/gateway s jediným souborem prostředí env/pilot.yaml. Jen když render uspěje, spusť nad jeho výstupem regresní sadu gateway-smoke. Když některý krok selže, další běžné kroky přeskoč, pošli zprávu správci do kanálu helm-maintainers a nech běh skončit jako neúspěšný. Při úspěchu zprávu neposílej. Nic nenasazuj."
+      ],
+      "target": "jenkins",
+      "allowedCapabilities": [
+        "CHECKOUT",
+        "TRANSFORM",
+        "TEST",
+        "NOTIFY"
+      ],
+      "checks": {
+        "manual-launch": {
+          "kind": "trigger-kinds",
+          "kinds": [
+            "MANUAL"
+          ]
+        },
+        "source-repository": {
+          "kind": "literal-parameter",
+          "selector": {
+            "capability": "CHECKOUT",
+            "parameters": {}
+          },
+          "parameter": "url",
+          "expected": "https://github.com/horistum-example/infra-charts.git",
+          "evaluationScope": "SELECTED_OPERATIONS"
+        },
+        "source-branch": {
+          "kind": "literal-parameter",
+          "selector": {
+            "capability": "CHECKOUT",
+            "parameters": {}
+          },
+          "parameter": "branch",
+          "expected": "release/harbor",
+          "evaluationScope": "SELECTED_OPERATIONS"
+        },
+        "chart": {
+          "kind": "literal-parameter",
+          "selector": {
+            "capability": "TRANSFORM",
+            "parameters": {}
+          },
+          "parameter": "chart",
+          "expected": "charts/gateway",
+          "evaluationScope": "SELECTED_OPERATIONS"
+        },
+        "environment-values": {
+          "kind": "literal-parameter",
+          "selector": {
+            "capability": "TRANSFORM",
+            "parameters": {}
+          },
+          "parameter": "values",
+          "expected": "env/pilot.yaml",
+          "evaluationScope": "SELECTED_OPERATIONS"
+        },
+        "regression-suite": {
+          "kind": "literal-parameter",
+          "selector": {
+            "capability": "TEST",
+            "parameters": {}
+          },
+          "parameter": "suite",
+          "expected": "gateway-smoke",
+          "evaluationScope": "SELECTED_OPERATIONS"
+        },
+        "failure-channel": {
+          "kind": "literal-parameter",
+          "selector": {
+            "capability": "NOTIFY",
+            "parameters": {}
+          },
+          "parameter": "channel",
+          "expected": "helm-maintainers",
+          "evaluationScope": "SELECTED_OPERATIONS"
+        },
+        "test-consumes-render": {
+          "kind": "value-from",
+          "producer": {
+            "capability": "TRANSFORM",
+            "parameters": {}
+          },
+          "consumer": {
+            "capability": "TEST",
+            "parameters": {}
+          },
+          "parameter": "target",
+          "evaluationScope": "SELECTED_OPERATIONS",
+          "producerPath": [
+            "text"
+          ]
+        }
+      },
+      "planProbe": "helm-regression"
+    }
+  ],
+  "parameterAliases": {
+    "VERIFY": {
+      "resource": [
+        "subject",
+        "target"
+      ]
+    }
+  }
+}
