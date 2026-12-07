@@ -174,19 +174,35 @@ class StagedProviderTests(unittest.TestCase):
         clauses = ClauseSelection(self.dialogue)
         layout = clauses.next({"c1": clause("READ"), "c2": clause(controls=["@retry"]),
                                "c3": clause(on_failure=["NOTICE"])})
-        bounds = {"first": "s1", "last": "s1", "maxAttempts": 4, "delaySeconds": 6,
-                  "disposition": "propagate"}
+        bounds = {"maxAttempts": 4, "delaySeconds": 6, "handlerTiming": "after exhaustion", "afterHandler": "failed"}
         fields = layout.next(bounds)
-        self.assertEqual(["s1"], layout.schema()["oneOf"][0]["properties"]["first"]["enum"])
+        self.assertEqual(set(bounds), set(layout.schema()["oneOf"][0]["required"]))
         protected = fields.body[0]
         retry = protected["body"][0]
         self.assertEqual(("retry", 4, 6), (retry["kind"], retry["maxAttempts"], retry["delaySeconds"]))
         self.assertEqual(["READ"], [step["capability"] for step in retry["body"]])
         self.assertEqual(["NOTICE"], [step["capability"] for step in protected["onFailure"]])
         self.assertEqual("propagate", protected["disposition"])
-        for bad in ({"first": "s2"}, {"maxAttempts": True}, {"disposition": "continue"}):
+        self.assertEqual("recover", layout.next({**bounds, "afterHandler": "continue"}).body[0]["disposition"])
+        for bad in ({"first": "s2"}, {"maxAttempts": True}, {"afterHandler": "unknown"},
+                    {"handlerTiming": "after each failed attempt"}):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 layout.next({**bounds, **bad})
+
+    def test_reviewed_retry_paths_offer_only_the_remaining_control_decisions(self):
+        selection = ClauseSelection(self.dialogue)
+        layout = selection.plan({"c1": clause("READ"), "c2": clause(controls=["@retry"]),
+                                 "c3": clause(on_failure=["NOTICE"])}, reviewed_paths=True)
+        self.assertFalse(any("body" in item["properties"] for item in layout.schema()["oneOf"]))
+        self.assertNotIn("$defs", layout.schema())
+        policy = {"maxAttempts": 2, "delaySeconds": 1, "handlerTiming": "after exhaustion"}
+        outcome = layout.next(policy)
+        self.assertEqual("recover", outcome.next({"afterHandler": "continue"}).body[0]["disposition"])
+        self.assertEqual("propagate", outcome.next({"afterHandler": "failed"}).body[0]["disposition"])
+        with self.assertRaisesRegex(ValueError, "exhaustion handler"):
+            layout.next({**policy, "handlerTiming": "retry the handler"})
+        with self.assertRaisesRegex(ValueError, "retry bounds"):
+            layout.next({"body": ["s1", "s2"]})
 
     def test_retry_and_handler_can_protect_different_operations(self):
         self.payload["input"]["request"]["userText"] = (
@@ -263,6 +279,44 @@ class StagedProviderTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "owning this control"):
             reader.next(retry).next({"occurrences": 0})
         self.assertEqual(4, len(selected["c1"]["actions"]))
+
+    def test_mixed_repetition_preserves_the_retained_position_and_unrelated_operands(self):
+        self.payload["input"]["request"]["userText"] = "Read north then approve then read south. Inspect south."
+        reader = ClauseSelection(StagedDialogue(self.payload))
+        north = {"at": "2:north", "do": "READ"}
+        approve = {"at": "4:approve", "do": "APPROVE"}
+        south = {"at": "7:south.", "do": "READ"}
+        selected = {"c1": clause(north, approve, south), "c2": clause("INSPECT")}
+
+        kept = reader.next(selected).next({"occurrences": 1})
+        self.assertEqual([north["at"], south["at"]], kept.schema()["properties"]["at"]["enum"])
+        for invalid in ({"at": approve["at"]}, {"at": "1:Read"}, {"at": south["at"], "do": "NOTICE"}):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                kept.next(invalid)
+        fields = kept.next({"at": south["at"]})
+        self.assertEqual(["APPROVE", "READ", "INSPECT"], [op["capability"] for op in fields.body])
+        self.assertEqual(south["at"], fields.slots["s2"].anchor)
+        self.assertEqual("s1", fields.slots["s2"].previous)
+        both = reader.next(selected).next({"occurrences": 2})
+        self.assertEqual(["READ", "APPROVE", "READ", "INSPECT"], [op["capability"] for op in both.body])
+        self.assertEqual([north, approve, south], selected["c1"]["actions"])
+
+    def test_counts_on_two_paths_are_independent_even_for_the_same_selector(self):
+        self.payload["input"]["request"]["userText"] = "Read north then read south, on failure read east and read west."
+        reader = ClauseSelection(StagedDialogue(self.payload))
+        words = list(reader.anchors(reader.clauses["c1"]))
+        north, south, east, west = [{"at": words[i], "do": "READ"} for i in (1, 4, 8, 11)]
+        selected = {"c1": clause(north, south, on_failure=[east, west])}
+        ordinary = reader.next(selected)
+        self.assertEqual("actions", json.loads(ordinary.messages()[1]["content"])["path"])
+        handler = ordinary.next({"occurrences": 2})
+        self.assertEqual("onFailure", json.loads(handler.messages()[1]["content"])["path"])
+        choose = handler.next({"occurrences": 1})
+        self.assertEqual([east["at"], west["at"]], choose.schema()["properties"]["at"]["enum"])
+        layout = choose.next({"at": west["at"]})
+        self.assertEqual(["s1", "s2"], layout.ordinary)
+        self.assertEqual({"c1": ["s3"]}, layout.handlers)
+        self.assertEqual(west["at"], layout.operations["s3"]["at"])
 
     def test_repeated_failure_notifications_keep_their_handler_and_user_context(self):
         self.payload["input"]["request"]["userText"] = "Read north. On failure alert duty."
@@ -376,7 +430,7 @@ class StagedProviderTests(unittest.TestCase):
         layout = ClauseSelection(StagedDialogue(self.payload)).next({
             "c1": clause("READ", controls=["@retry"]), "c2": clause(on_failure=["NOTICE"]),
         })
-        bounds = {"first": "s1", "last": "s1", "maxAttempts": 2, "delaySeconds": 0, "disposition": "propagate"}
+        bounds = {"maxAttempts": 2, "delaySeconds": 0, "handlerTiming": "after exhaustion", "afterHandler": "failed"}
         self.assertEqual(0, layout.next(bounds).body[0]["body"][0]["delaySeconds"])
         with self.assertRaisesRegex(ValueError, "Retry.*0s.*source"):
             layout.next({**bounds, "delaySeconds": 1})
@@ -533,6 +587,60 @@ class StagedProviderTests(unittest.TestCase):
         result, _, calls = self.run_model([(selected, 12, "stop"), ({"occurrences": 1}, 68, "stop")],
                                           source=sentence + " That is the entire job.")
         self.assertEqual(("cannot-plan", 2), (result["kind"], len(calls)))
+
+    def test_two_inflated_operations_in_one_sentence_keep_separate_counts_and_bindings(self):
+        source = "After operator approval read north from the catalog. Inspect north."
+        first = [{"at": a, "do": "APPROVE"} for a in ("1:After", "2:operator", "3:approval")]
+        second = [{"at": a, "do": "READ"} for a in ("4:read", "5:north", "8:catalog.")]
+        selection = {"c1": clause(*first, *second), "c2": clause("INSPECT")}
+        turns = [(selection, 10, "stop"), ({"occurrences": 1}, 3, "stop"), ({"at": "3:approval"}, 3, "stop"),
+                 ({"occurrences": 1}, 3, "stop"), ({"at": "5:north"}, 3, "stop"),
+                 ({"s1": {}}, 3, "stop"), ({"s2": {"item": "north"}}, 4, "stop"),
+                 ({"s3": {"source": {"from": "s2"}}}, 5, "stop")]
+        result, _, calls = self.run_model(turns, source=source)
+        body = result["normalizedIntent"]["workflows"][0]["body"]
+        self.assertEqual(["APPROVE", "READ", "INSPECT"], [step["capability"] for step in body])
+        self.assertEqual("north", body[1]["params"]["item"])
+        self.assertEqual("ref:s2", body[2]["params"]["source"])
+        self.assertEqual(["s1"], body[1]["requires"])
+        for call, operation, expected in ((calls[2], "APPROVE", first), (calls[4], "READ", second)):
+            focus = json.loads(call.args[0][-1]["content"])
+            self.assertEqual((operation, [item["at"] for item in expected]), (focus["operation"], focus["candidateWords"]))
+
+    def test_retry_path_repair_preserves_budget_order_and_failure_disposition(self):
+        source = "Read north. Try no more than four times seven seconds apart. Only on exhaustion alert duty and fail."
+        draft = {"c1": clause("READ", on_failure=["NOTICE"], controls=["@retry", "@manual"]),
+                 "c2": clause(controls=["@retry"]), "c3": clause("NOTICE", controls=["@manual"])}
+        bounds = {"maxAttempts": 4, "delaySeconds": 7, "handlerTiming": "after exhaustion"}
+        turns = [(draft, 12, "stop"), ({"path": "normal", "retry": False, "manualLaunch": False}, 6, "stop"),
+                 ({"path": "failure only", "manualLaunch": False}, 5, "stop"), (bounds, 6, "stop"), ({"afterHandler": "failed"}, 2, "stop"),
+                 ({"s1": {"item": "north"}}, 4, "stop"), ({"s2": {"recipient": "duty"}}, 4, "stop")]
+        result, usage, calls = self.run_model(turns, source=source)
+        intent = result["normalizedIntent"]
+        self.assertNotIn("triggers", intent)
+        protected, = intent["workflows"][0]["body"]
+        retry, = protected["body"]
+        work, = retry["body"]
+        handler, = protected["onFailure"]
+        self.assertEqual(("READ", {"item": "north"}, 4, 7),
+                         (work["capability"], work["params"], retry["maxAttempts"], retry["delaySeconds"]))
+        self.assertEqual(("NOTICE", {"recipient": "duty"}, "propagate"),
+                         (handler["capability"], handler["params"], protected["disposition"]))
+        self.assertEqual(39, usage["completion_tokens"])
+        self.assertEqual([80, 68, 62, 57, 51, 49, 45], [c.kwargs["max_tokens"] for c in calls])
+        self.assertEqual({"sentence": "Read north.", "proposedOperations": ["READ", "NOTICE"]},
+                         json.loads(calls[1].args[0][-1]["content"]))
+
+    def test_retry_path_repair_cannot_add_an_action_or_drop_an_unrepresented_candidate(self):
+        source = "Read north. Retry three times. On failure inspect south."
+        draft = {"c1": clause("READ", on_failure=["NOTICE"]), "c2": clause(controls=["@retry"]), "c3": clause("INSPECT")}
+        for first in ({"path": "normal", "operation": "INSPECT"}, {"path": "no action"}):
+            result, _, _ = self.run_model([(draft, 5, "stop"), (first, 3, "stop")], source=source)
+            self.assertEqual("cannot-plan", result["kind"])
+        result, _, _ = self.run_model([(draft, 5, "stop"), ({"path": "normal"}, 3, "stop"),
+                                      ({"path": "failure only"}, 3, "stop")], source=source)
+        self.assertEqual("cannot-plan", result["kind"])
+        self.assertIn("lost a selected operation", result["reason"])
 
     def test_one_sentence_can_be_corrected_without_replacing_accepted_steps(self):
         source = "Read north. On failure notify duty."

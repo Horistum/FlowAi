@@ -513,13 +513,36 @@ class ClauseSelection:
         repeated = []
         for clause in self.clauses:
             row = selection[clause]
-            for arm, other in (("actions", "onFailure"), ("onFailure", "actions")):
-                items = row[arm]
-                if not row[other] and len(items) > 1 and all(item["do"] == items[0]["do"] for item in items):
-                    repeated.append((clause, arm, items[0]["do"]))
+            for arm in ("actions", "onFailure"):
+                if len(row[arm]) > 1:
+                    counts = Counter(item["do"] for item in row[arm])
+                    repeated.extend((clause, arm, action) for action, count in counts.items() if count > 1)
         return OccurrenceReview(self, selection, repeated) if repeated else plan
 
-    def plan(self, selection):
+    def repair(self, decisions, error):
+        # An unanchored action on both paths makes the retry/handler assignment
+        # ambiguous across sentences. Keep anchored or more complex drafts on
+        # the existing single-sentence correction path.
+        candidate = decisions[error.clause]
+        if (isinstance(candidate, dict) and candidate.get("actions") and candidate.get("onFailure")
+                and all(self.simple_retry_row(row) for row in decisions.values())
+                and any("@retry" in row["controls"] for row in decisions.values())):
+            return RetryPathReview(self, decisions, error)
+        return ClauseCorrection(self, decisions, error)
+
+    def simple_retry_row(self, row):
+        if (not isinstance(row, dict) or set(row) != {"actions", "onFailure", "controls"}
+                or not all(isinstance(items, list) for items in row.values())):
+            return False
+        controls = row["controls"]
+        if any(m not in ("@retry", "@manual") for m in controls) or len(controls) != len(set(controls)):
+            return False
+        for arm in ("actions", "onFailure"):
+            if len(row[arm]) > 1 or any(not isinstance(op, str) or op not in self.outline.choices for op in row[arm]):
+                return False
+        return True
+
+    def plan(self, selection, *, reviewed_paths=False):
         if not isinstance(selection, dict) or selection.keys() != self.clauses.keys():
             raise ValueError("Expected an operation selection for every source sentence.")
         operations, handlers, markers, retry_policies = {}, {}, Counter(), {}
@@ -546,11 +569,12 @@ class ClauseSelection:
         manual = "@manual" in markers
         if {"@handler", "@retry", "@branch", "@order"}.isdisjoint(markers):
             return self.outline.details({"manual": manual, "body": list(operations.values())})
-        return OutlineLayout(self.outline, operations, handlers, manual, markers, self.clauses, retry_policies)
+        return OutlineLayout(self.outline, operations, handlers, manual, markers, self.clauses, retry_policies,
+                             reviewed_paths=reviewed_paths)
 
 
 class OccurrenceReview:
-    """Check a homogeneous list of repeated actions before binding their arguments."""
+    """Count each repeated action independently within its source sentence and execution path."""
 
     def __init__(self, selection, decisions, repeated):
         self.selection = selection
@@ -562,13 +586,24 @@ class OccurrenceReview:
         return record({"occurrences": {"type": "integer", "minimum": 0, "maximum": MAX_STATEMENTS}})
 
     def messages(self):
-        clause, _, action = self.current
+        clause, arm, action = self.current
         instructions = ("Count the distinct invocations of the selected operation that the supplied sentence "
                         "instructs the workflow to perform. An operation applied separately to two resources "
                         "counts twice. Reference to an earlier action, an exclusion, a condition, or a general "
                         "description alone contributes zero. Return only the requested count.")
         focus = {"sentence": self.selection.clauses[clause], "operation": action}
-        if "@retry" in self.decisions[clause]["controls"]:
+        row = self.decisions[clause]
+        if any(item["do"] != action for item in row[arm]) or (row["actions"] and row["onFailure"]):
+            instructions = ("How many invocations of this operation does the workflow need in the sentence? Count "
+                            "prerequisites the workflow must obtain before doing another action, even if phrased as a "
+                            "noun. Exclude work explicitly completed already, excluded work and descriptions only. "
+                            "Count the requested operation separately from all others.")
+            capability = self.selection.outline.choices[action].selector["capability"]
+            focus["meaning"] = self.selection.outline.capabilities[capability]["description"]
+        if row["actions"] and row["onFailure"]:
+            focus["path"] = arm
+            instructions += " Count only invocations on the specified path (actions or onFailure)."
+        if "@retry" in row["controls"]:
             instructions += " Count operation declarations before retries."
         return self.selection.outline.conversation(instructions, goal=json.dumps(focus, ensure_ascii=False))
 
@@ -580,12 +615,113 @@ class OccurrenceReview:
         count = value["occurrences"]
         if count == 0 and (arm == "onFailure" or set(row["controls"]) - {"@manual"}):
             raise ValueError(f"{clause}: The occurrence check could not confirm the action owning this control.")
-        if count in (0, 1):
-            self.decisions[clause] = {**row, arm: [action] if count else []}
-        elif count != len(row[arm]):
+        items = row[arm]
+        matches = [item for item in items if item["do"] == action]
+        if count == 0:
+            self.decisions[clause] = {**row, arm: [item for item in items if item["do"] != action]}
+        elif count == 1:
+            if len(matches) == len(row["actions"]) + len(row["onFailure"]):
+                self.decisions[clause] = {**row, arm: [action]}
+            else:
+                # A bare name would lose its position among the other operations.
+                return RetainedOccurrence(self, [item["at"] for item in matches])
+        elif count != len(matches):
             raise ValueError(f"{clause}: The requested {action} count does not identify which occurrences to keep.")
+        return self.advance()
+
+    def advance(self):
         self.current = next(self.pending, None)
         return self if self.current else self.selection.plan(self.decisions)
+
+
+class RetainedOccurrence:
+    """Disambiguate the surviving occurrence without moving it across a neighbouring action."""
+
+    def __init__(self, review, anchors):
+        self.review = review
+        self.anchors = anchors
+
+    def schema(self):
+        return record({"at": {"enum": self.anchors}})
+
+    def messages(self):
+        clause, arm, action = self.review.current
+        focus = {"sentence": self.review.selection.clauses[clause], "path": arm,
+                 "operation": action, "candidateWords": self.anchors}
+        return self.review.selection.outline.conversation(
+            "The sentence requests this operation once on this path. Select the indexed source word "
+            "that identifies this invocation or its operand.", goal=json.dumps(focus, ensure_ascii=False))
+
+    def next(self, value):
+        if not isinstance(value, dict) or set(value) != {"at"} or value["at"] not in self.anchors:
+            raise ValueError("Expected one of the selected source occurrences for this operation.")
+        clause, arm, action = self.review.current
+        row = self.review.decisions[clause]
+        self.review.decisions[clause] = {**row, arm: [item for item in row[arm]
+                                                     if item["do"] != action or item["at"] == value["at"]]}
+        return self.review.advance()
+
+
+class RetryPathReview:
+    """Resolve path ambiguity against the source before localizing retry and failure regions."""
+
+    def __init__(self, selection, decisions, error):
+        self.selection = selection
+        self.fallback = ClauseCorrection(selection, decisions, error)
+        self.rows = dict(decisions)
+        self.pending = iter(k for k in selection.clauses if decisions[k]["actions"] or decisions[k]["onFailure"])
+        self.clause = next(self.pending)
+        self.requested = {op for row in decisions.values() for op in row["actions"] + row["onFailure"]}
+        self.retry_clauses = [k for k, row in decisions.items() if "@retry" in row["controls"]]
+
+    def schema(self):
+        fields = {"path": {"enum": ["normal", "failure only", "both paths", "no action"]}}
+        controls = self.rows[self.clause]["controls"]
+        if len(self.retry_clauses) > 1 and "@retry" in controls:
+            fields["retry"] = {"type": "boolean"}
+        if "@manual" in controls:
+            fields["manualLaunch"] = {"type": "boolean"}
+        return record(fields)
+
+    def messages(self):
+        row = self.rows[self.clause]
+        candidates = list(dict.fromkeys(row["actions"] + row["onFailure"]))
+        focus = {"sentence": self.selection.clauses[self.clause], "proposedOperations": candidates}
+        return self.selection.outline.conversation(
+            "Decide where the proposed work belongs according to this sentence alone. normal runs on the ordinary "
+            "path; failure only runs exclusively after an error; both paths requires two explicitly different phases "
+            "in this sentence. Return no action for background, exclusions or a retry policy on earlier work. "
+            "Retry and manualLaunch must be explicitly requested here.", goal=json.dumps(focus, ensure_ascii=False))
+
+    def next(self, value):
+        expected = self.schema()["properties"]
+        if (not isinstance(value, dict) or value.keys() != expected.keys()
+                or any(type(value[key]) is not bool for key in expected if key != "path")
+                or value["path"] not in expected["path"]["enum"]):
+            raise ValueError("Expected a source-local execution path and control decisions.")
+        row = self.rows[self.clause]
+        if value["path"] == "both paths":
+            return self.fallback
+        if value["path"] == "no action":
+            raise ValueError(f"{self.clause}: The source did not confirm the proposed work.")
+        arm, other = ("actions", "onFailure") if value["path"] == "normal" else ("onFailure", "actions")
+        controls = list(row["controls"])
+        if value.get("retry") is False:
+            controls.remove("@retry")
+        if value.get("manualLaunch") is False:
+            controls.remove("@manual")
+        if arm == "onFailure" and "@retry" in controls:
+            # Moving the owner to the handler would change what is retried.
+            return self.fallback
+        self.rows[self.clause] = {arm: row[arm] or row[other], other: [], "controls": controls}
+        self.clause = next(self.pending, None)
+        if self.clause:
+            return self
+        retained = {op for row in self.rows.values() for op in row["actions"] + row["onFailure"]}
+        if (retained != self.requested or not any(row["onFailure"] for row in self.rows.values())
+                or not any("@retry" in row["controls"] for row in self.rows.values())):
+            raise ValueError("Resolving the execution paths lost a selected operation, retry or failure handler.")
+        return self.selection.plan(self.rows, reviewed_paths=True)
 
 
 class ClauseCorrection:
@@ -613,10 +749,34 @@ class ClauseCorrection:
         return self.selection.next({**self.decisions, self.clause: row})
 
 
+class RetryHandlerOutcome:
+    """Resolve the post-handler result separately from the retry count and timing."""
+
+    def __init__(self, layout, bounds):
+        self.layout = layout
+        self.bounds = bounds
+
+    def schema(self):
+        return {"oneOf": [record({"afterHandler": {"enum": ["failed", "continue"]}}), QUESTION, LIMITATION]}
+
+    def messages(self):
+        handler = next(iter(self.layout.handlers.values()))
+        sentence = self.layout.operations[handler[0]]["for"]
+        return self.layout.dialogue.conversation(
+            "Choose what happens once the error handler finishes. failed preserves the original failure. "
+            "continue consumes it and resumes the workflow. Ask if the outcome is ambiguous. "
+            "The selected handler comes from this sentence: " + sentence)
+
+    def next(self, value):
+        if not isinstance(value, dict) or set(value) != {"afterHandler"}:
+            raise ValueError("Expected the workflow outcome after the handler.")
+        return self.layout.compose({**self.bounds, **value})
+
+
 class OutlineLayout:
     """Compose selected occurrences without asking the model to enumerate their arguments again."""
 
-    def __init__(self, dialogue, operations, handlers, manual, markers, clauses, retry_policies):
+    def __init__(self, dialogue, operations, handlers, manual, markers, clauses, retry_policies, *, reviewed_paths=False):
         self.dialogue = dialogue
         self.operations = operations
         self.handlers = handlers
@@ -628,6 +788,7 @@ class OutlineLayout:
         self.retry_with_handler = (markers["@retry"] == len(handlers) == len(self.ordinary) == 1
                                    and {"@branch", "@order"}.isdisjoint(markers))
 
+        self.fixed_retry_paths = reviewed_paths and self.retry_with_handler
         self.retry_policies = retry_policies
         self.position = {key: i for i, key in enumerate(operations)}
         self.postfix_handlers = {
@@ -673,6 +834,14 @@ class OutlineLayout:
             slot = {"enum": self.ordinary}
             bounds = record({"first": slot, "last": slot, "disposition": {"enum": ["propagate", "recover"]}})
             return {"oneOf": [record(dict.fromkeys(self.handlers, bounds)), QUESTION, LIMITATION]}
+        bounds = None
+        if self.retry_with_handler:
+            fields = {"maxAttempts": {"type": "integer", "minimum": 1, "maximum": 100},
+                      "delaySeconds": {"type": "integer", "minimum": 0, "maximum": 3600},
+                      "handlerTiming": {"enum": ["after exhaustion", "after each failed attempt", "retry the handler"]}}
+            if self.fixed_retry_paths:
+                return {"oneOf": [record(fields), QUESTION, LIMITATION]}
+            bounds = record({**fields, "afterHandler": {"enum": ["failed", "continue"]}})
         outline = self.dialogue.schema()
         controls = {"attempt": "@handler", "retry": "@retry", "if": "@branch"}
         statements = [{"enum": list(self.operations)}]
@@ -681,12 +850,7 @@ class OutlineLayout:
                 statements.append(form)
         outline["$defs"]["statement"]["oneOf"] = statements
         outline["oneOf"][0] = record({"body": block()})
-        if self.retry_with_handler:
-            slot = {"enum": self.ordinary}
-            bounds = record({"first": slot, "last": slot,
-                             "maxAttempts": {"type": "integer", "minimum": 1, "maximum": 100},
-                             "delaySeconds": {"type": "integer", "minimum": 0, "maximum": 3600},
-                             "disposition": {"enum": ["propagate", "recover"]}})
+        if bounds is not None:
             outline["oneOf"].insert(0, bounds)
         return outline
 
@@ -694,9 +858,10 @@ class OutlineLayout:
         instructions = (
             "The operations have been selected from the request. Each s-number is one occurrence. "
             "Use the original request to decide the control flow. "
-            + ("Select the inclusive FIRST and LAST ordinary operation to retry. Supply the total number of "
-               "attempts and delay in seconds. Use these bounds if the failure actions run after exhausting all attempts. "
-               "You may also use body with an attempt around the retry and its exhaustion handler. Handling each failed attempt inside retry is unsupported; report that limitation if requested. "
+            + ("There is one ordinary operation. Give its total attempts and delay in seconds. Decide whether "
+               "the handler runs after exhaustion, after each failed attempt, or is itself the retried action. "
+               + ("" if self.fixed_retry_paths else
+                  "Choose failed to remain failed after the handler or continue to resume. Use body for other layouts. ")
                if self.retry_with_handler else
                "For each failure handler select the FIRST and LAST ordinary operations it protects. These are "
                "inclusive. Use propagate to stop with the original failure or recover to continue. "
@@ -716,24 +881,29 @@ class OutlineLayout:
         return self.dialogue.conversation(instructions)
 
     def next(self, layout):
+        if self.fixed_retry_paths:
+            if not isinstance(layout, dict) or set(layout) != {"maxAttempts", "delaySeconds", "handlerTiming"}:
+                raise ValueError("Expected retry bounds and handler timing.")
+            if layout["handlerTiming"] != "after exhaustion":
+                raise ValueError("Only an exhaustion handler is supported around retry.")
+            return RetryHandlerOutcome(self, layout)
+        return self.compose(layout)
+
+    def compose(self, layout):
         retries = []
-        if self.retry_with_handler and not (isinstance(layout, dict) and "body" in layout):
-            if (not isinstance(layout, dict)
-                    or set(layout) != {"first", "last", "maxAttempts", "delaySeconds", "disposition"}
-                    or layout["first"] not in self.ordinary or layout["last"] not in self.ordinary):
-                raise ValueError("Expected the protected range and bounds of the retry.")
-            first, last = self.ordinary.index(layout["first"]), self.ordinary.index(layout["last"])
-            if last < first:
-                raise ValueError("The selected retry range is reversed.")
+        if self.fixed_retry_paths or (self.retry_with_handler and not (isinstance(layout, dict) and "body" in layout)):
+            if (not isinstance(layout, dict) or set(layout) != {"maxAttempts", "delaySeconds", "handlerTiming", "afterHandler"}
+                    or layout["afterHandler"] not in ("failed", "continue")):
+                raise ValueError("Expected retry bounds, handler timing and the workflow outcome.")
+            if layout["handlerTiming"] != "after exhaustion":
+                raise ValueError("Only an exhaustion handler is supported around retry.")
             handler = next(iter(self.handlers.values()))
-            protected = self.ordinary[first:last + 1]
-            self.check_handler_scope(handler, protected)
-            retries.append((protected, layout["maxAttempts"], layout["delaySeconds"]))
-            node = {"attempt": [{"retry": [self.operations[k] for k in protected],
-                                 "maxAttempts": layout["maxAttempts"], "delaySeconds": layout["delaySeconds"]}],
-                    "onFailure": [self.operations[k] for k in handler], "disposition": layout["disposition"]}
-            body = [self.operations[k] for k in self.ordinary[:first]] + [node] + [
-                self.operations[k] for k in self.ordinary[last + 1:]]
+            self.check_handler_scope(handler, self.ordinary)
+            retries.append((self.ordinary, layout["maxAttempts"], layout["delaySeconds"]))
+            body = [{"attempt": [{"retry": [self.operations[self.ordinary[0]]],
+                                  "maxAttempts": layout["maxAttempts"], "delaySeconds": layout["delaySeconds"]}],
+                     "onFailure": [self.operations[key] for key in handler],
+                     "disposition": "propagate" if layout["afterHandler"] == "failed" else "recover"}]
         elif self.failure_only:
             if not isinstance(layout, dict) or layout.keys() != self.handlers.keys():
                 raise ValueError("Expected the protected range of each failure handler.")
