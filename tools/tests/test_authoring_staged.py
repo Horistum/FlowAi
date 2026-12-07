@@ -112,6 +112,15 @@ class StagedProviderTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "earlier result"):
             draft.read('with retry(attempts=2, delay=1):\n    result1 = READ(item="catalog-east")\nINSPECT(source=result1)')
 
+    def test_identical_normal_and_failure_actions_require_source_occurrences(self):
+        draft = WorkflowDraft(self.dialogue)
+        sketch = ('try:\n    with retry(attempts=3, delay=8):\n        READ(item="catalog-east")\n'
+                  '    NOTICE(recipient="duty-team")\nexcept Failure:\n    NOTICE(recipient="duty-team")\n    raise')
+        self.assertTrue(draft.repeats_on_both_paths(draft.read(sketch)))
+        self.assertFalse(draft.repeats_on_both_paths(draft.read(sketch.replace('    NOTICE(recipient="duty-team")\nexcept', 'except'))))
+        different = sketch.replace('except Failure:\n    NOTICE(recipient="duty-team")', 'except Failure:\n    NOTICE(recipient="catalog-east")')
+        self.assertFalse(draft.repeats_on_both_paths(draft.read(different)))
+
     def test_error_scope_localizes_handler_work_before_removing_stop_only_sentences(self):
         grammar = SimpleNamespace(from_json_schema=lambda value, verbose: value)
         for last, phrase, expected in (
@@ -153,6 +162,20 @@ class StagedProviderTests(unittest.TestCase):
                 if status == "draft":
                     self.assertEqual({}, result["normalizedIntent"]["workflows"][0]["body"][0]["params"])
                 self.assertEqual(4 * len(turns), usage["completion_tokens"])
+
+    def test_sentence_bound_criterion_is_preserved_without_another_inference(self):
+        self.payload["input"]["request"]["userText"] = "Inspect catalog-east for the ready criterion. Stop on failure."
+        self.payload["input"]["capabilityCatalog"][1]["optionalParams"] = ["criteria"]
+        draft = WorkflowDraft(StagedDialogue(self.payload))
+        proposed = draft.read('INSPECT(source="catalog-east", criteria="ready")')
+        model = Mock()
+        usage = {"prompt_tokens": 17, "completion_tokens": 12}
+        result, totals, request_id = confirm_optional_text(model, draft, ClauseSelection(draft.dialogue),
+            proposed, usage, "bound", 128, clause_bound=True)
+        params = result["normalizedIntent"]["workflows"][0]["body"][0]["params"]
+        self.assertEqual({"source": "catalog-east", "criteria": "ready"}, params)
+        self.assertEqual(({"prompt_tokens": 17, "completion_tokens": 12}, "bound"), (totals, request_id))
+        model.create_chat_completion.assert_not_called()
 
     def test_whole_request_draft_repairs_against_the_original_budget(self):
         self.payload["input"]["request"]["userText"] = "Read catalog-east. Inspect the result."

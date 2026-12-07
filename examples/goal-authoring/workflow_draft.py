@@ -91,6 +91,38 @@ class WorkflowDraft:
                     return False
         return True
 
+    @staticmethod
+    def repeats_on_both_paths(result):
+        """Flag identical requested effects on a protected path and its own error handler."""
+        intent = result.get("normalizedIntent", {})
+        systems = {system["name"]: system["type"] for system in intent.get("systems", [])}
+        ambiguous = False
+
+        def normal_operations(group):
+            nonlocal ambiguous
+            operations = set()
+            for node in group:
+                kind = node["kind"]
+                if kind == "operation":
+                    params = dict(node["params"])
+                    if node.get("uses") and "system" in params:
+                        params["system"] = systems.get(params["system"], params["system"])
+                    operations.add((node["capability"], node.get("uses"), json.dumps(params, sort_keys=True)))
+                elif kind == "attempt":
+                    protected = normal_operations(node["body"])
+                    handler = normal_operations(node["onFailure"])
+                    if protected & handler:
+                        ambiguous = True
+                    operations.update(protected)
+                else:
+                    for arm in ("body", "then", "otherwise"):
+                        operations.update(normal_operations(node.get(arm, [])))
+            return operations
+
+        for workflow in intent.get("workflows", []):
+            normal_operations(workflow["body"])
+        return ambiguous
+
     def optional_text(self, result):
         instructions = {
             "approvalWording": "Copy the exact wording explicitly supplied for the approval prompt. Return null when the request only asks for approval and supplies no display text. Never create or summarize a message.",

@@ -108,7 +108,7 @@ def configure(args):
     if profile != "full":
         argv.extend(["--profile", profile])
         version_label += "/" + {"operations": "operations-v2", "bindings": "bindings-v2",
-                                "bindings-v3": "bindings-v3", "staged": "staged-v6.2"}[profile]
+                                "bindings-v3": "bindings-v3", "staged": "staged-v6.3"}[profile]
     config = {"formatVersion": 1,
               "provider": {"id": "local-gguf", "model": model_id, "version": version_label,
                            "evidenceKind": "live", "credentialEnv": [],
@@ -501,7 +501,7 @@ def structured_workflow_completion(llm, payload, output_tokens=2048):
         for key in usage:
             usage[key] += earlier[key]
         if previous.get("kind") == "clarify" or draft.accepts_sequence(previous):
-            return confirm_optional_text(llm, draft, clauses, previous, usage, previous_id, output_tokens)
+            return confirm_optional_text(llm, draft, clauses, previous, usage, previous_id, output_tokens, clause_bound=True)
         allowance = output_tokens
     issue = "The model did not complete a valid workflow within the output budget."
     messages = draft.messages()
@@ -522,6 +522,9 @@ def structured_workflow_completion(llm, payload, output_tokens=2048):
             if "report" in result:
                 result["report"]["explanation"] = ["The model authored the workflow structure and operands. "
                     "The provider validated catalog arguments and result visibility. Confidence is unmeasured."]
+            if draft.repeats_on_both_paths(result):
+                issue = "The same work appears on the normal and failure paths and needs distinct source occurrences."
+                break
             return confirm_optional_text(llm, draft, clauses, result, usage, answer["id"], output_tokens)
         except ValueError as error:
             issue = str(error)
@@ -533,7 +536,7 @@ def structured_workflow_completion(llm, payload, output_tokens=2048):
     result, later, request_id = staged_completion(llm, payload, output_tokens - usage["completion_tokens"], stop_only=stop_only)
     for key in usage:
         usage[key] += later[key]
-    return confirm_optional_text(llm, draft, clauses, result, usage, request_id, output_tokens)
+    return confirm_optional_text(llm, draft, clauses, result, usage, request_id, output_tokens, clause_bound=True)
 
 
 def generate(model, profile):

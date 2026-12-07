@@ -58,7 +58,7 @@ def review_failure_scope(llm, clauses, usage, budget):
     return bool(matched & stopped), stopped - matched
 
 
-def confirm_optional_text(llm, draft, clauses, result, usage, request_id, budget):
+def confirm_optional_text(llm, draft, clauses, result, usage, request_id, budget, *, clause_bound=False):
     """Independently extract audience wording and check criteria without showing the proposed value."""
     def normalize(text):
         return text.strip().rstrip(".!?;").strip().casefold()
@@ -68,6 +68,10 @@ def confirm_optional_text(llm, draft, clauses, result, usage, request_id, budget
     supplied = {x["answer"] for x in draft.dialogue.inputs["userAnswers"]}
     supplied.update(x for x in draft.dialogue.arguments.context.values() if isinstance(x, str))
     for params, field, choice, instructions, focus in draft.optional_text(result):
+        # The sentence decoder has already bound this operand against the selected
+        # occurrence. A wider whole-request extraction can broaden its meaning.
+        if clause_bound and field == "criteria":
+            continue
         try:
             packet, request_id = request_fields(llm, usage, budget, draft.dialogue.conversation(instructions + focus),
                                                 {field: {"oneOf": [{"type": "null"}, TEXT]}}, 256)
