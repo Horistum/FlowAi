@@ -1,0 +1,334 @@
+"""Read a model's declarative sketch without evaluating Python or loading user code."""
+import ast
+import json
+import re
+
+from dataclasses import replace
+
+from operations_profile import record
+from staged_profile import MAX_DEPTH, MAX_STATEMENTS, OperationFields, terminal
+
+
+class WorkflowDraft:
+    def __init__(self, dialogue):
+        self.dialogue = dialogue
+        # An available implementation is not evidence that the requester uses its system.
+        # Resolve bindings from declared system or module names in the original inputs.
+        evidence = "\n".join(dialogue.arguments.texts).casefold()
+        capabilities = {name.casefold() for name in dialogue.capabilities}
+        self.choices = {}
+        for name, choice in dialogue.choices.items():
+            uses = choice.selector.get("uses")
+            if uses:
+                names = {uses, choice.selector["systemType"], uses.partition(".")[0]} - capabilities
+                if not any(re.search(r"(?<![\w-])" + re.escape(hint.casefold()) + r"(?![\w-])", evidence)
+                           for hint in names):
+                    continue
+            self.choices[name] = choice
+
+        self.controls = {"failureHandler", "repeat", "manualLaunch", "dataBranch"}
+        self.scoped = False
+        self.display_roles = {}
+        for name, choice in self.choices.items():
+            entry = dialogue.capabilities[choice.selector["capability"]]
+            if entry.get("loweringStrategy") == "approval-gate":
+                roles = {"message": "approvalWording"}
+            elif entry.get("category") == "communication":
+                roles = {"subject": "notificationSubject", "body": "notificationBody"}
+            else:
+                continue
+            for field, role in roles.items():
+                if field in choice.fields and field not in choice.required:
+                    self.display_roles[name, field] = role
+
+    def scope_schema(self):
+        flags = self.controls | set(self.display_roles.values())
+        return record({key: {"type": "boolean"} for key in sorted(flags)})
+
+    def scope_messages(self):
+        return self.dialogue.conversation(
+            "Classify the requested execution controls. failureHandler means doing additional work specifically "
+            "after an error. Merely stopping on error requires no handler. repeat means trying again with a "
+            "specified bound. manualLaunch means a person explicitly starts the entire workflow on demand. A "
+            "human approval during a run does not make its launch manual. dataBranch means choosing different "
+            "actions according to a returned Boolean value. Running the next step after success is a normal "
+            "sequence. approvalWording means the user specifies the text to show. notificationSubject and "
+            "notificationBody mean that the user specifies the title or content of an outgoing message. Naming "
+            "a person, channel, or condition for sending supplies neither. Set only the requested fields.")
+
+    def select_scope(self, scope):
+        expected = self.scope_schema()["properties"].keys()
+        if (not isinstance(scope, dict) or scope.keys() != expected
+                or any(type(value) is not bool for value in scope.values())):
+            raise ValueError("Expected decisions about the requested controls and display fields.")
+        for name, choice in self.choices.items():
+            available = {field: kind for field, kind in choice.fields.items()
+                         if scope.get(self.display_roles.get((name, field)), True)}
+            self.choices[name] = replace(choice, fields=available)
+        self.controls = {key for key in self.controls if scope[key]}
+        self.scoped = True
+
+    def messages(self):
+        rows = []
+        for name, choice in self.choices.items():
+            required = ", ".join(choice.required) or "none"
+            optional = ", ".join(sorted(choice.fields.keys() - set(choice.required))) or "none"
+            label = name
+            if uses := choice.selector.get("uses"):
+                label = f'action("{name}", ...) returning ' + ", ".join(self.dialogue.actions[uses]["outputs"])
+            rows.append(f"{label} | {choice.guide.split(' | ')[0]} | required: {required} | optional: {optional}")
+        controls = {
+            "failureHandler": "Wrap protected work in try/except Failure:. End the handler with bare raise to propagate, or omit raise to recover.",
+            "repeat": "Write with retry(attempts=N, delay=S): around exactly the repeated work. A handler that runs after exhaustion surrounds the whole retry.",
+            "manualLaunch": "Write with manual(): around the entire workflow for its explicitly manual launch.",
+            "dataBranch": "Use if result1.flag: only for a required Boolean output.",
+        }
+        policy = " ".join(controls[k] for k in sorted(self.controls)) or "The workflow is an ordinary sequence."
+        if {"failureHandler", "repeat"} <= self.controls:
+            policy += (" An exhaustion handler has this shape using fictitious names and bounds:\ntry:\n"
+                       "    with retry(attempts=2, delay=1):\n        FIRST(item=\"input\")\n"
+                       "except Failure:\n    SECOND(to=\"recipient\")\n    raise\n")
+        return self.dialogue.conversation(
+            "Translate the full request into a short Python-shaped declarative workflow. Return only statements. "
+            "No imports, definitions, or free-form explanation. Place catalog calls in execution order. Ordinary "
+            "failure stops later steps automatically. Skip background, exclusions and already completed work. "
+            + policy + " Human approval is a separate action and needs no message unless the user supplies display wording. "
+            "Each action takes named arguments. Quote only exact literal data in the request or answers. "
+            "Omit unspecified optional arguments. Do not invent a subject, body, channel, environment or "
+            "display text. A resource being checked goes in resource, its expected state in criteria; the "
+            "notification recipient goes in to. Never repeat an operand across synonymous fields. "
+            "For a result from this run assign result1 = OP(...), then use result1 or result1.output as a later keyword value. "
+            "quote('exact span') copies multiword text. context('/pointer') reads supplied context. Call action('installed.implementation', ...) for a specific installed implementation. "
+            "For a missing essential decision use question('...'); for unsupported work use limitation('...'). "
+            "A simple sequence is result1 = FIRST(item='input') followed by SECOND(value=result1). No wrapper is needed. "
+            "Use only the following actual catalog and the user's actual values and policy:\n" + "\n".join(rows))
+
+    def grammar(self):
+        # Constrain available names and copied tokens while the model writes the
+        # sketch. The reader separately establishes valid nesting and result scope.
+        def literal(value):
+            return json.dumps(value, ensure_ascii=False)
+
+        def alternatives(values):
+            return " | ".join(map(literal, values))
+
+        rules = [
+
+            'assignment ::= variable " = " invocation',
+            'variable ::= "result" [1-9] [0-9]{0,2}',
+            'integer ::= [0-9]{1,4}',
+            'identifier ::= [a-zA-Z_] [a-zA-Z0-9_]{0,63}',
+            'decision ::= ("question(" | "limitation(") string ")"',
+            r'string ::= "\"" ([^"\\\x00-\x1f] | "\\" ["\\nrt])* "\""',
+        ]
+        # Generate block structure, indentation and handler-only propagation in the
+        # grammar itself. The Intent reader remains the authority for deep graphs.
+        def block(depth, retrying=False):
+            name = f"block-{depth}" + ("-iteration" if retrying else "")
+            if name in generated:
+                return name
+            generated.add(name)
+            indent = "    " * depth
+            head = literal(indent) + " " if indent else ""
+            forms = [head + "(invocation | assignment)"]
+            if depth < 5:
+                if "repeat" in self.controls and not retrying:
+                    forms.append(literal(indent + "with retry(attempts=") +
+                                 ' integer ", delay=" integer ' + literal("):\n") + " " + block(depth + 1, True))
+                if "failureHandler" in self.controls and not retrying:
+                    inner = block(depth + 1)
+                    forms.append(literal(indent + "try:\n") + " " + inner + " " +
+                                 literal("\n" + indent + "except Failure:\n") + " " + inner +
+                                 " " + literal("\n" + indent + "    raise") + "?")
+                if "dataBranch" in self.controls:
+                    inner = block(depth + 1, retrying)
+                    forms.append(literal(indent + "if ") + ' variable "." identifier ' + literal(":\n") +
+                                 " " + inner + " (" + literal("\n" + indent + "else:\n") + " " + inner + ")?")
+            stmt = "statement-" + name
+            rules.extend([stmt + " ::= " + " | ".join(forms), name + " ::= " + stmt + ' ("\\n" ' + stmt + ')*'])
+            return name
+
+        generated = set()
+        body = literal("with manual():\n") + " " + block(1) if "manualLaunch" in self.controls else block(0)
+        rules.append('root ::= (' + body + ' | decision) "\\n"?')
+        forms = ['variable ("." identifier)?', '"quote(" string ")"']
+        atoms = sorted(self.dialogue.arguments.atoms)
+        # With a long request the checked quote form still accepts every source span.
+        if atoms and sum(len(x) + 1 for x in atoms) <= 12000:
+            forms.append("atom")
+            rules.append("atom ::= " + alternatives(literal(x) for x in atoms))
+        if self.dialogue.arguments.context:
+            forms.append('"context(" string ")"')
+        rules.append("value ::= " + " | ".join(forms))
+        calls = []
+        for i, (name, choice) in enumerate(self.choices.items()):
+            bound = "uses" in choice.selector
+            start = "action(" + literal(name) if bound else name + "("
+            if choice.fields:
+                field = f"arg-{i}"
+                rules.append(field + " ::= (" + alternatives(sorted(choice.fields)) + ') "=" value')
+                args = ('", " ' if bound else "") + field + ' (", " ' + field + ')*'
+                calls.append(literal(start) + " (" + args + ')? ")"')
+            else:
+                calls.append(literal(start + ")"))
+        rules.append("invocation ::= " + " | ".join(calls))
+        return "\n".join(rules)
+
+    def read(self, text):
+        # Fences are a presentation choice. Never extract a program from surrounding prose.
+        text = text.strip()
+        fence = re.fullmatch(r'```(?:python)?\s*\n(.*?)\n```', text, re.DOTALL)
+        if fence:
+            text = fence[1]
+        try:
+            body = ast.parse(text, mode="exec").body
+        except (SyntaxError, RecursionError) as exc:
+            raise ValueError("The workflow sketch contains an invalid statement.") from exc
+        if len(body) == 1 and isinstance(body[0], ast.Expr) and isinstance(call := body[0].value, ast.Call):
+            if isinstance(call.func, ast.Name) and call.func.id in {"question", "limitation"}:
+                if len(call.args) != 1 or call.keywords:
+                    raise ValueError("Expected a single question or limitation.")
+                return terminal({call.func.id: self.text(call.args[0])}, self.dialogue.arguments.texts)
+
+        aliases, fields = {}, {}
+        controls = set()
+        manual = len(body) == 1 and self.manager(body[0], "manual")
+        if manual:
+            controls.add("manualLaunch")
+            context = body[0].items[0].context_expr
+            if context.args or context.keywords:
+                raise ValueError("A manual trigger takes no parameters.")
+            body = body[0].body
+        errors = []
+        count = 0
+
+        def group(stmts, depth=0):
+            nonlocal count
+            if depth > MAX_DEPTH:
+                raise ValueError("The workflow exceeds the nesting limit.")
+            result = []
+            for stmt in stmts:
+                count += 1
+                if count > MAX_STATEMENTS:
+                    raise ValueError("The workflow exceeds the statement limit.")
+                if self.manager(stmt, "retry"):
+                    controls.add("repeat")
+                    call = stmt.items[0].context_expr
+                    args = self.keywords(call)
+                    if call.args or args.keys() != {"attempts", "delay"}:
+                        raise ValueError("A retry needs total attempts and delay in seconds.")
+                    result.append({"retry": group(stmt.body, depth + 1), "maxAttempts": self.integer(args["attempts"]),
+                                   "delaySeconds": self.integer(args["delay"])})
+                elif isinstance(stmt, ast.Try):
+                    if len(stmt.handlers) != 1 or stmt.finalbody or stmt.orelse:
+                        raise ValueError("Expected a single failure handler.")
+                    handler, = stmt.handlers
+                    if not isinstance(handler.type, ast.Name) or handler.type.id != "Failure" or handler.name:
+                        raise ValueError("Expected except Failure: without a binding.")
+                    last = handler.body[-1]
+                    propagate = isinstance(last, ast.Raise) and last.exc is None and last.cause is None
+                    if propagate and len(handler.body) == 1:
+                        result.extend(group(stmt.body, depth + 1))
+                        continue
+                    controls.add("failureHandler")
+                    result.append({"attempt": group(stmt.body, depth + 1),
+                                   "onFailure": group(handler.body[:-1] if propagate else handler.body, depth + 1),
+                                   "disposition": "propagate" if propagate else "recover"})
+                elif isinstance(stmt, ast.If):
+                    controls.add("dataBranch")
+                    result.append({"if": self.reference(stmt.test, aliases), "then": group(stmt.body, depth + 1),
+                                   "otherwise": group(stmt.orelse, depth + 1)})
+                else:
+                    if not isinstance(stmt, (ast.Assign, ast.Expr)) or not isinstance(stmt.value, ast.Call):
+                        raise ValueError("Only catalog calls and declared workflow controls are supported.")
+                    call = stmt.value
+                    if not isinstance(call.func, ast.Name):
+                        raise ValueError("Expected a catalog operation.")
+                    name = call.func.id
+                    if name == "action" and len(call.args) == 1:
+                        name = self.text(call.args[0])
+                    elif call.args:
+                        raise ValueError("Catalog operations use named arguments.")
+                    choice = self.choices.get(name)
+                    if choice is None:
+                        raise ValueError(f"Unknown catalog operation {name!r}.")
+                    key = f"s{len(fields) + 1}"
+                    params = {}
+                    for field, expr in self.keywords(call).items():
+                        if field not in choice.fields:
+                            errors.append(f"{name} has no field {field!r}.")
+                            continue
+                        value = self.value(expr, aliases)
+                        if "from" not in value:
+                            try:
+                                self.dialogue.argument_value(choice, field, value)
+                            except ValueError:
+                                errors.append(f"{name}.{field} needs an exact supplied value. Omit an unspecified optional field.")
+                        params[field] = value
+                    missing = set(choice.required) - params.keys()
+                    if missing:
+                        errors.append(f"{name} requires {', '.join(sorted(missing))}.")
+                    fields[key] = params
+                    if isinstance(stmt, ast.Assign):
+                        if len(stmt.targets) != 1 or not isinstance(stmt.targets[0], ast.Name):
+                            raise ValueError("An operation result needs a single name.")
+                        variable = stmt.targets[0].id
+                        if variable in aliases:
+                            raise ValueError("Each operation result needs its own name.")
+                        aliases[variable] = key
+                    result.append({"do": name})
+            return result
+
+        outline = {"manual": bool(manual), "body": group(body)}
+        if self.scoped and controls != self.controls:
+            errors.append(f"Expected controls {sorted(self.controls)} but found {sorted(controls)}.")
+        if errors:
+            raise ValueError(" ".join(dict.fromkeys(errors)))
+        return OperationFields(self.dialogue, outline, bound=True).reply(fields)
+
+    @staticmethod
+    def manager(stmt, name):
+        if not isinstance(stmt, ast.With) or len(stmt.items) != 1:
+            return False
+        item, = stmt.items
+        call = item.context_expr
+        return (item.optional_vars is None and isinstance(call, ast.Call)
+                and isinstance(call.func, ast.Name) and call.func.id == name)
+
+    @staticmethod
+    def keywords(call):
+        fields = {kw.arg: kw.value for kw in call.keywords}
+        if None in fields or len(fields) != len(call.keywords):
+            raise ValueError("Expected distinct named parameters.")
+        return fields
+
+    @staticmethod
+    def text(expr):
+        if not isinstance(expr, ast.Constant) or not isinstance(expr.value, str) or not expr.value.strip():
+            raise ValueError("Expected literal text.")
+        return expr.value
+
+    @staticmethod
+    def integer(expr):
+        if not isinstance(expr, ast.Constant) or type(expr.value) is not int:
+            raise ValueError("Expected an integer retry bound.")
+        return expr.value
+
+    @staticmethod
+    def reference(expr, aliases):
+        root = expr.value if isinstance(expr, ast.Attribute) else expr
+        if not isinstance(root, ast.Name) or root.id not in aliases:
+            raise ValueError("Expected the name of an earlier operation result.")
+        return aliases[root.id] + ("." + expr.attr if isinstance(expr, ast.Attribute) else "")
+
+    def value(self, expr, aliases):
+        if isinstance(expr, ast.Constant):
+            raw = expr.value
+            if type(raw) in {bool, int, float}:
+                raw = json.dumps(raw, allow_nan=False)
+            if isinstance(raw, str):
+                return {"quote": raw}
+        if (isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name) and expr.func.id in {"context", "quote"}
+                and len(expr.args) == 1 and not expr.keywords):
+            return {expr.func.id: self.text(expr.args[0])}
+        return {"from": self.reference(expr, aliases)}

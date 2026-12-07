@@ -6,6 +6,7 @@ import java.io.File
 import kotlin.io.path.createTempDirectory
 import kotlin.test.*
 import org.flowlang.cli.Json
+import org.flowlang.compiler.CanonicalApprovalNode
 import org.flowlang.compiler.CompilationResult
 import org.flowlang.frontend.FrontendCompilerComposition
 import org.flowlang.modules.ModuleRegistry
@@ -58,6 +59,10 @@ class RequestFidelityTests {
 
         fun states() = evaluate(root, proposal, packet).requirements.map { it.state }
         assertEquals(List(2) { FidelityRequirementState.SATISFIED }, states())
+        val gate = unit(root, proposal).graph.nodes.filterIsInstance<CanonicalApprovalNode>().single()
+        assertEquals(TextParameterMatch.ABSENT, gate.copy(message = null).matchTextParameter("message", message))
+        assertEquals(TextParameterMatch.DYNAMIC, gate.copy(message = "Review \${id}").matchTextParameter("message", message))
+        assertEquals(TextParameterMatch.ABSENT, gate.matchTextParameter("mode", "manual"))
         params.put("message", "Review another invoice")
         assertEquals(List(2) { FidelityRequirementState.VIOLATED }, states())
     }

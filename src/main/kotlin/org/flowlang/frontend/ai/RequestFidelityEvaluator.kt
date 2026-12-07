@@ -17,12 +17,8 @@ internal enum class TextParameterMatch { MATCH, MISMATCH, ABSENT, NON_TEXT, DYNA
 /** Compare a reviewer literal to the value stored on the authorized graph. */
 internal fun CanonicalExecutionNode.matchTextParameter(name: String, expected: String): TextParameterMatch {
     fun match(value: String) = if (value == expected) TextParameterMatch.MATCH else TextParameterMatch.MISMATCH
-    if (this is CanonicalApprovalNode) {
-        val value = when (name) {
-            "message" -> message
-            "mode" -> mode
-            else -> null
-        } ?: return TextParameterMatch.ABSENT
+    if (this is CanonicalApprovalNode && name == "message") {
+        val value = message ?: return TextParameterMatch.ABSENT
         // Admission reserves interpolation syntax for actual template references.
         return if (value.contains("\${")) TextParameterMatch.DYNAMIC else match(value)
     }

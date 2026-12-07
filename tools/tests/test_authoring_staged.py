@@ -8,7 +8,8 @@ from unittest.mock import Mock, patch
 
 EXAMPLES = Path(__file__).resolve().parents[2] / "examples/goal-authoring"
 sys.path.insert(0, str(EXAMPLES))
-from local_gguf import staged_completion
+from local_gguf import staged_completion, structured_workflow_completion
+from workflow_draft import WorkflowDraft
 from staged_profile import ClauseSelection, SlotArguments, StagedDialogue, local_retry_policy
 
 
@@ -44,6 +45,83 @@ class StagedProviderTests(unittest.TestCase):
         self.dialogue = StagedDialogue(self.payload)
         self.body = [operation("catalog.read@catalog", "catalog-east"), operation("APPROVE", "approval"),
                      operation("INSPECT", "result")]
+
+    def test_workflow_sketch_reuses_typed_outputs_and_closes_handler_scopes(self):
+        self.payload["input"]["request"]["userText"] += " Use catalog.read."
+        draft = WorkflowDraft(StagedDialogue(self.payload))
+        text = ('with manual():\n'
+                '    try:\n'
+                '        result1 = action("catalog.read@catalog", item="catalog-east")\n'
+                '        APPROVE()\n'
+                '        INSPECT(source=result1.record)\n'
+                '    except Failure:\n'
+                '        NOTICE(recipient="duty-team")\n'
+                '        raise')
+        intent = draft.read(text)["normalizedIntent"]
+        region, = intent["workflows"][0]["body"]
+        self.assertEqual("propagate", region["disposition"])
+        self.assertEqual("catalog.read", region["body"][0]["uses"])
+        self.assertEqual({"source": "ref:s1.record"}, region["body"][-1]["params"])
+        self.assertEqual(["s2", "s1"], region["body"][-1]["requires"])
+        self.assertEqual("MANUAL", intent["triggers"][0]["type"])
+        self.assertEqual("duty-team", region["onFailure"][0]["params"]["recipient"])
+        for bad in (text.replace('recipient="duty-team"', 'recipient=result1.record'),
+                    text.replace("source=result1.record", "source=result1.undeclared"),
+                    text.replace("catalog-east", "catalog-west"),
+                    text.replace("source=result1.record", 'other="result"'),
+                    text.replace("APPROVE()", "APPROVE(**parameters)"),
+                    text.replace("except Failure:", "finally:")):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                draft.read(bad)
+
+    def test_unrequested_implementation_and_display_fields_do_not_enter_the_sketch(self):
+        request = self.payload["input"]["request"]
+        request["userText"] = "Inspect catalog-east. Ask for approval."
+        gate = self.payload["input"]["capabilityCatalog"][-1]
+        gate["optionalParams"] = ["message"]
+        def scope(wording):
+            draft = WorkflowDraft(StagedDialogue(self.payload))
+            draft.select_scope({"approvalWording": wording, "repeat": False, "manualLaunch": False,
+                                "failureHandler": False, "dataBranch": False})
+            return draft
+
+        draft = scope(False)
+        self.assertNotIn("catalog.read@catalog", draft.choices)
+        self.assertNotIn("message", draft.choices["APPROVE"].fields)
+        with self.assertRaisesRegex(ValueError, "no field"):
+            draft.read('APPROVE(message="approval")')
+        request["userText"] += ' Use catalog.read and display "Review the item".'
+        draft = scope(True)
+        self.assertIn("catalog.read@catalog", draft.choices)
+        intent = draft.read('APPROVE(message=quote("Review the item"))')["normalizedIntent"]
+        self.assertEqual("Review the item", intent["workflows"][0]["body"][0]["params"]["message"])
+
+    def test_sketch_checks_required_control_and_nested_output_visibility(self):
+        draft = WorkflowDraft(self.dialogue)
+        draft.select_scope({"repeat": True, "manualLaunch": False, "failureHandler": False, "dataBranch": False})
+        with self.assertRaisesRegex(ValueError, "Expected controls"):
+            draft.read('READ(item="catalog-east")')
+        with self.assertRaisesRegex(ValueError, "earlier result"):
+            draft.read('with retry(attempts=2, delay=1):\n    result1 = READ(item="catalog-east")\nINSPECT(source=result1)')
+
+    def test_whole_request_draft_repairs_against_the_original_budget(self):
+        self.payload["input"]["request"]["userText"] = "Read catalog-east. Inspect the result."
+        grammar = SimpleNamespace(from_string=lambda value, verbose: value, from_json_schema=lambda value, verbose: value)
+        scope = {"failureHandler": False, "repeat": False,
+                 "manualLaunch": False, "dataBranch": False}
+        answers = [json.dumps(scope), 'READ(item="invented")', 'result1 = READ(item="catalog-east")\nINSPECT(source=result1)']
+        model = Mock()
+        model.create_chat_completion.side_effect = [
+            {"id": str(i), "usage": {"prompt_tokens": 11, "completion_tokens": 20},
+             "choices": [{"finish_reason": "stop", "message": {"content": reply}}]} for i, reply in enumerate(answers)]
+        with patch.dict(sys.modules, llama_cpp=SimpleNamespace(LlamaGrammar=grammar)):
+            result, usage, _ = structured_workflow_completion(model, self.payload, output_tokens=200)
+        steps = result["normalizedIntent"]["workflows"][0]["body"]
+        self.assertEqual("ref:s1", steps[1]["params"]["source"])
+        self.assertEqual({"prompt_tokens": 33, "completion_tokens": 60}, usage)
+        calls = model.create_chat_completion.call_args_list
+        self.assertEqual([100, 80, 60], [c.kwargs["max_tokens"] for c in calls])
+        self.assertIn("exact supplied value", calls[2].args[0][-1]["content"])
 
     def test_bound_result_survives_approval_and_failure_handler_has_separate_scope(self):
         details = self.dialogue.details({"manual": True, "body": [

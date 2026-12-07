@@ -108,7 +108,7 @@ def configure(args):
     if profile != "full":
         argv.extend(["--profile", profile])
         version_label += "/" + {"operations": "operations-v2", "bindings": "bindings-v2",
-                                "bindings-v3": "bindings-v3", "staged": "staged-v5.2"}[profile]
+                                "bindings-v3": "bindings-v3", "staged": "staged-v6"}[profile]
     config = {"formatVersion": 1,
               "provider": {"id": "local-gguf", "model": model_id, "version": version_label,
                            "evidenceKind": "live", "credentialEnv": [],
@@ -460,6 +460,58 @@ def staged_completion(llm, payload, output_tokens=2048):
                     "before binding the operation arguments."}, usage, answer["id"]
 
 
+def structured_workflow_completion(llm, payload, output_tokens=2048):
+    """Try the complete workflow before decomposing a multi-sentence request into local selections."""
+    from staged_profile import ClauseSelection, MAX_STATEMENTS, StagedDialogue
+    from llama_cpp import LlamaGrammar
+    from workflow_draft import WorkflowDraft
+
+    outline = StagedDialogue(payload)
+    clauses = ClauseSelection(outline)
+    if not 1 < len(clauses.clauses) <= min(MAX_STATEMENTS, output_tokens):
+        return staged_completion(llm, payload, output_tokens)
+    draft = WorkflowDraft(outline)
+    scope_grammar = LlamaGrammar.from_json_schema(json.dumps(draft.scope_schema()), verbose=False)
+    allowance = output_tokens // 2
+    if allowance < 64:
+        return staged_completion(llm, payload, output_tokens)
+    scope = llm.create_chat_completion(draft.scope_messages(), grammar=scope_grammar, temperature=0,
+                                       seed=42, max_tokens=min(128, allowance))
+    usage = {key: scope["usage"][key] for key in ("prompt_tokens", "completion_tokens")}
+    scope_choice = scope["choices"][0]
+    try:
+        if scope_choice["finish_reason"] != "stop":
+            raise ValueError("Incomplete workflow scope.")
+        draft.select_scope(json.loads(scope_choice["message"]["content"]))
+    except ValueError:
+        allowance = 0
+    messages = draft.messages()
+    grammar = LlamaGrammar.from_string(draft.grammar(), verbose=False)
+    for attempt in range(2):
+        remaining = allowance - usage["completion_tokens"]
+        if remaining < 32:
+            break
+        answer = llm.create_chat_completion(messages, grammar=grammar, temperature=0, seed=42, max_tokens=min(remaining, 512))
+        for key in usage:
+            usage[key] += answer["usage"][key]
+        choice = answer["choices"][0]
+        if choice["finish_reason"] != "stop":
+            break
+        sketch = choice["message"]["content"]
+        try:
+            result = complete_full_proposal(draft.read(sketch), payload["input"]["request"])
+            if "report" in result:
+                result["report"]["explanation"] = ["The model authored the workflow structure and operands. "
+                    "The provider validated catalog arguments and result visibility. Confidence is unmeasured."]
+            return result, usage, answer["id"]
+        except ValueError as error:
+            if attempt == 0:
+                messages = [*messages, {"role": "assistant", "content": sketch}, {"role": "user", "content":
+                    "Correct the whole draft against the original request. The reader reported: " + str(error)}]
+    result, later, request_id = staged_completion(llm, payload, output_tokens - usage["completion_tokens"])
+    return result, {key: value + later[key] for key, value in usage.items()}, request_id
+
+
 def generate(model, profile):
     from llama_cpp import Llama, LlamaGrammar
     payload = json.load(sys.stdin)
@@ -470,7 +522,7 @@ def generate(model, profile):
     llm = Llama(model_path=str(model), n_ctx=16384, n_threads=min(4, os.cpu_count() or 1),
                 n_threads_batch=min(4, os.cpu_count() or 1), verbose=False)
     if profile == "staged":
-        result, usage, request_id = staged_completion(llm, payload)
+        result, usage, request_id = structured_workflow_completion(llm, payload)
     else:
         dialogue = None
         schema = None

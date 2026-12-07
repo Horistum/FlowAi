@@ -148,11 +148,12 @@ class Slot:
 
 
 class OperationFields:
-    def __init__(self, dialogue, outline):
+    def __init__(self, dialogue, outline, *, bound=False):
         if (not isinstance(outline, dict) or set(outline) != {"manual", "body"}
                 or type(outline["manual"]) is not bool):
             raise ValueError("Expected a workflow outline and manual trigger decision.")
         self.dialogue = dialogue
+        self.bound = bound
         self.manual = outline["manual"]
         self.slots = {}
         self.controls = 0
@@ -170,11 +171,11 @@ class OperationFields:
                 raise ValueError("Workflow outline exceeds the Intent statement limit.")
             if not isinstance(item, dict):
                 raise ValueError("Expected a statement in the outline.")
-            if set(item) in ({"do", "for"}, {"do", "for", "at"}):
+            if set(item) in ({"do", "for"}, {"do", "for", "at"}) or self.bound and set(item) == {"do"}:
                 choice = self.dialogue.choices.get(item["do"])
                 if choice is None:
                     raise ValueError("Unknown operation in the outline.")
-                evidence = self.dialogue.arguments.resolve({"quote": item["for"]})
+                evidence = self.dialogue.arguments.resolve({"quote": item["for"]}) if "for" in item else ""
                 anchor = item.get("at")
                 if "at" in item and (not isinstance(anchor, str) or anchor not in ClauseSelection.anchors(evidence)):
                     raise ValueError("An operation anchor must name a word occurrence in its source sentence.")
