@@ -51,7 +51,13 @@ The reader checks source literals and visible results, then expands finite lists
 of records into separate operations and failure regions. A separate model call
 checks the resulting Intent against the original request before submission to the
 compiler. The review records a verdict for each source clause and submitted answer.
-A correction carries the original clause back to the author. Template
+A correction carries the original clause back to the author. A repair can narrow
+the available signatures and control syntax using a separate interpretation of the
+request. The full catalog still governs the compiled proposal. Optional literal
+inputs undergo role review. A missing required input or an incompatible result
+reference still prevents the candidate from passing. A portable call that supplies
+a public endpoint can select a single compatible installed binding. Ambiguous
+bindings require further input from the author. Template
 substitutions require an exact source template and one supplied value for
 every named slot. Only declared public system inputs can receive configuration.
 

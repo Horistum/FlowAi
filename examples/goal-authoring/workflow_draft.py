@@ -4,6 +4,7 @@ from collections import Counter
 from dataclasses import replace
 import json
 import re
+from urllib.parse import urlsplit
 
 from operations_profile import record
 from workflow_iteration import Substitution, records, source_declarations
@@ -11,10 +12,10 @@ from staged_profile import MAX_DEPTH, MAX_STATEMENTS, OperationFields, terminal
 
 
 class WorkflowDraft:
-    def __init__(self, dialogue, *, selected_bindings=(), composed=False, review_translations=False):
+    def __init__(self, dialogue, *, selected_bindings=(), composed=False, source_review=False):
         self.dialogue = dialogue
         self.composed = composed
-        self.review_translations = review_translations
+        self.source_review = source_review
         self.iterate = composed
         self.terms = dialogue.localized_terms
         self.source_operands = {}
@@ -268,7 +269,8 @@ class WorkflowDraft:
             return name
 
         generated = set()
-        body = literal("with manual():\n") + " " + block(1) if "manualLaunch" in self.controls else block(0)
+        launch = "with on_demand_start():\n" if self.source_review else "with manual():\n"
+        body = literal(launch) + " " + block(1) if "manualLaunch" in self.controls else block(0)
         rules.append('root ::= (' + body + ' | decision) "\\n"?')
         outputs = {key for choice in self.choices.values() if choice.selector.get("uses")
                    for key in self.dialogue.actions[choice.selector["uses"]]["outputs"]}
@@ -289,6 +291,8 @@ class WorkflowDraft:
         if self.composed:
             forms.append("string")
             forms.append('"words(" ' + copied + ' (", " ' + copied + ')+ ")"')
+            if self.source_review:
+                forms.append('"term(" string ", " string ")"')
             if self.terms:
                 forms.append('"term(" (' + alternatives(literal(k) for k in sorted(self.terms)) + ') ")"')
         rules.append("value ::= " + " | ".join(forms))
@@ -329,7 +333,7 @@ class WorkflowDraft:
         rules.append("invocation ::= " + " | ".join(calls))
         return "\n".join(rules)
 
-    def read(self, text):
+    def read(self, text, *, optional_literals=None, omit_optional=frozenset()):
         # Fences are a presentation choice. Never extract a program from surrounding prose.
         text = text.strip()
         fence = re.fullmatch(r'```(?:python)?\s*\n(.*?)\n```', text, re.DOTALL)
@@ -367,7 +371,8 @@ class WorkflowDraft:
         occurrences = Counter()
         capability_counts, producers = Counter(), {}
         controls = set()
-        manual = len(body) == 1 and self.manager(body[0], "manual")
+        manual = len(body) == 1 and (self.manager(body[0], "manual") or
+                                    self.composed and self.manager(body[0], "on_demand_start"))
         if manual:
             controls.add("manualLaunch")
             context = body[0].items[0].context_expr
@@ -438,12 +443,16 @@ class WorkflowDraft:
                     choice = self.choices.get(name)
                     if choice is None:
                         raise ValueError(f"Unknown catalog operation {name!r}.")
+                    if self.source_review and not choice.selector.get("uses"):
+                        name, choice = self.endpoint_binding(name, choice, call)
                     key = f"s{len(fields) + 1}"
                     params = {}
-                    for field, expr in self.keywords(call).items():
-                        if self.composed and field == "system" and choice.selector.get("uses"):
-                            system_config[key] = self.system_config(choice, expr)
-                            continue
+                    actual = self.keywords(call)
+                    if self.composed and choice.selector.get("uses"):
+                        config = self.system_arguments(choice, actual)
+                        if config:
+                            system_config[key] = config
+                    for field, expr in actual.items():
                         if field not in choice.fields:
                             errors.append(f"{name} has no field {field!r}.")
                             continue
@@ -458,10 +467,27 @@ class WorkflowDraft:
                                 raise ValueError("A translated term can only describe a declared semantic operand.")
                             value = {"sourceTerm": source}
                         if "from" not in value:
+                            candidate = None
+                            if optional_literals is not None and field not in choice.required and value.keys() == {"quote"}:
+                                candidate = {"operation": name, "field": field}
+                                optional_literals[key, field] = candidate
                             try:
-                                self.dialogue.argument_value(choice, field, value)
+                                resolved = self.dialogue.argument_value(choice, field, value)
+                                if candidate is not None:
+                                    candidate["value"] = resolved
                             except ValueError:
+                                if candidate is not None:
+                                    try:
+                                        self.dialogue.arguments.resolve(value)
+                                    except ValueError:
+                                        # A model-suggested optional literal has no source. Keep its slot open
+                                        # for independent field review. A supplied but ill-typed value still fails.
+                                        continue
                                 errors.append(f"{name}.{field} needs an exact supplied value. Omit an unspecified optional field.")
+                        if (key, field) in omit_optional:
+                            if field in choice.required or value.keys() != {"quote"}:
+                                raise ValueError("Only optional literal arguments may be excluded by source review.")
+                            continue
                         params[field] = value
                     occurrences[name] += 1
                     if anchor is not None and occurrences[name] != anchor:
@@ -511,9 +537,53 @@ class WorkflowDraft:
             raise ValueError(" ".join(dict.fromkeys(errors)))
         return OperationFields(self.dialogue, outline, bound=True).reply(fields, system_config=system_config)
 
+    def endpoint_binding(self, name, portable, call):
+        """Resolve a unique compatible action only when the call itself supplies its public endpoint."""
+        args = self.keywords(call)
+        endpoints = set()
+        for field, node in args.items():
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                address = urlsplit(node.value) if "://" in node.value else None
+                if address and address.scheme and address.hostname:
+                    self.dialogue.arguments.resolve({"quote": node.value})
+                    endpoints.add(field)
+        system = args.get("system")
+        config = (self.keywords(system) if isinstance(system, ast.Call) and isinstance(system.func, ast.Name)
+                  and system.func.id == "using" and not system.args else {})
+        candidates = []
+        fields = args.keys() - {"system"}
+        for label, choice in self.choices.items():
+            if not choice.selector.get("uses") or choice.selector["capability"] != portable.selector["capability"]:
+                continue
+            public = self.public_system_inputs(choice)
+            public_only = fields - choice.fields.keys()
+            if not set(choice.required) <= fields or not public_only <= public.keys() or not config.keys() <= public.keys():
+                continue
+            if public_only or config or endpoints & public.keys():
+                candidates.append((label, choice))
+        return candidates[0] if len(candidates) == 1 else (name, portable)
+
     def public_system_inputs(self, choice):
         action = self.dialogue.actions[choice.selector["uses"]]
         return action.get("publicSystemInputs", {}).get(choice.selector["systemType"], {})
+
+    def system_arguments(self, choice, actual):
+        explicit = actual.pop("system", None)
+        config = self.system_config(choice, explicit) if explicit is not None else {}
+        if self.source_review:
+            public = self.public_system_inputs(choice)
+            for field in list(actual):
+                if field in choice.fields or field not in public:
+                    continue
+                node = actual.pop(field)
+                value = self.value(node, {})
+                if value.keys() not in ({"quote"}, {"context"}):
+                    raise ValueError(f"{field} requires a supplied public configuration literal.")
+                resolved = self.dialogue.argument_value(replace(choice, fields=public), field, value)
+                if field in config and config[field] != resolved:
+                    raise ValueError(f"Conflicting public configuration for {field}.")
+                config[field] = resolved
+        return config
 
     def system_config(self, choice, expr):
         if not isinstance(expr, ast.Call) or not isinstance(expr.func, ast.Name) or expr.func.id != "using" or expr.args:
@@ -570,7 +640,9 @@ class WorkflowDraft:
     def reference(expr, aliases):
         root = expr.value if isinstance(expr, ast.Attribute) else expr
         if not isinstance(root, ast.Name) or root.id not in aliases:
-            raise ValueError("Expected the name of an earlier operation result.")
+            raise ValueError("Use an earlier assigned operation result as a variable. "
+                             f"Available variables: {', '.join(aliases) or 'none'}. "
+                             "Portable calls return the variable itself; installed actions expose declared fields.")
         return aliases[root.id] + ("." + expr.attr if isinstance(expr, ast.Attribute) else "")
 
     def display_interpolation(self, value):
@@ -599,8 +671,12 @@ class WorkflowDraft:
                 else:
                     raise ValueError("Interpolation accepts only literal source-record values.")
             return {"parts": parts, "cells": cells}
+        if (self.composed and isinstance(expr, ast.Call) and isinstance(expr.func, ast.Attribute)
+                and expr.func.attr == "format" and not expr.args):
+            return {"template": self.text(expr.func.value), "bindings": {
+                key: {"quote": self.text(node)} for key, node in self.keywords(expr).items()}}
         if self.composed and isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name):
-            if self.review_translations and expr.func.id == "term" and len(expr.args) == 2 and not expr.keywords:
+            if self.source_review and expr.func.id == "term" and len(expr.args) == 2 and not expr.keywords:
                 source, state = map(self.text, expr.args)
                 self.dialogue.arguments.resolve({"quote": source})
                 if not re.fullmatch(r"[a-zA-Z]+(?:[ -][a-zA-Z]+){0,4}", state):

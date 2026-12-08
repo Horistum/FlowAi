@@ -1,14 +1,16 @@
 """Finite expansion over copied source records. No Python code from the request is run."""
 import ast
 import copy
+import json
 import re
 
 
 def source_cell(node, arguments):
-    if not isinstance(node, ast.Constant) or type(node.value) not in (str, int):
-        raise ValueError("A source record cell must be a supplied text or integer literal.")
-    value = str(node.value)
-    arguments.resolve({"quote": value})
+    if not isinstance(node, ast.Constant) or type(node.value) not in (str, int, bool):
+        raise ValueError("A source record cell must be a supplied scalar literal.")
+    value = node.value if isinstance(node.value, str) else json.dumps(node.value)
+    if value not in arguments.templates:
+        arguments.resolve({"quote": value})
     return ast.Constant(value=value)
 
 
@@ -48,6 +50,9 @@ def source_declarations(body, arguments):
 
 
 def records(statement, arguments):
+    if isinstance(statement.iter, ast.Call) and isinstance(statement.iter.func, ast.Name) and statement.iter.func.id == "range":
+        raise ValueError("A numeric retry uses with retry(attempts=N, delay=S):, not source-record iteration. "
+                         "Put an exhaustion handler around the complete retry.")
     target = statement.target
     columns = target.elts if isinstance(target, ast.Tuple) else [target]
     if (statement.orelse or not 1 <= len(columns) <= 8 or

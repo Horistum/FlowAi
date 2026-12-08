@@ -69,6 +69,9 @@ class ComposedAuthorTests(unittest.TestCase):
         body = self.draft.read(program)["normalizedIntent"]["workflows"][0]["body"]
         self.assertEqual(["/readings/tide-7/6", "/readings/wind-2/9"],
                          [region["body"][0]["params"]["path"] for region in body])
+        formatted = program.replace('f"/readings/{station}/{reading}"',
+                                    '"/readings/{name}/{number}".format(name=station, number=reading)')
+        self.assertEqual(self.draft.read(program), self.draft.read(formatted))
         for expr in ('f"/other/{station}/{reading}"', 'f"/readings/{station.upper()}/{reading}"',
                      'f"/readings/{station!r}/{reading}"', 'f"/readings/{station}/{reading}/suffix"'):
             with self.subTest(expr=expr), self.assertRaises(ValueError):

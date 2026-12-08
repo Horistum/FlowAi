@@ -118,7 +118,9 @@ class GroundedArguments:
 
     def interpolated(self, parts, cells):
         """Match literal separators against a complete, explicitly supplied template."""
-        if len(parts) != len(cells) + 1 or not 1 <= len(cells) <= 8:
+        if (not isinstance(parts, list) or not isinstance(cells, list) or not 1 <= len(cells) <= 8
+                or len(parts) != len(cells) + 1 or not all(isinstance(part, str) for part in parts)
+                or not all(isinstance(cell, str) for cell in cells)):
             raise ValueError("Invalid source interpolation.")
         values = [self.resolve({"quote": cell}) for cell in cells]
         slot = re.compile(r"\{([A-Za-z][A-Za-z0-9_]*)\}")

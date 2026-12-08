@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "examples/goal-authoring"))
-from catalog_author import catalog_completion, catalog_draft, instructions
+from catalog_author import ControlSelection, RequestedOperations, catalog_completion, catalog_draft, instructions, interpreted_roles
 from staged_profile import StagedDialogue
 
 
@@ -22,9 +22,18 @@ def inputs():
             "output_schema": {"oneOf": [{"properties": {"kind": {"const": "clarify"}}}]}}
 
 
+SCOPE = {key: values[0] for key, values in ControlSelection.fields.items()}
+
+
+def grammar_stub():
+    return types.SimpleNamespace(from_json_schema=lambda *args, **kwargs: object(),
+                                 from_string=lambda *args, **kwargs: object())
+
+
 class Model:
-    def __init__(self, replies):
-        self.replies = iter(replies)
+    def __init__(self, replies, selected=("SAMPLE", "DELIVER")):
+        inventory = {name: "requested" if name in selected else "absent" for name in ("SAMPLE", "DELIVER")}
+        self.replies = iter([json.dumps(inventory), *replies])
         self.calls = []
 
     def create_chat_completion(self, **args):
@@ -36,36 +45,107 @@ class Model:
 
 class CatalogAuthorTests(unittest.TestCase):
     def complete(self, model, limit=200):
-        grammar = types.SimpleNamespace(from_json_schema=lambda *args, **kwargs: object())
+        grammar = grammar_stub()
         with patch.dict(sys.modules, {"llama_cpp": types.SimpleNamespace(LlamaGrammar=grammar)}):
             return catalog_completion(model, inputs(), limit)
 
     def test_repairs_missing_work_and_checks_the_actual_materialized_value(self):
         complete = 'v = SAMPLE(resource="node-blue")\nDELIVER(destination="observer", content=v)'
-        model = Model(['SAMPLE(resource="node-blue")', json.dumps({"c1": "satisfied", "c2": "missing operation"}),
-                       complete, '{"c1":"satisfied","c2":"satisfied"}'])
+        model = Model(['SAMPLE(resource="node-blue")\nDELIVER(destination="observer")', json.dumps({"c1": "satisfied", "c2": "wrong operand or result"}),
+                       "SAMPLE(resource): take a sample.\nDELIVER(destination, content): send it.",
+                       json.dumps(SCOPE), complete, '{"c1":"satisfied","c2":"satisfied"}'])
         response, usage, request_id = self.complete(model)
         body = response["normalizedIntent"]["workflows"][0]["body"]
         self.assertEqual("ref:" + body[0]["id"], body[1]["params"]["content"])
-        self.assertEqual({"completion_tokens": 20, "prompt_tokens": 40}, usage)
-        self.assertEqual("4", request_id)
+        self.assertEqual({"completion_tokens": 35, "prompt_tokens": 70}, usage)
+        self.assertEqual("7", request_id)
         self.assertIn('"content":"ref:s1"', model.calls[-1]["messages"][-1]["content"])
 
     def test_bad_field_never_reaches_source_review_and_uses_one_shared_budget(self):
         model = Model(['v = SAMPLE(resource="node-blue")\nDELIVER(destination="observer", content=v.id)'])
-        response, usage, _ = self.complete(model, 27)
+        response, usage, _ = self.complete(model, 32)
         self.assertEqual("cannot-plan", response["kind"])
-        self.assertEqual(5, usage["completion_tokens"])
-        self.assertEqual(1, len(model.calls))
+        self.assertEqual(10, usage["completion_tokens"])
+        self.assertEqual(2, len(model.calls))
 
     def test_review_cannot_supply_external_operands(self):
-        model = Model(['SAMPLE(resource="node-blue")', '{"c1":"satisfied","c2":"fabricated site"}'] * 3)
+        pair = ['SAMPLE(resource="node-blue")\nDELIVER(destination="observer")', '{"c1":"satisfied","c2":"fabricated site"}']
+        model = Model([*pair, "Sample and deliver.", json.dumps(SCOPE), *pair, *pair])
         response, _, _ = self.complete(model)
         self.assertEqual("cannot-plan", response["kind"])
         self.assertNotIn("normalizedIntent", response)
-        self.assertNotIn("fabricated site", model.calls[2]["messages"][-1]["content"])
+        self.assertNotIn("fabricated site", model.calls[5]["messages"][-1]["content"])
+
+    def test_optional_literal_repair_needs_both_field_and_clause_review(self):
+        source = inputs()
+        source["input"]["request"]["userText"] = "Deliver to observer."
+        model = Model(['DELIVER(destination="observer", content="invented text")',
+                       '{"s1.content":"unspecified"}', '{"c1":"satisfied"}'], selected=("DELIVER",))
+        grammar = grammar_stub()
+        with patch.dict(sys.modules, {"llama_cpp": types.SimpleNamespace(LlamaGrammar=grammar)}):
+            proposal, _, _ = catalog_completion(model, source, 200)
+        params = proposal["normalizedIntent"]["workflows"][0]["body"][0]["params"]
+        self.assertEqual({"destination": "observer"}, params)
+        self.assertNotIn("invented text", model.calls[2]["messages"][-1]["content"])
+        self.assertNotIn('"content":', model.calls[-1]["messages"][-1]["content"])
+        draft = catalog_draft(StagedDialogue(source))
+        with self.assertRaises(ValueError):
+            draft.read('DELIVER(destination="unlisted recipient")', optional_literals={})
+
+    def test_a_fluent_candidate_cannot_add_an_unrequested_capability(self):
+        dialogue = StagedDialogue(inputs())
+        inventory = RequestedOperations(dialogue)
+        selected = inventory.read({"SAMPLE": "absent", "DELIVER": "requested"})
+        intent = catalog_draft(dialogue).read('SAMPLE(resource="node-blue")\nDELIVER(destination="observer")')["normalizedIntent"]
+        with self.assertRaisesRegex(ValueError, "Extra operations"):
+            inventory.check(intent, selected)
+
+    def test_retry_and_record_iteration_are_independent_source_decisions(self):
+        draft = catalog_draft(StagedDialogue(inputs()))
+        projection = ControlSelection.project(draft, {}, {**SCOPE, "retry": "bounded retry", "failure": "extra work on error"})
+        grammar = projection.grammar()
+        self.assertIn("with retry", grammar)
+        self.assertIn("except Failure", grammar)
+        self.assertNotIn('"for "', grammar)
+        self.assertNotIn("on_demand_start", grammar)
+        self.assertNotIn('variable ("."', grammar)
+        manual = ControlSelection.project(draft, {}, {**SCOPE, "start": "on demand"})
+        response = manual.read('with on_demand_start():\n    SAMPLE(resource="node-blue")')
+        self.assertEqual("MANUAL", response["normalizedIntent"]["triggers"][0]["type"])
+
+    def test_only_a_unique_binding_with_a_supplied_public_endpoint_is_selected(self):
+        payload = inputs()
+        data = payload["input"]
+        data["request"]["userText"] = "Read https://instruments.example.test/day and observe node-blue."
+        data["capabilityCatalog"][0]["optionalParams"] = ["endpoint"]
+        binding = {"uses": "meter.sample", "capabilities": ["SAMPLE"], "inputs": {"resource": "text", "endpoint": "text"},
+                   "requiredInputs": ["resource"], "outputs": {"reading": "text"}, "requiredOutputs": [],
+                   "requiredSystemConfig": {"meter": []}, "publicSystemInputs": {"meter": {"endpoint": "text"}},
+                   "literalKinds": {"text": ["text"]}, "sensitiveInputs": [], "additionalParams": False,
+                   "continuity": {"requires": [], "provides": []}}
+        data["moduleBindings"] = [binding]
+        def operation(program):
+            draft = catalog_draft(StagedDialogue(payload))
+            return draft.read(program)["normalizedIntent"]["workflows"][0]["body"][0]
+        anchored = 'SAMPLE(resource="node-blue", endpoint="https://instruments.example.test/day")'
+        self.assertEqual("meter.sample", operation(anchored)["uses"])
+        self.assertNotIn("uses", operation('SAMPLE(resource="node-blue")'))
+        binding["publicSystemInputs"]["meter"]["site"] = "text"
+        public = operation('SAMPLE(resource="node-blue", site="https://instruments.example.test/day")')
+        self.assertEqual("meter.sample", public["uses"])
+        self.assertNotIn("site", public["params"])
+        with self.assertRaisesRegex(ValueError, "Conflicting public configuration"):
+            operation('SAMPLE(resource="node-blue", site="node-blue", system=using(site="https://instruments.example.test/day"))')
+        data["moduleBindings"].append({**binding, "uses": "second.sample"})
+        self.assertNotIn("uses", operation(anchored))
 
     def test_installed_signatures_are_selected_from_custom_catalog(self):
         draft = catalog_draft(StagedDialogue(inputs()))
         self.assertEqual({"SAMPLE", "DELIVER"}, set(draft.choices))
         self.assertIn("DELIVER(destination, content?)", instructions(draft))
+        self.assertEqual({}, interpreted_roles(draft, "DELIVER(content): publish.\nMADE_UP(secret): unknown."))
+        roles = interpreted_roles(draft, "1. DELIVER(content): publish.")
+        self.assertEqual({"DELIVER": {"content"}}, roles)
+        self.assertIn("DELIVER(destination, content?)", instructions(draft, roles))
+        self.assertNotIn("SAMPLE(resource)", instructions(draft, roles))
+        self.assertEqual({"SAMPLE", "DELIVER"}, set(draft.choices))
