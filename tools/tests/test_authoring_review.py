@@ -15,7 +15,7 @@ try:
     from authoring_host.operation_expectations import expected_checks
     from authoring_host.operation_check import _show_findings
     from authoring_host.target_output import export_result
-    from evaluate_goal_scenarios import scenario_trials, select_trials, trial, unexpected_parameters
+    from evaluate_goal_scenarios import scenario_trials, select_trials, shard_trials, trial, unexpected_parameters
 finally:
     sys.path.pop(0)
 
@@ -88,6 +88,14 @@ class OperationCoverageTests(unittest.TestCase):
         for invalid in (["backup"], ["backup-1", "backup-1"]):
             with self.subTest(invalid=invalid), self.assertRaises(HostError):
                 select_trials(cases, invalid)
+
+    def test_shards_cover_every_formulation_exactly_once(self):
+        trials = list(range(7))
+        shards = [shard_trials(trials, f"{i}/3") for i in range(1, 4)]
+        self.assertEqual([[0, 3, 6], [1, 4], [2, 5]], shards)
+        for invalid in ("0/3", "4/3", "1/8", "one", "1/0"):
+            with self.assertRaises(HostError):
+                shard_trials(trials, invalid)
 
     def test_parameter_policy_applies_to_each_occurrence_and_honors_reviewer_aliases(self):
         def operation(name, **params):

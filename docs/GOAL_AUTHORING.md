@@ -60,6 +60,11 @@ python3 tools/evaluate_goal_scenarios.py --author "$(command -v flow-author)" \
   --out composed-transfer
 ```
 
+Apply the `live-authoring` label to a pull request, or dispatch the **Live goal
+authoring** workflow manually, to run the primary, transfer and generalization
+portfolios on GitHub Actions. Each shard retains its fresh sessions and review
+reports, including failed cases. Remove the label to opt out of future pushes.
+
 The reviewer reads expected properties after the authoring session. For an
 executable target, inspect the export and its runtime evidence. A portable
 operation such as running a named test suite still needs an implementation on

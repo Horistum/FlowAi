@@ -6,7 +6,7 @@ from dataclasses import replace
 from operations_profile import record
 from staged_profile import ClauseSelection, StagedDialogue
 from workflow_draft import WorkflowDraft
-from workflow_source_review import confirm_optional_text
+from workflow_source_review import confirm_optional_text, review_failure_scope
 
 TEXT = {"type": "string", "minLength": 1}
 
@@ -45,10 +45,10 @@ class RequestInventory:
         names = list(self.dialogue.capabilities)
         capability = {"enum": names}
         fields = {
-            "operations": items(capability),
+            "instructions": TEXT, "operations": items(capability),
             "forbidden": items(record({"operation": {"enum": ["*", *names]}, "resource": TEXT})),
             "terms": items(record({"source": TEXT, "state": TEXT}), 8),
-            "instructions": TEXT, "records": {"type": "boolean"},
+            "records": {"type": "boolean"},
             "repeat": {"type": "boolean"}, "manualLaunch": {"type": "boolean"}, "dataBranch": {"type": "boolean"},
             "handlers": items({"enum": ["recover", "propagate"]}),
             "approvalWording": {"type": "boolean"}, "notificationSubject": {"type": "boolean"},
@@ -58,9 +58,11 @@ class RequestInventory:
             fields["bindings"] = items(record({"name": {"enum": list(self.bindings)}, "source": TEXT}))
         roles = sorted({field for choice in self.dialogue.choices.values() for field in choice.fields})
         if roles:
-            fields["literals"] = items(record({"operation": capability,
-                "occurrence": {"type": "integer", "minimum": 1, "maximum": 32},
-                "field": {"enum": roles}, "source": TEXT}), 48)
+            number = {"type": "integer", "minimum": 1, "maximum": 32}
+            reference = record({"producer": capability, "occurrence": number, "output": {"type": "string"}})
+            fields["operands"] = items(record({"operation": capability,
+                "occurrence": number, "field": {"enum": roles},
+                "value": {"oneOf": [record({"source": TEXT}), reference]}}), 48)
         return record(fields)
 
     def messages(self):
@@ -85,11 +87,15 @@ class RequestInventory:
             "or display text. Specify approvalWording, notificationSubject or notificationBody only when the "
             "request explicitly supplies that message component. "
             "Write concise English operational instructions retaining all exact operands, data dependencies, retry "
-            "limits, timing, and outcomes. literals assigns the explicit fixed operands in the original text to "
-            "their individual catalog fields. occurrence counts calls of that operation from one, in execution "
+            "limits, timing, and outcomes. Identify each object by its original identifier, including when a later "
+            "operation acts on that same object. Treat the object and an output describing its state as separate "
+            "operands. operands assigns source evidence or a producer output to each explicit operation input. "
+            "Use the declared catalog fields. occurrence counts calls of that operation from one, in execution "
             "order (the failure handler follows its protected body). Copy only the exact operative identifier, "
             "value or text. Do not assign exclusions, timing for control blocks, historical background, a "
-            "computed template, or a previous operation's output as a fixed literal. For translated criteria "
+            "computed template, or a description of a previous operation's output as a fixed literal. For a "
+            "returned value choose the producer and its occurrence. Set output to the empty string for a portable "
+            "operation, or to the actual output field of a bound action. For translated criteria "
             "copy the source term. An approval gives permission, never a resource value. Omit fields for "
             "which the user supplied no value. A retention duration, recipient, source object and expected "
             "state each have their own distinct role.\nCatalog:\n" + "\n".join(catalog + bindings))
@@ -132,13 +138,10 @@ class RequestInventory:
                 raise ValueError("Conflicting translations of the same state.")
             draft.terms[source] = state
         excluded = {(x["operation"], self.source_span(x["resource"])) for x in packet["forbidden"]}
-        for fact in packet.get("literals", []):
+        for fact in packet.get("operands", []):
             name, number, field = fact["operation"], fact["occurrence"], fact["field"]
             if name not in selected or type(number) is not int or not 1 <= number <= 32:
                 raise ValueError("A literal requires a selected operation and a positive occurrence.")
-            source = self.source_span(fact["source"])
-            if (name, source) in excluded or ("*", source) in excluded:
-                raise ValueError(f"{name}.{field} names an expressly excluded operand {source!r}.")
             entry = self.dialogue.capabilities[name]
             canonical = next((k for k, aliases in entry.get("authoringAliases", {}).items() if field in aliases), field)
             choices = [(label, c) for label, c in draft.choices.items() if c.selector["capability"] == name]
@@ -152,9 +155,26 @@ class RequestInventory:
                     continue
                 raise ValueError(f"{name} has no requested operand {canonical!r} in the selected signature.")
             label, choice = choices[0]
-            key = "sourceTerm" if source in draft.terms and canonical in entry.get("localizableParams", ()) else "quote"
-            value = {key: source}
-            self.dialogue.argument_value(choice, canonical, value)
+            supplied = fact["value"]
+            if "producer" in supplied:
+                producer, index, output = supplied["producer"], supplied["occurrence"], supplied["output"]
+                if producer not in selected or type(index) is not int or not 1 <= index <= 32:
+                    raise ValueError("A result needs a selected producer and positive occurrence.")
+                if output and not re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_]*", output):
+                    raise ValueError("A result field must be a declared output name.")
+                value = {"producer": producer, "occurrence": index, "output": output}
+            else:
+                source = self.source_span(supplied["source"])
+                if (name, source) in excluded or ("*", source) in excluded:
+                    raise ValueError(f"{name}.{field} names an expressly excluded operand {source!r}.")
+                key = "sourceTerm" if source in draft.terms and canonical in entry.get("localizableParams", ()) else "quote"
+                # An unquoted explanatory clause is not evidence that the whole phrase
+                # is literal data. The sketch can still bind explicit multiword text.
+                if (key == "quote" and len(source.split()) > 1 and source not in self.dialogue.arguments.quoted
+                        and source not in self.dialogue.arguments.context.values()):
+                    continue
+                value = {key: source}
+                self.dialogue.argument_value(choice, canonical, value)
             operands = draft.source_operands.setdefault((label, number), {})
             if canonical in operands and operands[canonical] != value:
                 raise ValueError(f"Conflicting source values for {label} occurrence {number}.{canonical}.")
@@ -223,6 +243,10 @@ def composed_completion(llm, payload, output_tokens=4096):
             inventory_reply = ask(inventory_messages, schema, 1300)
             try:
                 packet = json.loads(inventory_reply)
+                if packet.get("handlers"):
+                    additional, _ = review_failure_scope(llm, ClauseSelection(dialogue), usage, output_tokens)
+                    if not additional:
+                        packet["handlers"] = []
                 draft, selected, excluded = inventory.prepare(packet)
                 break
             except (ValueError, KeyError) as error:

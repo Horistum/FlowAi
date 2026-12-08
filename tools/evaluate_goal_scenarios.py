@@ -316,6 +316,16 @@ def _assess(author, root, session, process, criteria, target, worlds, action_dir
     return row
 
 
+def shard_trials(trials, shard):
+    if not shard:
+        return trials
+    match = re.fullmatch(r"([1-9][0-9]*)/([1-9][0-9]*)", shard)
+    require(match is not None, "Use a one-based trial shard such as 1/3")
+    index, count = map(int, match.groups())
+    require(1 <= index <= count <= len(trials), "Each selected trial shard must be nonempty")
+    return trials[index - 1::count]
+
+
 def select_trials(trials, requested):
     if not requested:
         return trials
@@ -334,7 +344,7 @@ def evaluate(args):
     portfolio_data = read(args.portfolio)
     portfolio = loads(portfolio_data)
     portfolio_trials = list(scenario_trials(portfolio, catalog.keys()))
-    trials = select_trials(portfolio_trials, args.trial)
+    trials = shard_trials(select_trials(portfolio_trials, args.trial), args.shard)
     for capability, fields in portfolio.get("parameterAliases", {}).items():
         for name, alternatives in fields.items():
             require({name, *alternatives} <= catalog[capability], "Unrecognized parameter in scenario alternatives")
@@ -382,6 +392,7 @@ if __name__ == "__main__":
     source.add_argument("--sessions", type=Path, help="Reassess saved live trial directories without contacting the provider")
     parser.add_argument("--portfolio", type=Path, default=Path(__file__).resolve().parents[1] / "conformance/goal-scenarios/portfolio.json")
     parser.add_argument("--trial", action="append", metavar="ID", help="Run one numbered formulation, e.g. archive-3. Repeat to select several.")
+    parser.add_argument("--shard", metavar="I/N", help="Run one disjoint, one-based partition of the selected formulations")
     parser.add_argument("--action-dir", type=Path, help="Local checkout action for scenarios that require runtime evidence")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--max-cost-microusd", type=int, default=0, help="Suite-wide cost allowance, zero for local inference")

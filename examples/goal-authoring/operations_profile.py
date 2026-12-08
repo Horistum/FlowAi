@@ -30,11 +30,17 @@ class GroundedArguments:
         self.context = {}
         self._index(inputs["request"]["context"], "")
         self.atoms = set()
+        self.templates = set()
+        self.quoted = set()
         self.spans = []
         for text in self.texts:
             starts, ends = set(), set()
             for match in re.finditer(r"\S+", text):
                 word = match.group()
+                if "{" in word:
+                    # Preserve URI query strings, separators and trailing template braces.
+                    self.templates.add(word.strip("()[]<>\"'`«»„“”‘’.,;!"))
+                    self.templates.add(word)
                 bare = word.lstrip("([{\"'`«‹„“‘‚「『").rstrip(".,:;!?)]}\"'`»›“”‘’」』")
                 if bare:
                     start = match.start() + word.index(bare)
@@ -46,7 +52,11 @@ class GroundedArguments:
                                      ("„", "“"), ("“", "”"), ("‚", "‘"), ("‘", "’"), ("「", "」"), ("『", "』")):
                 quoted = rf"(?<!\w){re.escape(opening)}([^{re.escape(closing)}\n]+){re.escape(closing)}(?!\w)"
                 for match in re.finditer(quoted, text):
-                    self.atoms.add(match.group(1))
+                    phrase = match.group(1)
+                    self.atoms.add(phrase)
+                    self.quoted.add(phrase)
+                    if "{" in phrase:
+                        self.templates.add(phrase)
         self.atoms.discard("")
 
     def _index(self, value, path):
@@ -94,10 +104,7 @@ class GroundedArguments:
         """Substitute only named slots of a literal template present in the original inputs."""
         if not isinstance(template, str) or not 1 <= len(template) <= 4096:
             raise ValueError("Invalid source template.")
-        # Delimiters such as a final closing brace belong to the template, even
-        # when followed by sentence punctuation in the original prose.
-        whole = r"(?<![\w/{}])" + re.escape(template) + r"(?![\w/{}])"
-        if not any(re.search(whole, text) for text in self.texts):
+        if template not in self.templates and template not in self.context.values():
             raise ValueError("The complete template must occur in the supplied text.")
         pattern = r"\{([A-Za-z][A-Za-z0-9_]*)\}"
         slots = set(re.findall(pattern, template))

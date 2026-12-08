@@ -1,0 +1,71 @@
+name: Live goal authoring
+
+on:
+  workflow_dispatch:
+  pull_request:
+    types: [labeled, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    if: github.event_name == 'workflow_dispatch' || (!github.event.pull_request.draft && contains(github.event.pull_request.labels.*.name, 'live-authoring') && (github.event.action != 'labeled' || github.event.label.name == 'live-authoring'))
+    concurrency:
+      group: live-authoring-${{ github.event.pull_request.number || github.ref }}-${{ matrix.suite }}-${{ matrix.index }}
+      cancel-in-progress: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        include:
+          - {suite: portfolio, shard: 1/4, index: 1}
+          - {suite: portfolio, shard: 2/4, index: 2}
+          - {suite: portfolio, shard: 3/4, index: 3}
+          - {suite: portfolio, shard: 4/4, index: 4}
+          - {suite: authoring-transfer, shard: 1/2, index: 1}
+          - {suite: authoring-transfer, shard: 2/2, index: 2}
+          - {suite: authoring-generalization, shard: 1/2, index: 1}
+          - {suite: authoring-generalization, shard: 2/2, index: 2}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: actions/checkout
+          ref: 11d5960a326750d5838078e36cf38b85af677262
+          path: native-checkout
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: gradle/actions/setup-gradle@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Install compiler and local inference
+        run: |
+          ./gradlew --no-daemon :flow-cli:installDist
+          python -m pip install --only-binary=llama-cpp-python --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu llama-cpp-python==0.3.38 PyYAML
+          python examples/goal-authoring/local_gguf.py configure --download-example qwen3.5-9b --profile composed --out "$RUNNER_TEMP/author.json"
+      - name: Author and independently evaluate fresh sessions
+        env:
+          SUITE: ${{ matrix.suite }}
+          SHARD: ${{ matrix.shard }}
+          OPENBLAS_NUM_THREADS: 1
+        run: |
+          python -u tools/evaluate_goal_scenarios.py --author flow-cli/build/install/flow-core/bin/flow-author \
+            --config "$RUNNER_TEMP/author.json" --portfolio "conformance/goal-scenarios/$SUITE.json" \
+            --shard "$SHARD" --action-dir native-checkout --out "$RUNNER_TEMP/live-results"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: live-${{ matrix.suite }}-${{ matrix.index }}
+          path: ${{ runner.temp }}/live-results
+          if-no-files-found: warn
+          retention-days: 7

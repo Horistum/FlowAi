@@ -73,14 +73,14 @@ class ComposedAuthorTests(unittest.TestCase):
     def inventory(self, **overrides):
         packet = dict(operations=["PUBLISH"], forbidden=[], terms=[], instructions="Deliver observation",
                       records=False, repeat=False, manualLaunch=False, dataBranch=False, handlers=[],
-                      approvalWording=False, notificationSubject=False, notificationBody=False, bindings=[], literals=[])
+                      approvalWording=False, notificationSubject=False, notificationBody=False, bindings=[], operands=[])
         return {**packet, **overrides}
 
     def test_literal_evidence_binds_only_its_declared_occurrence_and_field(self):
         inventory = RequestInventory(self.dialogue)
-        facts = [{"operation": "PUBLISH", "occurrence": i, "field": "recipient", "source": name}
+        facts = [{"operation": "PUBLISH", "occurrence": i, "field": "recipient", "value": {"source": name}}
                  for i, name in enumerate(("day-shift", "survey-hub"), 1)]
-        packet = self.inventory(literals=facts)
+        packet = self.inventory(operands=facts)
         draft, _, _ = inventory.prepare(packet)
         proposal = draft.read("PUBLISH()\nPUBLISH()")
         body = proposal["normalizedIntent"]["workflows"][0]["body"]
@@ -89,9 +89,9 @@ class ComposedAuthorTests(unittest.TestCase):
             draft.read("PUBLISH()")
         with self.assertRaisesRegex(ValueError, "source evidence"):
             draft.read('PUBLISH(recipient="survey-hub")\nPUBLISH()')
-        for change in ({"source": "fabricated"}, {"field": "other"}, {"occurrence": 0}):
+        for change in ({"value": {"source": "fabricated"}}, {"field": "other"}, {"occurrence": 0}):
             with self.subTest(change=change), self.assertRaises(ValueError):
-                inventory.prepare(self.inventory(literals=[{**facts[0], **change}]))
+                inventory.prepare(self.inventory(operands=[{**facts[0], **change}]))
 
     def test_case_resolution_preserves_source_spelling_and_rejects_ambiguity(self):
         inventory = RequestInventory(self.dialogue)
@@ -104,8 +104,8 @@ class ComposedAuthorTests(unittest.TestCase):
     def test_only_declared_semantic_fields_can_receive_a_localized_state(self):
         self.dialogue.capabilities["PUBLISH"]["localizableParams"] = ["content"]
         packet = self.inventory(terms=[{"source": "observation", "state": "observed"}],
-                                literals=[{"operation": "PUBLISH", "occurrence": 1,
-                                           "field": "content", "source": "observation"}])
+                                operands=[{"operation": "PUBLISH", "occurrence": 1,
+                                           "field": "content", "value": {"source": "observation"}}])
         draft, _, _ = RequestInventory(self.dialogue).prepare(packet)
         body = draft.read('PUBLISH(recipient="day-shift")')["normalizedIntent"]["workflows"][0]["body"]
         self.assertEqual({"recipient": "day-shift", "content": "observed"}, body[0]["params"])
@@ -139,3 +139,33 @@ class ComposedAuthorTests(unittest.TestCase):
         LlamaGrammar.from_string(self.draft.grammar(), verbose=False)
         draft, _, _ = inventory.prepare(self.inventory())
         LlamaGrammar.from_string(draft.grammar(), verbose=False)
+
+    def test_returned_values_bind_to_the_exact_earlier_occurrence(self):
+        facts = [{"operation": "PUBLISH", "occurrence": 2, "field": "content",
+                  "value": {"producer": "PUBLISH", "occurrence": 1, "output": ""}}]
+        draft, _, _ = RequestInventory(self.dialogue).prepare(self.inventory(operands=facts))
+        intent = draft.read('PUBLISH(recipient="day-shift")\nPUBLISH(recipient="survey-hub")')["normalizedIntent"]
+        first, second = intent["workflows"][0]["body"]
+        self.assertEqual("ref:" + first["id"], second["params"]["content"])
+        self.assertIn(first["id"], second["requires"])
+        facts[0]["value"]["occurrence"] = 2
+        draft, _, _ = RequestInventory(self.dialogue).prepare(self.inventory(operands=facts))
+        with self.assertRaisesRegex(ValueError, "earlier"):
+            draft.read('PUBLISH(recipient="day-shift")\nPUBLISH(recipient="survey-hub")')
+
+    def test_partial_template_cannot_drop_the_query_or_identifier_suffix(self):
+        args = GroundedArguments({"request": {"userText": "Read /objects/{name}/status?limit=20 for ring-7.",
+                                               "context": {}}, "userAnswers": []})
+        for truncated in ("/objects/{name}/status", "/objects/{name}/status?limit", "/objects/{name}"):
+            with self.assertRaisesRegex(ValueError, "complete template"):
+                args.formatted(truncated, {"name": {"quote": "ring-7"}})
+
+    def test_source_handles_omit_bound_arguments_and_cannot_reorder_occurrences(self):
+        facts = [{"operation": "PUBLISH", "occurrence": i, "field": "recipient", "value": {"source": name}}
+                 for i, name in enumerate(("day-shift", "survey-hub"), 1)]
+        draft, _, _ = RequestInventory(self.dialogue).prepare(self.inventory(operands=facts))
+        self.assertNotIn('"recipient="', draft.grammar())
+        intent = draft.read("step1()\nstep2()")["normalizedIntent"]
+        self.assertEqual(["day-shift", "survey-hub"], [s["params"]["recipient"] for s in intent["workflows"][0]["body"]])
+        with self.assertRaisesRegex(ValueError, "out of source order"):
+            draft.read("step2()\nstep1()")

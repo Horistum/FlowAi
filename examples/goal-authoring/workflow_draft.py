@@ -163,14 +163,32 @@ class WorkflowDraft:
                     focus = " This occurrence uses these other inputs: " + json.dumps(other_args, ensure_ascii=False)
                 yield params, field, choice, instructions[role], focus
 
+    def author_calls(self):
+        """Generate short handles for source-bound occurrences, keeping unresolved fields editable."""
+        result = {}
+        for label, choice in self.choices.items():
+            facts = sorted((number, values) for (name, number), values in self.source_operands.items()
+                           if name == label)
+            if not facts or self.iterate or [number for number, _ in facts] != list(range(1, len(facts) + 1)):
+                result[label] = (label, choice, None, {})
+                continue
+            for number, values in facts:
+                handle = f"step{len(result) + 1}"
+                result[handle] = (label, choice, number, values)
+        return result
+
     def messages(self):
         rows = []
-        for name, choice in self.choices.items():
-            required = ", ".join(choice.required) or "none"
-            optional = ", ".join(sorted(choice.fields.keys() - set(choice.required))) or "none"
+        for handle, (name, choice, number, fixed) in self.author_calls().items():
+            required = ", ".join(k for k in choice.required if k not in fixed) or "none"
+            optional = ", ".join(sorted(choice.fields.keys() - set(choice.required) - fixed.keys())) or "none"
             label = name
+            if number is not None:
+                label = f"{handle}(...) = {name} occurrence {number}, already bound: " + json.dumps(fixed, ensure_ascii=False)
+            elif choice.selector.get("uses"):
+                label = f'action("{name}", ...)'
             if uses := choice.selector.get("uses"):
-                label = f'action("{name}", ...) returning ' + ", ".join(self.dialogue.actions[uses]["outputs"])
+                label += " returning " + ", ".join(self.dialogue.actions[uses]["outputs"])
             rows.append(f"{label} | {choice.guide.split(' | ')[0]} | required: {required} | optional: {optional}")
         controls = {
             "failureHandler": "Wrap protected work in try/except Failure:. End the handler with bare raise to propagate, or omit raise to recover.",
@@ -268,17 +286,18 @@ class WorkflowDraft:
         if self.composed and any(re.search(r"\{[A-Za-z][A-Za-z0-9_]*\}", text) for text in self.dialogue.arguments.texts):
             forms.append('"fill(" string (", " identifier "=" ' + copied + ')+ ")"')
         if self.composed:
+            forms.append("string")
             forms.append('"words(" ' + copied + ' (", " ' + copied + ')+ ")"')
             if self.terms:
                 forms.append('"term(" (' + alternatives(literal(k) for k in sorted(self.terms)) + ') ")"')
         rules.append("value ::= " + " | ".join(forms))
         calls = []
-        for i, (name, choice) in enumerate(self.choices.items()):
-            bound = "uses" in choice.selector
-            start = "action(" + literal(name) if bound else name + "("
+        for i, (handle, (name, choice, number, fixed)) in enumerate(self.author_calls().items()):
+            bound = "uses" in choice.selector and number is None
+            start = "action(" + literal(name) if bound else handle + "("
             if self.composed:
-                fields = [literal(key + "=") + " value" for key in sorted(choice.fields)]
-                if bound:
+                fields = [literal(key + "=") + " value" for key in sorted(choice.fields.keys() - fixed.keys())]
+                if choice.selector.get("uses"):
                     types = self.public_system_inputs(choice)
                     if types:
                         value = 'string'
@@ -340,8 +359,10 @@ class WorkflowDraft:
                         yield from handlers(stmt.body)
                         yield from handlers(getattr(stmt, "orelse", []))
             self.handler_template = list(handlers(body))
+        calls = self.author_calls()
         fields, system_config = {}, {}
         occurrences = Counter()
+        capability_counts, producers = Counter(), {}
         controls = set()
         manual = len(body) == 1 and self.manager(body[0], "manual")
         if manual:
@@ -405,6 +426,10 @@ class WorkflowDraft:
                         name = self.text(call.args[0])
                     elif call.args:
                         raise ValueError("Catalog operations use named arguments.")
+                    called = calls.get(name)
+                    anchor = None
+                    if called is not None:
+                        name, _, anchor, _ = called
                     choice = self.choices.get(name)
                     if choice is None:
                         raise ValueError(f"Unknown catalog operation {name!r}.")
@@ -431,8 +456,18 @@ class WorkflowDraft:
                                 errors.append(f"{name}.{field} needs an exact supplied value. Omit an unspecified optional field.")
                         params[field] = value
                     occurrences[name] += 1
+                    if anchor is not None and occurrences[name] != anchor:
+                        raise ValueError(f"{name} occurrence {anchor} is out of source order.")
                     supplied = self.source_operands.get((name, occurrences[name]), {})
+                    capability = choice.selector["capability"]
+                    capability_counts[capability] += 1
                     for field, value in supplied.items():
+                        if "producer" in value:
+                            identity = (value["producer"], value["occurrence"])
+                            if identity not in producers:
+                                raise ValueError(f"{name}.{field} needs earlier {identity[0]} occurrence {identity[1]}.")
+                            suffix = "." + value["output"] if value["output"] else ""
+                            value = {"from": producers[identity] + suffix}
                         # An independently extracted literal for this exact occurrence
                         # is available even when the sketch omits the keyword.
                         if field in params and params[field] != value:
@@ -444,6 +479,7 @@ class WorkflowDraft:
                             if not agrees:
                                 errors.append(f"{name} occurrence {occurrences[name]}.{field} has source evidence {value}.")
                         params[field] = value
+                    producers[capability, capability_counts[capability]] = key
                     missing = set(choice.required) - params.keys()
                     if missing:
                         errors.append(f"{name} requires {', '.join(sorted(missing))}.")
