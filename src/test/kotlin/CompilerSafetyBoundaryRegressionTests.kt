@@ -44,6 +44,9 @@ class CompilerSafetyBoundaryRegressionTests {
             val result = assertIs<CompilationResult.Rejected>(compileFlow("$guarded\n${deploy(target)}", inputs))
             assertTrue(result.rejection.diagnostics.any { "ENVIRONMENT_" in it.code })
         }
+        val unrelatedOnlyIf = deploy("other").replace(" }", " safety: onlyIf environment == \"dev\" }")
+        val unrelated = assertIs<CompilationResult.Rejected>(compileFlow(unrelatedOnlyIf, inputs))
+        assertTrue(unrelated.rejection.diagnostics.any { it.code == "ENVIRONMENT_CLASSIFICATION_UNKNOWN" })
         val openDomain = """input { environment: text required }"""
         assertIs<CompilationResult.Rejected>(compileFlow("$guarded\n${deploy("environment")}", openDomain))
         val unit = compileFlow("$guarded\n${deploy("environment")}", inputs).requireAccepted()
@@ -179,6 +182,7 @@ class CompilerSafetyBoundaryRegressionTests {
 
     @Test fun expressionRoundTripDistinguishesLiteralInterpolationFromAnInput() {
         val literal = StringLiteralNode(value = "C:\\new\\tools \${x}")
+        assertEquals(literal.value, ExpressionRenderer.approvalDisplayText(ExpressionRenderer.approvalMessage(literal)))
         assertEquals(literal, ExpressionParser.parseSource(ExpressionRenderer.render(literal)))
         assertIs<TemplateStringNode>(ExpressionParser.parseSource("\"\${x}\""))
         assertFailsWith<IllegalArgumentException> { ExpressionParser.parseSource("secret(\"one\", \"two\")") }

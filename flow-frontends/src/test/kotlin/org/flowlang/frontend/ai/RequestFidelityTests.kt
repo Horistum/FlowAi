@@ -65,6 +65,7 @@ class RequestFidelityTests {
         val gate = unit(root, proposal).graph.nodes.filterIsInstance<CanonicalApprovalNode>().single()
         assertEquals(TextParameterMatch.ABSENT, gate.copy(message = null).matchTextParameter("message", message))
         assertEquals(TextParameterMatch.DYNAMIC, gate.copy(message = "Review \${id}").matchTextParameter("message", message))
+        assertEquals(TextParameterMatch.MATCH, gate.copy(message = "Review \\\${id}").matchTextParameter("message", "Review \${id}"))
         assertEquals(TextParameterMatch.ABSENT, gate.matchTextParameter("mode", "manual"))
         params.put("message", "Review another invoice")
         assertEquals(List(2) { FidelityRequirementState.VIOLATED }, states())

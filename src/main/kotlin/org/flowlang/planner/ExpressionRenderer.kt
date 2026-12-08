@@ -41,13 +41,14 @@ object ExpressionRenderer {
     /** Keep the graph's established escape encoding and omit the outer expression quotes. */
     fun approvalMessage(value: ExpressionNode): String = render(value).removeSurrounding("\"")
 
-    private val displayEscapes = Regex("""\\(["\\nrt])""")
+    private val displayEscapes = Regex("""\\(["\\nrt]|\$(?=\{))""")
 
-    /** Decode one layer at the display boundary. A literal backslash followed by n stays two characters. */
-    fun approvalDisplayText(encoded: String): String = decodeStringContent(encoded)
+    /** Decode one layer at the display boundary, including literal interpolation markers. */
+    fun approvalDisplayText(encoded: String): String = decodeStringContent(encoded, preserveLiteralInterpolation = false)
 
-    fun decodeStringContent(encoded: String): String = displayEscapes.replace(encoded) { escape ->
+    fun decodeStringContent(encoded: String, preserveLiteralInterpolation: Boolean = true): String = displayEscapes.replace(encoded) { escape ->
         when (val character = escape.value.last()) {
+            '$' -> if (preserveLiteralInterpolation) escape.value else character.toString()
             'r' -> "\r"
             'n' -> "\n"
             't' -> "\t"

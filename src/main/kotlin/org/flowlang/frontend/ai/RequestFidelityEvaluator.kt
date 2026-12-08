@@ -20,8 +20,11 @@ internal fun CanonicalExecutionNode.matchTextParameter(name: String, expected: S
     fun match(value: String) = if (value == expected) TextParameterMatch.MATCH else TextParameterMatch.MISMATCH
     if (this is CanonicalApprovalNode && name == "message") {
         val value = message ?: return TextParameterMatch.ABSENT
-        // Admission reserves interpolation syntax for actual template references.
-        return if (value.contains("\${")) TextParameterMatch.DYNAMIC else match(ExpressionRenderer.approvalDisplayText(value))
+        if (value.contains("\${")) {
+            val parsed = runCatching { ExpressionParser.parseSource("\"$value\"") }.getOrNull()
+            return if (parsed is StringLiteralNode) match(parsed.value) else TextParameterMatch.DYNAMIC
+        }
+        return match(ExpressionRenderer.approvalDisplayText(value))
     }
     val source = semantics.parameters[name] ?: return TextParameterMatch.ABSENT
     return when (val value = runCatching { ExpressionParser.parseSource(source) }.getOrNull()) {

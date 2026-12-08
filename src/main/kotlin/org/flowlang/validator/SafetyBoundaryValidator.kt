@@ -202,20 +202,21 @@ class SafetyBoundaryValidator(
         val actionApproval = action.safety?.let { safety ->
             safety.rule.trim() == "requiresApproval" && safety.condition == null
         } == true
+        val environmentEvidence = environmentEvidence(action, contract)
         val nonSensitiveEnvironmentGuard = action.safety?.let { safety ->
             safety.rule.trim() == "onlyIf" &&
                 safety.condition?.let { condition ->
-                    conditionProvesFiniteNonSensitiveEnvironment(condition, environmentDomains)
+                    conditionProvesFiniteNonSensitiveEnvironment(condition, environmentDomains) &&
+                        (environmentEvidence == null || coversEnvironment(action, condition, environmentDomains, requiredValue = false))
                 } == true
         } == true
         val hasUnconditionalApproval = approval.unconditional != null
         val rollbackSensitive = isRollbackSensitive(action)
-        val environmentEvidence = environmentEvidence(action, contract)
 
         val needsEnvironmentGate = environmentEvidence != null &&
             environmentEvidence.sensitivity != EnvironmentSensitivity.NON_SENSITIVE
         val gate = approval.unconditional ?: if (needsEnvironmentGate) approval.guarded.lastOrNull {
-            coversEnvironment(action, it.condition, environmentDomains)
+            coversEnvironment(action, it.condition, environmentDomains, requiredValue = true)
         }?.gate else null
         val hasEnvironmentApproval = gate != null
         val hasEnvironmentMitigation = hasEnvironmentApproval || nonSensitiveEnvironmentGuard
@@ -276,8 +277,13 @@ class SafetyBoundaryValidator(
         }
     }
 
-    /** Every possible unapproved target must be classified non-sensitive. */
-    private fun coversEnvironment(action: ActionNode, condition: ExpressionNode, domains: Map<String, Set<String>>): Boolean {
+    /** On sensitive or unknown targets an approval must run, or an onlyIf guard must prevent execution. */
+    private fun coversEnvironment(
+        action: ActionNode,
+        condition: ExpressionNode,
+        domains: Map<String, Set<String>>,
+        requiredValue: Boolean
+    ): Boolean {
         val targets = action.params.filterKeys(environmentPolicy::recognizesParameter)
         return targets.isNotEmpty() && targets.all { (name, expression) ->
             val evidence = expression.toEnvironmentEvidence(name)
@@ -286,7 +292,7 @@ class SafetyBoundaryValidator(
             val domain = domains[parameter] ?: return@all false
             domain.all { value ->
                 environmentPolicy.classify(mapOf(name to value)).sensitivity == EnvironmentSensitivity.NON_SENSITIVE ||
-                    evaluateForParameter(condition, parameter, value) == true
+                    evaluateForParameter(condition, parameter, value) == requiredValue
             }
         }
     }
