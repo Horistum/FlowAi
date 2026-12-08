@@ -313,6 +313,8 @@ class CompilerAxisConformanceTests {
             "src/main/kotlin/org/flowlang/conformance/ScenarioAndPlanChecks.kt",
             "src/main/kotlin/org/flowlang/conformance/ClosureBlockingIntegrityChecks.kt",
             "src/main/kotlin/org/flowlang/conformance/ReferenceCorpusExecutionHarness.kt",
+            "src/main/kotlin/org/flowlang/conformance/ProjectionSurfaceChecks.kt",
+            "src/main/kotlin/org/flowlang/conformance/SemanticBoundaryChecks.kt",
             "src/main/kotlin/org/flowlang/conformance/AbstractTopologyMatrixAuthority.kt",
             "src/main/kotlin/org/flowlang/conformance/StandardArchitectureNormalizationChecks.kt",
             "src/main/kotlin/org/flowlang/conformance/AdapterArtifactRenderingConformanceChecks.kt",
