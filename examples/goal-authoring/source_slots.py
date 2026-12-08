@@ -1,0 +1,149 @@
+"""Rebind competing portable operands to the source occurrence while preserving the checked control graph."""
+from copy import copy
+from dataclasses import replace
+import json
+import re
+
+from operations_profile import GroundedArguments, record
+from staged_profile import SlotArguments
+
+
+def named_values(arguments):
+    return arguments.quoted | {atom for atom in arguments.atoms if re.search(r"[0-9_./:@-]", atom)}
+
+
+def needs_source_binding(plan, fields, optional):
+    if not 2 <= len(plan.slots) <= 8 or any(slot.choice.selector.get("uses") for slot in plan.slots.values()):
+        return False
+    if any("sourceTerm" in value or "context" in value for args in fields.values() for value in args.values()):
+        return False
+    roles = {}
+    for args in fields.values():
+        for field, value in args.items():
+            literal = value.get("quote")
+            if isinstance(literal, str):
+                roles.setdefault(literal, set()).add(field)
+    uses_result = any("from" in value for args in fields.values() for value in args.values())
+    return (uses_result and bool(named_values(plan.dialogue.arguments) - roles.keys())
+            or any(len(names) > 1 for names in roles.values())
+            or any(row.get("quantities") or row.get("unavailableResult") or row.get("incompleteComposition")
+                   for row in optional.values()))
+
+
+def result_inputs(plan, key, ask):
+    slot = plan.slots[key]
+    options = {ref: [field for field in slot.choice.fields if ref in plan.sources(slot, field)] for ref in slot.sources}
+    options = {ref: fields for ref, fields in options.items() if fields}
+    if not options:
+        raise ValueError(f"{key} requests a result but has no compatible visible producer.")
+    schema = record({ref: {"enum": [*fields, "unused"]} for ref, fields in options.items()})
+    producers = {ref: plan.slots[ref.partition(".")[0]].choice.selector["capability"] for ref in options}
+    prompt = ("Which visible producer supplies the requested data? For each producer choose the receiving input "
+              "or unused. Distinguish the object being operated on from an expected state or condition. "
+              "A step that merely precedes another does not supply data. "
+              "Read the original source instruction. Output names and producing operations: " + json.dumps(producers)
+              + "\nReceiving operation: " + slot.choice.row())
+    answers = ask(plan.dialogue.conversation(prompt, goal=slot.evidence), schema, 32 + 12 * len(options), "producer input binding")
+    if not isinstance(answers, dict) or answers.keys() != options.keys():
+        raise ValueError("Incomplete source decisions about available results.")
+    bindings = {}
+    for ref, field in answers.items():
+        if field == "unused":
+            continue
+        if field not in options[ref] or field in bindings:
+            raise ValueError("Conflicting input bindings for a requested result.")
+        bindings[field] = {"from": ref}
+    return bindings
+
+
+def apply_results(slot, key, packet, bindings):
+    """Combine the independently selected result edges with the literal argument response."""
+    if not isinstance(packet, dict) or packet.keys() != {key} or not isinstance(packet[key], dict):
+        raise ValueError("Invalid source argument response.")
+    args = packet[key]
+    if slot.optional_only:
+        rows = args.get("bindings")
+        if not isinstance(rows, list) or any(not isinstance(row, dict) or row.keys() != {"field", "value"}
+                                             or not isinstance(row["field"], str) for row in rows):
+            raise ValueError("Invalid source argument bindings.")
+        rows = [row for row in rows if row["field"] not in bindings]
+        if any(isinstance(row["value"], dict) and "from" in row["value"] for row in rows):
+            raise ValueError("The candidate added an unrequested data source.")
+        return {key: {"bindings": rows + [{"field": field, "value": value} for field, value in bindings.items()]}}
+    if any(isinstance(value, dict) and "from" in value for field, value in args.items() if field not in bindings):
+        raise ValueError("The candidate added an unrequested data source.")
+    return {key: {**args, **bindings}}
+
+
+def bind_source_slots(draft, layout, clauses, ask):
+    plan = copy(layout)
+    plan.slots = {key: replace(slot, choice=draft.choices[slot.choice.selector["capability"]])
+                  for key, slot in layout.slots.items()}
+    names = {key: slot.choice.selector["capability"] for key, slot in plan.slots.items()}
+    schema = record({key: {"enum": [*clauses, "unresolved"]} for key in names})
+    anchor_messages = draft.dialogue.conversation(
+        "Identify the exact source clause that requests each operation occurrence in this sequence. A later "
+        "reference to an action is not its instruction. Use unresolved when there is no such clause. "
+        "Operation occurrences: " + json.dumps(names) + "; clauses: " + json.dumps(clauses, ensure_ascii=False))
+    anchors = ask(anchor_messages, schema, 32 + 12 * len(names), "operation source alignment")
+    if (not isinstance(anchors, dict) or anchors.keys() != names.keys()
+            or any(not isinstance(value, str) or value not in {*clauses, "unresolved"} for value in anchors.values())):
+        raise ValueError("Invalid source alignment for workflow operations.")
+    if "unresolved" in anchors.values():
+        raise ValueError("An operation in the workflow lacks a source instruction.")
+    if len({(names[key], clause) for key, clause in anchors.items()}) != len(anchors):
+        # Distinct repeated operations in a compound clause need occurrence-level evidence.
+        return None
+    result_roles, result_only, literal_evidence = {}, set(), {}
+    for key, slot in plan.slots.items():
+        slot.evidence = clauses[anchors[key]]
+        if not slot.sources:
+            continue
+        kinds = ["supplied operands", "runtime result", "both kinds of data"]
+        message = draft.dialogue.conversation(
+            "Does this operation require the value actually produced by earlier work in this run? A name such "
+            "as a resource, destination or object supplied directly is fixed data. After, then, on success and "
+            "prerequisites express ordering only. An instruction to use the produced identity, contents or "
+            "returned state requires runtime data. Choose the respective kind for this specific source instruction, "
+            "independently of other workflow operations.", goal=slot.evidence)
+        answer = ask(message, record({"source": {"enum": kinds}}), 32, "result source alignment")
+        if not isinstance(answer, dict) or answer.keys() != {"source"} or answer["source"] not in kinds:
+            raise ValueError("Invalid source decision for a workflow result.")
+        if answer["source"] == "supplied operands":
+            slot.sources = {}
+        else:
+            bindings = result_inputs(plan, key, ask)
+            if bindings:
+                result_roles[key] = bindings
+                if answer["source"] == "runtime result":
+                    result_only.add(key)
+            else:
+                # The two source decisions disagree. A fixed input is admissible only
+                # if independent binding recovers an explicit identifier from THIS instruction.
+                evidence = GroundedArguments({"request": {"userText": slot.evidence, "context": {}}, "userAnswers": []})
+                identifiers = named_values(evidence)
+                if not identifiers:
+                    raise ValueError("The source requests output data but no compatible producer was selected.")
+                slot.sources = {}
+                literal_evidence[key] = identifiers
+    binder = SlotArguments(plan)
+    while binder.key is not None:
+        key = binder.key
+        slot = plan.slots[key]
+        if key in result_only:
+            packet = {key: {"bindings": []} if slot.optional_only else {}}
+        else:
+            packet = ask(binder.messages(), binder.schema(), 200, "source argument binding")
+        if key in result_roles:
+            packet = apply_results(slot, key, packet, result_roles[key])
+        response = binder.accept(packet)
+        if key in literal_evidence and key in binder.fields:
+            named = {v if isinstance(v, str) else v.get("quote") for v in binder.fields[key].values()
+                     if isinstance(v, str) or isinstance(v, dict) and isinstance(v.get("quote"), str)}
+            if not named.intersection(literal_evidence[key]):
+                raise ValueError("The source supplier was unresolved and the operation selected no explicit source identifier.")
+        if response is not None:
+            if "normalizedIntent" not in response:
+                raise ValueError("The source instruction does not supply a required operation input.")
+            return response
+    raise ValueError("The source-bound workflow could not be completed.")

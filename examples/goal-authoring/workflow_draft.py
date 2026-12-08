@@ -12,6 +12,31 @@ from workflow_iteration import Substitution, records, source_cell, source_declar
 from staged_profile import MAX_DEPTH, MAX_STATEMENTS, OperationFields, terminal
 
 
+class ConflictingUnaryOperand(ValueError):
+    """Two model operands occupy the same role. The source must choose one or reject both."""
+    def __init__(self, source, node, field):
+        super().__init__(f"The positional and named arguments both supply {node.func.id}.{field}.")
+        self.source = source
+        self.position = (node.lineno, node.col_offset)
+        self.field = field
+        self.operation = node.func.id
+        self.candidates = {"named operand": ast.unparse(next(kw.value for kw in node.keywords if kw.arg == field)),
+                           "positional operand": ast.unparse(node.args[0])}
+
+    def choose(self, decision):
+        if not isinstance(decision, str) or decision not in self.candidates:
+            raise ValueError(f"Author an unambiguous value for {self.operation}.{self.field}.")
+        tree = ast.parse(self.source)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and (node.lineno, node.col_offset) == self.position:
+                if decision == "named operand":
+                    node.args = []
+                else:
+                    node.keywords = [kw for kw in node.keywords if kw.arg != self.field]
+                return ast.unparse(tree)
+        raise ValueError("The conflicting operation cannot be identified in the authored source.")
+
+
 class WorkflowDraft:
     def __init__(self, dialogue, *, selected_bindings=(), composed=False, source_review=False):
         self.dialogue = dialogue
@@ -368,7 +393,7 @@ class WorkflowDraft:
         rules.append("invocation ::= " + " | ".join(calls))
         return "\n".join(rules)
 
-    def read(self, text, *, optional_literals=None, reviewed_literals=None):
+    def read(self, text, *, optional_literals=None, reviewed_literals=None, capture_layout=None):
         # Fences are a presentation choice. Never extract a program from surrounding prose.
         text = text.strip()
         fence = re.fullmatch(r'```(?:python)?\s*\n(.*?)\n```', text, re.DOTALL)
@@ -440,7 +465,7 @@ class WorkflowDraft:
                         raise ValueError("A source-bound retry already has fixed bounds.")
                     controls.add("repeat")
                     attempts, delay = self.source_retries[handle]
-                    result.append({"retry": group(stmt.body, depth + 1, aliases),
+                    result.append({"retry": group(stmt.body, depth + 1, aliases.copy()),
                                    "maxAttempts": attempts, "delaySeconds": delay})
                 elif self.manager(stmt, "retry"):
                     controls.add("repeat")
@@ -448,7 +473,7 @@ class WorkflowDraft:
                     args = self.keywords(call)
                     if call.args or args.keys() != {"attempts", "delay"}:
                         raise ValueError("A retry needs total attempts and delay in seconds.")
-                    result.append({"retry": group(stmt.body, depth + 1, aliases), "maxAttempts": self.integer(args["attempts"]),
+                    result.append({"retry": group(stmt.body, depth + 1, aliases.copy()), "maxAttempts": self.integer(args["attempts"]),
                                    "delaySeconds": self.integer(args["delay"])})
                 elif isinstance(stmt, ast.Try):
                     if len(stmt.handlers) != 1 or stmt.finalbody or stmt.orelse:
@@ -462,13 +487,13 @@ class WorkflowDraft:
                         result.extend(group(stmt.body, depth + 1, aliases))
                         continue
                     controls.add("failureHandler")
-                    result.append({"attempt": group(stmt.body, depth + 1, aliases),
-                                   "onFailure": group(handler.body[:-1] if propagate else handler.body, depth + 1, aliases),
+                    result.append({"attempt": group(stmt.body, depth + 1, aliases.copy()),
+                                   "onFailure": group(handler.body[:-1] if propagate else handler.body, depth + 1, aliases.copy()),
                                    "disposition": "propagate" if propagate else "recover"})
                 elif isinstance(stmt, ast.If):
                     controls.add("dataBranch")
-                    result.append({"if": self.reference(stmt.test, aliases), "then": group(stmt.body, depth + 1, aliases),
-                                   "otherwise": group(stmt.orelse, depth + 1, aliases)})
+                    result.append({"if": self.reference(stmt.test, aliases), "then": group(stmt.body, depth + 1, aliases.copy()),
+                                   "otherwise": group(stmt.orelse, depth + 1, aliases.copy())})
                 else:
                     if not isinstance(stmt, (ast.Assign, ast.Expr)) or not isinstance(stmt.value, ast.Call):
                         raise ValueError("Only catalog calls and declared workflow controls are supported.")
@@ -484,9 +509,10 @@ class WorkflowDraft:
                     elif call.args:
                         portable = self.choices.get(name)
                         field = self.shorthand_field(portable) if self.source_review and portable else None
-                        if (len(call.args) != 1 or field is None
-                                or any(keyword.arg == field for keyword in call.keywords)):
+                        if len(call.args) != 1 or field is None:
                             raise ValueError(f"{name} requires unambiguous named arguments.")
+                        if any(keyword.arg == field for keyword in call.keywords):
+                            raise ConflictingUnaryOperand(text, call, field)
                         call = ast.Call(func=call.func, args=[], keywords=[
                             ast.keyword(arg=field, value=call.args[0]), *call.keywords])
                     called = calls.get(name)
@@ -525,8 +551,8 @@ class WorkflowDraft:
                             value = grounded_request_path(self.source_calls, name, actual.get("method"),
                                                           system_config.get(key, {}), value, self.dialogue.arguments)
                         if reviewed_literals is not None and (key, field) in reviewed_literals and "from" not in value:
-                            if field in choice.required or value.keys() != {"quote"}:
-                                raise ValueError("Only optional literal arguments may be rebound by source review.")
+                            if field in choice.required or value.keys() not in ({"quote"}, {"words"}, {"parts", "cells"}, {"template", "bindings"}):
+                                raise ValueError("Only optional source operands may be rebound by input review.")
                             value = reviewed_literals[key, field]
                             if value is None:
                                 continue
@@ -541,13 +567,14 @@ class WorkflowDraft:
                             value = {"sourceTerm": source}
                         if "from" not in value:
                             candidate = None
-                            if optional_literals is not None and field not in choice.required and value.keys() == {"quote"}:
+                            copied = value.keys() in ({"quote"}, {"words"}, {"parts", "cells"}, {"template", "bindings"})
+                            if optional_literals is not None and field not in choice.required and copied:
                                 candidate = {"operation": name, "field": field}
-                                optional_literals[key, field] = candidate
                             try:
                                 resolved = self.dialogue.argument_value(choice, field, value)
-                                if candidate is not None:
+                                if candidate is not None and value.keys() == {"quote"}:
                                     candidate["value"] = resolved
+                                    optional_literals[key, field] = candidate
                             except ValueError:
                                 if candidate is not None:
                                     try:
@@ -555,7 +582,10 @@ class WorkflowDraft:
                                     except ValueError:
                                         # A model may drop the unit from a copied quantity. Offer only
                                         # complete original values for independent role selection.
-                                        magnitude = value["quote"]
+                                        optional_literals[key, field] = candidate
+                                        if value.keys() != {"quote"}:
+                                            candidate["incompleteComposition"] = True
+                                        magnitude = value.get("quote", "")
                                         if re.fullmatch(r"[+-]?[0-9]+(?:\.[0-9]+)?", magnitude):
                                             unit = re.compile(re.escape(magnitude) + r"[A-Za-zµ%]{1,12}")
                                             candidate["quantities"] = sorted(atom for atom in self.dialogue.arguments.atoms
@@ -596,7 +626,7 @@ class WorkflowDraft:
                         if len(stmt.targets) != 1 or not isinstance(stmt.targets[0], ast.Name):
                             raise ValueError("An operation result needs a single name.")
                         variable = stmt.targets[0].id
-                        if variable in aliases:
+                        if variable in aliases and not self.source_review:
                             raise ValueError("Each operation result needs its own name.")
                         aliases[variable] = key
                     result.append({"do": name})
@@ -623,7 +653,8 @@ class WorkflowDraft:
                     raise ValueError("A valid operation result cannot be replaced by optional input review.")
                 continue
             if optional_literals is not None:
-                optional_literals[binding] = {"operation": slot.choice.selector["capability"], "field": field}
+                optional_literals[binding] = {"operation": slot.choice.selector["capability"], "field": field,
+                                              "unavailableResult": True}
                 del fields[key][field]
             elif binding in (reviewed_literals or {}):
                 replacement = reviewed_literals[binding]
@@ -637,7 +668,10 @@ class WorkflowDraft:
                 if "value" not in row:
                     row["results"] = {ref: plan.slots[ref.partition(".")[0]].choice.selector["capability"]
                                       for ref in plan.sources(slot, field)}
-        return plan.reply(fields, system_config=system_config)
+        proposal = plan.reply(fields, system_config=system_config)
+        if capture_layout is not None:
+            capture_layout.update(plan=plan, fields=fields)
+        return proposal
 
     def endpoint_binding(self, name, portable, call):
         """Resolve a unique compatible action only when the call itself supplies its public endpoint."""
@@ -742,7 +776,7 @@ class WorkflowDraft:
     def reference(expr, aliases):
         root = expr.value if isinstance(expr, ast.Attribute) else expr
         if not isinstance(root, ast.Name) or root.id not in aliases:
-            raise ValueError("Use an earlier assigned operation result as a variable. "
+            raise ValueError("Use an earlier result assigned in this scope. "
                              f"Available variables: {', '.join(aliases) or 'none'}. "
                              "Portable calls return the variable itself; installed actions expose declared fields.")
         return aliases[root.id] + ("." + expr.attr if isinstance(expr, ast.Attribute) else "")

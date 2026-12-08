@@ -50,6 +50,35 @@ class SourceHttpTests(unittest.TestCase):
             with self.subTest(program=program), self.assertRaises(ValueError):
                 draft.read(program)
 
+    def test_selected_routes_preserve_shared_record_keys_across_success_and_failure_regions(self):
+        d = dialogue(self.text)
+        draft = catalog_draft(d)
+        selection = RequestedOperations(d)
+        chosen = selection.read({"operations": ["INVOKE"]})
+        coverage = selection.route_coverage
+        coverage.read({"route1": "for each record", "route2": "for each record"})
+        program = ('for station in ["reef-3", "reef-9"]:\n    try:\n        route1(station)\n'
+                   '    except Failure:\n        route2(station)')
+        selection.check(draft.read(program)["normalizedIntent"], chosen)
+        with self.assertRaisesRegex(ValueError, "shared source record"):
+            selection.check(draft.read(program.replace("route2(station)", 'route2("reef-9")'))["normalizedIntent"], chosen)
+        with self.assertRaisesRegex(ValueError, "missing"):
+            selection.check(draft.read('route1("reef-3")')["normalizedIntent"], chosen)
+        coverage.read({"route1": "requested", "route2": "available only"})
+        selection.check(draft.read('route1("reef-3")')["normalizedIntent"], chosen)
+        with self.assertRaisesRegex(ValueError, "only advertised"):
+            selection.check(draft.read(program)["normalizedIntent"], chosen)
+
+    def test_mixed_segments_preserve_repeated_slots_and_reject_ambiguous_expansions(self):
+        d = dialogue("At https://survey.example.test use GET /samples/v-{station}.csv?again={station}. Inspect reef-3 and reef-9.")
+        route = next(iter(catalog_draft(d).source_calls.values()))
+        self.assertEqual({"station": {"quote": "reef-3"}},
+                         route.copied_path("/samples/v-reef-3.csv?again=reef-3", d.arguments)["bindings"])
+        self.assertIsNone(route.copied_path("/samples/v-reef-3.csv?again=reef-9", d.arguments))
+        d = dialogue("At https://survey.example.test use HEAD /samples/{place}{index}. Records contain a ab bc c.")
+        route = next(iter(catalog_draft(d).source_calls.values()))
+        self.assertIsNone(route.copied_path("/samples/abc", d.arguments))
+
     def test_numeric_record_identity_must_be_present_in_the_request(self):
         draft = catalog_draft(dialogue(self.text + " Include station 47."))
         body = draft.read('route1(47)')["normalizedIntent"]["workflows"][0]["body"]

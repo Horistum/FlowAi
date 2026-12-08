@@ -218,6 +218,84 @@ class CatalogAuthorTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             catalog_draft(StagedDialogue(payload)).read('DELIVER("observer")')
 
+    def test_an_existing_compiler_denial_can_request_a_catalog_decision_or_use_supplied_evidence(self):
+        payload = inputs()
+        payload["input"]["compilerFeedback"] = {"semanticAcceptance": "rejected", "diagnostics": [
+            {"code": "SAFETY_SAMPLE_REQUIRES_COMPARTMENT", "severity": "ERROR", "message": "A compartment rule is required."}]}
+        cap = payload["input"]["capabilityCatalog"][0]
+        cap["requiredDesignQuestions"] = ["Which compartment should the sample use?"]
+        cap["optionalParams"] = ["compartment"]
+        payload["input"]["request"]["userText"] = "Sample node-blue."
+        model = Model(['{"decision":"ask 1"}'], selected=("SAMPLE",))
+        response, _, _ = self.complete(model, payload=payload)
+        self.assertEqual("Which compartment should the sample use?", response["questions"][0]["question"])
+        payload["input"]["request"]["userText"] += " Use sealed-zone as the compartment."
+        model = Model(['{"decision":"c2"}', 'SAMPLE("node-blue", compartment="sealed-zone")',
+                       '{"s1.compartment":"specified"}', '{"c1":"satisfied","c2":"satisfied"}'], selected=("SAMPLE",))
+        response, _, _ = self.complete(model, payload=payload)
+        self.assertEqual("sealed-zone", response["normalizedIntent"]["workflows"][0]["body"][0]["params"]["compartment"])
+
+    def test_competing_operands_are_rebound_to_their_own_source_occurrences(self):
+        model = Model(['SAMPLE(resource="node-blue")\nDELIVER(destination="node-blue")',
+                       '{"s1":"c1","s2":"c2"}', '{"source":"both kinds of data"}', '{"s1":"content"}',
+                       '{"s1":{"resource":"node-blue"}}',
+                       '{"s2":{"destination":"observer","content":{"from":"s1"}}}',
+                       '{"c1":"satisfied","c2":"satisfied"}'])
+        response, _, _ = self.complete(model)
+        body = response["normalizedIntent"]["workflows"][0]["body"]
+        self.assertEqual({"destination": "observer", "content": "ref:s1"}, body[1]["params"])
+        self.assertEqual(["s1"], body[1]["requires"])
+        self.assertNotIn("node-blue", model.calls[3]["messages"][-1]["content"])
+
+    def test_a_requested_runtime_result_cannot_be_filled_with_a_description_of_that_result(self):
+        payload = inputs()
+        payload["input"]["request"]["userText"] = "Sample node-blue. Record the returned reading."
+        payload["input"]["capabilityCatalog"][1].update(capability="RECORD", requiredParams=["reading"],
+                                                      optionalParams=[], description="Record an observation.")
+        model = Model(['SAMPLE(resource="node-blue")\nRECORD(reading="node-blue")',
+                       '{"s1":"c1","s2":"c2"}', '{"source":"runtime result"}', '{"s1":"reading"}',
+                       '{"s1":{"resource":"node-blue"}}', '{"c1":"satisfied","c2":"satisfied"}'],
+                      selected=("SAMPLE", "RECORD"))
+        response, _, _ = self.complete(model, payload=payload)
+        second = response["normalizedIntent"]["workflows"][0]["body"][1]
+        self.assertEqual({"reading": "ref:s1"}, second["params"])
+        self.assertEqual(["s1"], second["requires"])
+
+    def test_an_unselected_producer_needs_a_verifiable_literal_in_the_consumers_own_clause(self):
+        payload = inputs()
+        payload["input"]["request"]["userText"] = "Sample node-blue. Afterwards deliver to courier-42."
+        model = Model(['SAMPLE(resource="node-blue")\nDELIVER(destination="node-blue")',
+                       '{"s1":"c1","s2":"c2"}', '{"source":"runtime result"}', '{"s1":"unused"}',
+                       '{"s1":{"resource":"node-blue"}}', '{"s2":{"destination":"courier-42"}}',
+                       '{"c1":"satisfied","c2":"satisfied"}'])
+        response, _, _ = self.complete(model, payload=payload)
+        second = response["normalizedIntent"]["workflows"][0]["body"][1]
+        self.assertEqual({"destination": "courier-42"}, second["params"])
+        self.assertEqual(["s1"], second["requires"])
+
+    def test_clause_scoping_keeps_ordinary_order_without_granting_a_value_edge(self):
+        payload = inputs()
+        payload["input"]["request"]["userText"] = "Sample node-blue. Afterwards deliver to observer."
+        model = Model(['SAMPLE(resource="node-blue")\nDELIVER(destination="node-blue")',
+                       '{"s1":"c1","s2":"c2"}', '{"source":"supplied operands"}',
+                       '{"s1":{"resource":"node-blue"}}', '{"s2":{"destination":"observer"}}',
+                       '{"c1":"satisfied","c2":"satisfied"}'])
+        response, _, _ = self.complete(model, payload=payload)
+        second = response["normalizedIntent"]["workflows"][0]["body"][1]
+        self.assertEqual({"destination": "observer"}, second["params"])
+        self.assertEqual(["s1"], second["requires"])
+
+    def test_overlapping_operand_forms_are_resolved_without_rewriting_neighboring_work(self):
+        model = Model(['v = SAMPLE("node-blue")\nDELIVER(v, destination="observer")',
+                       '{"operand":"named operand"}', '{"c1":"satisfied","c2":"satisfied"}'])
+        payload = inputs()
+        payload["input"]["request"]["userText"] = "Sample node-blue. Afterwards deliver to observer."
+        response, _, _ = self.complete(model, payload=payload)
+        body = response["normalizedIntent"]["workflows"][0]["body"]
+        self.assertEqual({"resource": "node-blue"}, body[0]["params"])
+        self.assertEqual({"destination": "observer"}, body[1]["params"])
+        self.assertEqual(["s1"], body[1]["requires"])
+
     def test_control_selection_requires_a_source_clause_for_each_active_control(self):
         clauses = {"c1": "Stop on failure.", "c2": "On error report to observer."}
         packet = {**SCOPE, "failure-only work": "c2"}

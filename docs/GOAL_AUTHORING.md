@@ -71,6 +71,17 @@ retry policy around the operations the model selects. Declaring a route or
 retry bound by itself schedules no work. Only declared public system inputs
 can receive configuration.
 
+When portable steps compete for the same source value, the provider can bind
+each occurrence against its own source clause and the producers visible at
+that step. Repeated operations on a straight path require source evidence.
+Removing a duplicate preserves ordering and requires an explicit correction
+if a retained operation consumes the removed producer. When a registered
+service operation applies to every source record, its shared template fields
+must identify the same records across the selected routes. A compiler safety
+diagnostic can return a missing policy decision to the author using the
+installed catalog question.
+
+
 To evaluate the generated workflows, use a fresh output directory:
 
 ```sh

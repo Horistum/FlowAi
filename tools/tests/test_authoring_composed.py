@@ -53,6 +53,36 @@ class ComposedAuthorTests(unittest.TestCase):
         self.assertNotEqual(a["body"][0]["id"], b["body"][0]["id"])
         check_inventory(proposal, {"OBSERVE", "PUBLISH"}, set(), ["recover", "recover"])
 
+    def test_local_result_names_can_recur_without_crossing_control_regions(self):
+        draft = WorkflowDraft(self.dialogue, composed=True, source_review=True)
+        observe = 'reading = action("gauge.read", path="tide-7", system=using(endpoint="survey-hub"))'
+        publish = 'PUBLISH(recipient="day-shift", content=reading.reading)'
+        region = f'with retry(attempts=2, delay=1):\n    {observe}\n    {publish}'
+        body = draft.read(region + "\n" + region)["normalizedIntent"]["workflows"][0]["body"]
+        for retry in body:
+            source, consumer = retry["body"]
+            self.assertEqual("ref:" + source["id"] + ".reading", consumer["params"]["content"])
+        self.assertNotEqual(body[0]["body"][0]["id"], body[1]["body"][0]["id"])
+        with self.assertRaisesRegex(ValueError, "earlier result assigned in this scope"):
+            draft.read(region + "\n" + publish)
+        with self.assertRaisesRegex(ValueError, "earlier result assigned in this scope"):
+            draft.read(f'try:\n    {observe}\nexcept Failure:\n    {publish}')
+
+    def test_shadowing_preserves_preceding_consumers_and_restores_outer_binding(self):
+        draft = WorkflowDraft(self.dialogue, composed=True, source_review=True)
+        first = 'reading = action("gauge.read", path="tide-7", system=using(endpoint="survey-hub"))'
+        second = first.replace("tide-7", "wind-2")
+        publish = 'PUBLISH(recipient="day-shift", content=reading.reading)'
+        body = draft.read("\n".join((first, publish, second, publish, 'try:', '    ' + first,
+                                      '    ' + publish, 'except Failure:', '    ' + publish,
+                                      publish)))["normalizedIntent"]["workflows"][0]["body"]
+        a, seen_a, b, seen_b, control, after = body
+        for consumer, source in ((seen_a, a), (seen_b, b), (control["body"][1], control["body"][0]),
+                                 (control["onFailure"][0], b), (after, b)):
+            self.assertEqual("ref:" + source["id"] + ".reading", consumer["params"]["content"])
+        with self.assertRaisesRegex(ValueError, "own name"):
+            self.draft.read(first + "\n" + second)
+
     def test_source_rows_and_templates_reject_fabricated_data_and_code(self):
         for old, new in (("tide-7", "tide-70"), ("/readings/", "/private/"), ("number=item2", "extra=item2"),
                          ("number=item2", "number=build(item2)"), ("item1, item2 in", "item1, item1 in"),

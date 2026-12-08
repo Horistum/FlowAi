@@ -36,23 +36,34 @@ class SourceRequest:
         """Recover copied path slots only when all fixed path and query segments match exactly."""
         if not self.slots or len(path) > 8192:
             return None
-        separators = r"([/?&=])"
-        pattern, actual = re.split(separators, self.path), re.split(separators, path)
-        if len(pattern) != len(actual):
+        parts = re.split(r"\{([A-Za-z][A-Za-z0-9_]*)\}", self.path)
+        if not path.startswith(parts[0]):
             return None
-        values = {}
-        for expected, value in zip(pattern, actual):
-            slot = re.fullmatch(r"\{([A-Za-z][A-Za-z0-9_]*)\}", expected)
-            if slot is None:
-                if expected != value:
-                    return None
-                continue
-            if (value in (".", "..") or not re.fullmatch(r"[A-Za-z0-9._~-]{1,256}", value)
-                    or slot[1] in values and values[slot[1]] != {"quote": value}):
-                return None
-            values[slot[1]] = {"quote": value}
-        if values.keys() != set(self.slots):
+        # Keep only source cells that match the path at this position. Stop when two
+        # decompositions agree on the path text but disagree on a record's identity.
+        states = [(len(parts[0]), {})]
+        for name, suffix in zip(parts[1::2], parts[2::2]):
+            following = []
+            for start, assigned in states:
+                token = re.match(r"[A-Za-z0-9._~-]{1,256}", path[start:])
+                if token is None:
+                    continue
+                if name in assigned:
+                    candidates = [assigned[name]]
+                else:
+                    word = token[0]
+                    candidates = (word[:end] for end in range(1, len(word) + 1) if word[:end] in arguments.atoms)
+                for value in candidates:
+                    end = start + len(value)
+                    if value not in (".", "..") and path.startswith(value + suffix, start):
+                        following.append((end + len(suffix), {**assigned, name: value}))
+                        if len(following) > 256:
+                            return None
+            states = following
+        matches = [assigned for end, assigned in states if end == len(path)]
+        if len(matches) != 1:
             return None
+        values = {key: {"quote": value} for key, value in matches[0].items()}
         try:
             if arguments.formatted(self.path, values) == path:
                 return {"template": self.path, "bindings": values}
@@ -62,6 +73,69 @@ class SourceRequest:
 
     def describe(self, label):
         return f"{label}({', '.join(self.slots)}) implements {self.capability} via {self.binding}: {self.method} {self.path} at {self.address}"
+
+
+class RouteCoverage:
+    """Check only the service calls selected from the source, including repeated record keys."""
+    modes = ("available only", "requested", "for each record")
+
+    def __init__(self, routes):
+        self.routes = routes
+        self.selected = {}
+        self.reviewed = {}
+
+    def schema(self):
+        from operations_profile import record
+        return record({key: {"enum": list(self.modes)} for key in self.routes})
+
+    def messages(self, dialogue):
+        return dialogue.conversation("Read the requested workflow. For each supplied service route decide whether "
+            "it merely describes what the service can do, is actually called, or belongs to the same procedure "
+            "applied to each source record. A route on a success or failure path may be required for every record "
+            "even though it runs only for that outcome. Never schedule an operation just because its endpoint exists. "
+            "Use the route identifiers in this catalog:\n" +
+            "\n".join(route.describe(key) for key, route in self.routes.items()))
+
+    def read(self, answer):
+        if (not isinstance(answer, dict) or answer.keys() != self.routes.keys()
+                or any(mode not in self.modes for mode in answer.values())):
+            raise ValueError("Invalid source service route selection.")
+        self.reviewed = dict(answer)
+        self.selected = {key: mode for key, mode in answer.items() if mode != "available only"}
+
+    def check(self, nodes, systems, dialogue):
+        records = {}
+        for key, mode in self.reviewed.items():
+            route = self.routes[key]
+            uses = dialogue.choices[route.binding].selector["uses"]
+            rows = []
+            for node in nodes:
+                params = node.get("params", {})
+                config = systems.get(params.get("system"), {})
+                if (node.get("uses") != uses or config.get(route.endpoint_field) != route.address
+                        or params.get("method") != route.method):
+                    continue
+                path = params.get("path")
+                if not isinstance(path, str):
+                    continue
+                if not route.slots and path == route.path:
+                    rows.append({})
+                elif matched := route.copied_path(path, dialogue.arguments):
+                    rows.append({name: ref["quote"] for name, ref in matched["bindings"].items()})
+            if mode == "available only":
+                if rows:
+                    raise ValueError(f"The workflow calls {route.method} {route.path}, which was only advertised.")
+                continue
+            if not rows:
+                raise ValueError(f"The requested service call {route.method} {route.path} is missing.")
+            if mode == "for each record":
+                records[key] = rows
+        for index, (left, first) in enumerate(records.items()):
+            for right, second in list(records.items())[index + 1:]:
+                shared = sorted(first[0].keys() & second[0].keys())
+                if shared and {tuple(row[name] for name in shared) for row in first} != {
+                        tuple(row[name] for name in shared) for row in second}:
+                    raise ValueError(f"The shared source record fields {shared} must agree across {left} and {right}.")
 
 
 def grounded_request_path(routes, binding, method, config, value, arguments):

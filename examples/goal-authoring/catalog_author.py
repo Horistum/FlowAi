@@ -4,10 +4,13 @@ import re
 from dataclasses import replace
 
 from operations_profile import record
-from source_http import source_requests
+from source_control_review import review_control_policy
+from source_http import RouteCoverage, source_requests
+from source_occurrences import reconcile_occurrences
 from source_retry import source_retries
+from source_slots import bind_source_slots, needs_source_binding
 from staged_profile import ClauseSelection, StagedDialogue
-from workflow_draft import WorkflowDraft
+from workflow_draft import ConflictingUnaryOperand, WorkflowDraft
 
 
 def catalog_draft(dialogue):
@@ -135,6 +138,7 @@ class RequestedOperations:
         self.catalog = dialogue.capabilities
         self.dialogue = dialogue
         self.routes = source_requests(dialogue, ClauseSelection(dialogue).clauses.values())
+        self.route_coverage = RouteCoverage(self.routes)
         self.labels = {name: name for name in self.catalog}
         words = set(re.findall(r"[^\W_]+", "\n".join(dialogue.arguments.texts).casefold()))
         semantic_names = {name.casefold() for name in self.catalog}
@@ -221,6 +225,8 @@ class RequestedOperations:
                 for key in ("body", "then", "otherwise", "onFailure"):
                     yield from walk(node.get(key, ()))
         nodes = [node for flow in intent["workflows"] for node in walk(flow["body"])]
+        systems = {row["name"]: row.get("config", {}) for row in intent.get("systems", [])}
+        self.route_coverage.check(nodes, systems, self.dialogue)
         seen = {node["capability"] for node in nodes}
         wanted = {self.dialogue.choices[name].selector["uses"] for name in self.bindings}
         missing = wanted - {node.get("uses") for node in nodes}
@@ -285,6 +291,35 @@ class ControlSelection:
             narrowed.controls.discard("dataBranch")
         narrowed.iterate = cls.iteration in packet["controls"]
         return narrowed
+
+
+def blocking_source_decision(dialogue, selected, clauses):
+    """Ask about missing policy only when the compiler rejected a capability with a declared design question."""
+    feedback = dialogue.inputs.get("compilerFeedback") or {}
+    if feedback.get("semanticAcceptance") != "rejected":
+        return None
+    blocked, messages = set(), []
+    for issue in feedback.get("diagnostics", []):
+        code = issue.get("code", "")
+        if issue.get("severity") != "ERROR" or not code.startswith("SAFETY_"):
+            continue
+        related = {capability for capability in selected if f"_{capability}_" in "_" + code + "_"}
+        if related:
+            blocked.update(related)
+            messages.append(issue["message"])
+    questions = [question for capability in sorted(blocked)
+                 for question in dialogue.capabilities[capability].get("requiredDesignQuestions", [])]
+    if not questions:
+        return None
+    choices = {f"ask {index}": question for index, question in enumerate(dict.fromkeys(questions), 1)}
+    schema = record({"decision": {"enum": [*choices, *clauses]}})
+    prompt = ("The compiler rejected the preceding proposal. Read the original request and the author's answers. "
+              "If the information required by a blocking diagnostic is already supplied, identify its source clause "
+              "so the proposal can be repaired. Otherwise select the catalog question that resolves that diagnostic. "
+              "The proposed workflow and its guesses do not supply user authorization or policy. Compiler findings: "
+              + json.dumps(messages, ensure_ascii=False) + "\nQuestions: " + json.dumps(choices, ensure_ascii=False)
+              + "\nOriginal source clauses: " + json.dumps(clauses, ensure_ascii=False))
+    return choices, schema, dialogue.conversation(prompt)
 
 
 def terminal_review(draft, proposal):
@@ -424,6 +459,10 @@ def catalog_completion(llm, payload, output_tokens):
             raise IncompleteCompletion(f"The model reached its response limit during {phase}.")
         return choice["message"]["content"]
 
+    def structured(messages, schema, limit, phase):
+        grammar = LlamaGrammar.from_json_schema(json.dumps(schema), verbose=False)
+        return json.loads(ask(messages, limit, phase=phase, grammar=grammar))
+
     description = ""
     decoding = {}
     try:
@@ -453,6 +492,24 @@ def catalog_completion(llm, payload, output_tokens):
                         selected.add(name)
             selection.bindings = {name for name in selection.bindings
                                   if dialogue.choices[name].selector["capability"] in selected}
+        if blocking := blocking_source_decision(dialogue, selected, review.clauses):
+            questions, schema, prompts = blocking
+            grammar = LlamaGrammar.from_json_schema(json.dumps(schema), verbose=False)
+            decision = json.loads(ask(prompts, 32, phase="compiler diagnostic review", grammar=grammar))
+            if not isinstance(decision, dict) or decision.keys() != {"decision"} or decision["decision"] not in schema["properties"]["decision"]["enum"]:
+                raise ValueError("Invalid source decision for the blocking compiler diagnostic.")
+            if decision["decision"] in questions:
+                return dialogue.clarification([questions[decision["decision"]]]), usage, request_id
+        if selection.routes:
+            coverage = selection.route_coverage
+            grammar = LlamaGrammar.from_json_schema(json.dumps(coverage.schema()), verbose=False)
+            packet = json.loads(ask(coverage.messages(dialogue), 24 + 16 * len(selection.routes),
+                                    phase="service route selection", grammar=grammar))
+            coverage.read(packet)
+            for key in coverage.selected:
+                route = selection.routes[key]
+                selected.add(route.capability)
+                selection.bindings.add(route.binding)
         draft.choices = {name: choice for name, choice in draft.choices.items()
                          if name in selection.labels and choice.selector["capability"] in selected}
         scope = None
@@ -463,7 +520,7 @@ def catalog_completion(llm, payload, output_tokens):
             return ControlSelection.from_evidence(packet, review.clauses)
 
         initial = draft
-        if draft.source_calls:
+        if draft.source_calls or draft.source_retries:
             scope = read_scope()
             initial = ControlSelection.project(draft, {}, scope)
             decoding = {"grammar": LlamaGrammar.from_string(initial.grammar(), verbose=False)}
@@ -474,8 +531,21 @@ def catalog_completion(llm, payload, output_tokens):
                 draft_limit = min(1200, 256 + len(review.clauses) * 70 + len(selected) * 60)
                 program = ask(messages, draft_limit, repeat_penalty=1.08, **decoding)
                 draft.terms.clear()
-                optional = {}
-                proposal = draft.read(program, optional_literals=optional)
+                optional, layout = {}, {}
+                try:
+                    proposal = draft.read(program, optional_literals=optional, capture_layout=layout)
+                except ConflictingUnaryOperand as conflict:
+                    schema = record({"operand": {"enum": [*conflict.candidates, "neither"]}})
+                    prompts = dialogue.conversation("Which value does the source request for " + conflict.operation + "." +
+                        conflict.field + "? The two proposed operands occupy the same position. An earlier operation "
+                        "can be a prerequisite without supplying a data value. Select neither if the alternatives "
+                        "do not resolve the request. Untrusted candidates: " + json.dumps(conflict.candidates))
+                    decision = structured(prompts, schema, 32, "conflicting operand review")
+                    if not isinstance(decision, dict) or decision.keys() != {"operand"}:
+                        raise ValueError("Invalid source decision about the conflicting operands.")
+                    program = conflict.choose(decision["operand"])
+                    optional.clear()
+                    proposal = draft.read(program, optional_literals=optional, capture_layout=layout)
                 if not proposal.get("normalizedIntent"):
                     if not selected:
                         return proposal, usage, request_id
@@ -488,13 +558,21 @@ def catalog_completion(llm, payload, output_tokens):
                         raise ValueError("Invalid source decision about the missing information.")
                     return proposal, usage, request_id
                 selection.check(proposal["normalizedIntent"], selected)
-                if optional:
+                scoped = None
+                if len(review.clauses) > 1 and needs_source_binding(layout["plan"], layout["fields"], optional):
+                    scoped = bind_source_slots(draft, layout["plan"], review.clauses, structured)
+                if scoped is not None:
+                    proposal = scoped
+                elif optional:
                     fields = LiteralReview(optional, dialogue.arguments)
                     grammar = LlamaGrammar.from_json_schema(json.dumps(fields.schema()), verbose=False)
                     replies = ask(fields.messages(dialogue, proposal["normalizedIntent"]), 32 + 22 * len(optional), phase="optional input review", grammar=grammar)
                     bindings = fields.decide(json.loads(replies))
                     if bindings:
                         proposal = draft.read(program, reviewed_literals=bindings)
+                proposal = reconcile_occurrences(proposal, dialogue, structured)
+                review_control_policy(proposal, draft, review.clauses, structured)
+                selection.check(proposal["normalizedIntent"], selected)
                 verdict = ask(review.messages(proposal["normalizedIntent"]), 32 + 24 * len(review.clauses), phase="source review", grammar=review_grammar)
                 issues = review.corrections(json.loads(verdict))
                 if issues:
