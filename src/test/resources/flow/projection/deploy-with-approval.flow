@@ -48,11 +48,9 @@ flow "deploy-with-approval" {
       path: "."
     } -> image
 
-    if environment == "prod" {
-      approve manual {
-        message: "Deploy ${app} ${version} to production?"
-      } -> approval
-    }
+    approve manual {
+      message: "Deploy ${app} ${version} to this namespace?"
+    } -> approval
 
     kubernetes.deploy cluster {
       app: app

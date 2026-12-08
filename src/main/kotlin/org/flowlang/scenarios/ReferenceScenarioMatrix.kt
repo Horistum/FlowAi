@@ -69,6 +69,7 @@ object ReferenceScenarioMatrix {
                   capability: "software.test"
                   description: "Run the project verification suite declared by automation notes"
                 } -> testResult
+                approve manual { message: "Approve deployment" }
                 kubernetes.deploy k8s {
                   app: "billing-api"
                   namespace: "prod"
@@ -278,6 +279,7 @@ object ReferenceScenarioMatrix {
                 }
               }
               steps {
+                approve manual { message: "Approve cleanup" }
                 kubernetes.delete k8s {
                   resource: "job"
                   name: "old-maintenance-job"

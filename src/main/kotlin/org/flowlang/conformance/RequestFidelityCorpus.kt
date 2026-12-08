@@ -123,6 +123,8 @@ internal class RequestFidelityCorpus(private val root: File) {
                 Triple("backup-specified", "verified-resource") { (steps(it)[1].path("params") as ObjectNode).put("resource", "unrelated-resource") },
                 Triple("certificate-specified", "verified-resource") { (steps(it)[1].path("params") as ObjectNode).put("resource", "unrelated-resource") },
                 Triple("deployment-specified", "approval-first") {
+                    // Keep the approval-order mutation reachable for the independent fidelity evaluator.
+                    (steps(it)[1].path("params") as ObjectNode).put("environment", "test")
                     (steps(it)[1] as ObjectNode).putArray("requires")
                     (steps(it)[0] as ObjectNode).putArray("requires").add("deploy")
                 },

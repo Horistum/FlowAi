@@ -26,7 +26,9 @@ data class Token(
     /** For STRING: the raw inner content (escapes resolved, ${...} preserved). */
     val rawValue: String? = null,
     /** For NUMBER: whether the literal was an integer. */
-    val isInteger: Boolean = false
+    val isInteger: Boolean = false,
+    /** Offsets of source-escaped dollars, relative to the decoded string token. */
+    val escapedDollarOffsets: Set<Int> = emptySet()
 ) {
     fun location() = SourceLocation(line, column)
     override fun toString() = "$type('$text')@$line:$column"

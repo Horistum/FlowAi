@@ -78,6 +78,7 @@ object ImageBuildProjectionValues {
     }
 
     private fun requireKnownInputInterpolations(value: String, inputNames: Set<String>, context: String) {
+        require("\\\${" !in value) { "$context contains a literal interpolation marker, which is unsupported in this target value." }
         INPUT_INTERPOLATION.findAll(value).forEach { match ->
             val expression = match.groupValues[1].trim()
             require(expression in inputNames) { "$context contains unsupported interpolation '$expression'." }

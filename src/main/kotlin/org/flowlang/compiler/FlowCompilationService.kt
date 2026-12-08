@@ -3,11 +3,15 @@ package org.flowlang.compiler
 import org.flowlang.ai.normalization.IntentProposalDecision
 import org.flowlang.ai.normalization.IntentProposalReview
 import org.flowlang.ai.normalization.IntentProposalReviewEvidence
+import java.util.IdentityHashMap
+import org.flowlang.ast.ActionNode
+import org.flowlang.ast.ApproveNode
 import org.flowlang.ast.FlowDocument
 import org.flowlang.core.FlowAvailabilityBudget
 import org.flowlang.core.FlowAvailabilityLimitException
 import org.flowlang.core.FlowAvailabilityAnalyzer
 import org.flowlang.core.FlowWorkflowIdentity
+import org.flowlang.intent.IntentDecisionAnalyzer
 import org.flowlang.intent.IntentDocument
 import org.flowlang.intent.LoweredIntentProgram
 import org.flowlang.intent.IntentToAstPlanner
@@ -47,6 +51,7 @@ class FlowCompilationService(
     private val registry = ModuleCatalogIndex.capture(registry)
 
     private val proposalReview = IntentProposalReview(this.registry)
+    private val intentDecisions = IntentDecisionAnalyzer(this.registry, environmentPolicy)
     private val intentPlanner = IntentToAstPlanner(this.registry, expressions)
     private val flowAvailabilityAnalyzer = FlowAvailabilityAnalyzer()
     private val flowValidator = FlowValidator(this.registry, environmentPolicy)
@@ -179,6 +184,14 @@ class FlowCompilationService(
 
         val evidence = evidenceFactory(intentValidation)
         val program = try {
+            val decision = intentDecisions.analyze(intent)
+            if (!decision.validForLowering) {
+                val diagnostics = decision.missingDecisions.filter { it.blocksLowering }
+                    .map { CompilationDiagnostic(it.id, it.question) } +
+                    decision.safetyGates.filter { it.blocksLowering }.map { CompilationDiagnostic(it.id, it.reason) }
+                return CompilationResult.Rejected(rejection(source = source, stage = CompilationStage.INTENT_LOWERING,
+                    diagnostics = diagnostics, evidence = evidence, intentValidation = intentValidation))
+            }
             intentPlanner.planProgram(requireNotNull(intentEvaluation.accepted))
         } catch (failure: Exception) {
             return CompilationResult.Rejected(
@@ -227,7 +240,8 @@ class FlowCompilationService(
             } catch (failure: FlowAvailabilityLimitException) {
                 return availabilityRejection(source, evidence, workflow.document, failure)
             }
-            val validation = flowValidator.validate(workflow.document, availability)
+            val approvalGates = IdentityHashMap<ActionNode, ApproveNode>()
+            val validation = flowValidator.validate(workflow.document, availability, approvalGates::put)
             if (!validation.valid) {
                 return CompilationResult.Rejected(
                     rejection(
@@ -255,7 +269,8 @@ class FlowCompilationService(
                     document = workflow.document,
                     availability = availability,
                     workflowIdentity = identity,
-                    nodeIdNamespace = workflow.name.takeIf { multiple }
+                    nodeIdNamespace = workflow.name.takeIf { multiple },
+                    approvalGates = approvalGates
                 )
             } catch (failure: Exception) {
                 return CompilationResult.Rejected(
@@ -283,50 +298,50 @@ class FlowCompilationService(
             )
         }
 
-        val inputs = drafts.first().planning.plan.inputs
-        require(drafts.all { it.planning.plan.inputs == inputs }) {
-            "Independent workflow plans changed the shared input contract."
-        }
-        val triggers = program.triggers.map { trigger ->
-            PlanTrigger(
-                id = trigger.id,
-                type = trigger.triggerType,
-                workflows = trigger.workflows,
-                schedule = trigger.schedule?.let { PlanSchedule(it.kind, it.expression, it.timezone) },
-                event = trigger.event,
-                params = trigger.params.mapValues { (_, value) -> RuntimeParamRenderer.render(value, emptySet()) },
-                requiredCapabilities = when (trigger.triggerType) {
-                    "SCHEDULE" -> listOf("trigger.schedule.${trigger.schedule?.kind?.lowercase() ?: "unknown"}")
-                    "EVENT" -> listOf("trigger.event")
-                    "WEBHOOK" -> listOf("trigger.webhook")
-                    "MANUAL" -> listOf("trigger.manual")
-                    else -> listOf("trigger.unknown")
-                }
-            )
-        }
-        val loweringReport = if (drafts.size == 1) {
-            drafts.single().planning.plan.loweringReport
-        } else {
-            IntentLoweringAuthority.report(
+        return try {
+            val inputs = drafts.first().planning.plan.inputs
+            require(drafts.all { it.planning.plan.inputs == inputs }) {
+                "Independent workflow plans changed the shared input contract."
+            }
+            val triggers = program.triggers.map { trigger ->
+                PlanTrigger(
+                    id = trigger.id,
+                    type = trigger.triggerType,
+                    workflows = trigger.workflows,
+                    schedule = trigger.schedule?.let { PlanSchedule(it.kind, it.expression, it.timezone) },
+                    event = trigger.event,
+                    params = trigger.params.mapValues { (_, value) -> RuntimeParamRenderer.render(value, emptySet()) },
+                    requiredCapabilities = when (trigger.triggerType) {
+                        "SCHEDULE" -> listOf("trigger.schedule.${trigger.schedule?.kind?.lowercase() ?: "unknown"}")
+                        "EVENT" -> listOf("trigger.event")
+                        "WEBHOOK" -> listOf("trigger.webhook")
+                        "MANUAL" -> listOf("trigger.manual")
+                        else -> listOf("trigger.unknown")
+                    }
+                )
+            }
+            val loweringReport = if (drafts.size == 1) {
+                drafts.single().planning.plan.loweringReport
+            } else {
+                IntentLoweringAuthority.report(
+                    flowName = program.name,
+                    inputs = inputs,
+                    triggers = triggers,
+                    sourceIntent = program.sourceIntent,
+                    workflowPlans = drafts.map { it.planning.plan }
+                )
+            }
+            val planning = ExecutionProgramPlanningResult(
                 flowName = program.name,
                 inputs = inputs,
                 triggers = triggers,
                 sourceIntent = program.sourceIntent,
-                workflowPlans = drafts.map { it.planning.plan }
+                loweringReport = loweringReport,
+                workflows = drafts.map { draft ->
+                    WorkflowPlanningResult(draft.name, draft.planning, draft.availability)
+                }
             )
-        }
-        val planning = ExecutionProgramPlanningResult(
-            flowName = program.name,
-            inputs = inputs,
-            triggers = triggers,
-            sourceIntent = program.sourceIntent,
-            loweringReport = loweringReport,
-            workflows = drafts.map { draft ->
-                WorkflowPlanningResult(draft.name, draft.planning, draft.availability)
-            }
-        )
 
-        return try {
             CompilationResult.Accepted(
                 CompilationUnit.fromProgram(
                     source = source,
@@ -377,7 +392,8 @@ class FlowCompilationService(
         } catch (failure: FlowAvailabilityLimitException) {
             return availabilityRejection(source, evidence, ast, failure)
         }
-        val validation = flowValidator.validate(ast, availability)
+        val approvalGates = IdentityHashMap<ActionNode, ApproveNode>()
+        val validation = flowValidator.validate(ast, availability, approvalGates::put)
         if (!validation.valid) {
             return CompilationResult.Rejected(
                 rejection(
@@ -402,7 +418,7 @@ class FlowCompilationService(
         }
 
         val planning = try {
-            flowPlanner.planWithProvenance(ast, availability)
+            flowPlanner.planWithProvenance(ast, availability, approvalGates = approvalGates)
         } catch (failure: Exception) {
             return CompilationResult.Rejected(
                 rejection(

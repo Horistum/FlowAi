@@ -2,8 +2,7 @@ package org.flowlang.generators.manifest
 
 import org.flowlang.capabilities.TargetProjectionMode
 import org.flowlang.capabilities.TargetProjectionRule
-import org.flowlang.compiler.CompilationAuthorization
-import org.flowlang.compiler.requireAuthorizedTask
+import org.flowlang.compiler.AuthorizedTaskIndex
 import org.flowlang.materialization.MaterializationDecision
 import org.flowlang.materialization.MaterializationEvidence
 import org.flowlang.materialization.MaterializationEvidenceKind
@@ -29,7 +28,7 @@ import org.flowlang.obligations.ArchitectureObligationNode
  */
 internal object TargetMaterializationResolver {
     fun resolve(
-        authorization: CompilationAuthorization,
+        authorization: AuthorizedTaskIndex,
         task: TaskNode,
         targetName: String,
         projectionRules: List<TargetProjectionRule> = emptyList(),

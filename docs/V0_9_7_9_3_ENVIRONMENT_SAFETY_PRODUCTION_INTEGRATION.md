@@ -22,7 +22,7 @@ Classification is fail closed:
 3. Contextual namespace or cluster literals that match no policy rule are not silently labelled safe; they remain resource identifiers rather than environment claims.
 4. `NON_SENSITIVE` is returned only from an explicit policy match.
 
-Unknown evidence cannot proceed without reachable approval. Unconditional approval is sequential and branch-scoped. A conditional approval may guard later environment-sensitive work only when its predicate is structurally proven to select a policy-declared sensitive environment, such as `environment == "prod"`. An unrelated optional approval does not authorize the environment boundary.
+Unknown evidence cannot proceed without reachable approval. Unconditional approval is sequential and branch-scoped. A conditional approval can guard a later target derived from the same finite input only when every value outside the approved branch is classified non-sensitive for that target. The execution plan records the required approval as an ordering dependency. An unrelated optional approval does not authorize the environment boundary.
 
 ## Production integration
 
@@ -32,7 +32,7 @@ A `ReferenceNode` remains a reference. Its path is retained as diagnostic eviden
 
 ## Approval evidence
 
-An action-local `safety: requiresApproval` must be unconditional. A standalone `ApproveNode` is reachability-scoped. A structurally verified sensitive-environment conditional approval may authorize only the later environment boundary; it does not become generic approval evidence for destructive actions. An `onlyIf` safety rule may replace destructive approval only when the referenced input has a finite option domain and exhaustive evaluation proves that every executable value is policy-classified `NON_SENSITIVE`. Arbitrary boolean conditions remain insufficient.
+An action-local `safety: requiresApproval` requires a reachable approval step. A standalone `ApproveNode` is reachability-scoped. A structurally verified sensitive-environment conditional approval may authorize only the later environment boundary; it does not become generic approval evidence for destructive actions. An `onlyIf` safety rule may replace destructive approval only when the referenced input has a finite option domain and exhaustive evaluation proves that every executable value is policy-classified `NON_SENSITIVE`. Arbitrary boolean conditions remain insufficient.
 
 ## Diagnostics
 

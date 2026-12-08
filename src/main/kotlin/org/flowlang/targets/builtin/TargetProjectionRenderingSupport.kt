@@ -16,6 +16,19 @@ interface ProjectionValueSyntax {
     fun structuredMappingNote(name: String): String? = null
 }
 
+/** Append an entire diagnostic as one physical comment line, including its keys and metadata. */
+fun StringBuilder.appendProjectionComment(line: String) {
+    appendLine(buildString {
+        line.forEachIndexed { index, character ->
+            when {
+                character.isISOControl() || character == '\u2028' || character == '\u2029' -> append(' ')
+                character == '\\' && line.getOrNull(index + 1) == 'u' -> append("[backslash]")
+                else -> append(character)
+            }
+        }
+    })
+}
+
 object TargetProjectionDiagnostics {
     fun append(
         syntax: ProjectionValueSyntax,
@@ -27,18 +40,18 @@ object TargetProjectionDiagnostics {
     ) {
         val inputNames = inputs.map { it.name }.toSet()
         step.params.forEach { (key, value) ->
-            sb.appendLine("$indent$prefix Flow param $key: ${TargetProjectionValue.render(syntax, value, inputNames).replace("\n", " ")}")
+            sb.appendProjectionComment("$indent$prefix Flow param $key: ${TargetProjectionValue.render(syntax, value, inputNames)}")
             legacyOpaqueNames(value).forEach { name ->
-                sb.appendLine("$indent$prefix projection requirement: opaque value $name for param $key as ${syntax.renderOpaque(name)}")
-                sb.appendLine("$indent$prefix runtime environment reference for param $key: \"${TargetProjectionValue.runtimeEnvName(name)}\"")
-                syntax.mappingNote(name)?.let { note -> sb.appendLine("$indent$prefix $note") }
+                sb.appendProjectionComment("$indent$prefix projection requirement: opaque value $name for param $key as ${syntax.renderOpaque(name)}")
+                sb.appendProjectionComment("$indent$prefix runtime environment reference for param $key: \"${TargetProjectionValue.runtimeEnvName(name)}\"")
+                syntax.mappingNote(name)?.let { note -> sb.appendProjectionComment("$indent$prefix $note") }
                 syntax.structuredMappingNote(name)?.lines()?.forEach { line ->
-                    sb.appendLine("$indent$prefix $line")
+                    sb.appendProjectionComment("$indent$prefix $line")
                 }
             }
         }
         step.rendererPayload?.bindings.orEmpty().forEach { (name, binding) ->
-            sb.appendLine("$indent$prefix Flow binding $name: ${binding.kind}")
+            sb.appendProjectionComment("$indent$prefix Flow binding $name: ${binding.kind}")
         }
     }
 
@@ -63,7 +76,7 @@ object TargetProjectionValue {
     fun render(syntax: ProjectionValueSyntax, value: String, inputNames: Set<String>): String {
         val opaqueRendered = opaqueRefRegex.replace(value) { match -> syntax.renderOpaque(match.groupValues[1]) }
         if (opaqueRendered in inputNames) return syntax.renderInput(opaqueRendered)
-        val regex = Regex(Regex.escape("\${") + "([^}]+)}")
+        val regex = Regex("""(?<!\\)""" + Regex.escape("\${") + "([^}]+)}")
         return regex.replace(opaqueRendered) { match ->
             val expression = match.groupValues[1].trim()
             if (expression in inputNames) syntax.renderInputInterpolation(expression) else match.value

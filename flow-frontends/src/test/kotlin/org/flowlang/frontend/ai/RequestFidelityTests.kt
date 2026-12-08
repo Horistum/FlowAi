@@ -21,9 +21,12 @@ class RequestFidelityTests {
         val root = createTempDirectory("request-fidelity-").toFile()
         try { action(root) } finally { root.deleteRecursively() }
     }
-    private fun unit(root: File, proposal: ObjectNode): org.flowlang.compiler.CompilationUnit {
+    private fun compile(root: File, proposal: ObjectNode): CompilationResult {
         val input = File(root, "proposal.json").apply { writeText(proposal.toString()) }
-        val result = ReviewedAiProposalFrontend(compiler).compile(ExternalAiProposalReader.read(input).proposal)
+        return ReviewedAiProposalFrontend(compiler).compile(ExternalAiProposalReader.read(input).proposal)
+    }
+    private fun unit(root: File, proposal: ObjectNode): org.flowlang.compiler.CompilationUnit {
+        val result = compile(root, proposal)
         return assertIs<CompilationResult.Accepted>(result, result.toString()).unit
     }
     private fun evaluate(root: File, proposal: ObjectNode, requirements: ObjectNode): RequestFidelityReview {
@@ -121,6 +124,10 @@ class RequestFidelityTests {
         val sequence = steps(late)
         (sequence[1] as ObjectNode).putArray("requires")
         (sequence[0] as ObjectNode).putArray("requires").add("deploy")
+        val rejected = assertIs<CompilationResult.Rejected>(compile(root, late))
+        assertTrue(rejected.rejection.diagnostics.any { it.code == "ENVIRONMENT_CLASSIFICATION_UNKNOWN" }, rejected.toString())
+        // A non-sensitive target keeps the independent fidelity check reachable.
+        (sequence[1].path("params") as ObjectNode).put("environment", "test")
         assertEquals(FidelityRequirementState.VIOLATED, evaluate(root, late, expected).requirements.single { it.id == "approval-first" }.state)
         val unrelated = tree("deployment-specified")
         val original = steps(unrelated)
@@ -129,6 +136,8 @@ class RequestFidelityTests {
         val other = Json.mapper.createObjectNode().put("name", "unrelated").put("kind", "CUSTOM")
         other.putArray("steps").add(approval)
         (unrelated.path("response").path("normalizedIntent").path("workflows") as ArrayNode).add(other)
+        assertIs<CompilationResult.Rejected>(compile(root, unrelated))
+        (original[0].path("params") as ObjectNode).put("environment", "test")
         assertEquals(FidelityRequirementState.VIOLATED, evaluate(root, unrelated, expected).requirements.single { it.id == "approval-first" }.state)
     }
 

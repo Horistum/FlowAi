@@ -267,6 +267,20 @@ class OperationalRecoveryEffectSemanticsTests {
     }
 
     @Test
+    fun observationIdentityKeepsResourceAndCapabilityBoundaries() {
+        val base = CanonicalIntentEffectAuthority.effectsFor(StandardCapability.BUILD).single()
+        val effects = listOf(
+            base.copy(resource = "a::true:b", sourceCapability = "c"),
+            base.copy(resource = "a", sourceCapability = "b::true:c"),
+            base.copy(resource = "a%3A%3Atrue%3Ab", sourceCapability = "c"),
+            base.copy(sourceCapability = null),
+            base.copy(sourceCapability = ""),
+            base.copy(sourceCapability = "%EMPTY")
+        )
+        assertEquals(effects.size, effects.map { it.canonicalObservationValue() }.distinct().size)
+    }
+
+    @Test
     fun unrelatedEffectObservationIdentityDoesNotChange() {
         val build = CanonicalIntentEffectAuthority.effectsFor(StandardCapability.BUILD).single()
 

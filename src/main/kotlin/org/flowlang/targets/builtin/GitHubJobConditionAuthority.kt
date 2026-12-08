@@ -67,14 +67,12 @@ internal object GitHubJobConditionAuthority {
         }
         val needsExplicitScheduling = dependencyKinds.any { (_, isApproval, guard) -> isApproval || guard != null }
         val dependencyConditions = if (needsExplicitScheduling) {
-            dependencyKinds.map { (safeDependency, isApproval, guard) ->
+            dependencyKinds.map { (safeDependency, _, guard) ->
                 if (safeDependency in strictDependencies) {
                     "needs.$safeDependency.result == 'success'"
                 } else if (guard != null) {
                     val translated = GitHubActionsTargetExpressionTranslator.github(guard, manifest.inputs, manifest.compatibility.expressionSupport)
                     "(needs.$safeDependency.result == 'success' || (needs.$safeDependency.result == 'skipped' && !($translated)))"
-                } else if (isApproval) {
-                    "(needs.$safeDependency.result == 'success' || needs.$safeDependency.result == 'skipped')"
                 } else {
                     "needs.$safeDependency.result == 'success'"
                 }

@@ -28,10 +28,10 @@ class SafetyBoundaryHardeningTests {
     }
 
     @Test
-    fun sensitiveEnvironmentMutationWithApprovalPassesPolicyBoundary() {
-        val issues = strictValidator().validate(parse(productionDeployFlowWithApproval()))
+    fun declarationAloneCannotApproveSensitiveEnvironment() {
+        val issues = strictValidator().validate(parse(productionDeployFlowWithDeclaration()))
 
-        assertTrue(issues.none { it.level == "error" }, issues.toString())
+        assertTrue(issues.any { it.code == "ENVIRONMENT_APPROVAL_REQUIRED" }, issues.toString())
     }
 
     @Test
@@ -108,7 +108,7 @@ class SafetyBoundaryHardeningTests {
         }
     """
 
-    private fun productionDeployFlowWithApproval() = """
+    private fun productionDeployFlowWithDeclaration() = """
         version "1.0"
         use module "kubernetes" version "1.0"
         flow "prod deploy approved" {
@@ -172,6 +172,7 @@ class SafetyBoundaryHardeningTests {
             system "k8s" { type: kubernetes }
           }
           steps {
+            approve manual { message: "Approve cleanup" }
             kubernetes.delete k8s {
               resource: "deployment"
               name: "demo"

@@ -12,7 +12,6 @@ import org.flowlang.safety.EnvironmentParameterEvidence
 import org.flowlang.safety.EnvironmentSafetyPolicy
 import org.flowlang.safety.EnvironmentSensitivity
 import org.flowlang.safety.EnvironmentValueKind
-import org.flowlang.safety.StandardEnvironmentSafetyPolicyNotes
 import org.flowlang.standard.FlowStandardVersions
 
 data class IntentDecisionReport(
@@ -84,7 +83,7 @@ data class IntentLoweringDecision(
  */
 class IntentDecisionAnalyzer(
     registry: ModuleCatalog,
-    private val environmentPolicy: EnvironmentSafetyPolicy = StandardEnvironmentSafetyPolicyNotes.policy()
+    private val environmentPolicy: EnvironmentSafetyPolicy
 ) {
     private val registry = ModuleCatalogIndex.capture(registry)
 
@@ -249,24 +248,28 @@ class IntentDecisionAnalyzer(
                     }.map { environmentParameter(it.name, it.default) }
                 val environment = environmentPolicy.classify(parameters)
                 if (environment.sensitivity == EnvironmentSensitivity.NON_SENSITIVE || !environment.evidenceAvailable) return@deploy
+                val mechanismPresent = workflow.operations().any { it.capability == StandardCapability.APPROVE }
                 if (environment.sensitivity == EnvironmentSensitivity.UNKNOWN) {
-                    missing += IntentMissingDecision(
-                        "decision.environment.${workflow.name}.${step.id}", "safety.environment", "required",
-                        "Which explicit safety policy classifies the environment for '${step.id}'?",
-                        environment.reason, true
-                    )
+                    if (!mechanismPresent) {
+                        missing += IntentMissingDecision(
+                            "decision.environment.${workflow.name}.${step.id}", "safety.environment", "required",
+                            "Which policy classifies the environment for '${step.id}', or which approval protects it?",
+                            environment.reason, true
+                        )
+                    }
                     gates += IntentSafetyGate(
-                        "gate.environment.${workflow.name}.${step.id}", "resolveEnvironmentClassification", "blocked",
-                        environment.reason, true
+                        "gate.environment.${workflow.name}.${step.id}", "resolveEnvironmentClassification",
+                        if (mechanismPresent) "pending" else "blocked",
+                        if (mechanismPresent) "Unknown environment. The compiler must verify approval scope." else environment.reason,
+                        !mechanismPresent
                     )
                     return@deploy
                 }
                 // Presence is a frontend observation, not proof of scope or runtime approval.
                 // The compiler's safety/control boundaries remain authoritative for that proof.
-                val mechanismPresent = workflow.operations().any { it.capability == StandardCapability.APPROVE }
                 risks += IntentDecisionRisk(
                     id = "risk.prod-deploy.${workflow.name}.${step.id}", severity = "high",
-                    message = "Production deployment '${step.id}' can affect live users.",
+                    message = "Environment-sensitive deployment '${step.id}' can affect live users.",
                     mitigation = "Require compiler-validated approval scope and runtime enforcement.",
                     mitigated = false
                 )

@@ -17,13 +17,17 @@
           "kind": "CUSTOM",
           "steps": [
             {
+              "id": "east-approval",
+              "capability": "APPROVE"
+            },
+            {
               "id": "east-deploy",
               "capability": "DEPLOY",
               "params": {
                 "image": "registry.example.invalid/payments@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                 "environment": "staging"
               },
-              "requires": []
+              "requires": ["east-approval"]
             }
           ]
         },
@@ -32,13 +36,17 @@
           "kind": "CUSTOM",
           "steps": [
             {
+              "id": "west-approval",
+              "capability": "APPROVE"
+            },
+            {
               "id": "west-deploy",
               "capability": "DEPLOY",
               "params": {
                 "image": "registry.example.invalid/payments@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                 "environment": "staging"
               },
-              "requires": []
+              "requires": ["west-approval"]
             }
           ]
         }

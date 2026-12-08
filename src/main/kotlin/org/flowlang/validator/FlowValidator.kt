@@ -57,7 +57,8 @@ class FlowValidator(
 
     internal fun validate(
         document: FlowDocument,
-        availability: FlowAvailabilityAnalysis
+        availability: FlowAvailabilityAnalysis,
+        requireApprovalOrdering: (ActionNode, ApproveNode) -> Unit = { _, _ -> }
     ): ValidationReport {
         val issues = mutableListOf<ValidationIssue>()
         if (document.kind != "FlowDocument") issues += err("INVALID_KIND", "AST kind must be FlowDocument")
@@ -133,7 +134,7 @@ class FlowValidator(
         }
 
         reconcileAvailabilityIssues(issues, availability)
-        issues += SafetyBoundaryValidator(this.registry, environmentPolicy).validate(document)
+        issues += SafetyBoundaryValidator(this.registry, environmentPolicy, requireApprovalOrdering).validate(document)
         return ValidationReport(valid = issues.none { it.level == "error" }, issues = issues)
     }
 

@@ -11,10 +11,10 @@ object ExpressionRenderer {
         is NullLiteralNode -> "null"
         is IdentifierLiteralNode -> e.value
         is ReferenceNode -> e.path.joinToString(if (e.safe) "?." else ".")
-        is BinaryExpressionNode -> "${render(e.left)} ${e.operator} ${render(e.right)}"
-        is UnaryExpressionNode -> "${e.operator} ${render(e.operand)}"
-        is UnaryPostfixExpressionNode -> "${render(e.operand)} ${e.operator}"
-        is LogicalExpressionNode -> e.operands.joinToString(" ${e.operator} ") { render(it) }
+        is BinaryExpressionNode -> "${operand(e.left, 4)} ${e.operator} ${operand(e.right, 5)}"
+        is UnaryExpressionNode -> "${e.operator} ${operand(e.operand, 3)}"
+        is UnaryPostfixExpressionNode -> "${operand(e.operand, 5)} ${e.operator}"
+        is LogicalExpressionNode -> e.operands.joinToString(" ${e.operator} ") { operand(it, precedence(e)) }
         is ListLiteralNode -> e.items.joinToString(", ", "[", "]") { render(it) }
         is MapLiteralNode -> e.entries.entries.joinToString(", ", "{", "}") { "${it.key}: ${render(it.value)}" }
         is TemplateStringNode -> "\"" + e.parts.joinToString("") { p ->
@@ -26,14 +26,29 @@ object ExpressionRenderer {
         is SecretRefNode -> specialReference(e.name)
     }
 
+    // Mirrors the grammar from parseOr through parsePostfix. Comparisons associate left.
+    private fun precedence(node: ExpressionNode): Int = when (node) {
+        is LogicalExpressionNode -> if (node.operator == "or") 1 else 2
+        is UnaryExpressionNode -> 3
+        is BinaryExpressionNode -> 4
+        is UnaryPostfixExpressionNode -> 5
+        else -> 6
+    }
+
+    private fun operand(node: ExpressionNode, minimum: Int): String =
+        if (precedence(node) < minimum) "(${render(node)})" else render(node)
+
     /** Keep the graph's established escape encoding and omit the outer expression quotes. */
     fun approvalMessage(value: ExpressionNode): String = render(value).removeSurrounding("\"")
 
-    private val displayEscapes = Regex("""\\(["\\nt])""")
+    private val displayEscapes = Regex("""\\(["\\nrt])""")
 
     /** Decode one layer at the display boundary. A literal backslash followed by n stays two characters. */
-    fun approvalDisplayText(encoded: String): String = displayEscapes.replace(encoded) { escape ->
+    fun approvalDisplayText(encoded: String): String = decodeStringContent(encoded)
+
+    fun decodeStringContent(encoded: String): String = displayEscapes.replace(encoded) { escape ->
         when (val character = escape.value.last()) {
+            'r' -> "\r"
             'n' -> "\n"
             't' -> "\t"
             else -> character.toString()
@@ -41,13 +56,13 @@ object ExpressionRenderer {
     }
 
     private fun renderCall(e: CallExpressionNode): String {
-        val first = e.args.firstOrNull()
+        val first = e.args.singleOrNull()
         if (e.function == specialName() && first is StringLiteralNode) return specialReference(first.value)
         return "${e.function}(${e.args.joinToString(", ") { render(it) }})"
     }
 
     private fun escape(s: String): String =
-        s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\t", "\\t")
+        s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\r", "\\r").replace("\n", "\\n").replace("\t", "\\t").replace("\${", "\\\${")
 
     private fun specialReference(name: String): String = specialName() + ":$name"
     private fun specialName(): String = charArrayOf('t' - 1, 'd' + 1, 'd' - 1, 'q' + 1, 'd' + 1, 'u' - 1).concatToString()

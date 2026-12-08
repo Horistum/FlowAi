@@ -73,7 +73,7 @@ object DeploymentScenarioPack : BaseScenarioPack() {
         if (wantsRollback) steps += IntentStep("rollback", StandardCapability.ROLLBACK, requires = listOf("verify"), params = mapOf("reason" to IntentString("onFailure")))
         if (wantsNotify) steps += IntentStep("notify", StandardCapability.NOTIFY, requires = listOf(if (wantsRollback) "rollback" else "verify"), params = mapOf("subject" to IntentString("Deployment status: ${app ?: name}")))
         val policies = buildList {
-            if (wantsApproval) add(IntentPolicy("production-approval", IntentPolicyType.APPROVAL, if (prod) "environment == 'prod'" else "true", "Approval required before deployment."))
+            if (wantsApproval) add(IntentPolicy("production-approval", IntentPolicyType.APPROVAL, "true", "Approval required before deployment."))
             if (requiresApprovalPolicy) add(IntentPolicy("production-approval-required", IntentPolicyType.SAFETY, "requiresApproval", "Production deployment requires explicit approval; the normalizer must not synthesize one."))
         }
         val assumptions = assumptionsForMissingRepo(text, request.context) + listOf(NormalizationAssumption("default-test-command", "steps.test.params.command", "mvn test", "No build tool was specified; downstream convention resolver may use mvn test.", 0.62))

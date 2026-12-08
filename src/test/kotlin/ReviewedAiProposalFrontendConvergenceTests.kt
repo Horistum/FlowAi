@@ -229,7 +229,7 @@ class ReviewedAiProposalFrontendConvergenceTests {
         val ai = aiFrontend.compile(proposal(response(referenceIntent))).requireAccepted()
 
         assertFailsWith<IllegalArgumentException> {
-            org.flowlang.compiler.CanonicalExecutionGraphGate.authorizeCompilation(
+            org.flowlang.compiler.testing.CompilerTestFixtures.authorizeCompilation(
                 source = yaml.source,
                 intentValidation = null,
                 proposalReview = null,
@@ -238,7 +238,7 @@ class ReviewedAiProposalFrontendConvergenceTests {
             )
         }
         assertFailsWith<IllegalArgumentException> {
-            org.flowlang.compiler.CanonicalExecutionGraphGate.authorizeCompilation(
+            org.flowlang.compiler.testing.CompilerTestFixtures.authorizeCompilation(
                 source = ai.source,
                 intentValidation = ai.requireReviewedAiProposalEvidence().validation,
                 proposalReview = null,

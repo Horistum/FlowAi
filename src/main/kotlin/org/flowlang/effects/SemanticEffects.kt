@@ -159,13 +159,15 @@ fun SemanticEffect.canonicalObservationValue(): String {
     val base = listOf(
         domain.name,
         operation.name,
-        resource,
+        observationField(resource),
         transition?.let { "${it.from.name}->${it.to.name}" }.orEmpty(),
         external.toString(),
-        sourceCapability.orEmpty()
+        sourceCapability?.let { if (it.isEmpty()) "%EMPTY" else observationField(it) }.orEmpty()
     ).joinToString(":")
     return recovery?.let { "$base:recovery=${it.canonicalValue()}" } ?: base
 }
+
+private fun observationField(value: String): String = value.replace("%", "%25").replace(":", "%3A")
 
 private fun RecoverySemantics.canonicalValue(): String = canonicalRecord(
     kind.name,

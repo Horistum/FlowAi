@@ -299,6 +299,25 @@ class UniversalDependencyContinuityContractTests {
     }
 
     @Test
+    fun convergingDependenciesRetainOneProviderAndOneDeterministicPath() {
+        val registry = ModuleRegistry.fromDescriptors(listOf(stateDescriptor()))
+        val nodes = mutableListOf(action("stateful", "open", "stateful", "opened"))
+        var predecessors = listOf("opened")
+        repeat(12) { level ->
+            val next = listOf("left$level", "right$level")
+            next.forEach { nodes += action("stateful", "inspect", "stateful", it, dependsOn = predecessors) }
+            predecessors = next
+        }
+        nodes += action("stateful", "commit", "stateful", "committed", dependsOn = predecessors)
+        val plan = FlowPlanner(registry).plan(document(*nodes.toTypedArray(),
+            systems = listOf(SystemNode(name = "stateful", systemType = "stateful"))))
+        val relation = plan.dependencyRelations.single { it.kind == PlanDependencyKind.STATE }
+        assertEquals(PlanDependencyResolution.RESOLVED, relation.resolution)
+        assertEquals("stateful_open_1", relation.sourceNodeId)
+        assertEquals(14, relation.path.size)
+    }
+
+    @Test
     fun malformedContinuityDescriptorFailsClosed() {
         val invalidKind = stateDescriptor().replaceFirst("kind: state", "kind: target-workspace")
         assertFailsWith<CanonicalModuleLoader.ContractException> {

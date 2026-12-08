@@ -73,7 +73,8 @@ class FlowPlanner(registry: ModuleCatalog) {
         document: FlowDocument,
         availability: FlowAvailabilityAnalysis,
         workflowIdentity: FlowWorkflowIdentity = FlowWorkflowIdentity.Main,
-        nodeIdNamespace: String? = null
+        nodeIdNamespace: String? = null,
+        approvalGates: Map<ActionNode, ApproveNode> = emptyMap()
     ): FlowPlanningResult {
         document.flow.input.forEach(InputApprovalValueSupport::requireSupported)
         GlobalVariableInitializerSupport.requireSupported(document)
@@ -81,7 +82,8 @@ class FlowPlanner(registry: ModuleCatalog) {
         val ctx = Ctx(
             inputNames = document.flow.input.map { it.name }.toSet(),
             systems = document.flow.systems.associateBy { it.name },
-            nodeIdNamespace = nodeIdNamespace
+            nodeIdNamespace = nodeIdNamespace,
+            approvalGates = approvalGates
         )
         val nodes = planStatements(document.flow.steps, ctx, availability) { index ->
             FlowStatementPath.flowStep(index, workflowIdentity)
@@ -374,6 +376,7 @@ class FlowPlanner(registry: ModuleCatalog) {
             ctx.resolveOrderingProducer(availability, path, binding)
         }.distinct()
         val id = ctx.id("approve")
+        ctx.approvalIds[approval] = id
         ctx.dependencyRelations += explicitDependencies.map { sourceNodeId ->
             PlanDependencyRelation(
                 sourceNodeId = sourceNodeId,
@@ -424,9 +427,10 @@ class FlowPlanner(registry: ModuleCatalog) {
                 DataDependency(sourceNodeId, binding)
             }
         }.distinct()
-        val explicitDependencies = action.dependsOn.mapNotNull { binding ->
+        val safetyGate = ctx.approvalGates[action]?.let { gate -> ctx.approvalIds.getValue(gate) }
+        val explicitDependencies = (action.dependsOn.mapNotNull { binding ->
             ctx.resolveOrderingProducer(availability, path, binding)
-        }.distinct()
+        } + listOfNotNull(safetyGate)).distinct()
         // Match the declared-ordering then data-ordering relation projection below.
         // Both describe the same prerequisite set; divergent list order used to reject
         // valid plans when value binding names sorted differently from declared gates.
@@ -607,8 +611,10 @@ class FlowPlanner(registry: ModuleCatalog) {
     private class Ctx(
         val inputNames: Set<String>,
         val systems: Map<String, SystemNode> = emptyMap(),
-        nodeIdNamespace: String? = null
+        nodeIdNamespace: String? = null,
+        val approvalGates: Map<ActionNode, ApproveNode>
     ) {
+        val approvalIds = java.util.IdentityHashMap<ApproveNode, String>()
         private val encodedNodeIdNamespace = nodeIdNamespace?.let { value ->
             Base64.getUrlEncoder().withoutPadding()
                 .encodeToString(value.toByteArray(StandardCharsets.UTF_8))
@@ -710,8 +716,9 @@ class FlowPlanner(registry: ModuleCatalog) {
             module: String,
             action: String
         ): PlanDependencyRelation {
+            val providers = mutableMapOf<String, List<ContinuityPath>>()
             val matches = dependencies.flatMap { dependency ->
-                findProviders(dependency, requirement, linkedSetOf())
+                findProviders(dependency, requirement, providers)
             }.distinctBy { it.providerNodeId }
             val evidenceReference = "$module.$action.continuity.requires.${requirement.kind.name.lowercase()}.${requirement.name}"
             return when (matches.size) {
@@ -751,28 +758,26 @@ class FlowPlanner(registry: ModuleCatalog) {
         private fun findProviders(
             nodeId: String,
             requirement: ContinuityChannel,
-            visited: LinkedHashSet<String>
-        ): List<ContinuityPath> {
-            if (!visited.add(nodeId)) return emptyList()
-            mergeDependencies[nodeId]?.let { sources ->
-                if (requirement.kind != ContinuityKind.VALUE) return emptyList()
-                val bySource = sources.map { source ->
-                    findProviders(source, requirement, LinkedHashSet(visited))
+            cache: MutableMap<String, List<ContinuityPath>>
+        ): List<ContinuityPath> = cache.getOrPut(nodeId) {
+            val sources = mergeDependencies[nodeId]
+            if (sources != null) {
+                if (requirement.kind != ContinuityKind.VALUE) return@getOrPut emptyList()
+                val bySource = sources.map { findProviders(it, requirement, cache) }
+                when {
+                    bySource.any { it.isEmpty() } -> emptyList()
+                    bySource.all { it.size == 1 } -> listOf(ContinuityPath(nodeId, listOf(nodeId)))
+                    else -> bySource.flatten().distinctBy(ContinuityPath::providerNodeId)
                 }
-                if (bySource.any(List<ContinuityPath>::isEmpty)) return emptyList()
-                if (bySource.all { it.size == 1 }) {
-                    return listOf(ContinuityPath(nodeId, listOf(nodeId)))
-                }
-                return bySource.flatten().distinctBy(ContinuityPath::providerNodeId)
-            }
-            val continuity = taskContinuity[nodeId] ?: return emptyList()
-            if (continuity.provides.any { it.satisfies(requirement) }) {
-                return listOf(ContinuityPath(nodeId, listOf(nodeId)))
-            }
-            if (continuity.preserves.none { it.satisfies(requirement) }) return emptyList()
-            return taskDependencies[nodeId].orEmpty().flatMap { dependency ->
-                findProviders(dependency, requirement, LinkedHashSet(visited)).map { providerPath ->
-                    providerPath.copy(path = providerPath.path + nodeId)
+            } else {
+                val continuity = taskContinuity[nodeId] ?: return@getOrPut emptyList()
+                when {
+                    continuity.provides.any { it.satisfies(requirement) } -> listOf(ContinuityPath(nodeId, listOf(nodeId)))
+                    continuity.preserves.any { it.satisfies(requirement) } -> taskDependencies[nodeId].orEmpty()
+                        .flatMap { findProviders(it, requirement, cache) }
+                        .distinctBy(ContinuityPath::providerNodeId)
+                        .map { it.copy(path = it.path + nodeId) }
+                    else -> emptyList()
                 }
             }
         }

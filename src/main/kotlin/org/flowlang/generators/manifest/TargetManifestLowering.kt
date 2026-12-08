@@ -2,13 +2,14 @@ package org.flowlang.generators.manifest
 
 import org.flowlang.capabilities.CompatibilityReport
 import org.flowlang.capabilities.TargetProjectionRule
-import org.flowlang.compiler.CompilationAuthorization
+import org.flowlang.compiler.AuthorizedTaskIndex
 import org.flowlang.effects.SemanticEffect
 import org.flowlang.effects.canonicalObservationValue
 import org.flowlang.planner.ApprovalNode
 import org.flowlang.planner.ConditionNode
 import org.flowlang.planner.ControlNode
 import org.flowlang.planner.DataOpNode
+import org.flowlang.planner.ExpressionRenderer
 import org.flowlang.planner.ExecutionPlan
 import org.flowlang.planner.LoopNode
 import org.flowlang.planner.MatchPlanNode
@@ -71,7 +72,7 @@ internal fun CompatibilityReport.toMappingNotes(targetName: String): List<Target
  * executable by accident.
  */
 internal fun PlanNode.toTargetSteps(
-    authorization: CompilationAuthorization,
+    authorization: AuthorizedTaskIndex,
     targetName: String = "notes-driven",
     projectionRules: List<TargetProjectionRule> = emptyList(),
     nativeProjections: TargetNativeProjectionCatalog = TargetNativeProjectionCatalog.empty(targetName)
@@ -293,7 +294,7 @@ internal fun PlanNode.toTargetSteps(
 }
 
 internal fun TaskNode.toTargetStep(
-    authorization: CompilationAuthorization,
+    authorization: AuthorizedTaskIndex,
     targetName: String = "notes-driven",
     projectionRules: List<TargetProjectionRule> = emptyList(),
     nativeProjections: TargetNativeProjectionCatalog = TargetNativeProjectionCatalog.empty(targetName)
@@ -372,10 +373,7 @@ internal fun sanitizeId(value: String): String = value.lowercase()
 internal fun unquote(value: String): String {
     val normalized = value.trim()
     return if (normalized.length >= 2 && normalized.first() == '"' && normalized.last() == '"') {
-        normalized.substring(1, normalized.length - 1)
-            .replace("\\\"", "\"")
-            .replace("\\n", "\n")
-            .replace("\\t", "\t")
+        ExpressionRenderer.decodeStringContent(normalized.substring(1, normalized.length - 1))
     } else {
         normalized
     }
