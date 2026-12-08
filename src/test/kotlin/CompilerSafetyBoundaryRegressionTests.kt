@@ -110,6 +110,49 @@ class CompilerSafetyBoundaryRegressionTests {
         assertEquals(guards.size, digests.distinct().size)
     }
 
+    @Test fun conditionalCheckoutExportsAnExecutableArtifactWithItsScopedCapabilities() {
+        val folder = Files.createTempDirectory("conditional-checkout").toFile()
+        try {
+            val source = folder.resolve("conditional.yaml")
+            source.writeText("""
+                intentVersion: "3.0"
+                kind: FlowIntentDocument
+                name: conditional-checkout
+                inputs:
+                  - {name: a, type: boolean, required: true}
+                  - {name: b, type: boolean, required: true}
+                  - {name: c, type: boolean, required: true}
+                systems: [{name: source, type: git}]
+                workflows:
+                  - name: main
+                    kind: BUILD
+                    body:
+                      - kind: branch
+                        id: choose
+                        when: "expr:(a or b) and c"
+                        then:
+                          - kind: operation
+                            id: checkout
+                            capability: CHECKOUT
+                            uses: git.checkout
+                            params: {system: source, url: "https://github.com/octocat/Hello-World.git", branch: main}
+            """.trimIndent())
+            for (target in listOf("jenkins", "github-actions")) {
+                val out = folder.resolve(target)
+                val result = executeCli(arrayOf("intent", source.path, "--target", target, "--render", "--out", out.path))
+                assertEquals(0, result.exitCode, result.toString())
+                val outcome = org.flowlang.cli.Json.mapper.readTree(out.resolve("cli-target-outcome.json"))
+                assertEquals("EXECUTABLE", outcome.path("outcome").asText())
+                val receipt = org.flowlang.cli.Json.mapper.readTree(out.resolve("target-artifact-evidence.json"))
+                val artifact = out.resolve(receipt.path("artifactFileName").asText()).readText()
+                val prefix = if (target == "jenkins") "params." else "inputs."
+                assertTrue("(${prefix}a || ${prefix}b) && ${prefix}c" in artifact, artifact)
+            }
+        } finally {
+            folder.deleteRecursively()
+        }
+    }
+
     @Test fun intentApprovalTextStaysOnItsCommentLineAndInTheInputArgument() {
         val folder = Files.createTempDirectory("approval-render").toFile()
         try {

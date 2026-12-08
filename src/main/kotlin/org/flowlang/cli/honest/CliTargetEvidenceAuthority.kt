@@ -178,10 +178,11 @@ class CliTargetEvidenceAuthority(
         }
         val materialization = lazy(LazyThreadSafetyMode.NONE) { materializationRequest() }
 
-        val compatibilityAnalyzer = CompatibilityAnalyzer(targets)
+        val effectiveTargets = compiledAuthorization?.let { pipeline.effectiveTargets(it, target) } ?: targets
+        val compatibilityAnalyzer = CompatibilityAnalyzer(effectiveTargets)
         val preliminaryNegotiation = compatibilityAnalyzer.negotiate(plan, strict = strict)
-        val preliminaryReadiness = ExecutionReadinessAnalyzer(targets).analyze(plan, target, strict = strict)
-        val preliminarySelection = TargetSelectionAnalyzer(targets).analyze(plan, strict = strict)
+        val preliminaryReadiness = ExecutionReadinessAnalyzer(effectiveTargets).analyze(plan, target, strict = strict)
+        val preliminarySelection = TargetSelectionAnalyzer(effectiveTargets).analyze(plan, strict = strict)
 
         val diagnostics = mutableListOf<CliTargetDiagnostic>()
         var fallbackUsed = false
@@ -232,7 +233,7 @@ class CliTargetEvidenceAuthority(
         val readiness = TargetCompatibilityReadinessAnalyzer.reconcile(preliminaryReadiness, manifest)
         val negotiation = TargetCompatibilityReadinessAnalyzer.reconcile(preliminaryNegotiation, manifests)
         val selectionReport = TargetCompatibilityReadinessAnalyzer.reconcile(preliminarySelection, manifests)
-        val decisionTrace = TargetDecisionTraceAnalyzer(targets).analyze(
+        val decisionTrace = TargetDecisionTraceAnalyzer(effectiveTargets).analyze(
             plan = plan,
             requestedTarget = target,
             strict = strict,
@@ -240,7 +241,7 @@ class CliTargetEvidenceAuthority(
             selection = selectionReport
         )
         val adapterContract = reconcileAdapterContract(
-            TargetAdapterContractAnalyzer(targets).analyze(plan, target, strict = strict),
+            TargetAdapterContractAnalyzer(effectiveTargets).analyze(plan, target, strict = strict),
             readiness
         )
         // A renderer's certification can further narrow an otherwise executable manifest.
