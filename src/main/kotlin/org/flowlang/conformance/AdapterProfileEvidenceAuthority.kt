@@ -27,7 +27,7 @@ import org.flowlang.adapters.yaml.TargetRegistryYamlLoader
 import org.flowlang.capabilities.TargetCapability
 import org.flowlang.generators.manifest.TargetProjectionRegistry
 import org.flowlang.modules.ModuleRegistry
-import org.flowlang.targets.builtin.BuiltInTargetProjections
+import org.flowlang.distribution.reference.ReferenceTargetProjections
 
 /**
  * C0.4 independently evaluates the current built-in implementation against the
@@ -40,7 +40,7 @@ class AdapterProfileEvidenceAuthority(
     private val registry: ModuleRegistry = ModuleRegistry.fromDirectory(File(rootDir, "modules")),
     private val targets: Map<String, TargetCapability> =
         TargetRegistryYamlLoader.loadDirectory(File(rootDir, "targets")),
-    private val projections: TargetProjectionRegistry = BuiltInTargetProjections.registry
+    private val projections: TargetProjectionRegistry = ReferenceTargetProjections.fromContracts(rootDir)
 ) {
     fun analyze(): AdapterProfileEvidenceAssessment {
         val sourceErrors = mutableListOf<String>()

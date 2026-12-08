@@ -124,7 +124,18 @@ class FlowScenarioPackTests {
         val cert = ScenarioPackIntentNormalizer().normalize(AiIntentRequest("Renew certificate api-gateway in namespace edge and verify service gateway after renewal."))
         assertTrue(cert.report.classification.type == "certificate-renewal")
         assertTrue(cert.normalizedIntent.workflows.flatMap { it.steps }.any { it.capability == StandardCapability.CERTIFICATE_RENEW })
-        assertFullPipeline(cert)
+        assertTrue(cert.report.openQuestions.any { it.severity == ClarificationSeverity.REQUIRED && it.field == "safety.environment" })
+        val unsafe = FrontendCompilerComposition.intentPlanner(registry).plan(cert.normalizedIntent)
+        val rejection = FrontendCompilerComposition.flowValidator(registry).validate(unsafe)
+        assertFalse(rejection.valid)
+        assertTrue(rejection.issues.any { it.code == "ENVIRONMENT_CLASSIFICATION_UNKNOWN" })
+
+        val gated = ScenarioPackIntentNormalizer().normalize(AiIntentRequest("Require approval. Renew certificate api-gateway in namespace edge and verify service gateway after renewal."))
+        assertTrue(gated.report.openQuestions.none { it.severity == ClarificationSeverity.REQUIRED })
+        val steps = gated.normalizedIntent.workflows.single().steps
+        val gate = steps.single { it.capability == StandardCapability.APPROVE }
+        assertTrue(gate.id in steps.single { it.capability == StandardCapability.CERTIFICATE_RENEW }.requires)
+        assertFullPipeline(gated)
 
         val k8s = ScenarioPackIntentNormalizer().normalize(AiIntentRequest("Run Kubernetes maintenance in namespace payments, drain nodes with approval, dry-run first and verify pods are healthy."))
         assertTrue(k8s.report.classification.type == "kubernetes-maintenance")

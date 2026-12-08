@@ -248,7 +248,7 @@ object CertificateRenewalScenarioPack : BaseScenarioPack() {
         maturity = FlowStandardVersions.FLOW_STANDARD_VERSION,
         description = "Renew, deploy and verify certificates with provider and affected-service decisions explicit.",
         triggers = listOf("certificate renewal", "renew certificate", "renew cert", "certificate", "tls renewal", "ssl renewal", "certificate expires"),
-        capabilities = listOf(StandardCapability.CERTIFICATE_RENEW, StandardCapability.VALIDATE, StandardCapability.NOTIFY),
+        capabilities = listOf(StandardCapability.APPROVE, StandardCapability.CERTIFICATE_RENEW, StandardCapability.VALIDATE, StandardCapability.NOTIFY),
         requiredEntities = listOf("certificate"),
         optionalEntities = listOf("provider", "secret store", "namespace", "affected service", "notification channel"),
         risks = listOf("service outage", "wrong certificate provider", "secret propagation delay"),
@@ -263,6 +263,7 @@ object CertificateRenewalScenarioPack : BaseScenarioPack() {
         val service = Regex("(?i)(?:service|endpoint)\\s+([a-z0-9._/-]+)").find(text)?.groupValues?.getOrNull(1)
         val window = maintenanceWindowEntity(text)
         val wantsNotify = notificationRequested(text)
+        val wantsApproval = explicitApprovalRequested(lower)
         val questions = mutableListOf<ClarificationQuestion>()
         if (certificate == null) questions += requiredQuestion("missing-certificate", "entities.certificate", "Which certificate should be renewed?")
         if (!lower.contains("provider") && !lower.contains("cert-manager") && !lower.contains("vault")) {
@@ -277,9 +278,11 @@ object CertificateRenewalScenarioPack : BaseScenarioPack() {
             questions += recommendedQuestion("schedule-timezone", "schedule.timezone", "Which exact time and timezone should be used for the calendar-based certificate renewal?")
         }
         val steps = mutableListOf<IntentStep>()
+        if (wantsApproval) steps += IntentStep("approve-renewal", StandardCapability.APPROVE)
         steps += IntentStep(
             "renew-certificate",
             StandardCapability.CERTIFICATE_RENEW,
+            requires = if (wantsApproval) listOf("approve-renewal") else emptyList(),
             params = mapOfNotNullValue(
                 "certificate" to certificate?.let { IntentString(it) },
                 "namespace" to namespace?.let { IntentString(it) },

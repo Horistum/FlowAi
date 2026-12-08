@@ -61,7 +61,7 @@ data class ReferenceCorpusExecutionReport(
 class ReferenceCorpusExecutionHarness(
     private val registry: ModuleRegistry = ModuleRegistry(),
     private val normalizer: ScenarioPackIntentNormalizer = ScenarioPackIntentNormalizer(),
-    private val proposalReview: IntentProposalReview = IntentProposalReview(ModuleRegistry())
+    private val proposalReview: IntentProposalReview = IntentProposalReview(registry)
 ) {
     fun execute(corpus: ReferenceIntentCorpusReport = StandardSurface.referenceIntentCorpus()): ReferenceCorpusExecutionReport {
         val executions = corpus.scenarios.map { executeScenario(it) }

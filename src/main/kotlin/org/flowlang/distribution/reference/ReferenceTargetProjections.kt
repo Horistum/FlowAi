@@ -2,6 +2,8 @@ package org.flowlang.distribution.reference
 
 import java.io.File
 import org.flowlang.io.FlowRepository
+import org.flowlang.modules.ModuleCatalog
+import org.flowlang.modules.ModuleRegistry
 import org.flowlang.adapters.continuity.AdapterContinuityScopedCapabilityResolver
 import org.flowlang.adapters.control.AdapterControlAssessment
 import org.flowlang.adapters.control.AdapterControlMaterializationAuthority
@@ -67,7 +69,7 @@ object ReferenceTargetProjections {
     internal fun control(
         rootDir: File = FlowRepository.root(),
         targets: Map<String, TargetCapability>,
-        projections: AdapterCatalog<TargetProjectionProvider> = registry,
+        projections: AdapterCatalog<TargetProjectionProvider> = fromContracts(rootDir),
         documentOverride: AdapterControlMaterializationDocument? = null,
         scopedJenkinsAuthorization: CompilationAuthorization? = null
     ): AdapterControlMaterializationAuthority {
@@ -127,8 +129,8 @@ object ReferenceTargetProjections {
     fun pipeline(
         targets: Map<String, org.flowlang.capabilities.TargetCapability>,
         rootDir: java.io.File = FlowRepository.root(),
-        projections: TargetProjectionRegistry = registry,
-        modules: org.flowlang.modules.ModuleCatalog = org.flowlang.modules.ModuleRegistry()
+        projections: TargetProjectionRegistry = fromContracts(rootDir),
+        modules: ModuleCatalog = ModuleRegistry.fromDirectory(File(rootDir, "modules"))
     ): org.flowlang.generators.manifest.TargetManifestGenerationPipeline =
         org.flowlang.generators.manifest.TargetManifestGenerationPipeline(
             targets = targets,

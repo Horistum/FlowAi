@@ -21,6 +21,7 @@ import org.flowlang.generators.manifest.TargetProjectionRegistry
 import org.flowlang.planner.PlanDependencyKind
 import org.flowlang.planner.TaskNode
 import org.flowlang.serialization.FlowYaml
+import org.flowlang.distribution.reference.ReferenceTargetProjections
 import org.flowlang.targets.builtin.BuiltInTargetProjections
 import org.flowlang.targets.builtin.GitHubActionsWorkspaceContinuityPlanner
 
@@ -360,7 +361,7 @@ data class ExecutableContinuityConformanceInventory(val version: String, val che
 class AdapterExecutableContinuityConformanceRunner(
     private val rootDir: File,
     private val targets: Map<String, TargetCapability>,
-    private val projections: TargetProjectionRegistry = BuiltInTargetProjections.registry
+    private val projections: TargetProjectionRegistry = ReferenceTargetProjections.fromContracts(rootDir)
 ) {
     fun checks(): List<ConformanceCheck> {
         val produced = AdapterExecutableContinuityConformanceChecks(rootDir, targets, projections).checks()

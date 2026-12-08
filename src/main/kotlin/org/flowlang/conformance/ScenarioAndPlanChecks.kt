@@ -39,7 +39,7 @@ internal class ScenarioAndPlanChecks(
             "Synchronize customers from CRM to warehouse, transform fields and notify on failure.",
             "Rotate secret payment-api-token, verify the service and notify the security team.",
             "Run database migration for orders database to version 2026.06, create backup first, require approval, rollback on failure and verify schema after migration.",
-            "Renew certificate api-gateway in namespace edge and verify service gateway after renewal.",
+            "Require approval. Renew certificate api-gateway in namespace edge and verify service gateway after renewal.",
             "Run Kubernetes maintenance in namespace payments, drain nodes with approval, dry-run first and verify pods are healthy.",
             "Run incident runbook for api outage, collect diagnostics, notify the team and verify recovery."
         )
@@ -84,7 +84,7 @@ internal class ScenarioAndPlanChecks(
         require(database.normalizedIntent.workflows.flatMap { it.steps }.any { it.capability.name == "DATABASE_MIGRATE" }) { "Database migration pack must emit DATABASE_MIGRATE." }
         IntentCapabilityValidator(registry).validate(database.normalizedIntent).assertValid()
 
-        val cert = normalizer.normalize(AiIntentRequest("Renew certificate api-gateway in namespace edge and verify service gateway after renewal."))
+        val cert = normalizer.normalize(AiIntentRequest("Require approval. Renew certificate api-gateway in namespace edge and verify service gateway after renewal."))
         require(cert.report.classification.type == "certificate-renewal") { "Certificate request must select certificate-renewal pack." }
         require(cert.normalizedIntent.workflows.flatMap { it.steps }.any { it.capability.name == "CERTIFICATE_RENEW" }) { "Certificate pack must emit CERTIFICATE_RENEW." }
         IntentCapabilityValidator(registry).validate(cert.normalizedIntent).assertValid()

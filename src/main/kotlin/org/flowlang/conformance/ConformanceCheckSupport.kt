@@ -53,7 +53,7 @@ internal abstract class ConformanceCheckSupport(
     protected val targets: Map<String, org.flowlang.capabilities.TargetCapability>,
     protected val projections: TargetProjectionRegistry
 ) {
-    protected val manifestPipeline = TargetManifestGenerationPipeline(targets, projections, modules = org.flowlang.modules.ModuleRegistry())
+    protected val manifestPipeline = TargetManifestGenerationPipeline(targets, projections, modules = registry)
     protected val artifactRendering = ReferenceAdapterEvidence.rendering(rootDir, projections)
     protected val intentFrontend = IntentYamlFrontend(FrontendCompilerComposition.compiler(registry))
 

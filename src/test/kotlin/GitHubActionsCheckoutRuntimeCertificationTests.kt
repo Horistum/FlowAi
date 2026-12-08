@@ -109,6 +109,22 @@ class GitHubActionsCheckoutRuntimeCertificationTests {
         } finally { root.toFile().deleteRecursively() }
     }
 
+    @Test fun explicitContractRootCannotBorrowNotesOrModulesFromTheInstalledCheckout() {
+        val root = Files.createTempDirectory("flow-missing-authority-").toFile()
+        try {
+            val notes = assertFailsWith<org.flowlang.notes.CanonicalNotesPackageLoader.ContractException> {
+                ReferenceTargetProjections.pipeline(emptyMap(), root)
+            }
+            assertContains(notes.message.orEmpty(), File(root, "standard/notes/packages.yaml").path)
+            val modules = assertFailsWith<org.flowlang.modules.CanonicalModuleLoader.ContractException> {
+                ReferenceTargetProjections.pipeline(emptyMap(), root, ReferenceTargetProjections.registry)
+            }
+            assertContains(modules.message.orEmpty(), File(root, "modules").path)
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
     @Test fun stagedCompositionDoesNotReadContractsFromTheObservedWorkspace() {
         val workspace = Files.createTempDirectory("flow-github-empty-workspace-").toFile()
         val log = File.createTempFile("flow-github-staged-composition-", ".log")

@@ -230,7 +230,7 @@ class AdapterTriggerConformanceChecks(
             checkId = BOUNDED_EVENT_CHECK,
             targets = targets
         )
-        val diagnosticManifest = TargetManifestGenerationPipeline(targets, projections, modules = org.flowlang.modules.ModuleRegistry())
+        val diagnosticManifest = TargetManifestGenerationPipeline(targets, projections, modules = modules)
             .generateDiagnosticEvidence(
                 CompatibilityMaterializationBoundary.diagnosticRequest(
                     plan = plan,
