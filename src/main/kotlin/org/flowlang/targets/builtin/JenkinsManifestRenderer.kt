@@ -220,6 +220,10 @@ class JenkinsManifestRenderer : TargetManifestRenderer {
         }
         sb.appendLine("${indent}try {")
         body?.children.orEmpty().forEach { renderJenkinsStep(it, manifest, sb, "$indent  ", bindings) }
+        // Native aborts (including a rejected Jenkins input) are control signals,
+        // not task failures. Do not start recovery effects or swallow the abort.
+        sb.appendLine("${indent}} catch (org.jenkinsci.plugins.workflow.steps.FlowInterruptedException \$flowInterrupted) {")
+        sb.appendLine("${indent}  throw \$flowInterrupted")
         sb.appendLine("${indent}} catch (flowError) {")
         if (workflowFailure) {
             sb.appendLine("${indent}  def $errorBinding = flowError")
