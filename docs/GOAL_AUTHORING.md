@@ -33,6 +33,40 @@ IFS= read -r model && .venv-author/bin/python examples/goal-authoring/local_gguf
 
 The local setup writes `${XDG_CONFIG_HOME:-$HOME/.config}/horistum/authoring.json`. An existing configuration is preserved. To use a different provider configuration, pass its JSON file with `flow-author chat --config` or set `FLOW_AUTHOR_CONFIG`. [External provider configuration](BOUNDED_AUTHORING_HOST.md#configuration-and-one-run)
 
+### Compose a workflow across operations
+
+Use the composed profile for requests involving multiple resources, results from
+earlier operations, or separately handled failures. From the repository checkout:
+
+```sh
+.venv-author/bin/python examples/goal-authoring/local_gguf.py configure \
+  --download-example qwen3.5-9b --profile composed --out composed.json
+flow-author chat --config composed.json --out my-workflow
+```
+
+The example downloads a SHA-256-pinned 5.68 GB model. A local GGUF filename can
+also be supplied. The provider interprets the original text against the installed
+capability and module contracts. It associates fixed operands with an operation
+and its occurrence, checks visible output references, and expands finite lists
+of source records into separate operations and failure regions. Template
+substitutions require an exact source template and one supplied value for
+every named slot. Only declared public system inputs can receive configuration.
+
+To evaluate the generated workflows, use a fresh output directory:
+
+```sh
+python3 tools/evaluate_goal_scenarios.py --author "$(command -v flow-author)" \
+  --config composed.json --portfolio conformance/goal-scenarios/authoring-transfer.json \
+  --out composed-transfer
+```
+
+The reviewer reads expected properties after the authoring session. For an
+executable target, inspect the export and its runtime evidence. A portable
+operation such as running a named test suite still needs an implementation on
+the selected runner.
+
+### Smaller local model
+
 The quickstart selects the `operations` profile for goals about named resources and operations. Its grammar comes from the installed capability catalog. For a smaller 1.28 GB download, select Qwen3.5-2B. Using a new config path lets you try a different model alongside your existing configuration:
 
 ```sh

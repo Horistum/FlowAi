@@ -6,12 +6,18 @@ import json
 import re
 
 from operations_profile import record
+from workflow_iteration import Substitution, records
 from staged_profile import MAX_DEPTH, MAX_STATEMENTS, OperationFields, terminal
 
 
 class WorkflowDraft:
-    def __init__(self, dialogue):
+    def __init__(self, dialogue, *, selected_bindings=(), composed=False):
         self.dialogue = dialogue
+        self.composed = composed
+        self.iterate = composed
+        self.terms = dialogue.localized_terms
+        self.source_operands = {}
+        self.handler_template = None
         # An available implementation is not evidence that the requester uses its system.
         # Resolve bindings from declared system or module names in the original inputs.
         evidence = "\n".join(dialogue.arguments.texts).casefold()
@@ -21,7 +27,7 @@ class WorkflowDraft:
             uses = choice.selector.get("uses")
             if uses:
                 names = {x.casefold() for x in (uses, choice.selector["systemType"], uses.partition(".")[0])} - capabilities
-                if not any(re.search(r"(?<![\w-])" + re.escape(hint) + r"(?![\w-])", evidence)
+                if name not in selected_bindings and not any(re.search(r"(?<![\w-])" + re.escape(hint) + r"(?![\w-])", evidence)
                            for hint in names):
                     continue
             self.choices[name] = choice
@@ -209,6 +215,10 @@ class WorkflowDraft:
             'decision ::= ("question(" | "limitation(") string ")"',
             r'string ::= "\"" ([^"\\\x00-\x1f] | "\\" ["\\nrt])* "\""',
         ]
+        if self.composed:
+            rules += ['column ::= "item" [1-8]', 'columns ::= column (", " column){0,7}',
+                      'row ::= string | "(" string (", " string){1,7} ")"',
+                      'rows ::= "[" row (", " row){0,31} "]"']
         # Generate block structure, indentation and handler-only propagation in the
         # grammar itself. The Intent reader remains the authority for deep graphs.
         def block(depth, retrying=False):
@@ -220,6 +230,8 @@ class WorkflowDraft:
             head = literal(indent) + " " if indent else ""
             forms = [head + "(invocation | assignment)"]
             if depth < 5:
+                if self.iterate and depth <= 1:
+                    forms.append(literal(indent + "for ") + ' columns " in " rows ' + literal(":\n") + " " + block(depth + 1, retrying))
                 if "repeat" in self.controls and not retrying:
                     forms.append(literal(indent + "with retry(attempts=") +
                                  ' integer ", delay=" integer ' + literal("):\n") + " " + block(depth + 1, True))
@@ -239,7 +251,13 @@ class WorkflowDraft:
         generated = set()
         body = literal("with manual():\n") + " " + block(1) if "manualLaunch" in self.controls else block(0)
         rules.append('root ::= (' + body + ' | decision) "\\n"?')
-        forms = ['variable ("." identifier)?', '"quote(" string ")"']
+        outputs = {key for choice in self.choices.values() if choice.selector.get("uses")
+                   for key in self.dialogue.actions[choice.selector["uses"]]["outputs"]}
+        reference = 'variable ("." identifier)?'
+        if self.composed:
+            reference = 'variable' + (' ("." (' + alternatives(sorted(outputs)) + '))?' if outputs else '')
+        copied = "(string | column)" if self.iterate else "string"
+        forms = (["column"] if self.iterate else []) + [reference, '"quote(" string ")"']
         atoms = sorted(self.dialogue.arguments.atoms)
         # With a long request the checked quote form still accepts every source span.
         if atoms and sum(len(x) + 1 for x in atoms) <= 12000:
@@ -247,11 +265,37 @@ class WorkflowDraft:
             rules.append("atom ::= " + alternatives(literal(x) for x in atoms))
         if self.dialogue.arguments.context:
             forms.append('"context(" string ")"')
+        if self.composed and any(re.search(r"\{[A-Za-z][A-Za-z0-9_]*\}", text) for text in self.dialogue.arguments.texts):
+            forms.append('"fill(" string (", " identifier "=" ' + copied + ')+ ")"')
+        if self.composed:
+            forms.append('"words(" ' + copied + ' (", " ' + copied + ')+ ")"')
+            if self.terms:
+                forms.append('"term(" (' + alternatives(literal(k) for k in sorted(self.terms)) + ') ")"')
         rules.append("value ::= " + " | ".join(forms))
         calls = []
         for i, (name, choice) in enumerate(self.choices.items()):
             bound = "uses" in choice.selector
             start = "action(" + literal(name) if bound else name + "("
+            if self.composed:
+                fields = [literal(key + "=") + " value" for key in sorted(choice.fields)]
+                if bound:
+                    types = self.public_system_inputs(choice)
+                    if types:
+                        value = 'string'
+                        if self.dialogue.arguments.context:
+                            value = '(string | "context(" string ")")'
+                        config = "(" + alternatives(sorted(types)) + ') "=" ' + value
+                        fields.append('"system=using(" ' + config + ' (", " ' + config + ')* ")"')
+                if fields:
+                    rule = f"field-{i}"
+                    rules.append(rule + " ::= " + " | ".join(fields))
+                    prefix = '", " ' if bound else ""
+                    # Source order is unrestricted. Required and repeated values are
+                    # validated on the parsed call after resolving its occurrence.
+                    calls.append(literal(start) + " (" + prefix + rule + ' (", " ' + rule + ')*)? ")"')
+                else:
+                    calls.append(literal(start + ")"))
+                continue
             if choice.fields:
                 field = f"arg-{i}"
                 rules.append(field + " ::= (" + alternatives(sorted(choice.fields)) + ') "=" value')
@@ -281,7 +325,23 @@ class WorkflowDraft:
                     raise ValueError("Expected a single question or limitation.")
                 return terminal({call.func.id: self.text(call.args[0])}, self.dialogue.arguments.texts)
 
-        aliases, fields = {}, {}
+        self.handler_template = None
+        if self.iterate and any(isinstance(node, ast.For) for stmt in body for node in ast.walk(stmt)):
+            def handlers(statements):
+                for stmt in statements:
+                    if isinstance(stmt, ast.Try) and len(stmt.handlers) == 1:
+                        arm = stmt.handlers[0].body
+                        propagates = isinstance(arm[-1], ast.Raise)
+                        if len(arm) > 1 or not propagates:
+                            yield "propagate" if propagates else "recover"
+                        yield from handlers(stmt.body)
+                        yield from handlers(arm)
+                    elif isinstance(stmt, (ast.With, ast.For, ast.If)):
+                        yield from handlers(stmt.body)
+                        yield from handlers(getattr(stmt, "orelse", []))
+            self.handler_template = list(handlers(body))
+        fields, system_config = {}, {}
+        occurrences = Counter()
         controls = set()
         manual = len(body) == 1 and self.manager(body[0], "manual")
         if manual:
@@ -293,8 +353,10 @@ class WorkflowDraft:
         errors = []
         count = 0
 
-        def group(stmts, depth=0):
+        def group(stmts, depth=0, aliases=None):
             nonlocal count
+            if aliases is None:
+                aliases = {}
             if depth > MAX_DEPTH:
                 raise ValueError("The workflow exceeds the nesting limit.")
             result = []
@@ -302,13 +364,16 @@ class WorkflowDraft:
                 count += 1
                 if count > MAX_STATEMENTS:
                     raise ValueError("The workflow exceeds the statement limit.")
-                if self.manager(stmt, "retry"):
+                if self.iterate and isinstance(stmt, ast.For):
+                    for row in records(stmt, self.dialogue.arguments):
+                        result.extend(group(Substitution(row).statements(stmt.body), depth + 1, aliases.copy()))
+                elif self.manager(stmt, "retry"):
                     controls.add("repeat")
                     call = stmt.items[0].context_expr
                     args = self.keywords(call)
                     if call.args or args.keys() != {"attempts", "delay"}:
                         raise ValueError("A retry needs total attempts and delay in seconds.")
-                    result.append({"retry": group(stmt.body, depth + 1), "maxAttempts": self.integer(args["attempts"]),
+                    result.append({"retry": group(stmt.body, depth + 1, aliases), "maxAttempts": self.integer(args["attempts"]),
                                    "delaySeconds": self.integer(args["delay"])})
                 elif isinstance(stmt, ast.Try):
                     if len(stmt.handlers) != 1 or stmt.finalbody or stmt.orelse:
@@ -319,16 +384,16 @@ class WorkflowDraft:
                     last = handler.body[-1]
                     propagate = isinstance(last, ast.Raise) and last.exc is None and last.cause is None
                     if propagate and len(handler.body) == 1:
-                        result.extend(group(stmt.body, depth + 1))
+                        result.extend(group(stmt.body, depth + 1, aliases))
                         continue
                     controls.add("failureHandler")
-                    result.append({"attempt": group(stmt.body, depth + 1),
-                                   "onFailure": group(handler.body[:-1] if propagate else handler.body, depth + 1),
+                    result.append({"attempt": group(stmt.body, depth + 1, aliases),
+                                   "onFailure": group(handler.body[:-1] if propagate else handler.body, depth + 1, aliases),
                                    "disposition": "propagate" if propagate else "recover"})
                 elif isinstance(stmt, ast.If):
                     controls.add("dataBranch")
-                    result.append({"if": self.reference(stmt.test, aliases), "then": group(stmt.body, depth + 1),
-                                   "otherwise": group(stmt.orelse, depth + 1)})
+                    result.append({"if": self.reference(stmt.test, aliases), "then": group(stmt.body, depth + 1, aliases),
+                                   "otherwise": group(stmt.orelse, depth + 1, aliases)})
                 else:
                     if not isinstance(stmt, (ast.Assign, ast.Expr)) or not isinstance(stmt.value, ast.Call):
                         raise ValueError("Only catalog calls and declared workflow controls are supported.")
@@ -346,15 +411,38 @@ class WorkflowDraft:
                     key = f"s{len(fields) + 1}"
                     params = {}
                     for field, expr in self.keywords(call).items():
+                        if self.composed and field == "system" and choice.selector.get("uses"):
+                            system_config[key] = self.system_config(choice, expr)
+                            continue
                         if field not in choice.fields:
                             errors.append(f"{name} has no field {field!r}.")
                             continue
                         value = self.value(expr, aliases)
+                        if "term" in value:
+                            entry = self.dialogue.capabilities[choice.selector["capability"]]
+                            source = value["term"]
+                            if field not in entry.get("localizableParams", []) or source not in self.terms:
+                                raise ValueError("A translated term can only describe a declared semantic operand.")
+                            value = {"sourceTerm": source}
                         if "from" not in value:
                             try:
                                 self.dialogue.argument_value(choice, field, value)
                             except ValueError:
                                 errors.append(f"{name}.{field} needs an exact supplied value. Omit an unspecified optional field.")
+                        params[field] = value
+                    occurrences[name] += 1
+                    supplied = self.source_operands.get((name, occurrences[name]), {})
+                    for field, value in supplied.items():
+                        # An independently extracted literal for this exact occurrence
+                        # is available even when the sketch omits the keyword.
+                        if field in params and params[field] != value:
+                            try:
+                                agrees = (self.dialogue.argument_value(choice, field, params[field]) ==
+                                          self.dialogue.argument_value(choice, field, value))
+                            except ValueError:
+                                agrees = False
+                            if not agrees:
+                                errors.append(f"{name} occurrence {occurrences[name]}.{field} has source evidence {value}.")
                         params[field] = value
                     missing = set(choice.required) - params.keys()
                     if missing:
@@ -371,11 +459,33 @@ class WorkflowDraft:
             return result
 
         outline = {"manual": bool(manual), "body": group(body)}
+        if any(occurrences[name] < index for name, index in self.source_operands):
+            errors.append("An operation occurrence with explicit source operands is missing.")
         if self.scoped and controls != self.controls:
             errors.append(f"Expected controls {sorted(self.controls)} but found {sorted(controls)}.")
         if errors:
             raise ValueError(" ".join(dict.fromkeys(errors)))
-        return OperationFields(self.dialogue, outline, bound=True).reply(fields)
+        return OperationFields(self.dialogue, outline, bound=True).reply(fields, system_config=system_config)
+
+    def public_system_inputs(self, choice):
+        action = self.dialogue.actions[choice.selector["uses"]]
+        return action.get("publicSystemInputs", {}).get(choice.selector["systemType"], {})
+
+    def system_config(self, choice, expr):
+        if not isinstance(expr, ast.Call) or not isinstance(expr.func, ast.Name) or expr.func.id != "using" or expr.args:
+            raise ValueError("A bound operation requires using(...) with public system inputs.")
+        types = self.public_system_inputs(choice)
+        params = self.keywords(expr)
+        if not params or not params.keys() <= types.keys():
+            raise ValueError("Unknown or private system configuration field.")
+        config_choice = replace(choice, fields=types)
+        config = {}
+        for key, node in params.items():
+            value = self.value(node, {})
+            if value.keys() not in ({"quote"}, {"context"}):
+                raise ValueError("A system input requires supplied literal data.")
+            config[key] = self.dialogue.argument_value(config_choice, key, value)
+        return config
 
     @staticmethod
     def manager(stmt, name):
@@ -420,6 +530,14 @@ class WorkflowDraft:
         return aliases[root.id] + ("." + expr.attr if isinstance(expr, ast.Attribute) else "")
 
     def value(self, expr, aliases):
+        if self.composed and isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name):
+            if expr.func.id == "term" and len(expr.args) == 1 and not expr.keywords:
+                return {"term": self.text(expr.args[0])}
+            if expr.func.id == "fill" and len(expr.args) == 1:
+                return {"template": self.text(expr.args[0]), "bindings": {
+                    key: {"quote": self.text(node)} for key, node in self.keywords(expr).items()}}
+            if expr.func.id == "words" and not expr.keywords:
+                return {"words": [{"quote": self.text(node)} for node in expr.args]}
         if isinstance(expr, ast.Constant):
             raw = expr.value
             if type(raw) in {bool, int, float}:

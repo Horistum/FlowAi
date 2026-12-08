@@ -90,7 +90,38 @@ class GroundedArguments:
         forms.append(missing)
         return {"oneOf": forms}
 
+    def formatted(self, template, bindings):
+        """Substitute only named slots of a literal template present in the original inputs."""
+        if not isinstance(template, str) or not 1 <= len(template) <= 4096:
+            raise ValueError("Invalid source template.")
+        # Delimiters such as a final closing brace belong to the template, even
+        # when followed by sentence punctuation in the original prose.
+        whole = r"(?<![\w/{}])" + re.escape(template) + r"(?![\w/{}])"
+        if not any(re.search(whole, text) for text in self.texts):
+            raise ValueError("The complete template must occur in the supplied text.")
+        pattern = r"\{([A-Za-z][A-Za-z0-9_]*)\}"
+        slots = set(re.findall(pattern, template))
+        remainder = re.sub(pattern, "", template)
+        if not slots or slots != bindings.keys() or "{" in remainder or "}" in remainder:
+            raise ValueError("Bind every template slot exactly once using simple names.")
+        values = {name: self.resolve(value) for name, value in bindings.items()}
+        if len(remainder) + sum(len(values[name]) for name in re.findall(pattern, template)) > 8192:
+            raise ValueError("Expanded source template exceeds the text limit.")
+        return literal_value(re.sub(pattern, lambda match: values[match[1]], template))
+
     def resolve(self, ref):
+        if isinstance(ref, dict) and set(ref) == {"template", "bindings"}:
+            values = ref["bindings"]
+            if not isinstance(values, dict) or not all(isinstance(v, dict) and v.keys() == {"quote"}
+                                                      and isinstance(v["quote"], str) for v in values.values()):
+                raise ValueError("Template substitutions require supplied text literals.")
+            return self.formatted(ref["template"], values)
+        if isinstance(ref, dict) and set(ref) == {"words"}:
+            words = ref["words"]
+            if not isinstance(words, list) or not 2 <= len(words) <= 16 or not all(
+                    isinstance(word, dict) and word.keys() == {"quote"} for word in words):
+                raise ValueError("Expected two to sixteen supplied text spans.")
+            return literal_value(" ".join(self.resolve(word) for word in words))
         if isinstance(ref, str) and ref in self.atoms:
             return literal_value(ref)
         if isinstance(ref, dict) and set(ref) == {"quote"}:

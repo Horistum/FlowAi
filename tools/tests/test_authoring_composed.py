@@ -1,0 +1,141 @@
+"""Public contracts, source record expansion and independent failure regions."""
+import json
+from pathlib import Path
+import sys
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "examples/goal-authoring"))
+from composed_profile import RequestInventory, check_inventory
+from operations_profile import GroundedArguments
+from staged_profile import StagedDialogue
+from workflow_draft import WorkflowDraft
+
+
+def declaration(name, required, optional=()):
+    return {"capability": name, "requiredParams": required, "optionalParams": list(optional),
+            "description": name, "bindingOnlyParams": [], "requiredDesignQuestions": [], "loweringStrategy": "standard"}
+
+
+class ComposedAuthorTests(unittest.TestCase):
+    def setUp(self):
+        self.text = ("For tide-7 with id 6 and wind-2 with id 9, use gauge.read against survey-hub. "
+                     "Request /readings/{name}/{number}. Publish each observation to day-shift. "
+                     "On error report failure and continue. Leave tide-9 alone.")
+        self.binding = {"uses": "gauge.read", "capabilities": ["OBSERVE"], "inputs": {"path": "text"},
+                        "outputs": {"reading": "text"}, "requiredOutputs": ["reading"], "requiredInputs": ["path"],
+                        "requiredSystemConfig": {"gauge": []}, "publicSystemInputs": {"gauge": {"endpoint": "text"}},
+                        "literalKinds": {"text": ["text"]}, "sensitiveInputs": [], "additionalParams": False,
+                        "continuity": {"requires": [], "provides": []}}
+        data = {"request": {"userText": self.text, "context": {}, "mode": "DRAFT"}, "userAnswers": [],
+                "previousResponse": None, "compilerFeedback": None, "moduleBindings": [self.binding],
+                "capabilityCatalog": [declaration("OBSERVE", ["path"]), declaration("PUBLISH", ["recipient"], ["content"])]}
+        self.dialogue = StagedDialogue({"input": data, "output_schema": {"oneOf": [{"properties": {"kind": {"const": "clarify"}}}]}})
+        self.draft = WorkflowDraft(self.dialogue, composed=True)
+        self.program = ('for item1, item2 in [("tide-7", "6"), ("wind-2", "9")]:\n'
+                        '    try:\n'
+                        '        result1 = action("gauge.read", path=fill("/readings/{name}/{number}", name=item1, number=item2), system=using(endpoint="survey-hub"))\n'
+                        '        PUBLISH(recipient="day-shift", content=result1.reading)\n'
+                        '    except Failure:\n'
+                        '        PUBLISH(recipient="day-shift", content=words(item1, "failure"))')
+
+    def test_expanded_rows_keep_data_identity_and_separate_recovery(self):
+        proposal = self.draft.read(self.program)
+        intent = proposal["normalizedIntent"]
+        a, b = intent["workflows"][0]["body"]
+        for region, subject, number in ((a, "tide-7", "6"), (b, "wind-2", "9")):
+            producer, consumer = region["body"]
+            self.assertEqual(f"/readings/{subject}/{number}", producer["params"]["path"])
+            self.assertEqual(f"ref:{producer['id']}.reading", consumer["params"]["content"])
+            self.assertEqual("recover", region["disposition"])
+            self.assertEqual(subject + " failure", region["onFailure"][0]["params"]["content"])
+            system = next(s for s in intent["systems"] if s["name"] == producer["params"]["system"])
+            self.assertEqual({"endpoint": "survey-hub"}, system["config"])
+        self.assertNotEqual(a["body"][0]["id"], b["body"][0]["id"])
+        check_inventory(proposal, {"OBSERVE", "PUBLISH"}, set(), ["recover", "recover"])
+
+    def test_source_rows_and_templates_reject_fabricated_data_and_code(self):
+        for old, new in (("tide-7", "tide-70"), ("/readings/", "/private/"), ("number=item2", "extra=item2"),
+                         ("number=item2", "number=build(item2)"), ("item1, item2 in", "item1, item1 in"),
+                         ("endpoint=", "credential="), ("survey-hub", "some-other-host")):
+            with self.subTest(new=new), self.assertRaises(ValueError):
+                self.draft.read(self.program.replace(old, new))
+        with self.assertRaises(ValueError):
+            self.draft.read(self.program + '\nPUBLISH(recipient="day-shift", content=result1.reading)')
+
+    def test_incomplete_or_different_obligations_require_repair(self):
+        proposal = self.draft.read(self.program)
+        for caps, forbidden, outcomes in (({"OBSERVE", "PUBLISH", "ARCHIVE"}, set(), ["recover", "recover"]),
+                                          ({"OBSERVE", "PUBLISH"}, {("PUBLISH", "day-shift")}, ["recover", "recover"]),
+                                          ({"OBSERVE", "PUBLISH"}, set(), ["propagate", "recover"])):
+            with self.assertRaises(ValueError):
+                check_inventory(proposal, caps, forbidden, outcomes)
+
+    def inventory(self, **overrides):
+        packet = dict(operations=["PUBLISH"], forbidden=[], terms=[], instructions="Deliver observation",
+                      records=False, repeat=False, manualLaunch=False, dataBranch=False, handlers=[],
+                      approvalWording=False, notificationSubject=False, notificationBody=False, bindings=[], literals=[])
+        return {**packet, **overrides}
+
+    def test_literal_evidence_binds_only_its_declared_occurrence_and_field(self):
+        inventory = RequestInventory(self.dialogue)
+        facts = [{"operation": "PUBLISH", "occurrence": i, "field": "recipient", "source": name}
+                 for i, name in enumerate(("day-shift", "survey-hub"), 1)]
+        packet = self.inventory(literals=facts)
+        draft, _, _ = inventory.prepare(packet)
+        proposal = draft.read("PUBLISH()\nPUBLISH()")
+        body = proposal["normalizedIntent"]["workflows"][0]["body"]
+        self.assertEqual(["day-shift", "survey-hub"], [step["params"]["recipient"] for step in body])
+        with self.assertRaisesRegex(ValueError, "missing"):
+            draft.read("PUBLISH()")
+        with self.assertRaisesRegex(ValueError, "source evidence"):
+            draft.read('PUBLISH(recipient="survey-hub")\nPUBLISH()')
+        for change in ({"source": "fabricated"}, {"field": "other"}, {"occurrence": 0}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                inventory.prepare(self.inventory(literals=[{**facts[0], **change}]))
+
+    def test_case_resolution_preserves_source_spelling_and_rejects_ambiguity(self):
+        inventory = RequestInventory(self.dialogue)
+        self.assertEqual("day-shift", inventory.source_span("Day-shift"))
+        self.dialogue.arguments = GroundedArguments({"request": {"userText": "Compare Queue-X with queue-x.", "context": {}},
+                                                    "userAnswers": []})
+        with self.assertRaisesRegex(ValueError, "unique"):
+            inventory.source_span("QUEUE-X")
+
+    def test_only_declared_semantic_fields_can_receive_a_localized_state(self):
+        self.dialogue.capabilities["PUBLISH"]["localizableParams"] = ["content"]
+        packet = self.inventory(terms=[{"source": "observation", "state": "observed"}],
+                                literals=[{"operation": "PUBLISH", "occurrence": 1,
+                                           "field": "content", "source": "observation"}])
+        draft, _, _ = RequestInventory(self.dialogue).prepare(packet)
+        body = draft.read('PUBLISH(recipient="day-shift")')["normalizedIntent"]["workflows"][0]["body"]
+        self.assertEqual({"recipient": "day-shift", "content": "observed"}, body[0]["params"])
+        with self.assertRaisesRegex(ValueError, "semantic operand"):
+            draft.read('PUBLISH(recipient=term("observation"))')
+
+    def test_typed_system_context_cannot_supply_a_wrong_literal_kind(self):
+        self.binding["publicSystemInputs"]["gauge"]["options"] = "object"
+        self.binding["literalKinds"]["object"] = ["map"]
+        self.dialogue.arguments.context.update({"/settings": {"scale": 2}, "/wrong": "plain text"})
+        config = self.program.replace('endpoint="survey-hub"', 'options=context("/settings")')
+        intent = self.draft.read(config)["normalizedIntent"]
+        self.assertEqual({"options": {"scale": 2}}, intent["systems"][0]["config"])
+        with self.assertRaisesRegex(ValueError, "literal kinds"):
+            self.draft.read(config.replace("/settings", "/wrong"))
+
+    def test_compact_handler_contract_applies_to_each_independently_expanded_record(self):
+        proposal = self.draft.read(self.program)
+        self.assertEqual(["recover"], self.draft.handler_template)
+        check_inventory(proposal, {"OBSERVE", "PUBLISH"}, set(), ["recover"], handler_template=self.draft.handler_template)
+        with self.assertRaisesRegex(ValueError, "outcomes"):
+            check_inventory(proposal, {"OBSERVE", "PUBLISH"}, set(), ["propagate"], handler_template=self.draft.handler_template)
+
+    def test_real_native_grammars_compile_for_selected_and_empty_optional_roles(self):
+        try:
+            from llama_cpp import LlamaGrammar
+        except ImportError:
+            self.skipTest("llama-cpp-python is optional")
+        inventory = RequestInventory(self.dialogue)
+        LlamaGrammar.from_json_schema(json.dumps(inventory.schema()), verbose=False)
+        LlamaGrammar.from_string(self.draft.grammar(), verbose=False)
+        draft, _, _ = inventory.prepare(self.inventory())
+        LlamaGrammar.from_string(draft.grammar(), verbose=False)

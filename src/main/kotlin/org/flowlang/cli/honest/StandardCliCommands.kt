@@ -102,6 +102,7 @@ internal object StandardCliCommands {
         val uses: String,
         val capabilities: List<String>,
         val requiredSystemConfig: Map<String, List<String>>,
+        val publicSystemInputs: Map<String, Map<String, String>>,
         val inputs: Map<String, String>,
         val outputs: Map<String, String>,
         val requiredOutputs: List<String>,
@@ -127,17 +128,26 @@ internal object StandardCliCommands {
                     system.input.filterValues { it.required }.keys.sorted()
                 }
                 val publicOutputs = action.output.filterValues { !it.sensitive && it.type != SchemaType.SECRET }
+                val publicSystemFields = systems.keys.associateWith { type ->
+                    module.systemTypes.getValue(IntentSystemTypeAuthority.bindingType(type)).input
+                        .filterValues { !it.sensitive && it.type != SchemaType.SECRET }
+                }
+                val literalTypes = action.input.values.map { it.type } +
+                    publicSystemFields.values.flatMap { fields -> fields.values.map { it.type } } + SchemaType.ANY
                 ModuleBindingChoice(
                     uses = "${module.name}.${action.name}",
                     capabilities = action.implementedCapabilities.sorted(),
                     requiredSystemConfig = systems,
+                    publicSystemInputs = publicSystemFields.mapValues { (_, fields) ->
+                        fields.mapValues { it.value.type.wireName }.toSortedMap()
+                    },
                     inputs = (action.input - CanonicalIntentMeaningAuthority.BINDING_METADATA_PARAMS)
                         .mapValues { it.value.type.wireName }.toSortedMap(),
                     outputs = publicOutputs.mapValues { it.value.type.wireName }.toSortedMap(),
                     requiredOutputs = publicOutputs.filterValues { it.required }.keys.sorted(),
                     requiredInputs = action.input.filterValues { it.required && it.defaultValue == null }.keys.sorted(),
                     sensitiveInputs = action.input.filterValues { it.sensitive || it.type == SchemaType.SECRET }.keys.sorted(),
-                    literalKinds = (action.input.values.map { it.type } + SchemaType.ANY).distinct().associate { fieldType ->
+                    literalKinds = literalTypes.distinct().associate { fieldType ->
                         fieldType.wireName to SchemaValueKind.entries.filter { kind ->
                             kind != SchemaValueKind.SECRET && kind != SchemaValueKind.DYNAMIC &&
                                 SchemaTypeCompatibility.accepts(fieldType, kind)

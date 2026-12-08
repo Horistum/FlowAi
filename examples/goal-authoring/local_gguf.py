@@ -24,6 +24,9 @@ class ExampleModel(NamedTuple):
 
 
 EXAMPLES = {
+    "qwen3.5-9b": ExampleModel("Qwen3.5-9B-Q4_K_M.gguf",
+        "https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/3885219b6810b007914f3a7950a8d1b469d598a5/Qwen3.5-9B-Q4_K_M.gguf",
+        5_680_522_464, "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8"),
     "qwen3.5-2b": ExampleModel("Qwen3.5-2B-Q4_K_M.gguf",
         "https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/f6d5376be1edb4d416d56da11e5397a961aca8ae/Qwen3.5-2B-Q4_K_M.gguf",
         1_280_835_840, "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223"),
@@ -108,17 +111,17 @@ def configure(args):
     if profile != "full":
         argv.extend(["--profile", profile])
         version_label += "/" + {"operations": "operations-v2", "bindings": "bindings-v2",
-                                "bindings-v3": "bindings-v3", "staged": "staged-v6.3"}[profile]
+                                "bindings-v3": "bindings-v3", "staged": "staged-v6.3", "composed": "composed-v1"}[profile]
     config = {"formatVersion": 1,
               "provider": {"id": "local-gguf", "model": model_id, "version": version_label,
                            "evidenceKind": "live", "credentialEnv": [],
                            "argv": argv},
               "compiler": {"argv": [str(compiler)], "commit": commit, "contracts": str(root)},
-              "budget": {"maxInputTokensPerCall": 150000, "maxOutputTokensPerCall": 2048,
-                         "maxCalls": 3, "maxRepairs": 1, "maxTotalTokens": 456144,
+              "budget": {"maxInputTokensPerCall": 150000, "maxOutputTokensPerCall": 4096 if profile == "composed" else 2048,
+                         "maxCalls": 3, "maxRepairs": 1, "maxTotalTokens": 462288 if profile == "composed" else 456144,
                          "inputMicrousdPerMillionTokens": 0, "outputMicrousdPerMillionTokens": 0,
                          "maxCostMicrousd": 0, "timeoutSeconds": 900}}
-    if profile in ("full", "bindings", "bindings-v3", "staged"):
+    if profile in ("full", "bindings", "bindings-v3", "staged", "composed"):
         config["provider"]["includeModuleBindings"] = True
     payload = json.dumps(config, indent=2) + "\n"
     args.out.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -389,10 +392,10 @@ def authored_profile(profile, inputs):
         return profile
     scope = inputs.get("infrastructureScope")
     if scope:
-        if profile in ("operations", "staged") and any(step.get("regionPath") for step in scope.get("operations", [scope])):
+        if profile in ("operations", "staged", "composed") and any(step.get("regionPath") for step in scope.get("operations", [scope])):
             return "full"
         return "source"
-    if profile == "staged" and ("sourceOperation" in inputs or "sourceSequence" in inputs):
+    if profile in ("staged", "composed") and ("sourceOperation" in inputs or "sourceSequence" in inputs):
         from operations_profile import bound_choices
         operations = inputs["sourceSequence"] if "sourceSequence" in inputs else [inputs["sourceOperation"]]
         catalog = {row["capability"]: row for row in inputs["capabilityCatalog"]}
@@ -546,9 +549,12 @@ def generate(model, profile):
     if payload["schema"] != "command-reasoning/v2" or payload["model"] != model_id:
         raise ValueError("Provider protocol or GGUF digest changed.")
     profile = authored_profile(profile, payload["input"])
-    llm = Llama(model_path=str(model), n_ctx=16384, n_threads=min(4, os.cpu_count() or 1),
+    llm = Llama(model_path=str(model), n_ctx=8192 if profile == "composed" else 16384, n_threads=min(4, os.cpu_count() or 1),
                 n_threads_batch=min(4, os.cpu_count() or 1), verbose=False)
-    if profile == "staged":
+    if profile == "composed":
+        from composed_profile import composed_completion
+        result, usage, request_id = composed_completion(llm, payload)
+    elif profile == "staged":
         result, usage, request_id = structured_workflow_completion(llm, payload)
     else:
         dialogue = None
@@ -595,9 +601,9 @@ def main():
     setup.add_argument("--out", type=Path, default=default_config)
     inference = commands.add_parser("generate")
     inference.add_argument("model", type=Path)
-    setup.add_argument("--profile", choices=("full", "operations", "bindings", "bindings-v3", "staged"),
+    setup.add_argument("--profile", choices=("full", "operations", "bindings", "bindings-v3", "staged", "composed"),
                        help="Defaults to operations for a downloaded example and full for an existing model file")
-    inference.add_argument("--profile", choices=("full", "operations", "bindings", "bindings-v3", "staged"), default="full")
+    inference.add_argument("--profile", choices=("full", "operations", "bindings", "bindings-v3", "staged", "composed"), default="full")
     args = parser.parse_args()
     try:
         if args.command == "configure":

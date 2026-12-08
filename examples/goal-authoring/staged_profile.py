@@ -76,6 +76,7 @@ def block():
 class StagedDialogue(OperationDialogue):
     def __init__(self, payload):
         super().__init__(payload)
+        self.localized_terms = {}
         self.choices = {choice.selector["capability"]: choice for choice in self.catalog.values()}
         self.actions = {action["uses"]: action for action in self.inputs["moduleBindings"]}
         for choice in bound_choices(self.capabilities, self.actions.values()):
@@ -93,6 +94,17 @@ class StagedDialogue(OperationDialogue):
         }
         if any("outputs" not in a or "literalKinds" not in a for a in self.actions.values()):
             raise ValueError("The staged profile needs the compiler's typed action inventory.")
+
+    def argument_value(self, choice, key, ref):
+        if isinstance(ref, dict) and ref.keys() == {"sourceTerm"}:
+            entry = self.capabilities[choice.selector["capability"]]
+            if key not in entry.get("localizableParams", ()) or choice.selector.get("uses"):
+                raise ValueError("A normalized semantic term cannot identify an external operand.")
+            source = self.arguments.resolve({"quote": ref["sourceTerm"]})
+            if source not in self.localized_terms:
+                raise ValueError("The semantic term has no independent source interpretation.")
+            return self.validate_value(choice, key, self.localized_terms[source])
+        return super().argument_value(choice, key, ref)
 
     def schema(self):
         operation = record({"do": {"enum": list(self.choices)}, "for": TEXT})
@@ -303,7 +315,7 @@ class OperationFields:
         messages[-1]["content"] += "\nOperation to bind:\n" + json.dumps(focus, ensure_ascii=False)
         return messages
 
-    def reply(self, fields):
+    def reply(self, fields, *, system_config=None):
         if outcome := terminal(fields, self.dialogue.arguments.texts):
             return outcome
         if not isinstance(fields, dict) or fields.keys() != self.slots.keys():
@@ -339,7 +351,10 @@ class OperationFields:
             if "uses" in choice.selector:
                 node["uses"] = choice.selector["uses"]
                 params["system"] = "system_" + key
-                systems.append({"name": params["system"], "type": choice.selector["systemType"]})
+                system = {"name": params["system"], "type": choice.selector["systemType"]}
+                if system_config and key in system_config:
+                    system["config"] = system_config[key]
+                systems.append(system)
             materialized[key] = node
 
         def populate(group):
