@@ -19,6 +19,8 @@ class WorkflowDraft:
         self.iterate = composed
         self.terms = dialogue.localized_terms
         self.source_operands = {}
+        self.source_calls = {}
+        self.source_retries = {}
         self.handler_template = None
         # An available implementation is not evidence that the requester uses its system.
         # Resolve bindings from declared system or module names in the original inputs.
@@ -253,6 +255,8 @@ class WorkflowDraft:
                 if self.iterate and depth <= 1:
                     forms.append(literal(indent + "for ") + ' columns " in " rows ' + literal(":\n") + " " + block(depth + 1, retrying))
                 if "repeat" in self.controls and not retrying:
+                    for handle in self.source_retries:
+                        forms.append(literal(indent + "with " + handle + "():\n") + " " + block(depth + 1, True))
                     forms.append(literal(indent + "with retry(attempts=") +
                                  ' integer ", delay=" integer ' + literal("):\n") + " " + block(depth + 1, True))
                 if "failureHandler" in self.controls and not retrying:
@@ -330,6 +334,14 @@ class WorkflowDraft:
                 calls.append(literal(start) + " " + group + ' ")"')
             else:
                 calls.append(literal(start + ")"))
+        for name, route in self.source_calls.items():
+            if route.binding not in self.choices:
+                continue
+            if not route.slots:
+                calls.append(literal(name + "()"))
+                continue
+            argument = "(" + alternatives(route.slots) + ') "=" ' + copied
+            calls.append(literal(name + "(") + " " + argument + ' (", " ' + argument + ')* ")"')
         rules.append("invocation ::= " + " | ".join(calls))
         return "\n".join(rules)
 
@@ -398,6 +410,14 @@ class WorkflowDraft:
                 if self.iterate and isinstance(stmt, ast.For):
                     for row in records(stmt, self.dialogue.arguments):
                         result.extend(group(Substitution(row).statements(stmt.body), depth + 1, aliases.copy()))
+                elif handle := next((name for name in self.source_retries if self.manager(stmt, name)), None):
+                    call = stmt.items[0].context_expr
+                    if call.args or call.keywords:
+                        raise ValueError("A source-bound retry already has fixed bounds.")
+                    controls.add("repeat")
+                    attempts, delay = self.source_retries[handle]
+                    result.append({"retry": group(stmt.body, depth + 1, aliases),
+                                   "maxAttempts": attempts, "delaySeconds": delay})
                 elif self.manager(stmt, "retry"):
                     controls.add("repeat")
                     call = stmt.items[0].context_expr
@@ -432,6 +452,9 @@ class WorkflowDraft:
                     if not isinstance(call.func, ast.Name):
                         raise ValueError("Expected a catalog operation.")
                     name = call.func.id
+                    if name in self.source_calls:
+                        call = self.source_calls[name].expand(call)
+                        name = call.func.id
                     if name == "action" and len(call.args) == 1:
                         name = self.text(call.args[0])
                     elif call.args:

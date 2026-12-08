@@ -22,7 +22,7 @@ def inputs():
             "output_schema": {"oneOf": [{"properties": {"kind": {"const": "clarify"}}}]}}
 
 
-SCOPE = {"controls": []}
+SCOPE = {key: "absent" for key in (*ControlSelection.controls, ControlSelection.iteration)}
 
 
 def grammar_stub():
@@ -44,10 +44,10 @@ class Model:
 
 
 class CatalogAuthorTests(unittest.TestCase):
-    def complete(self, model, limit=200):
+    def complete(self, model, limit=200, payload=None):
         grammar = grammar_stub()
         with patch.dict(sys.modules, {"llama_cpp": types.SimpleNamespace(LlamaGrammar=grammar)}):
-            return catalog_completion(model, inputs(), limit)
+            return catalog_completion(model, payload or inputs(), limit)
 
     def test_repairs_missing_work_and_checks_the_actual_materialized_value(self):
         complete = 'v = SAMPLE(resource="node-blue")\nDELIVER(destination="observer", content=v)'
@@ -134,6 +134,28 @@ class CatalogAuthorTests(unittest.TestCase):
         manual = ControlSelection.project(draft, {}, {"controls": ["on-demand workflow start"]})
         response = manual.read('with on_demand_start():\n    SAMPLE(resource="node-blue")')
         self.assertEqual("MANUAL", response["normalizedIntent"]["triggers"][0]["type"])
+
+    def test_control_selection_requires_a_source_clause_for_each_active_control(self):
+        clauses = {"c1": "Stop on failure.", "c2": "On error report to observer."}
+        packet = {**SCOPE, "failure-only work": "c2"}
+        self.assertEqual({"controls": ["failure-only work"]}, ControlSelection.from_evidence(packet, clauses))
+        with self.assertRaises(ValueError):
+            ControlSelection.from_evidence({**packet, "bounded retry": "c9"}, clauses)
+
+    def test_optional_details_do_not_force_an_unnecessary_clarification(self):
+        model = Model(['question("What optional display text should be included?")',
+            '{"decision":"plan with supplied data"}', "Deliver to observer.", json.dumps(SCOPE),
+            'DELIVER(destination="observer")', '{"c1":"satisfied"}'], selected=("DELIVER",))
+        payload = inputs()
+        payload["input"]["request"]["userText"] = "Deliver to observer."
+        response, _, _ = self.complete(model, payload=payload)
+        self.assertEqual({"destination": "observer"}, response["normalizedIntent"]["workflows"][0]["body"][0]["params"])
+        model = Model(['question("Which instrument should be sampled?")', '{"decision":"essential information missing"}'],
+                      selected=("SAMPLE",))
+        payload["input"]["request"]["userText"] = "Sample an instrument."
+        response, _, _ = self.complete(model, payload=payload)
+        self.assertEqual("clarify", response["kind"])
+        self.assertIn("Which instrument", response["questions"][0]["question"])
 
     def test_only_a_unique_binding_with_a_supplied_public_endpoint_is_selected(self):
         payload = inputs()

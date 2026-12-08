@@ -59,7 +59,12 @@ reference still prevents the candidate from passing. A portable call that suppli
 a public endpoint can select a single compatible installed binding. Ambiguous
 bindings require further input from the author. Template
 substitutions require an exact source template and one supplied value for
-every named slot. Only declared public system inputs can receive configuration.
+every named slot. If a clause supplies an HTTP method, path and service address,
+the model can call that route through a uniquely matching installed binding.
+An explicit total-attempt limit and interval in one clause can be reused as a
+retry policy around the operations the model selects. Declaring a route or
+retry bound by itself schedules no work. Only declared public system inputs
+can receive configuration.
 
 To evaluate the generated workflows, use a fresh output directory:
 

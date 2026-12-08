@@ -1,0 +1,57 @@
+"""Source-declared service operations stay tied to their address, route, method, and public binding."""
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "examples/goal-authoring"))
+from catalog_author import RequestedOperations, catalog_draft
+from staged_profile import StagedDialogue
+
+
+def dialogue(text, *, ambiguous=False):
+    binding = {"uses": "survey.invoke", "capabilities": ["INVOKE"], "inputs": {"method": "text", "path": "text"},
+               "requiredInputs": ["method", "path"], "outputs": {"reading": "text"}, "requiredOutputs": [],
+               "requiredSystemConfig": {"survey": []}, "publicSystemInputs": {"survey": {"endpoint": "text"}},
+               "literalKinds": {"text": ["text"]}, "sensitiveInputs": [], "additionalParams": False,
+               "continuity": {"requires": [], "provides": []}}
+    capability = {"capability": "INVOKE", "requiredParams": ["path"], "optionalParams": ["method"],
+                  "description": "Invoke the service", "loweringStrategy": "standard",
+                  "bindingOnlyParams": [], "requiredDesignQuestions": []}
+    return StagedDialogue({"input": {"request": {"userText": text, "context": {}, "mode": "DRAFT"}, "userAnswers": [],
+        "previousResponse": None, "compilerFeedback": None, "capabilityCatalog": [capability],
+        "moduleBindings": [binding, {**binding, "uses": "other.invoke"}] if ambiguous else [binding]},
+        "output_schema": {"oneOf": [{"properties": {"kind": {"const": "clarify"}}}]}})
+
+
+class SourceHttpTests(unittest.TestCase):
+    text = ("The service https://survey.example.test accepts HEAD /samples/{station}?depth=3 and "
+            "POST /samples/{station}/commit. Check reef-9 and reef-3.")
+
+    def test_expanded_calls_preserve_method_query_host_and_record_identity(self):
+        d = dialogue(self.text)
+        draft = catalog_draft(d)
+        source = 'for station in ["reef-9", "reef-3"]:\n    route2(station=station)\n    route1(station)'
+        proposal = draft.read(source)["normalizedIntent"]
+        rows = proposal["workflows"][0]["body"]
+        self.assertEqual(["POST", "HEAD"] * 2, [row["params"]["method"] for row in rows])
+        self.assertEqual(["/samples/reef-9/commit", "/samples/reef-9?depth=3",
+                          "/samples/reef-3/commit", "/samples/reef-3?depth=3"], [row["params"]["path"] for row in rows])
+        self.assertTrue(all(row["uses"] == "survey.invoke" for row in rows))
+        self.assertEqual([{"endpoint": "https://survey.example.test"}] * 4, [s["config"] for s in proposal["systems"]])
+        inventory = RequestedOperations(d)
+        self.assertEqual({"INVOKE"}, inventory.read({"operations": ["route2", "route1"]}))
+        inventory.check(proposal, {"INVOKE"})
+
+    def test_ambiguous_endpoint_or_adapter_and_unbound_slots_are_never_guessed(self):
+        self.assertFalse(catalog_draft(dialogue(self.text, ambiguous=True)).source_calls)
+        self.assertFalse(catalog_draft(dialogue(self.text.replace("accepts", "or https://other.example.test accepts"))).source_calls)
+        draft = catalog_draft(dialogue(self.text))
+        for program in ('route1()', 'route1(other="reef-9")', 'route1(station="new-device")'):
+            with self.subTest(program=program), self.assertRaises(ValueError):
+                draft.read(program)
+
+    def test_advertising_a_service_route_does_not_schedule_it(self):
+        draft = catalog_draft(dialogue(self.text))
+        body = draft.read('route1(station="reef-3")')["normalizedIntent"]["workflows"][0]["body"]
+        self.assertEqual(1, len(body))
+        self.assertEqual("HEAD", body[0]["params"]["method"])

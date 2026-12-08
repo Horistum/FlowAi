@@ -4,12 +4,17 @@ import re
 from dataclasses import replace
 
 from operations_profile import record
+from source_http import source_requests
+from source_retry import source_retries
 from staged_profile import ClauseSelection, StagedDialogue
 from workflow_draft import WorkflowDraft
 
 
 def catalog_draft(dialogue):
     draft = WorkflowDraft(dialogue, selected_bindings=dialogue.choices, composed=True, source_review=True)
+    clauses = ClauseSelection(dialogue).clauses
+    draft.source_calls = source_requests(dialogue, clauses.values())
+    draft.source_retries = source_retries(clauses)
     for name, choice in list(draft.choices.items()):
         if choice.selector.get("uses"):
             continue
@@ -39,6 +44,13 @@ def instructions(draft, roles=None):
             result = "no data" if gate else "single value (use the variable itself)"
             description = draft.dialogue.capabilities[name]["description"]
             rows.append(f"{name}({', '.join(fields)}) -> {result}. {description}")
+    routes = [route.describe(name) for name, route in draft.source_calls.items() if route.binding in draft.choices]
+    if routes:
+        rows.extend(["Source-declared requests: use these calls with named template slots to invoke the listed endpoints.", *routes])
+    if draft.source_retries and "repeat" in draft.controls:
+        rows.append("For the explicitly stated retry quantities, use the matching source-bound control:")
+        rows.extend(f"with {name}(): means {count} total attempts, {delay} seconds between attempts"
+                    for name, (count, delay) in draft.source_retries.items())
     return """Write only a short Python-shaped declarative workflow. Calls are executed in order, and a failure
 stops the sequence. Use only the installed signatures below. Use portable operations for semantic work and
 concrete actions for a requested mechanism, protocol or checkout. Use separate calls for approval and for
@@ -70,6 +82,7 @@ Catalog signatures (? means optional):
 
 def interpretation_messages(draft):
     rows = [f"{name}({', '.join(choice.fields)})" for name, choice in draft.choices.items()]
+    rows.extend(route.describe(name) for name, route in draft.source_calls.items() if route.binding in draft.choices)
     prompt = (
         "Write a concise executable specification in plain English. For each requested action begin a line "
         "with the exact installed catalog name followed by parentheses containing only the role names that "
@@ -89,6 +102,11 @@ def interpreted_roles(draft, description):
     roles = {}
     for line in description.splitlines():
         match = re.match(r"^\s*(?:[-*]|\d+\.)?\s*`?([A-Za-z][\w./@-]*)\s*\(([^()]*)\)", line)
+        if match and match[1] in draft.source_calls:
+            route = draft.source_calls[match[1]]
+            if route.binding in draft.choices:
+                roles.setdefault(route.binding, set()).update(("method", "path"))
+            continue
         if match and match[1] not in draft.choices:
             # A partial vocabulary could hide a requested operation from the next authoring pass.
             return {}
@@ -105,13 +123,40 @@ class RequestedOperations:
     def __init__(self, dialogue):
         self.catalog = dialogue.capabilities
         self.dialogue = dialogue
+        self.routes = source_requests(dialogue, ClauseSelection(dialogue).clauses.values())
+        self.labels = {name: name for name in self.catalog}
+        words = set(re.findall(r"[^\W_]+", "\n".join(dialogue.arguments.texts).casefold()))
+        semantic_names = {name.casefold() for name in self.catalog}
+        route_bindings = {route.binding for route in self.routes.values()}
+        for name, choice in dialogue.choices.items():
+            uses = choice.selector.get("uses")
+            if not uses:
+                continue
+            terms = {uses.partition(".")[0].casefold(), choice.selector["systemType"].casefold()} - semantic_names
+            if name in route_bindings or any(term in words for term in terms):
+                self.labels[name] = choice.selector["capability"]
+        self.labels.update({name: route.capability for name, route in self.routes.items()})
+        self.bindings = set()
 
     def schema(self):
-        return record({"operations": {"type": "array", "items": {"enum": list(self.catalog)},
-                                      "maxItems": min(32, len(self.catalog))}})
+        return record({"operations": {"type": "array", "items": {"enum": list(self.labels)},
+                                      "maxItems": min(32, len(self.labels))}})
 
     def messages(self):
-        definitions = "\n".join(f"{name}: {row['description']}" for name, row in self.catalog.items())
+        rows = [f"{name}: {row['description']}" for name, row in self.catalog.items()]
+        for name in self.labels:
+            if name in self.catalog:
+                continue
+            if name in self.routes:
+                rows.append(self.routes[name].describe(name))
+            else:
+                choice = self.dialogue.choices[name]
+                rows.append(f"{name}: installed {self.labels[name]} using {', '.join(choice.fields)}")
+        definitions = "\n".join(rows)
+        if self.routes:
+            definitions += ("\nThe route entries implement the service operations in the request. Select the "
+                            "route names for those calls plus any other independently requested work. The "
+                            "business effects of those service calls do not require extra workflow steps.")
         return self.dialogue.conversation(
             'Return {"operations":[...]} listing ONLY the capability names actually requested, in execution order. '
             "Include each name once, even if an operation repeats. The answer is usually a small subset of the "
@@ -126,9 +171,11 @@ class RequestedOperations:
         if not isinstance(answer, dict) or answer.keys() != {"operations"} or not isinstance(answer["operations"], list):
             raise ValueError("Incomplete source operation inventory.")
         operations = answer["operations"]
-        if any(not isinstance(name, str) or name not in self.catalog for name in operations):
+        if any(not isinstance(name, str) or name not in self.labels for name in operations):
             raise ValueError("Unexpected operation in the source inventory.")
-        return set(operations)
+        self.bindings = {self.routes[name].binding if name in self.routes else name
+                         for name in operations if name not in self.catalog}
+        return {self.labels[name] for name in operations}
 
     def gate_evidence(self, clauses):
         gates = [name for name, row in self.catalog.items() if row.get("loweringStrategy") == "approval-gate"]
@@ -144,15 +191,19 @@ class RequestedOperations:
             "The clauses are " + json.dumps(clauses, ensure_ascii=False))
         return schema, messages
 
-    @staticmethod
-    def check(intent, selected):
+    def check(self, intent, selected):
         def walk(group):
             for node in group:
                 if node["kind"] == "operation":
-                    yield node["capability"]
+                    yield node
                 for key in ("body", "then", "otherwise", "onFailure"):
                     yield from walk(node.get(key, ()))
-        seen = {name for flow in intent["workflows"] for name in walk(flow["body"])}
+        nodes = [node for flow in intent["workflows"] for node in walk(flow["body"])]
+        seen = {node["capability"] for node in nodes}
+        wanted = {self.dialogue.choices[name].selector["uses"] for name in self.bindings}
+        missing = wanted - {node.get("uses") for node in nodes}
+        if missing:
+            raise ValueError(f"Use the requested installed operations: {sorted(missing)}.")
         if seen != selected:
             raise ValueError(f"Source operations missing: {sorted(selected - seen)}. Extra operations: {sorted(seen - selected)}.")
 
@@ -163,21 +214,29 @@ class ControlSelection:
     iteration = "per-record procedure"
 
     @classmethod
-    def schema(cls):
-        return record({"controls": {"type": "array", "items": {"enum": [*cls.controls, cls.iteration]},
-                                    "maxItems": len(cls.controls) + 1}})
+    def evidence(cls, dialogue, clauses):
+        meanings = {
+            "on-demand workflow start": "An explicit request to launch this entire run manually.",
+            "bounded retry": "Repeating work after an unsuccessful attempt, with a stated maximum.",
+            "failure-only work": "An action or independent continuation specifically required on error or exhaustion.",
+            "returned boolean branch": "Choosing work by the value of a guaranteed Boolean result. Ordinary success sequencing is implicit.",
+            cls.iteration: "Applying one procedure independently to multiple supplied records.",
+        }
+        options = [*clauses, "absent"]
+        schema = record({key: {"enum": options} for key in meanings})
+        messages = dialogue.conversation("Identify where each workflow control is requested. For each control, "
+            "choose its strongest supporting source clause, or absent when no clause requests it. "
+            "Human approval inside a run is an operation. A timeout alone does not repeat an operation. "
+            "Stopping a failed sequence alone needs no additional work.\n" +
+            json.dumps(meanings, ensure_ascii=False) + "\nOriginal clauses: " + json.dumps(clauses, ensure_ascii=False))
+        return schema, messages
 
-    @staticmethod
-    def messages(dialogue):
-        return dialogue.conversation(
-            'Return {"controls":[]} for an ordinary sequence, including one with a human approval. List only '
-            "additional control constructs explicitly required. An on-demand workflow start is an expressly manual "
-            "launch of the entire workflow. In-run approval does not specify a launch. A bounded retry repeats "
-            "work after failure with an explicit limit. Extra work on error includes sending a notification only "
-            "on failure or exhaustion. Simply stopping or skipping later work on failure is ordinary stop. "
-            "An ordered next operation after success is ordinary sequence. A boolean result branch requires an "
-            "explicit choice based on returned data. Several source records means applying the same procedure to "
-            "different supplied objects, not retrying the same object.")
+    @classmethod
+    def from_evidence(cls, packet, clauses):
+        if (not isinstance(packet, dict) or packet.keys() != (cls.controls.keys() | {cls.iteration})
+                or any(not isinstance(value, str) or value not in {*clauses, "absent"} for value in packet.values())):
+            raise ValueError("Invalid source control evidence.")
+        return {"controls": [control for control, value in packet.items() if value != "absent"]}
 
     @classmethod
     def project(cls, draft, roles, packet):
@@ -187,6 +246,14 @@ class ControlSelection:
         narrowed = catalog_draft(draft.dialogue)
         narrowed.choices = dict(draft.choices)
         if roles:
+            roles = {name: set(fields) for name, fields in roles.items()}
+            selected_caps = {draft.choices[name].selector["capability"] for name in roles}
+            for name, choice in draft.choices.items():
+                if choice.selector["capability"] not in selected_caps:
+                    roles[name] = set(choice.fields)
+            for route in draft.source_calls.values():
+                if route.capability in selected_caps and route.binding in draft.choices:
+                    roles.setdefault(route.binding, set()).update(("method", "path"))
             narrowed.choices = {
                 name: replace(choice, fields={field: kind for field, kind in choice.fields.items()
                                               if field in choice.required or field in roles[name]})
@@ -196,6 +263,22 @@ class ControlSelection:
             narrowed.controls.discard("dataBranch")
         narrowed.iterate = cls.iteration in packet["controls"]
         return narrowed
+
+
+def terminal_review(draft, proposal):
+    """Distinguish a genuine missing decision from a generated request for optional information."""
+    decisions = ["essential information missing", "unsupported operation", "plan with supplied data"]
+    schema = record({"decision": {"enum": decisions}})
+    catalog = {name: {"required": list(choice.required), "optional": sorted(choice.fields.keys() - set(choice.required))}
+               for name, choice in draft.choices.items()}
+    messages = draft.dialogue.conversation("Decide whether the original request actually needs a user decision, "
+        "or needs work unavailable in the installed catalog. A required argument may already be supplied in the "
+        "request or by a preceding result. Omit unused optional arguments. Preserve genuine ambiguity about the "
+        "desired behavior and missing essential information. This is the catalog and its mandatory arguments: " +
+        json.dumps(catalog, ensure_ascii=False))
+    messages[-1] = {**messages[-1], "content": messages[-1]["content"] + "\nProposed reason for stopping: " +
+                    json.dumps(proposal, ensure_ascii=False)}
+    return schema, messages
 
 
 class LiteralReview:
@@ -327,10 +410,25 @@ def catalog_completion(llm, payload, output_tokens):
             if (not isinstance(gates, dict) or gates.keys() != gate_schema["properties"].keys()
                     or any(clause != "none" and clause not in review.clauses for clause in gates.values())):
                 raise ValueError("Invalid source approval evidence.")
+            selected.difference_update(gates)
             selected.update(name for name, clause in gates.items() if clause != "none")
-        draft.choices = {name: choice for name, choice in draft.choices.items() if choice.selector["capability"] in selected}
-        original = dialogue.conversation(instructions(draft))
-        messages = original
+            selection.bindings = {name for name in selection.bindings
+                                  if dialogue.choices[name].selector["capability"] in selected}
+        draft.choices = {name: choice for name, choice in draft.choices.items()
+                         if name in selection.labels and choice.selector["capability"] in selected}
+        scope = None
+        def read_scope():
+            schema, prompts = ControlSelection.evidence(dialogue, review.clauses)
+            grammar = LlamaGrammar.from_json_schema(json.dumps(schema), verbose=False)
+            packet = json.loads(ask(prompts, 180, grammar=grammar))
+            return ControlSelection.from_evidence(packet, review.clauses)
+
+        initial = draft
+        if draft.source_calls:
+            scope = read_scope()
+            initial = ControlSelection.project(draft, {}, scope)
+            decoding = {"grammar": LlamaGrammar.from_string(initial.grammar(), verbose=False)}
+        messages = dialogue.conversation(instructions(initial))
         review_grammar = LlamaGrammar.from_json_schema(json.dumps(review.schema()), verbose=False)
         for attempt in range(3):
             program = ask(messages, 1200, **decoding)
@@ -339,6 +437,15 @@ def catalog_completion(llm, payload, output_tokens):
                 optional = {}
                 proposal = draft.read(program, optional_literals=optional)
                 if not proposal.get("normalizedIntent"):
+                    if not selected:
+                        return proposal, usage, request_id
+                    schema, audit = terminal_review(draft, proposal)
+                    audit_grammar = LlamaGrammar.from_json_schema(json.dumps(schema), verbose=False)
+                    decision = json.loads(ask(audit, 36, grammar=audit_grammar))
+                    if decision == {"decision": "plan with supplied data"}:
+                        raise ValueError("The request supplies the essential information. Omit unnecessary optional fields.")
+                    if decision not in ({"decision": "essential information missing"}, {"decision": "unsupported operation"}):
+                        raise ValueError("Invalid source decision about the missing information.")
                     return proposal, usage, request_id
                 selection.check(proposal["normalizedIntent"], selected)
                 if optional:
@@ -363,8 +470,8 @@ def catalog_completion(llm, payload, output_tokens):
                     raise ValueError("No supported operation was identified in the request.") from error
                 if not description:
                     description = ask(interpretation_messages(draft), 360)
-                    scope_grammar = LlamaGrammar.from_json_schema(json.dumps(ControlSelection.schema()), verbose=False)
-                    scope = json.loads(ask(ControlSelection.messages(dialogue), 140, grammar=scope_grammar))
+                    if scope is None:
+                        scope = read_scope()
                     roles = interpreted_roles(draft, description)
                 else:
                     # Widen field and operation suggestions after an unsuccessful repair.
