@@ -22,7 +22,7 @@ def inputs():
             "output_schema": {"oneOf": [{"properties": {"kind": {"const": "clarify"}}}]}}
 
 
-SCOPE = {key: values[0] for key, values in ControlSelection.fields.items()}
+SCOPE = {"controls": []}
 
 
 def grammar_stub():
@@ -32,7 +32,7 @@ def grammar_stub():
 
 class Model:
     def __init__(self, replies, selected=("SAMPLE", "DELIVER")):
-        inventory = {name: "requested" if name in selected else "absent" for name in ("SAMPLE", "DELIVER")}
+        inventory = {"operations": list(selected)}
         self.replies = iter([json.dumps(inventory), *replies])
         self.calls = []
 
@@ -92,24 +92,46 @@ class CatalogAuthorTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             draft.read('DELIVER(destination="unlisted recipient")', optional_literals={})
 
+    def test_only_a_visible_result_can_replace_an_unresolved_optional_value(self):
+        source = inputs()
+        draft = catalog_draft(StagedDialogue(source))
+        program = 'live = SAMPLE(resource="node-blue")\nDELIVER(destination="observer", content="fabricated report")'
+        optional = {}
+        draft.read(program, optional_literals=optional)
+        self.assertEqual({"s1": "SAMPLE"}, optional["s2", "content"]["results"])
+        model = Model([program, '{"s2.content":"use s1"}', '{"c1":"satisfied","c2":"satisfied"}'])
+        response, _, _ = self.complete(model)
+        body = response["normalizedIntent"]["workflows"][0]["body"]
+        self.assertEqual("ref:" + body[0]["id"], body[1]["params"]["content"])
+
+    def test_unresolved_display_can_use_only_an_actual_quoted_literal(self):
+        source = inputs()
+        source["input"]["request"]["userText"] = 'Deliver "Read with care" to observer.'
+        model = Model(['DELIVER(destination="observer", content="invented text")',
+                       '{"s1.content":"literal 1"}', '{"c1":"satisfied"}'], selected=("DELIVER",))
+        with patch.dict(sys.modules, {"llama_cpp": types.SimpleNamespace(LlamaGrammar=grammar_stub())}):
+            response, _, _ = catalog_completion(model, source, 200)
+        step = response["normalizedIntent"]["workflows"][0]["body"][0]
+        self.assertEqual("Read with care", step["params"]["content"])
+
     def test_a_fluent_candidate_cannot_add_an_unrequested_capability(self):
         dialogue = StagedDialogue(inputs())
         inventory = RequestedOperations(dialogue)
-        selected = inventory.read({"SAMPLE": "absent", "DELIVER": "requested"})
+        selected = inventory.read({"operations": ["DELIVER"]})
         intent = catalog_draft(dialogue).read('SAMPLE(resource="node-blue")\nDELIVER(destination="observer")')["normalizedIntent"]
         with self.assertRaisesRegex(ValueError, "Extra operations"):
             inventory.check(intent, selected)
 
     def test_retry_and_record_iteration_are_independent_source_decisions(self):
         draft = catalog_draft(StagedDialogue(inputs()))
-        projection = ControlSelection.project(draft, {}, {**SCOPE, "retry": "bounded retry", "failure": "extra work on error"})
+        projection = ControlSelection.project(draft, {}, {"controls": ["bounded retry", "failure-only work"]})
         grammar = projection.grammar()
         self.assertIn("with retry", grammar)
         self.assertIn("except Failure", grammar)
         self.assertNotIn('"for "', grammar)
         self.assertNotIn("on_demand_start", grammar)
         self.assertNotIn('variable ("."', grammar)
-        manual = ControlSelection.project(draft, {}, {**SCOPE, "start": "on demand"})
+        manual = ControlSelection.project(draft, {}, {"controls": ["on-demand workflow start"]})
         response = manual.read('with on_demand_start():\n    SAMPLE(resource="node-blue")')
         self.assertEqual("MANUAL", response["normalizedIntent"]["triggers"][0]["type"])
 

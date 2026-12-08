@@ -333,7 +333,7 @@ class WorkflowDraft:
         rules.append("invocation ::= " + " | ".join(calls))
         return "\n".join(rules)
 
-    def read(self, text, *, optional_literals=None, omit_optional=frozenset()):
+    def read(self, text, *, optional_literals=None, reviewed_literals=None):
         # Fences are a presentation choice. Never extract a program from surrounding prose.
         text = text.strip()
         fence = re.fullmatch(r'```(?:python)?\s*\n(.*?)\n```', text, re.DOTALL)
@@ -457,6 +457,12 @@ class WorkflowDraft:
                             errors.append(f"{name} has no field {field!r}.")
                             continue
                         value = self.value(expr, aliases)
+                        if reviewed_literals is not None and (key, field) in reviewed_literals:
+                            if field in choice.required or value.keys() != {"quote"}:
+                                raise ValueError("Only optional literal arguments may be rebound by source review.")
+                            value = reviewed_literals[key, field]
+                            if value is None:
+                                continue
                         if ("parts" in value and self.display_roles.get((name, field)) in
                                 {"notificationSubject", "notificationBody"}):
                             value = self.display_interpolation(value)
@@ -484,10 +490,6 @@ class WorkflowDraft:
                                         # for independent field review. A supplied but ill-typed value still fails.
                                         continue
                                 errors.append(f"{name}.{field} needs an exact supplied value. Omit an unspecified optional field.")
-                        if (key, field) in omit_optional:
-                            if field in choice.required or value.keys() != {"quote"}:
-                                raise ValueError("Only optional literal arguments may be excluded by source review.")
-                            continue
                         params[field] = value
                     occurrences[name] += 1
                     if anchor is not None and occurrences[name] != anchor:
@@ -535,7 +537,14 @@ class WorkflowDraft:
             errors.append(f"Expected controls {sorted(self.controls)} but found {sorted(controls)}.")
         if errors:
             raise ValueError(" ".join(dict.fromkeys(errors)))
-        return OperationFields(self.dialogue, outline, bound=True).reply(fields, system_config=system_config)
+        plan = OperationFields(self.dialogue, outline, bound=True)
+        if optional_literals is not None:
+            for (key, field), row in optional_literals.items():
+                slot = plan.slots[key]
+                if "value" not in row:
+                    row["results"] = {ref: plan.slots[ref.partition(".")[0]].choice.selector["capability"]
+                                      for ref in plan.sources(slot, field)}
+        return plan.reply(fields, system_config=system_config)
 
     def endpoint_binding(self, name, portable, call):
         """Resolve a unique compatible action only when the call itself supplies its public endpoint."""
