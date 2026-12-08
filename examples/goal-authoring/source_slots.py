@@ -24,7 +24,12 @@ def needs_source_binding(plan, fields, optional):
             if isinstance(literal, str):
                 roles.setdefault(literal, set()).add(field)
     uses_result = any("from" in value for args in fields.values() for value in args.values())
-    return (uses_result and bool(named_values(plan.dialogue.arguments) - roles.keys())
+    ambiguous_edges = any(
+        field in plan.dialogue.capabilities[slot.choice.selector["capability"]].get("authoringAliases", {})
+        and value.get("from") in slot.sources
+        and any(other != field and value["from"] in plan.sources(slot, other) for other in slot.choice.fields)
+        for key, slot in plan.slots.items() for field, value in fields[key].items())
+    return (ambiguous_edges or uses_result and bool(named_values(plan.dialogue.arguments) - roles.keys())
             or any(len(names) > 1 for names in roles.values())
             or any(row.get("quantities") or row.get("unavailableResult") or row.get("incompleteComposition")
                    for row in optional.values()))
@@ -76,27 +81,31 @@ def apply_results(slot, key, packet, bindings):
 
 
 def bind_source_slots(draft, layout, clauses, ask):
+    names = {key: slot.choice.selector["capability"] for key, slot in layout.slots.items()}
+    if all(slot.evidence for slot in layout.slots.values()):
+        # A structured outline has already chosen the source clause for every occurrence.
+        evidence = {key: slot.evidence for key, slot in layout.slots.items()}
+    else:
+        schema = record({key: {"enum": [*clauses, "unresolved"]} for key in names})
+        anchor_messages = draft.dialogue.conversation(
+            "Identify the exact source clause that requests each operation occurrence in this sequence. A later "
+            "reference to an action is not its instruction. Use unresolved when there is no such clause. "
+            "Operation occurrences: " + json.dumps(names) + "; clauses: " + json.dumps(clauses, ensure_ascii=False))
+        anchors = ask(anchor_messages, schema, 32 + 12 * len(names), "operation source alignment")
+        if (not isinstance(anchors, dict) or anchors.keys() != names.keys()
+                or any(not isinstance(value, str) or value not in {*clauses, "unresolved"} for value in anchors.values())):
+            raise ValueError("Invalid source alignment for workflow operations.")
+        if "unresolved" in anchors.values():
+            raise ValueError("An operation in the workflow lacks a source instruction.")
+        evidence = {key: clauses[clause] for key, clause in anchors.items()}
+    if len({(names[key], clause) for key, clause in evidence.items()}) != len(names):
+        return None  # Multiple occurrences in the same clause need finer source anchors.
     plan = copy(layout)
-    plan.slots = {key: replace(slot, choice=draft.choices[slot.choice.selector["capability"]])
+    choices = {tuple(sorted(choice.selector.items())): choice for choice in draft.choices.values()}
+    plan.slots = {key: replace(slot, choice=choices[tuple(sorted(slot.choice.selector.items()))], evidence=evidence[key])
                   for key, slot in layout.slots.items()}
-    names = {key: slot.choice.selector["capability"] for key, slot in plan.slots.items()}
-    schema = record({key: {"enum": [*clauses, "unresolved"]} for key in names})
-    anchor_messages = draft.dialogue.conversation(
-        "Identify the exact source clause that requests each operation occurrence in this sequence. A later "
-        "reference to an action is not its instruction. Use unresolved when there is no such clause. "
-        "Operation occurrences: " + json.dumps(names) + "; clauses: " + json.dumps(clauses, ensure_ascii=False))
-    anchors = ask(anchor_messages, schema, 32 + 12 * len(names), "operation source alignment")
-    if (not isinstance(anchors, dict) or anchors.keys() != names.keys()
-            or any(not isinstance(value, str) or value not in {*clauses, "unresolved"} for value in anchors.values())):
-        raise ValueError("Invalid source alignment for workflow operations.")
-    if "unresolved" in anchors.values():
-        raise ValueError("An operation in the workflow lacks a source instruction.")
-    if len({(names[key], clause) for key, clause in anchors.items()}) != len(anchors):
-        # Distinct repeated operations in a compound clause need occurrence-level evidence.
-        return None
     result_roles, result_only, literal_evidence = {}, set(), {}
     for key, slot in plan.slots.items():
-        slot.evidence = clauses[anchors[key]]
         if not slot.sources:
             continue
         kinds = ["supplied operands", "runtime result", "both kinds of data"]
@@ -116,7 +125,9 @@ def bind_source_slots(draft, layout, clauses, ask):
             if bindings:
                 result_roles[key] = bindings
                 if answer["source"] == "runtime result":
-                    result_only.add(key)
+                    evidence = GroundedArguments({"request": {"userText": slot.evidence, "context": {}}, "userAnswers": []})
+                    if not named_values(evidence):
+                        result_only.add(key)
             else:
                 # The two source decisions disagree. A fixed input is admissible only
                 # if independent binding recovers an explicit identifier from THIS instruction.
@@ -133,7 +144,15 @@ def bind_source_slots(draft, layout, clauses, ask):
         if key in result_only:
             packet = {key: {"bindings": []} if slot.optional_only else {}}
         else:
-            packet = ask(binder.messages(), binder.schema(), 200, "source argument binding")
+            # Result roles are already fixed. Ask only for literal operands, then
+            # put back the true source scope before validating the complete plan.
+            sources = slot.sources
+            try:
+                if key in result_roles:
+                    slot.sources = {}
+                packet = ask(binder.messages(), binder.schema(), 200, "source argument binding")
+            finally:
+                slot.sources = sources
         if key in result_roles:
             packet = apply_results(slot, key, packet, result_roles[key])
         response = binder.accept(packet)

@@ -261,6 +261,22 @@ class CatalogAuthorTests(unittest.TestCase):
         self.assertEqual({"reading": "ref:s1"}, second["params"])
         self.assertEqual(["s1"], second["requires"])
 
+    def test_named_target_and_returned_observation_bind_to_different_inputs(self):
+        payload = inputs()
+        payload["input"]["request"]["userText"] = (
+            "Sample site-blue. Inspect site-blue against the value returned from sampling.")
+        target = payload["input"]["capabilityCatalog"][1]
+        target.update(capability="INSPECT", requiredParams=[], optionalParams=["object", "item", "expected"],
+                      authoringAliases={"object": ["item"]})
+        model = Model(['v = SAMPLE(resource="site-blue")\nINSPECT(object=v)',
+                       '{"s1":"c1","s2":"c2"}', '{"source":"runtime result"}', '{"s1":"expected"}',
+                       '{"s1":{"resource":"site-blue"}}',
+                       '{"s2":{"bindings":[{"field":"object","value":{"quote":"site-blue"}}]}}',
+                       '{"c1":"satisfied","c2":"satisfied"}'], selected=("SAMPLE", "INSPECT"))
+        response, _, _ = self.complete(model, payload=payload)
+        observed = response["normalizedIntent"]["workflows"][0]["body"]
+        self.assertEqual({"object": "site-blue", "expected": "ref:" + observed[0]["id"]}, observed[1]["params"])
+
     def test_an_unselected_producer_needs_a_verifiable_literal_in_the_consumers_own_clause(self):
         payload = inputs()
         payload["input"]["request"]["userText"] = "Sample node-blue. Afterwards deliver to courier-42."

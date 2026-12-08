@@ -4,6 +4,9 @@ import re
 from dataclasses import replace
 
 from operations_profile import record
+from protected_sequence import protected_sequence
+from record_procedure import record_procedure
+from retry_procedure import retry_procedure
 from source_control_review import review_control_policy
 from source_http import RouteCoverage, source_requests
 from source_occurrences import reconcile_occurrences
@@ -510,8 +513,6 @@ def catalog_completion(llm, payload, output_tokens):
                 route = selection.routes[key]
                 selected.add(route.capability)
                 selection.bindings.add(route.binding)
-        draft.choices = {name: choice for name, choice in draft.choices.items()
-                         if name in selection.labels and choice.selector["capability"] in selected}
         scope = None
         def read_scope():
             schema, prompts = ControlSelection.evidence(dialogue, review.clauses)
@@ -519,13 +520,52 @@ def catalog_completion(llm, payload, output_tokens):
             packet = json.loads(ask(prompts, 180, phase="control selection", grammar=grammar))
             return ControlSelection.from_evidence(packet, review.clauses)
 
-        initial = draft
-        if draft.source_calls or draft.source_retries:
+        review_grammar = LlamaGrammar.from_json_schema(json.dumps(review.schema()), verbose=False)
+        def checked(proposal, operations):
+            selection.check(proposal["normalizedIntent"], operations)
+            verdict = ask(review.messages(proposal["normalizedIntent"]), 32 + 24 * len(review.clauses), phase="source review", grammar=review_grammar)
+            issues = review.corrections(json.loads(verdict))
+            if issues:
+                raise ValueError("Correct these source discrepancies: " + "\n".join(issues))
+            response = complete_full_proposal(proposal, dialogue.inputs["request"])
+            response["report"]["explanation"] = ["The model authored the workflow from the request and reviewed "
+                "its source meaning. The provider validated its operands and result scope. Confidence is unmeasured."]
+            return response, usage, request_id
+
+        bound_mechanisms = {name for name, cap in selection.labels.items()
+                            if name in dialogue.choices and dialogue.choices[name].selector.get("uses") and cap in selected}
+        if draft.source_calls or draft.source_retries or (len(selected) >= 3 and bound_mechanisms):
             scope = read_scope()
+        controls = set(scope["controls"]) if scope else set()
+        compact, operations = None, selected
+        compact_error = ""
+        try:
+            if "failure-only work" in controls:
+                if selection.routes and controls <= {ControlSelection.iteration, "failure-only work"}:
+                    compact = record_procedure(draft, selection, selected, structured)
+                elif bound_mechanisms and not selection.routes and controls <= {"failure-only work", "on-demand workflow start"}:
+                    compact = protected_sequence(draft, selection, selected, review.clauses,
+                                                 "on-demand workflow start" in controls, structured)
+                elif draft.source_retries and not selection.routes and not selection.bindings:
+                    supported = {"bounded retry", "failure-only work"}
+                    if len(draft.source_retries) > 1:
+                        supported.add(ControlSelection.iteration)
+                    if "bounded retry" in controls and controls <= supported:
+                        compact, operations = retry_procedure(draft, selected, review.clauses, structured) or (None, selected)
+            if compact is not None:
+                review_control_policy(compact, draft, review.clauses, structured)
+                return checked(compact, operations)
+        except ValueError as error:
+            compact_error = str(error)
+        draft.choices = {name: choice for name, choice in draft.choices.items()
+                         if name in selection.labels and choice.selector["capability"] in selected}
+        initial = draft
+        if scope is not None:
             initial = ControlSelection.project(draft, {}, scope)
             decoding = {"grammar": LlamaGrammar.from_string(initial.grammar(), verbose=False)}
         messages = dialogue.conversation(instructions(initial))
-        review_grammar = LlamaGrammar.from_json_schema(json.dumps(review.schema()), verbose=False)
+        if compact_error:
+            messages[-1]["content"] += "\nA source-checked outline was rejected: " + compact_error
         for attempt in range(3):
             try:
                 draft_limit = min(1200, 256 + len(review.clauses) * 70 + len(selected) * 60)
@@ -572,15 +612,7 @@ def catalog_completion(llm, payload, output_tokens):
                         proposal = draft.read(program, reviewed_literals=bindings)
                 proposal = reconcile_occurrences(proposal, dialogue, structured)
                 review_control_policy(proposal, draft, review.clauses, structured)
-                selection.check(proposal["normalizedIntent"], selected)
-                verdict = ask(review.messages(proposal["normalizedIntent"]), 32 + 24 * len(review.clauses), phase="source review", grammar=review_grammar)
-                issues = review.corrections(json.loads(verdict))
-                if issues:
-                    raise ValueError("Correct these source discrepancies: " + "\n".join(issues))
-                response = complete_full_proposal(proposal, dialogue.inputs["request"])
-                response["report"]["explanation"] = ["The model authored the workflow from the request and reviewed "
-                    "its source meaning. The provider validated its operands and result scope. Confidence is unmeasured."]
-                return response, usage, request_id
+                return checked(proposal, selected)
             except ValueError as error:
                 if attempt == 2:
                     raise

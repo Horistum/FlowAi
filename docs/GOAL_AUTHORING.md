@@ -81,6 +81,14 @@ must identify the same records across the selected routes. A compiler safety
 diagnostic can return a missing policy decision to the author using the
 installed catalog question.
 
+For bounded retries, the author can assign the repeated operation and the
+exhaustion handler to separate original clauses. The source supplies each
+region's total attempt limit and interval. A shared procedure over explicit
+service records can bind each template column once per row and use the same
+row on the ordinary and failure paths. A single protected sequence can use an
+installed action's typed output as the input of a later portable operation.
+Each form passes through the same operand validation, clause review and compiler.
+
 
 To evaluate the generated workflows, use a fresh output directory:
 
