@@ -109,9 +109,9 @@ def configure(args):
     version_label = "llama-cpp-python/" + backend
     profile = args.profile or ("operations" if args.download_example else "full")
     if profile != "full":
-        argv.extend(["--profile", profile])
+        argv.extend(["--profile", "composed-v2" if profile == "composed" else profile])
         version_label += "/" + {"operations": "operations-v2", "bindings": "bindings-v2",
-                                "bindings-v3": "bindings-v3", "staged": "staged-v6.3", "composed": "composed-v1"}[profile]
+                                "bindings-v3": "bindings-v3", "staged": "staged-v6.3", "composed": "composed-v2"}[profile]
     config = {"formatVersion": 1,
               "provider": {"id": "local-gguf", "model": model_id, "version": version_label,
                            "evidenceKind": "live", "credentialEnv": [],
@@ -392,10 +392,10 @@ def authored_profile(profile, inputs):
         return profile
     scope = inputs.get("infrastructureScope")
     if scope:
-        if profile in ("operations", "staged", "composed") and any(step.get("regionPath") for step in scope.get("operations", [scope])):
+        if profile in ("operations", "staged", "composed", "composed-v2") and any(step.get("regionPath") for step in scope.get("operations", [scope])):
             return "full"
         return "source"
-    if profile in ("staged", "composed") and ("sourceOperation" in inputs or "sourceSequence" in inputs):
+    if profile in ("staged", "composed", "composed-v2") and ("sourceOperation" in inputs or "sourceSequence" in inputs):
         from operations_profile import bound_choices
         operations = inputs["sourceSequence"] if "sourceSequence" in inputs else [inputs["sourceOperation"]]
         catalog = {row["capability"]: row for row in inputs["capabilityCatalog"]}
@@ -549,9 +549,12 @@ def generate(model, profile):
     if payload["schema"] != "command-reasoning/v2" or payload["model"] != model_id:
         raise ValueError("Provider protocol or GGUF digest changed.")
     profile = authored_profile(profile, payload["input"])
-    llm = Llama(model_path=str(model), n_ctx=8192 if profile == "composed" else 16384, n_threads=min(4, os.cpu_count() or 1),
+    llm = Llama(model_path=str(model), n_ctx=8192 if profile in ("composed", "composed-v2") else 16384, n_threads=min(4, os.cpu_count() or 1),
                 n_threads_batch=min(4, os.cpu_count() or 1), verbose=False)
-    if profile == "composed":
+    if profile == "composed-v2":
+        from catalog_author import catalog_completion
+        result, usage, request_id = catalog_completion(llm, payload, 4096)
+    elif profile == "composed":
         from composed_profile import composed_completion
         result, usage, request_id = composed_completion(llm, payload)
     elif profile == "staged":
@@ -603,7 +606,7 @@ def main():
     inference.add_argument("model", type=Path)
     setup.add_argument("--profile", choices=("full", "operations", "bindings", "bindings-v3", "staged", "composed"),
                        help="Defaults to operations for a downloaded example and full for an existing model file")
-    inference.add_argument("--profile", choices=("full", "operations", "bindings", "bindings-v3", "staged", "composed"), default="full")
+    inference.add_argument("--profile", choices=("full", "operations", "bindings", "bindings-v3", "staged", "composed", "composed-v2"), default="full")
     args = parser.parse_args()
     try:
         if args.command == "configure":

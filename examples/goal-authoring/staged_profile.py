@@ -335,7 +335,10 @@ class OperationFields:
                 if isinstance(value, dict) and set(value) == {"from"}:
                     ref = value["from"]
                     if ref not in self.sources(slot, field):
-                        raise ValueError(f"No compatible earlier result {ref!r} for {key}.{field}.")
+                        eligible = self.sources(slot, field)
+                        raise ValueError(f"No compatible earlier result {ref!r} for {key}.{field}. "
+                                         f"Visible compatible results: {', '.join(eligible) or 'none'}. "
+                                         "Portable results are whole values without a field suffix.")
                     producer = ref.partition(".")[0]
                     if producer not in prerequisites:
                         prerequisites.append(producer)

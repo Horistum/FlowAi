@@ -62,6 +62,18 @@ class ComposedAuthorTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.draft.read(self.program + '\nPUBLISH(recipient="day-shift", content=result1.reading)')
 
+    def test_source_record_interpolation_preserves_templates_and_named_columns(self):
+        program = self.program.replace("item1", "station").replace("item2", "reading")
+        program = program.replace('fill("/readings/{name}/{number}", name=station, number=reading)',
+                                  'f"/readings/{station}/{reading}"')
+        body = self.draft.read(program)["normalizedIntent"]["workflows"][0]["body"]
+        self.assertEqual(["/readings/tide-7/6", "/readings/wind-2/9"],
+                         [region["body"][0]["params"]["path"] for region in body])
+        for expr in ('f"/other/{station}/{reading}"', 'f"/readings/{station.upper()}/{reading}"',
+                     'f"/readings/{station!r}/{reading}"', 'f"/readings/{station}/{reading}/suffix"'):
+            with self.subTest(expr=expr), self.assertRaises(ValueError):
+                self.draft.read(program.replace('f"/readings/{station}/{reading}"', expr))
+
     def test_incomplete_or_different_obligations_require_repair(self):
         proposal = self.draft.read(self.program)
         for caps, forbidden, outcomes in (({"OBSERVE", "PUBLISH", "ARCHIVE"}, set(), ["recover", "recover"]),

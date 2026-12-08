@@ -8,8 +8,8 @@ def records(statement, arguments):
     target = statement.target
     columns = target.elts if isinstance(target, ast.Tuple) else [target]
     if (statement.orelse or not 1 <= len(columns) <= 8 or
-            not all(isinstance(item, ast.Name) and re.fullmatch(r"item[1-8]", item.id) for item in columns)):
-        raise ValueError("Iteration columns must be distinct names item1 through item8.")
+            not all(isinstance(item, ast.Name) and re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_]{0,47}", item.id) for item in columns)):
+        raise ValueError("Iteration requires one to eight simple column names.")
     names = [item.id for item in columns]
     rows = statement.iter
     if len(set(names)) != len(names) or not isinstance(rows, (ast.List, ast.Tuple)) or not 1 <= len(rows.elts) <= 32:

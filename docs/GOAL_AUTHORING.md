@@ -46,9 +46,11 @@ flow-author chat --config composed.json --out my-workflow
 
 The example downloads a SHA-256-pinned 5.68 GB model. A local GGUF filename can
 also be supplied. The provider interprets the original text against the installed
-capability and module contracts. It associates fixed operands with an operation
-and its occurrence, checks visible output references, and expands finite lists
-of source records into separate operations and failure regions. Template
+capability and module contracts. The model writes a declarative sketch using the installed operation signatures.
+The reader checks source literals and visible results, then expands finite lists
+of records into separate operations and failure regions. A separate model call
+checks the resulting Intent against the original request before submission to the
+compiler. Corrections must cite text from the request or supplied answers. Template
 substitutions require an exact source template and one supplied value for
 every named slot. Only declared public system inputs can receive configuration.
 

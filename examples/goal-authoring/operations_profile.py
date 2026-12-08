@@ -116,7 +116,29 @@ class GroundedArguments:
             raise ValueError("Expanded source template exceeds the text limit.")
         return literal_value(re.sub(pattern, lambda match: values[match[1]], template))
 
+    def interpolated(self, parts, cells):
+        """Match literal separators against a complete, explicitly supplied template."""
+        if len(parts) != len(cells) + 1 or not 1 <= len(cells) <= 8:
+            raise ValueError("Invalid source interpolation.")
+        values = [self.resolve({"quote": cell}) for cell in cells]
+        slot = re.compile(r"\{([A-Za-z][A-Za-z0-9_]*)\}")
+        templates = self.templates | {v for v in self.context.values() if isinstance(v, str) and "{" in v}
+        matches = set()
+        for template in templates:
+            segments = slot.split(template)
+            if segments[::2] != parts:
+                continue
+            names = segments[1::2]
+            bindings = dict(zip(names, values))
+            if all(bindings[name] == value for name, value in zip(names, values)):
+                matches.add(self.formatted(template, {name: {"quote": value} for name, value in bindings.items()}))
+        if len(matches) != 1:
+            raise ValueError("Interpolation requires the literal separators of a complete supplied template.")
+        return matches.pop()
+
     def resolve(self, ref):
+        if isinstance(ref, dict) and ref.keys() == {"parts", "cells"}:
+            return self.interpolated(ref["parts"], ref["cells"])
         if isinstance(ref, dict) and set(ref) == {"template", "bindings"}:
             values = ref["bindings"]
             if not isinstance(values, dict) or not all(isinstance(v, dict) and v.keys() == {"quote"}

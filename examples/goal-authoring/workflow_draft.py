@@ -11,9 +11,10 @@ from staged_profile import MAX_DEPTH, MAX_STATEMENTS, OperationFields, terminal
 
 
 class WorkflowDraft:
-    def __init__(self, dialogue, *, selected_bindings=(), composed=False):
+    def __init__(self, dialogue, *, selected_bindings=(), composed=False, review_translations=False):
         self.dialogue = dialogue
         self.composed = composed
+        self.review_translations = review_translations
         self.iterate = composed
         self.terms = dialogue.localized_terms
         self.source_operands = {}
@@ -566,7 +567,27 @@ class WorkflowDraft:
         return aliases[root.id] + ("." + expr.attr if isinstance(expr, ast.Attribute) else "")
 
     def value(self, expr, aliases):
+        if self.composed and isinstance(expr, ast.JoinedStr):
+            parts, cells = [""], []
+            for part in expr.values:
+                if isinstance(part, ast.Constant) and isinstance(part.value, str):
+                    parts[-1] += part.value
+                elif isinstance(part, ast.FormattedValue) and part.conversion == -1 and part.format_spec is None:
+                    cells.append(self.text(part.value))
+                    parts.append("")
+                else:
+                    raise ValueError("Interpolation accepts only literal source-record values.")
+            return {"parts": parts, "cells": cells}
         if self.composed and isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name):
+            if self.review_translations and expr.func.id == "term" and len(expr.args) == 2 and not expr.keywords:
+                source, state = map(self.text, expr.args)
+                self.dialogue.arguments.resolve({"quote": source})
+                if not re.fullmatch(r"[a-zA-Z]+(?:[ -][a-zA-Z]+){0,4}", state):
+                    raise ValueError("A translated expected state requires a short English term.")
+                if source in self.terms and self.terms[source] != state:
+                    raise ValueError("Conflicting translations of the same semantic state.")
+                self.terms[source] = state
+                return {"term": source}
             if expr.func.id == "term" and len(expr.args) == 1 and not expr.keywords:
                 return {"term": self.text(expr.args[0])}
             if expr.func.id == "fill" and len(expr.args) == 1:
