@@ -74,6 +74,18 @@ class ComposedAuthorTests(unittest.TestCase):
             with self.subTest(expr=expr), self.assertRaises(ValueError):
                 self.draft.read(program.replace('f"/readings/{station}/{reading}"', expr))
 
+    def test_named_source_records_and_constants_are_immutable_and_grounded(self):
+        declared = ('records = [("tide-7", 6), ("wind-2", 9)]\nrecipient = "day-shift"\n'
+                    + self.program.replace('[("tide-7", "6"), ("wind-2", "9")]', "records")
+                        .replace('recipient="day-shift"', 'recipient=recipient'))
+        self.assertEqual(self.draft.read(self.program), self.draft.read(declared))
+        for changed in (declared.replace("tide-7", "unlisted-station"),
+                        declared.replace('recipient = "day-shift"', 'recipient = "day-shift"\nrecipient = "survey-hub"'),
+                        declared.replace('item1, item2 in records', 'recipient, item2 in records'),
+                        declared.replace('"wind-2", 9', '"wind-2", 99')):
+            with self.subTest(changed=changed), self.assertRaises(ValueError):
+                self.draft.read(changed)
+
     def test_incomplete_or_different_obligations_require_repair(self):
         proposal = self.draft.read(self.program)
         for caps, forbidden, outcomes in (({"OBSERVE", "PUBLISH", "ARCHIVE"}, set(), ["recover", "recover"]),

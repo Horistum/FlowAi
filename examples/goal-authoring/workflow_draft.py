@@ -6,7 +6,7 @@ import json
 import re
 
 from operations_profile import record
-from workflow_iteration import Substitution, records
+from workflow_iteration import Substitution, records, source_declarations
 from staged_profile import MAX_DEPTH, MAX_STATEMENTS, OperationFields, terminal
 
 
@@ -345,6 +345,8 @@ class WorkflowDraft:
                     raise ValueError("Expected a single question or limitation.")
                 return terminal({call.func.id: self.text(call.args[0])}, self.dialogue.arguments.texts)
 
+        if self.composed:
+            body = source_declarations(body, self.dialogue.arguments)
         self.handler_template = None
         if self.iterate and any(isinstance(node, ast.For) for stmt in body for node in ast.walk(stmt)):
             def handlers(statements):
@@ -372,6 +374,8 @@ class WorkflowDraft:
             if context.args or context.keywords:
                 raise ValueError("A manual trigger takes no parameters.")
             body = body[0].body
+            if self.composed:
+                body = source_declarations(body, self.dialogue.arguments)
         errors = []
         count = 0
 
@@ -444,6 +448,9 @@ class WorkflowDraft:
                             errors.append(f"{name} has no field {field!r}.")
                             continue
                         value = self.value(expr, aliases)
+                        if ("parts" in value and self.display_roles.get((name, field)) in
+                                {"notificationSubject", "notificationBody"}):
+                            value = self.display_interpolation(value)
                         if "term" in value:
                             entry = self.dialogue.capabilities[choice.selector["capability"]]
                             source = value["term"]
@@ -565,6 +572,20 @@ class WorkflowDraft:
         if not isinstance(root, ast.Name) or root.id not in aliases:
             raise ValueError("Expected the name of an earlier operation result.")
         return aliases[root.id] + ("." + expr.attr if isinstance(expr, ast.Attribute) else "")
+
+    def display_interpolation(self, value):
+        # Equivalent to words(...) only when the literal fragments preserve exactly one space between operands.
+        parts = value["parts"]
+        cells = value["cells"]
+        if not cells or len(parts) != len(cells) + 1:
+            return value
+        sequence = [parts[0]]
+        for cell, tail in zip(cells, parts[1:]):
+            sequence.extend([cell, tail])
+        words = [span.strip() for span in sequence if span.strip()]
+        if len(words) >= 2 and " ".join(words) == "".join(sequence):
+            return {"words": [{"quote": word} for word in words]}
+        return value
 
     def value(self, expr, aliases):
         if self.composed and isinstance(expr, ast.JoinedStr):

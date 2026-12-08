@@ -42,9 +42,8 @@ class CatalogAuthorTests(unittest.TestCase):
 
     def test_repairs_missing_work_and_checks_the_actual_materialized_value(self):
         complete = 'v = SAMPLE(resource="node-blue")\nDELIVER(destination="observer", content=v)'
-        model = Model(['SAMPLE(resource="node-blue")', json.dumps({"corrections": [
-            {"source": "Deliver the returned value to observer.", "change": "Deliver the current result."}]}),
-                       complete, '{"corrections":[]}'])
+        model = Model(['SAMPLE(resource="node-blue")', json.dumps({"c1": "satisfied", "c2": "missing operation"}),
+                       complete, '{"c1":"satisfied","c2":"satisfied"}'])
         response, usage, request_id = self.complete(model)
         body = response["normalizedIntent"]["workflows"][0]["body"]
         self.assertEqual("ref:" + body[0]["id"], body[1]["params"]["content"])
@@ -60,7 +59,7 @@ class CatalogAuthorTests(unittest.TestCase):
         self.assertEqual(1, len(model.calls))
 
     def test_review_cannot_supply_external_operands(self):
-        model = Model(['SAMPLE(resource="node-blue")', '{"corrections":[{"source":"fabricated site","change":"add a call"}]}'] * 3)
+        model = Model(['SAMPLE(resource="node-blue")', '{"c1":"satisfied","c2":"fabricated site"}'] * 3)
         response, _, _ = self.complete(model)
         self.assertEqual("cannot-plan", response["kind"])
         self.assertNotIn("normalizedIntent", response)

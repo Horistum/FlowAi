@@ -4,6 +4,49 @@ import copy
 import re
 
 
+def source_cell(node, arguments):
+    if not isinstance(node, ast.Constant) or type(node.value) not in (str, int):
+        raise ValueError("A source record cell must be a supplied text or integer literal.")
+    value = str(node.value)
+    arguments.resolve({"quote": value})
+    return ast.Constant(value=value)
+
+
+def source_declarations(body, arguments):
+    """Expand immutable source data declared before the first operation, without evaluating expressions."""
+    constants = {}
+    for index, stmt in enumerate(body):
+        if not (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name)
+                and isinstance(stmt.value, (ast.Constant, ast.List, ast.Tuple))):
+            break
+        name = stmt.targets[0].id
+        if name in constants or len(constants) >= 32:
+            raise ValueError("Expected distinct source declarations within the workflow limit.")
+        value = stmt.value
+        if isinstance(value, ast.Constant):
+            constants[name] = source_cell(value, arguments)
+        else:
+            if not 1 <= len(value.elts) <= 32:
+                raise ValueError("Expected one to thirty-two source records.")
+            for row in value.elts:
+                cells = row.elts if isinstance(row, ast.Tuple) else [row]
+                if not 1 <= len(cells) <= 8:
+                    raise ValueError("Expected one to eight source columns.")
+                for cell in cells:
+                    source_cell(cell, arguments)
+            constants[name] = value
+    else:
+        index = len(body)
+    if not constants:
+        return body
+
+    class ResolveConstants(Substitution):
+        def visit_For(self, node):
+            return self.generic_visit(node)
+
+    return ResolveConstants(constants).statements(body[index:])
+
+
 def records(statement, arguments):
     target = statement.target
     columns = target.elts if isinstance(target, ast.Tuple) else [target]
@@ -16,11 +59,9 @@ def records(statement, arguments):
         raise ValueError("Expected one to thirty-two explicit source records and distinct column names.")
     for row in rows.elts:
         cells = row.elts if isinstance(row, ast.Tuple) else [row]
-        if len(cells) != len(names) or not all(isinstance(cell, ast.Constant) and isinstance(cell.value, str) for cell in cells):
-            raise ValueError("Every record needs a supplied text literal for each column.")
-        for cell in cells:
-            arguments.resolve({"quote": cell.value})
-        yield dict(zip(names, cells))
+        if len(cells) != len(names):
+            raise ValueError("Every record needs a supplied literal for each column.")
+        yield {name: source_cell(cell, arguments) for name, cell in zip(names, cells)}
 
 
 class Substitution(ast.NodeTransformer):

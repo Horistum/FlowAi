@@ -50,7 +50,8 @@ capability and module contracts. The model writes a declarative sketch using the
 The reader checks source literals and visible results, then expands finite lists
 of records into separate operations and failure regions. A separate model call
 checks the resulting Intent against the original request before submission to the
-compiler. Corrections must cite text from the request or supplied answers. Template
+compiler. The review records a verdict for each source clause and submitted answer.
+A correction carries the original clause back to the author. Template
 substitutions require an exact source template and one supplied value for
 every named slot. Only declared public system inputs can receive configuration.
 
