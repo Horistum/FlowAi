@@ -50,6 +50,23 @@ class SourceHttpTests(unittest.TestCase):
             with self.subTest(program=program), self.assertRaises(ValueError):
                 draft.read(program)
 
+    def test_numeric_record_identity_must_be_present_in_the_request(self):
+        draft = catalog_draft(dialogue(self.text + " Include station 47."))
+        body = draft.read('route1(47)')["normalizedIntent"]["workflows"][0]["body"]
+        self.assertEqual("/samples/47?depth=3", body[0]["params"]["path"])
+        with self.assertRaises(ValueError):
+            draft.read('route1(48)')
+
+    def test_literal_route_requires_the_same_method_origin_query_and_copied_slot(self):
+        draft = catalog_draft(dialogue(self.text))
+        source = 'action("survey.invoke", method="HEAD", path="/samples/reef-3?depth=3", system=using(endpoint="https://survey.example.test"))'
+        body = draft.read(source)["normalizedIntent"]["workflows"][0]["body"]
+        self.assertEqual("/samples/reef-3?depth=3", body[0]["params"]["path"])
+        for changed in (source.replace('method="HEAD"', 'method="POST"'), source.replace("reef-3", "reef-7"),
+                        source.replace("depth=3", "depth=4"), source.replace("survey.example.test", "other.example.test")):
+            with self.subTest(changed=changed), self.assertRaises(ValueError):
+                draft.read(changed)
+
     def test_advertising_a_service_route_does_not_schedule_it(self):
         draft = catalog_draft(dialogue(self.text))
         body = draft.read('route1(station="reef-3")')["normalizedIntent"]["workflows"][0]["body"]

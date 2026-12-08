@@ -61,6 +61,22 @@ class CatalogAuthorTests(unittest.TestCase):
         self.assertEqual("7", request_id)
         self.assertIn('"content":"ref:s1"', model.calls[-1]["messages"][-1]["content"])
 
+    def test_a_truncated_draft_is_discarded_and_repaired_within_the_same_budget(self):
+        class TruncatedModel(Model):
+            def create_chat_completion(self, **args):
+                reply = super().create_chat_completion(**args)
+                if len(self.calls) in (2, 3):
+                    reply["choices"][0]["finish_reason"] = "length"
+                return reply
+        model = TruncatedModel(['SAMPLE(resource="wrong partial', "An unfinished interpretation",
+                                json.dumps(SCOPE), 'v = SAMPLE(resource="node-blue")\nDELIVER(destination="observer", content=v)',
+                                '{"c1":"satisfied","c2":"satisfied"}'])
+        response, usage, _ = self.complete(model)
+        body = response["normalizedIntent"]["workflows"][0]["body"]
+        self.assertEqual(["SAMPLE", "DELIVER"], [node["capability"] for node in body])
+        self.assertEqual(30, usage["completion_tokens"])
+        self.assertNotIn("wrong partial", model.calls[-2]["messages"][-1]["content"])
+
     def test_bad_field_never_reaches_source_review_and_uses_one_shared_budget(self):
         model = Model(['v = SAMPLE(resource="node-blue")\nDELIVER(destination="observer", content=v.id)'])
         response, usage, _ = self.complete(model, 32)
@@ -104,6 +120,37 @@ class CatalogAuthorTests(unittest.TestCase):
         body = response["normalizedIntent"]["workflows"][0]["body"]
         self.assertEqual("ref:" + body[0]["id"], body[1]["params"]["content"])
 
+    def test_an_out_of_scope_optional_reference_needs_source_review_and_cannot_escape_its_arm(self):
+        draft = catalog_draft(StagedDialogue(inputs()))
+        program = ('try:\n    v = SAMPLE(resource="node-blue")\n'
+                   'except Failure:\n    DELIVER(destination="observer", content=v)\n    raise')
+        for candidate in (program, program.replace("content=v", "content=unknown.value")):
+            with self.subTest(candidate=candidate):
+                with self.assertRaises(ValueError):
+                    draft.read(candidate)
+                rows = {}
+                draft.read(candidate, optional_literals=rows)
+                self.assertEqual({}, rows["s2", "content"]["results"])
+                result = draft.read(candidate, reviewed_literals={("s2", "content"): None})
+                handler = result["normalizedIntent"]["workflows"][0]["body"][0]["onFailure"][0]
+                self.assertEqual({"destination": "observer"}, handler["params"])
+                with self.assertRaises(ValueError):
+                    draft.read(candidate, reviewed_literals={("s2", "content"): {"from": "s1"}})
+        with self.assertRaises(ValueError):
+            draft.read(program.replace('destination="observer"', 'destination=unknown'), optional_literals={})
+        with self.assertRaises(ValueError):
+            draft.read('v = SAMPLE(resource="node-blue")\nDELIVER(destination="observer", content=v)',
+                       reviewed_literals={("s2", "content"): None})
+
+    def test_a_quantity_with_a_dropped_unit_can_only_copy_a_whole_source_value(self):
+        payload = inputs()
+        payload["input"]["request"]["userText"] = "Deliver 42MiB to observer."
+        model = Model(['DELIVER(destination="observer", content=42)',
+                       '{"s1.content":"quantity 42MiB"}', '{"c1":"satisfied"}'], selected=("DELIVER",))
+        response, _, _ = self.complete(model, payload=payload)
+        self.assertEqual("42MiB", response["normalizedIntent"]["workflows"][0]["body"][0]["params"]["content"])
+        self.assertNotIn("42GiB", model.calls[2]["messages"][-1]["content"])
+
     def test_unresolved_display_can_use_only_an_actual_quoted_literal(self):
         source = inputs()
         source["input"]["request"]["userText"] = 'Deliver "Read with care" to observer.'
@@ -134,6 +181,42 @@ class CatalogAuthorTests(unittest.TestCase):
         manual = ControlSelection.project(draft, {}, {"controls": ["on-demand workflow start"]})
         response = manual.read('with on_demand_start():\n    SAMPLE(resource="node-blue")')
         self.assertEqual("MANUAL", response["normalizedIntent"]["triggers"][0]["type"])
+
+    def test_conflicting_gate_inventories_are_resolved_against_the_focused_source(self):
+        for sentence, responsibility, program, expected in (
+                ("Inspect node-blue.", "automatic workflow operation", 'SAMPLE(resource="node-blue")', ["SAMPLE"]),
+                ("With operator sign-off, inspect node-blue.", "human authorization to continue",
+                 'SIGN_OFF()\nSAMPLE(resource="node-blue")', ["SIGN_OFF", "SAMPLE"])):
+            with self.subTest(sentence=sentence):
+                payload = inputs()
+                payload["input"]["request"]["userText"] = sentence
+                payload["input"]["capabilityCatalog"].append({"capability": "SIGN_OFF", "requiredParams": [],
+                    "optionalParams": [], "description": "Authorize the operation", "loweringStrategy": "approval-gate",
+                    "bindingOnlyParams": [], "requiredDesignQuestions": []})
+                model = Model(['{"SIGN_OFF":"c1"}', json.dumps({"responsibility": responsibility}), program,
+                               '{"c1":"satisfied"}'], selected=("SAMPLE",))
+                response, _, _ = self.complete(model, payload=payload)
+                self.assertEqual(expected, [step["capability"] for step in response["normalizedIntent"]["workflows"][0]["body"]])
+                self.assertEqual(sentence, model.calls[2]["messages"][-1]["content"])
+
+    def test_unary_shorthand_uses_a_declared_role_and_rechecks_values_and_duplicates(self):
+        payload = inputs()
+        cap = payload["input"]["capabilityCatalog"][1]
+        cap.update(requiredParams=[], optionalParams=["destination", "recipient", "content"],
+                   authoringAliases={"destination": ["recipient"]})
+        draft = catalog_draft(StagedDialogue(payload))
+        def body(program):
+            return draft.read(program)["normalizedIntent"]["workflows"][0]["body"]
+        rows = body('v = SAMPLE("node-blue")\nDELIVER("observer", content=v)')
+        self.assertEqual({"resource": "node-blue"}, rows[0]["params"])
+        self.assertEqual({"destination": "observer", "content": "ref:s1"}, rows[1]["params"])
+        for program in ('SAMPLE("node-red")', 'DELIVER("observer", destination="observer")',
+                        'DELIVER("observer", "node-blue")'):
+            with self.subTest(program=program), self.assertRaises(ValueError):
+                body(program)
+        cap.pop("authoringAliases")
+        with self.assertRaises(ValueError):
+            catalog_draft(StagedDialogue(payload)).read('DELIVER("observer")')
 
     def test_control_selection_requires_a_source_clause_for_each_active_control(self):
         clauses = {"c1": "Stop on failure.", "c2": "On error report to observer."}
@@ -173,6 +256,9 @@ class CatalogAuthorTests(unittest.TestCase):
             return draft.read(program)["normalizedIntent"]["workflows"][0]["body"][0]
         anchored = 'SAMPLE(resource="node-blue", endpoint="https://instruments.example.test/day")'
         self.assertEqual("meter.sample", operation(anchored)["uses"])
+        restricted = catalog_draft(StagedDialogue(payload))
+        restricted.choices = {"SAMPLE": restricted.choices["SAMPLE"]}
+        self.assertEqual("meter.sample", restricted.read(anchored)["normalizedIntent"]["workflows"][0]["body"][0]["uses"])
         self.assertNotIn("uses", operation('SAMPLE(resource="node-blue")'))
         binding["publicSystemInputs"]["meter"]["site"] = "text"
         public = operation('SAMPLE(resource="node-blue", site="https://instruments.example.test/day")')
@@ -191,5 +277,6 @@ class CatalogAuthorTests(unittest.TestCase):
         roles = interpreted_roles(draft, "1. DELIVER(content): publish.")
         self.assertEqual({"DELIVER": {"content"}}, roles)
         self.assertIn("DELIVER(destination, content?)", instructions(draft, roles))
+        self.assertEqual({"DELIVER": {"destination", "content"}}, interpreted_roles(draft, "DELIVER(observer): send it."))
         self.assertNotIn("SAMPLE(resource)", instructions(draft, roles))
         self.assertEqual({"SAMPLE", "DELIVER"}, set(draft.choices))

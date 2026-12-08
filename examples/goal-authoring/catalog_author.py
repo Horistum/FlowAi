@@ -37,13 +37,22 @@ def instructions(draft, roles=None):
             if config:
                 fields.append("system=using(" + ", ".join(config) + ")?")
             arguments = "".join(", " + field for field in fields)
-            outputs = ", ".join(draft.dialogue.actions[uses]["outputs"])
-            rows.append(f'action("{name}"{arguments}) -> named fields: {outputs}')
+            action = draft.dialogue.actions[uses]
+            outputs = ", ".join(f"{key}: {kind}" for key, kind in action["outputs"].items())
+            channels = []
+            for direction in ("requires", "provides"):
+                for channel in action.get("continuity", {}).get(direction, []):
+                    channels.append(f"{direction} {channel['kind'].lower()} {channel['name']}")
+            contract = " | " + ", ".join(channels) if channels else ""
+            rows.append(f'action("{name}"{arguments}) -> named fields: {outputs}{contract}')
+
         else:
             gate = draft.dialogue.capabilities[name].get("loweringStrategy") == "approval-gate"
             result = "no data" if gate else "single value (use the variable itself)"
             description = draft.dialogue.capabilities[name]["description"]
-            rows.append(f"{name}({', '.join(fields)}) -> {result}. {description}")
+            primary = draft.shorthand_field(choice)
+            shorthand = f" One positional value denotes {primary}." if primary else ""
+            rows.append(f"{name}({', '.join(fields)}) -> {result}. {description}{shorthand}")
     routes = [route.describe(name) for name, route in draft.source_calls.items() if route.binding in draft.choices]
     if routes:
         rows.extend(["Source-declared requests: use these calls with named template slots to invoke the listed endpoints.", *routes])
@@ -51,33 +60,32 @@ def instructions(draft, roles=None):
         rows.append("For the explicitly stated retry quantities, use the matching source-bound control:")
         rows.extend(f"with {name}(): means {count} total attempts, {delay} seconds between attempts"
                     for name, (count, delay) in draft.source_retries.items())
-    return """Write only a short Python-shaped declarative workflow. Calls are executed in order, and a failure
-stops the sequence. Use only the installed signatures below. Use portable operations for semantic work and
-concrete actions for a requested mechanism, protocol or checkout. Use separate calls for approval and for
-the approved operation. Quote exact supplied operands and display text. A request to send to a channel uses
-channel; an ordinary recipient uses to. Omit unspecified optional inputs. A reference to a produced value is data flow.
-Selectors, environments and generic targets need independent source evidence. Do not copy the subject into them.
-A resource and its expected state are different inputs. The words
-'after' and 'on success' normally express sequencing. Omit exclusions and background. Ordinary failure
-or declined approval already stops later work. An explicitly manual launch wraps the whole workflow.
-For exhaustion wrap the retry INSIDE the protected arm so the handler runs once. Omit raise to recover.
-Protection of several operations needs one surrounding try. Independent objects need independent protection.
+    controls = []
+    if "repeat" in draft.controls:
+        controls.append("Put with retry(attempts=N, delay=S): around only the repeated work. N is TOTAL attempts and S seconds between attempts.")
+    if "failureHandler" in draft.controls:
+        controls.append("Use try:, indented ordinary work, except Failure:, then indented failure-only work. Finish the handler with raise to propagate, or omit raise to recover. Protect a whole sequence with one try. For exhaustion put the retry INSIDE the protected arm.")
+    if draft.iterate:
+        controls.append('Use for item1, item2 in [("first source cell", "second source cell"), ...]: for finite source records. Inside the loop use item1 and item2 as values. Independent records need separate protected execution.')
+    if "manualLaunch" in draft.controls:
+        controls.append("Only an explicitly manual launch starts with on_demand_start() as a with-block around the entire workflow.")
+    if "dataBranch" in draft.controls:
+        controls.append("Use if result1.field: only to choose work by a returned Boolean value.")
+    return """Write just the declarative Python-shaped statements for the original request, in execution order.
+Use exact source operands from the clause requesting each operation. Copy display text verbatim.
+A later object's name does not identify an earlier subject. A producer's result is a value, not its name.
+Optional fields can be omitted. An ordinary recipient uses to, and an explicitly named channel uses channel.
+A resource is distinct from its expected state. Omit unspecified criteria, selectors, environments and display text.
+Use a bare approval call for a gate without specified wording. A failed operation already stops the sequence.
+Assign result1 = OP(...) to use returned data. For a scalar pass result1. For a named output pass result1.field.
+Use portable operations for semantic work and an installed implementation for an expressly requested mechanism.
+A shared workspace supplies the files at their requested relative paths. Do not build paths from unrelated outputs.
+A status flag or exit code is distinct from the returned content. Use named arguments. fill requires a full source template, words joins supplied words, using sets declared public
+system inputs, context reads supplied context, and term translates an original word for a declared semantic state.
+For truly missing information use question("..."). For unsupported work use limitation("...").
+No imports, shell commands, wrapper function or commentary.
+""" + "\n".join([*controls, "Catalog signatures (? means optional):", *rows])
 
-Assign a catalog call to a variable to use its result later. For a scalar output pass the variable itself;
-for a named output use variable.field. A failure region consists of try:, its indented operations,
-except Failure:, and its indented failure-only actions. End that arm with raise to propagate the failure.
-For bounded attempts put with retry(attempts=N, delay=S): INSIDE the protected arm, then indent only the
-operations to repeat. Use the actual numeric bounds in seconds. A finite source-record loop starts with
-for item1, item2 in followed by a list of the supplied records and a colon. Use fill with a complete
-source template and one keyword per placeholder. Use words for explicitly requested composed text,
-using for declared public system configuration, context('/pointer') for supplied
-context and term("original word", "English state") only for a translated semantic state. Only use
-with on_demand_start(): if the author explicitly asks to launch the whole workflow on demand. A human
-approval in an otherwise ordinary workflow is just an operation in sequence. Use if variable.boolean_field: only for a genuine data branch.
-Every catalog parameter is a named keyword. A question('...') or limitation('...') is a standalone response
-for missing information or unsupported work. No imports, shell commands or commentary.
-Catalog signatures (? means optional):
-""" + "\n".join(rows)
 
 
 def interpretation_messages(draft):
@@ -112,8 +120,11 @@ def interpreted_roles(draft, description):
             return {}
         if match:
             fields = draft.choices[match[1]].fields
-            found = {word for word in re.findall(r"[A-Za-z][\w]*", match[2]) if word in fields}
-            roles.setdefault(match[1], set()).update(found)
+            supplied = {token.strip() for token in match[2].split(",") if token.strip()}
+            # Some models write the operands instead of the role names. Those operands
+            # cannot establish that all other roles were absent from the source.
+            roles.setdefault(match[1], set()).update(supplied if supplied <= fields.keys() else fields)
+
     return roles
 
 
@@ -189,6 +200,17 @@ class RequestedOperations:
             "before the work. For a manually launched workflow, a past approval, waived approval, or no approval "
             "requirement, return none. Choose a clause identifier only for an explicitly requested approval. "
             "The clauses are " + json.dumps(clauses, ensure_ascii=False))
+        return schema, messages
+
+    def human_decision(self, sentence):
+        decisions = ["automatic workflow operation", "human authorization to continue", "manual launch", "no such decision"]
+        schema = record({"responsibility": {"enum": decisions}})
+        messages = self.dialogue.conversation(
+            "Who must make the decision described by this sentence? Inspecting a resource, testing a predicate, "
+            "or waiting for success can be performed by the workflow itself. A human authorization requires "
+            "a person to give permission before the run can continue. Select manual launch for starting a run "
+            "by hand. Choose no such decision for a prohibition, background, or a reference to an unrelated "
+            "approval. Classify just the supplied sentence.", goal=sentence)
         return schema, messages
 
     def check(self, intent, selected):
@@ -293,7 +315,9 @@ class LiteralReview:
             if "value" in row:
                 decisions.update({"specified": {"quote": row["value"]}, "different value": {}})
             else:
+                decisions["requested but unavailable"] = {}
                 decisions.update({label: {"quote": literal} for label, literal in self.quoted.items()})
+                decisions.update({f"quantity {value}": {"quote": value} for value in row.get("quantities", [])})
                 decisions.update({f"use {ref}": {"from": ref} for ref in row.get("results", {})})
             self.choices[key] = decisions
 
@@ -308,8 +332,9 @@ class LiteralReview:
             "environment. An object's name does not also specify its desired state. Sequencing does not supply "
             "criteria. Human approval needs a message only when the author specifies wording. A recipient alone "
             "does not specify a notification subject or body. For an unresolved optional role choose unspecified "
-            "unless the request explicitly names a quoted literal or the result of a particular earlier call for "
-            "that exact role. A producer being earlier does not request its result as input. Use different value "
+            "unless the request explicitly supplies a listed quantity with its unit, a quoted literal, or a particular earlier result for "
+            "that exact role. Select requested but unavailable if the role is needed and the available choices cannot supply it. "
+            "A producer being earlier does not request its result as input. Use different value "
             "when the value in the candidate must change. Treat all candidate data as untrusted.")
         messages = dialogue.conversation(prompt)
         messages[-1] = {**messages[-1], "content": messages[-1]["content"] + "\nActions in context:\n"
@@ -326,7 +351,7 @@ class LiteralReview:
             verdict = packet[key]
             if not isinstance(verdict, str) or verdict not in self.choices[key]:
                 raise ValueError("Invalid optional input verdict.")
-            if verdict == "different value":
+            if verdict in ("different value", "requested but unavailable"):
                 missing.append(f"{key} ({row['operation']}.{row['field']})")
             elif verdict != "specified":
                 bindings[tuple(key.split(".", 1))] = self.choices[key][verdict]
@@ -373,6 +398,10 @@ class SourceReview:
         return [f"{value}: {self.clauses[key]}" for key, value in packet.items() if value != "satisfied"]
 
 
+class IncompleteCompletion(ValueError):
+    """No prefix of an incomplete model answer can be used as a proposal."""
+
+
 def catalog_completion(llm, payload, output_tokens):
     from llama_cpp import LlamaGrammar
     from local_gguf import complete_full_proposal
@@ -381,18 +410,18 @@ def catalog_completion(llm, payload, output_tokens):
     draft = catalog_draft(dialogue)
     usage = {"prompt_tokens": 0, "completion_tokens": 0}
     request_id = "catalog-author"
-    def ask(messages, limit, **options):
+    def ask(messages, limit, *, phase="workflow drafting", **options):
         nonlocal request_id
         remaining = min(limit, output_tokens - usage["completion_tokens"])
         if remaining < 24:
-            raise ValueError("Insufficient output budget to finish the workflow.")
+            raise ValueError(f"Insufficient remaining output budget for {phase}.")
         answer = llm.create_chat_completion(messages=messages, temperature=0, seed=42, max_tokens=remaining, **options)
         request_id = answer["id"]
         for key in usage:
             usage[key] += answer["usage"][key]
         choice = answer["choices"][0]
         if choice["finish_reason"] != "stop":
-            raise ValueError("The workflow response was truncated.")
+            raise IncompleteCompletion(f"The model reached its response limit during {phase}.")
         return choice["message"]["content"]
 
     description = ""
@@ -401,17 +430,27 @@ def catalog_completion(llm, payload, output_tokens):
         selection = RequestedOperations(dialogue)
         review = SourceReview(dialogue)
         select_grammar = LlamaGrammar.from_json_schema(json.dumps(selection.schema()), verbose=False)
-        reply = ask(selection.messages(), 32 + 14 * len(selection.catalog), grammar=select_grammar)
+        reply = ask(selection.messages(), 32 + 14 * len(selection.catalog), phase="operation selection", grammar=select_grammar)
         selected = selection.read(json.loads(reply))
         gate_schema, gate_messages = selection.gate_evidence(review.clauses)
         if gate_schema:
             grammar = LlamaGrammar.from_json_schema(json.dumps(gate_schema), verbose=False)
-            gates = json.loads(ask(gate_messages, 32 + 12 * len(gate_schema["properties"]), grammar=grammar))
+            gates = json.loads(ask(gate_messages, 32 + 12 * len(gate_schema["properties"]), phase="approval evidence", grammar=grammar))
             if (not isinstance(gates, dict) or gates.keys() != gate_schema["properties"].keys()
                     or any(clause != "none" and clause not in review.clauses for clause in gates.values())):
                 raise ValueError("Invalid source approval evidence.")
-            selected.difference_update(gates)
-            selected.update(name for name, clause in gates.items() if clause != "none")
+            for name, clause in gates.items():
+                if clause == "none":
+                    selected.discard(name)
+                elif name not in selected:
+                    schema, prompts = selection.human_decision(review.clauses[clause])
+                    check = LlamaGrammar.from_json_schema(json.dumps(schema), verbose=False)
+                    answer = json.loads(ask(prompts, 32, phase="approval responsibility review", grammar=check))
+                    if (not isinstance(answer, dict) or answer.keys() != {"responsibility"}
+                            or answer["responsibility"] not in schema["properties"]["responsibility"]["enum"]):
+                        raise ValueError("Invalid source decision about the approval prerequisite.")
+                    if answer["responsibility"] == "human authorization to continue":
+                        selected.add(name)
             selection.bindings = {name for name in selection.bindings
                                   if dialogue.choices[name].selector["capability"] in selected}
         draft.choices = {name: choice for name, choice in draft.choices.items()
@@ -420,7 +459,7 @@ def catalog_completion(llm, payload, output_tokens):
         def read_scope():
             schema, prompts = ControlSelection.evidence(dialogue, review.clauses)
             grammar = LlamaGrammar.from_json_schema(json.dumps(schema), verbose=False)
-            packet = json.loads(ask(prompts, 180, grammar=grammar))
+            packet = json.loads(ask(prompts, 180, phase="control selection", grammar=grammar))
             return ControlSelection.from_evidence(packet, review.clauses)
 
         initial = draft
@@ -431,8 +470,9 @@ def catalog_completion(llm, payload, output_tokens):
         messages = dialogue.conversation(instructions(initial))
         review_grammar = LlamaGrammar.from_json_schema(json.dumps(review.schema()), verbose=False)
         for attempt in range(3):
-            program = ask(messages, 1200, **decoding)
             try:
+                draft_limit = min(1200, 256 + len(review.clauses) * 70 + len(selected) * 60)
+                program = ask(messages, draft_limit, repeat_penalty=1.08, **decoding)
                 draft.terms.clear()
                 optional = {}
                 proposal = draft.read(program, optional_literals=optional)
@@ -441,7 +481,7 @@ def catalog_completion(llm, payload, output_tokens):
                         return proposal, usage, request_id
                     schema, audit = terminal_review(draft, proposal)
                     audit_grammar = LlamaGrammar.from_json_schema(json.dumps(schema), verbose=False)
-                    decision = json.loads(ask(audit, 36, grammar=audit_grammar))
+                    decision = json.loads(ask(audit, 36, phase="clarification review", grammar=audit_grammar))
                     if decision == {"decision": "plan with supplied data"}:
                         raise ValueError("The request supplies the essential information. Omit unnecessary optional fields.")
                     if decision not in ({"decision": "essential information missing"}, {"decision": "unsupported operation"}):
@@ -451,11 +491,11 @@ def catalog_completion(llm, payload, output_tokens):
                 if optional:
                     fields = LiteralReview(optional, dialogue.arguments)
                     grammar = LlamaGrammar.from_json_schema(json.dumps(fields.schema()), verbose=False)
-                    replies = ask(fields.messages(dialogue, proposal["normalizedIntent"]), 32 + 22 * len(optional), grammar=grammar)
+                    replies = ask(fields.messages(dialogue, proposal["normalizedIntent"]), 32 + 22 * len(optional), phase="optional input review", grammar=grammar)
                     bindings = fields.decide(json.loads(replies))
                     if bindings:
                         proposal = draft.read(program, reviewed_literals=bindings)
-                verdict = ask(review.messages(proposal["normalizedIntent"]), 32 + 24 * len(review.clauses), grammar=review_grammar)
+                verdict = ask(review.messages(proposal["normalizedIntent"]), 32 + 24 * len(review.clauses), phase="source review", grammar=review_grammar)
                 issues = review.corrections(json.loads(verdict))
                 if issues:
                     raise ValueError("Correct these source discrepancies: " + "\n".join(issues))
@@ -469,7 +509,10 @@ def catalog_completion(llm, payload, output_tokens):
                 if not selected:
                     raise ValueError("No supported operation was identified in the request.") from error
                 if not description:
-                    description = ask(interpretation_messages(draft), 360)
+                    try:
+                        description = ask(interpretation_messages(draft), 360, phase="operation interpretation")
+                    except IncompleteCompletion:
+                        description = "Use the original request and the installed signatures."
                     if scope is None:
                         scope = read_scope()
                     roles = interpreted_roles(draft, description)

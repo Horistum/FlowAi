@@ -7,7 +7,8 @@ import re
 from urllib.parse import urlsplit
 
 from operations_profile import record
-from workflow_iteration import Substitution, records, source_declarations
+from source_http import grounded_request_path
+from workflow_iteration import Substitution, records, source_cell, source_declarations
 from staged_profile import MAX_DEPTH, MAX_STATEMENTS, OperationFields, terminal
 
 
@@ -166,6 +167,28 @@ class WorkflowDraft:
                     other_args = {k: v for k, v in params.items() if k != field}
                     focus = " This occurrence uses these other inputs: " + json.dumps(other_args, ensure_ascii=False)
                 yield params, field, choice, instructions[role], focus
+
+    def shorthand_field(self, choice):
+        """One unnamed operand denotes a unique required, sole, or catalog-canonical input."""
+        if choice.selector.get("uses"):
+            return None
+        capability = choice.selector["capability"]
+        original = self.dialogue.choices[capability]
+        if len(original.required) == 1:
+            candidates = set(original.required)
+        elif len(original.fields) == 1:
+            candidates = set(original.fields)
+        elif not original.required:
+            canonical = self.dialogue.capabilities[capability].get("authoringAliases", {})
+            candidates = canonical.keys() & original.fields.keys()
+        else:
+            return None
+        if len(candidates) == 1:
+            field, = candidates
+            if field in choice.fields:
+                return field
+        return None
+
 
     def author_calls(self):
         """Generate short handles for source-bound occurrences, keeping unresolved fields editable."""
@@ -380,6 +403,7 @@ class WorkflowDraft:
             self.handler_template = list(handlers(body))
         calls = self.author_calls()
         fields, system_config = {}, {}
+        optional_references = set()
         occurrences = Counter()
         capability_counts, producers = Counter(), {}
         controls = set()
@@ -458,7 +482,13 @@ class WorkflowDraft:
                     if name == "action" and len(call.args) == 1:
                         name = self.text(call.args[0])
                     elif call.args:
-                        raise ValueError("Catalog operations use named arguments.")
+                        portable = self.choices.get(name)
+                        field = self.shorthand_field(portable) if self.source_review and portable else None
+                        if (len(call.args) != 1 or field is None
+                                or any(keyword.arg == field for keyword in call.keywords)):
+                            raise ValueError(f"{name} requires unambiguous named arguments.")
+                        call = ast.Call(func=call.func, args=[], keywords=[
+                            ast.keyword(arg=field, value=call.args[0]), *call.keywords])
                     called = calls.get(name)
                     anchor = None
                     if called is not None:
@@ -479,8 +509,22 @@ class WorkflowDraft:
                         if field not in choice.fields:
                             errors.append(f"{name} has no field {field!r}.")
                             continue
-                        value = self.value(expr, aliases)
-                        if reviewed_literals is not None and (key, field) in reviewed_literals:
+                        try:
+                            value = self.value(expr, aliases)
+                        except ValueError:
+                            simple_ref = isinstance(expr, ast.Name) or (isinstance(expr, ast.Attribute)
+                                                                        and isinstance(expr.value, ast.Name))
+                            reviewing = optional_literals is not None or (key, field) in (reviewed_literals or {})
+                            if not simple_ref or field in choice.required or not reviewing:
+                                raise
+                            value = {"from": None}
+                        if ("from" in value and field not in choice.required
+                                and (optional_literals is not None or (key, field) in (reviewed_literals or {}))):
+                            optional_references.add((key, field))
+                        if field == "path" and self.source_calls:
+                            value = grounded_request_path(self.source_calls, name, actual.get("method"),
+                                                          system_config.get(key, {}), value, self.dialogue.arguments)
+                        if reviewed_literals is not None and (key, field) in reviewed_literals and "from" not in value:
                             if field in choice.required or value.keys() != {"quote"}:
                                 raise ValueError("Only optional literal arguments may be rebound by source review.")
                             value = reviewed_literals[key, field]
@@ -509,8 +553,13 @@ class WorkflowDraft:
                                     try:
                                         self.dialogue.arguments.resolve(value)
                                     except ValueError:
-                                        # A model-suggested optional literal has no source. Keep its slot open
-                                        # for independent field review. A supplied but ill-typed value still fails.
+                                        # A model may drop the unit from a copied quantity. Offer only
+                                        # complete original values for independent role selection.
+                                        magnitude = value["quote"]
+                                        if re.fullmatch(r"[+-]?[0-9]+(?:\.[0-9]+)?", magnitude):
+                                            unit = re.compile(re.escape(magnitude) + r"[A-Za-zµ%]{1,12}")
+                                            candidate["quantities"] = sorted(atom for atom in self.dialogue.arguments.atoms
+                                                                            if unit.fullmatch(atom))[:16]
                                         continue
                                 errors.append(f"{name}.{field} needs an exact supplied value. Omit an unspecified optional field.")
                         params[field] = value
@@ -561,6 +610,27 @@ class WorkflowDraft:
         if errors:
             raise ValueError(" ".join(dict.fromkeys(errors)))
         plan = OperationFields(self.dialogue, outline, bound=True)
+        # Only a genuinely unavailable OPTIONAL reference can enter the source review.
+        # A required value, a valid producer, and arbitrary expressions keep their ordinary semantics.
+        for key, field in sorted(optional_references):
+            slot = plan.slots[key]
+            binding = (key, field)
+            supplied = fields[key].get(field)
+            if not isinstance(supplied, dict) or supplied.keys() != {"from"}:
+                continue
+            if supplied["from"] in plan.sources(slot, field):
+                if binding in (reviewed_literals or {}):
+                    raise ValueError("A valid operation result cannot be replaced by optional input review.")
+                continue
+            if optional_literals is not None:
+                optional_literals[binding] = {"operation": slot.choice.selector["capability"], "field": field}
+                del fields[key][field]
+            elif binding in (reviewed_literals or {}):
+                replacement = reviewed_literals[binding]
+                if replacement is None:
+                    del fields[key][field]
+                else:
+                    fields[key][field] = replacement
         if optional_literals is not None:
             for (key, field), row in optional_literals.items():
                 slot = plan.slots[key]
@@ -584,7 +654,7 @@ class WorkflowDraft:
                   and system.func.id == "using" and not system.args else {})
         candidates = []
         fields = args.keys() - {"system"}
-        for label, choice in self.choices.items():
+        for label, choice in self.dialogue.choices.items():
             if not choice.selector.get("uses") or choice.selector["capability"] != portable.selector["capability"]:
                 continue
             public = self.public_system_inputs(choice)
@@ -706,7 +776,7 @@ class WorkflowDraft:
         if (self.composed and isinstance(expr, ast.Call) and isinstance(expr.func, ast.Attribute)
                 and expr.func.attr == "format" and not expr.args):
             return {"template": self.text(expr.func.value), "bindings": {
-                key: {"quote": self.text(node)} for key, node in self.keywords(expr).items()}}
+                key: {"quote": source_cell(node, self.dialogue.arguments).value} for key, node in self.keywords(expr).items()}}
         if self.composed and isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name):
             if self.source_review and expr.func.id == "term" and len(expr.args) == 2 and not expr.keywords:
                 source, state = map(self.text, expr.args)
@@ -721,7 +791,7 @@ class WorkflowDraft:
                 return {"term": self.text(expr.args[0])}
             if expr.func.id == "fill" and len(expr.args) == 1:
                 return {"template": self.text(expr.args[0]), "bindings": {
-                    key: {"quote": self.text(node)} for key, node in self.keywords(expr).items()}}
+                    key: {"quote": source_cell(node, self.dialogue.arguments).value} for key, node in self.keywords(expr).items()}}
             if expr.func.id == "words" and not expr.keywords:
                 return {"words": [{"quote": self.text(node)} for node in expr.args]}
         if isinstance(expr, ast.Constant):
