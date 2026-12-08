@@ -4,6 +4,7 @@ import org.flowlang.materialization.CompatibilityMaterializationBoundary
 import org.flowlang.frontend.FrontendCompilerComposition
 
 import java.io.File
+import org.flowlang.io.FlowRepository
 import java.util.ArrayDeque
 import org.flowlang.adapters.yaml.TargetRegistryYamlLoader
 import org.flowlang.capabilities.CompatibilityAnalyzer
@@ -34,7 +35,7 @@ import org.flowlang.planner.TaskNode
 import org.flowlang.targets.builtin.BuiltInTargetProjections
 
 class RealWorldCorpusRunner(
-    private val rootDir: File = File("."),
+    private val rootDir: File = FlowRepository.root(),
     private val registry: ModuleRegistry = ModuleRegistry.fromDirectory(File(rootDir, "modules")),
     private val targets: Map<String, TargetCapability> =
         TargetRegistryYamlLoader.loadDirectory(File(rootDir, "targets")),

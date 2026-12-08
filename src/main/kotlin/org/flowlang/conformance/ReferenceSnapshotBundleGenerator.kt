@@ -21,13 +21,14 @@ import org.flowlang.modules.ModuleRegistry
 import org.flowlang.planner.ExecutionPlan
 import org.flowlang.distribution.reference.ReferenceTargetProjections
 import java.io.File
+import org.flowlang.io.FlowRepository
 
 /**
  * Generates committed reference snapshots through the production semantic,
  * plan-specific capability, materialization, trigger and rendering boundaries.
  */
 class ReferenceSnapshotBundleGenerator(
-    private val rootDir: File = File("."),
+    private val rootDir: File = FlowRepository.root(),
     private val registry: ModuleRegistry = ModuleRegistry.fromDirectory(File(rootDir, "modules")),
     private val targets: Map<String, org.flowlang.capabilities.TargetCapability> =
         TargetRegistryYamlLoader.loadDirectory(File(rootDir, "targets")),

@@ -1,6 +1,7 @@
 package org.flowlang.adapters.trigger
 
 import java.io.File
+import org.flowlang.io.FlowRepository
 import org.flowlang.adapters.AdapterDiagnosticReconciliation
 import org.flowlang.capabilities.CompatibilityIssue
 import org.flowlang.capabilities.CompatibilityLevel
@@ -20,7 +21,7 @@ import org.flowlang.planner.ExecutionPlan
  * is not accepted as proof that the selected adapter preserves the authored requirement.
  */
 class AdapterTriggerMaterializationAuthority(
-    private val rootDir: File = File("."),
+    private val rootDir: File = FlowRepository.root(),
     private val targets: Map<String, TargetCapability>,
     private val projections: AdapterCatalog<TargetProjectionProvider>,
     private val documentOverride: AdapterTriggerEvidenceDocument? = null

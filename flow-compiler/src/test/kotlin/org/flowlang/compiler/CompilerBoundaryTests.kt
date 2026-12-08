@@ -46,6 +46,16 @@ class CompilerBoundaryTests {
         """.trimIndent(), "internal")
     }
 
+    @Test fun independentConsumerCannotCallCompilationAuthorizationFactories() {
+        ExternalCompilerProbe.rejects("""
+            package org.flowlang.compiler
+            fun compile(source: CompilationSource, plan: org.flowlang.planner.ExecutionProgramPlanningResult) =
+                CanonicalExecutionGraphGate.authorizeCompilation(source, null, null, plan)
+        """.trimIndent(), "internal")
+        val factories = CanonicalExecutionGraphGate::class.java.declaredMethods.filter { it.name.startsWith("authorizeCompilation") }
+        kotlin.test.assertTrue(factories.isNotEmpty() && factories.all { it.isSynthetic })
+    }
+
     @Test fun guardedTaskViewsCannotBeCopiedIntoForgedViews() {
         ExternalCompilerProbe.rejects("""
             package org.flowlang.compiler

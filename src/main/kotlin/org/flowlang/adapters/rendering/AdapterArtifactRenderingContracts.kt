@@ -1,6 +1,7 @@
 package org.flowlang.adapters.rendering
 
 import java.io.File
+import org.flowlang.io.FlowRepository
 import org.flowlang.generators.manifest.TargetRenderMode
 import org.flowlang.serialization.FlowYaml
 
@@ -97,7 +98,7 @@ object AdapterArtifactRenderingEvidenceLoader {
     const val PATH = "adapters/rendering/builtin-artifact-rendering.yaml"
     const val SUPPORTED_VERSION = "1.0"
 
-    fun load(rootDir: File = File(".")): AdapterArtifactRenderingDocument {
+    fun load(rootDir: File = FlowRepository.root()): AdapterArtifactRenderingDocument {
         val file = File(rootDir, PATH)
         require(file.isFile) { "Adapter artifact rendering evidence is missing: ${file.path}" }
         val yaml = FlowYaml.readMap(file)

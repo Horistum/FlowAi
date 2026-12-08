@@ -21,7 +21,6 @@ import org.flowlang.ast.TransformNode
 import org.flowlang.ast.TryNode
 import org.flowlang.ast.WhenNode
 import org.flowlang.ast.FlowDocument
-import org.flowlang.effects.EffectOperation
 import org.flowlang.modules.Effects
 import org.flowlang.modules.ModuleActionContract
 import org.flowlang.modules.ModuleCatalog
@@ -360,8 +359,7 @@ class SafetyBoundaryValidator(
         action: ActionNode,
         contract: ModuleActionContract
     ): EnvironmentClassificationEvidence? {
-        val mutating = action.semanticEffects.any { it.operation in setOf(EffectOperation.CREATE,
-            EffectOperation.UPDATE, EffectOperation.DELETE, EffectOperation.UPSERT) }
+        val mutating = action.semanticEffects.any { it.operation.changesState }
         if (!mutating && !contract.effects.mutatesExternalState()) return null
         val candidates = action.params
             .filterKeys(environmentPolicy::recognizesParameter)

@@ -1,6 +1,7 @@
 package org.flowlang.adapters.topology
 
 import java.io.File
+import org.flowlang.io.FlowRepository
 import org.flowlang.adapters.portfolio.AdapterRoadmapSequence
 import org.flowlang.adapters.portfolio.AdapterWorkflowEvidence
 import org.flowlang.serialization.FlowYaml
@@ -32,7 +33,7 @@ data class AdapterTopologyLifecycleReport(
     val failedChecks: List<String>
 )
 
-class AdapterTopologyRoadmapLifecycleAuthority(private val rootDir: File = File(".")) {
+class AdapterTopologyRoadmapLifecycleAuthority(private val rootDir: File = FlowRepository.root()) {
     fun analyze(): AdapterTopologyLifecycleReport {
         val workPackage = requiredYaml(WORK_PACKAGE)
         val adapterRoadmap = requiredYaml(ADAPTER_ROADMAP)

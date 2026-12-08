@@ -1,13 +1,14 @@
 package org.flowlang.safety
 
 import java.io.File
+import org.flowlang.io.FlowRepository
 
 import org.flowlang.notes.NotesPackageContract
 import org.flowlang.notes.NotesPackageKind
 import org.flowlang.notes.StandardNotesPackageContracts
 
 object StandardEnvironmentSafetyPolicyNotes {
-    fun baseline(): EnvironmentSafetyPolicyNotes = baseline(File("."))
+    fun baseline(): EnvironmentSafetyPolicyNotes = baseline(FlowRepository.root())
 
     fun baseline(rootDir: File): EnvironmentSafetyPolicyNotes {
         val contract = StandardNotesPackageContracts.baseline(rootDir).singleSafetyContract()
@@ -31,14 +32,7 @@ object StandardEnvironmentSafetyPolicyNotes {
                     reason = "Explicit environment evidence matches a non-sensitive engineering rule declared by safety notes."
                 )
             ),
-            unknownReason = "No declared environment safety rule resolves the available evidence; sensitivity remains unknown.",
-            unmatchedValueDispositions = mapOf(
-                "environment" to UnmatchedEnvironmentValueDisposition.UNKNOWN,
-                "env" to UnmatchedEnvironmentValueDisposition.UNKNOWN,
-                "stage" to UnmatchedEnvironmentValueDisposition.UNKNOWN,
-                "namespace" to UnmatchedEnvironmentValueDisposition.NOT_ENVIRONMENT_EVIDENCE,
-                "cluster" to UnmatchedEnvironmentValueDisposition.NOT_ENVIRONMENT_EVIDENCE
-            )
+            unknownReason = "No declared environment safety rule resolves the available evidence; sensitivity remains unknown."
         )
     }
 

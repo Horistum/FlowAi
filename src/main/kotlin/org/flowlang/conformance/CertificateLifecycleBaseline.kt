@@ -1,6 +1,7 @@
 package org.flowlang.conformance
 
 import java.io.File
+import org.flowlang.io.FlowRepository
 import org.flowlang.serialization.FlowYaml
 import org.flowlang.serialization.FlowYamlException
 
@@ -31,7 +32,7 @@ data class CertificateLifecycleBaselineVerification(
  * may improve only because a later independently authorized semantic correction changes Core.
  */
 class CertificateLifecycleBaselineVerifier(
-    private val rootDir: File = File("."),
+    private val rootDir: File = FlowRepository.root(),
     private val evaluator: CertificateLifecycleFalsification = CertificateLifecycleFalsification(rootDir)
 ) {
     fun verify(
@@ -149,7 +150,7 @@ class CertificateLifecycleBaselineVerifier(
     }
 }
 
-class CertificateLifecycleConformanceRunner(private val rootDir: File = File(".")) {
+class CertificateLifecycleConformanceRunner(private val rootDir: File = FlowRepository.root()) {
     fun checks(): List<ConformanceCheck> {
         val evaluation = runCatching { CertificateLifecycleFalsification(rootDir).evaluate() }
         val report = evaluation.getOrNull()

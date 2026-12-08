@@ -1,6 +1,7 @@
 package org.flowlang.conformance
 
 import java.io.File
+import org.flowlang.io.FlowRepository
 import org.flowlang.serialization.FlowYaml
 import org.flowlang.topology.ExecutionTopologyDecisionStatus
 import org.flowlang.topology.ExecutionTopologyKind
@@ -106,7 +107,7 @@ object AbstractTopologyMatrixLoader {
     private val CASE_KEYS = setOf("id", "fixture", "requiredKinds")
     private val REFERENCE_KEYS = setOf("id", "target", "intent", "expectedTopologyDecision", "executableSnapshot")
 
-    fun load(rootDir: File = File(".")): AbstractTopologyMatrixDocument {
+    fun load(rootDir: File = FlowRepository.root()): AbstractTopologyMatrixDocument {
         val file = File(rootDir, PATH)
         require(file.isFile) { "Abstract topology matrix is missing: ${file.path}" }
         val yaml = FlowYaml.readMap(file)

@@ -1,6 +1,7 @@
 package org.flowlang.adapters.portfolio
 
 import java.io.File
+import org.flowlang.io.FlowRepository
 import org.flowlang.serialization.FlowYaml
 
 enum class AdapterRoadmapLifecyclePhase {
@@ -82,7 +83,7 @@ data class AdapterRoadmapLifecycleReport(
 )
 
 /** Historical lifecycle authority for A0.1. */
-class AdapterRoadmapLifecycleAuthority(private val rootDir: File = File(".")) {
+class AdapterRoadmapLifecycleAuthority(private val rootDir: File = FlowRepository.root()) {
     fun analyze(): AdapterRoadmapLifecycleReport {
         val workPackage = requiredYaml(WORK_PACKAGE)
         val adapterRoadmap = requiredYaml(ADAPTER_ROADMAP)

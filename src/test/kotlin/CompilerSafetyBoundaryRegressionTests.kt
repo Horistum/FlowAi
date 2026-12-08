@@ -37,6 +37,14 @@ class CompilerSafetyBoundaryRegressionTests {
     private val gate = """approve manual { message: "Proceed?" }"""
     private fun deploy(target: String) = """kubernetes.deploy cluster { app: "service", namespace: $target, image: "demo:1" }"""
 
+    @Test fun unclassifiedDeploymentTargetRequiresReachableApproval() {
+        val mutation = deploy("\"prod-eu\"")
+        val rejection = assertIs<CompilationResult.Rejected>(compileFlow(mutation))
+        assertTrue(rejection.rejection.diagnostics.any { it.code == "ENVIRONMENT_CLASSIFICATION_UNKNOWN" })
+        val plan = compileFlow("$gate\n$mutation").requireAccepted().executionPlan
+        assertEquals(listOf(plan.nodes.first().id), (plan.nodes.last() as TaskNode).dependsOn)
+    }
+
     @Test fun skippedApprovalCannotAuthorizeAFixedOrIndependentTarget() {
         val inputs = """input { environment: option ["dev", "prod"] required, other: option ["dev", "prod"] required }"""
         val guarded = """if environment == "prod" { $gate }"""

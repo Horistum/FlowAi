@@ -24,7 +24,10 @@ enum class EffectOperation {
     UPSERT,
     EXECUTE,
     EMIT,
-    UNKNOWN
+    UNKNOWN;
+
+    val changesState: Boolean
+        get() = this == CREATE || this == UPDATE || this == DELETE || this == UPSERT
 }
 
 enum class ResourceState {

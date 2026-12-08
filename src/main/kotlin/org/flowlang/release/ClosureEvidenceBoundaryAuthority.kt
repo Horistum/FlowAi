@@ -1,6 +1,7 @@
 package org.flowlang.release
 
 import java.io.File
+import org.flowlang.io.FlowRepository
 import org.flowlang.serialization.FlowYaml
 
 data class ClosureWorkflowEvidence(
@@ -84,7 +85,7 @@ data class ClosureEvidenceBoundaryReport(
  * merge-candidate identities. CORRECTION_REQUIRED accepts superseded historical
  * evidence only when the active correction is named explicitly.
  */
-class ClosureEvidenceBoundaryAuthority(private val rootDir: File = File(".")) {
+class ClosureEvidenceBoundaryAuthority(private val rootDir: File = FlowRepository.root()) {
     fun analyze(): ClosureEvidenceBoundaryReport {
         val lifecycle = ReleaseMetadataHonestyAuthority(rootDir).analyze()
         val workPackageFile = File(rootDir, WORK_PACKAGE)

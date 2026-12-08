@@ -1,6 +1,7 @@
 package org.flowlang.targets.builtin
 
 import java.io.File
+import org.flowlang.io.FlowRepository
 import org.flowlang.capabilities.TargetCapability
 import org.flowlang.distribution.reference.ReferenceTargetProjections
 import org.flowlang.generators.manifest.TargetManifestGenerationPipeline
@@ -19,6 +20,6 @@ object BuiltInTargetProjections {
 
     fun pipeline(
         targets: Map<String, TargetCapability>,
-        rootDir: File = File(".")
+        rootDir: File = FlowRepository.root()
     ): TargetManifestGenerationPipeline = ReferenceTargetProjections.pipeline(targets, rootDir)
 }

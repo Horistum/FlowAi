@@ -1,6 +1,7 @@
 package org.flowlang.conformance
 
 import java.io.File
+import org.flowlang.io.FlowRepository
 import java.security.MessageDigest
 import org.flowlang.serialization.FlowYaml
 import org.flowlang.serialization.FlowYamlException
@@ -12,7 +13,7 @@ import org.flowlang.serialization.FlowYamlException
  * derives universal Flow meaning from implementation vocabulary. Semantic expectations
  * are explicit review evidence and must reference observed authored behavior.
  */
-class ExternalCorpusLoader(private val rootDir: File = File(".")) {
+class ExternalCorpusLoader(private val rootDir: File = FlowRepository.root()) {
     private val repositoryRoot = rootDir.canonicalFile
     private val corpusRoot = File(repositoryRoot, CORPUS_ROOT).canonicalFile
     private val manifestFile = File(corpusRoot, "manifest.yaml")
@@ -246,7 +247,7 @@ class ExternalCorpusLoader(private val rootDir: File = File(".")) {
     }
 }
 
-class ExternalCorpusFoundationConformanceRunner(private val rootDir: File = File(".")) {
+class ExternalCorpusFoundationConformanceRunner(private val rootDir: File = FlowRepository.root()) {
     fun checks(): List<ConformanceCheck> {
         val result = runCatching { ExternalCorpusLoader(rootDir).load() }
         val corpus = result.getOrNull()

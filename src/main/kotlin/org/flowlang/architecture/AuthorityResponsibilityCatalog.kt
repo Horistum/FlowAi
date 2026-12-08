@@ -1,6 +1,7 @@
 package org.flowlang.architecture
 
 import java.io.File
+import org.flowlang.io.FlowRepository
 import org.flowlang.serialization.FlowYaml
 
 data class AuthorityResponsibilityCatalogReport(
@@ -16,7 +17,7 @@ data class AuthorityResponsibilityCatalogReport(
  * the behavior authority. This validator prevents ownership metadata from drifting away from
  * the real set of Authority types and their production dependency edges.
  */
-class AuthorityResponsibilityCatalog(private val rootDir: File = File(".")) {
+class AuthorityResponsibilityCatalog(private val rootDir: File = FlowRepository.root()) {
     fun analyze(): AuthorityResponsibilityCatalogReport {
         val errors = mutableListOf<String>()
         val catalogFile = File(rootDir, CATALOG_PATH)

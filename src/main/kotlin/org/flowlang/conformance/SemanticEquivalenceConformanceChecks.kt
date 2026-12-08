@@ -1,6 +1,7 @@
 package org.flowlang.conformance
 
 import java.io.File
+import org.flowlang.io.FlowRepository
 import org.flowlang.modules.ModuleRegistry
 import org.flowlang.serialization.FlowYaml
 
@@ -73,7 +74,7 @@ data class SemanticEquivalenceConformanceInventory(
         const val VERSION = "1.0"
         private val KEYS = setOf("version", "checks")
 
-        fun load(rootDir: File = File(".")): SemanticEquivalenceConformanceInventory {
+        fun load(rootDir: File = FlowRepository.root()): SemanticEquivalenceConformanceInventory {
             val file = File(rootDir, PATH)
             require(file.isFile) { "C0.3 conformance inventory is missing: ${file.path}" }
             val yaml = FlowYaml.readMap(file)

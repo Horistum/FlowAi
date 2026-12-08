@@ -1,6 +1,7 @@
 package org.flowlang.conformance
 
 import java.io.File
+import org.flowlang.io.FlowRepository
 import org.flowlang.roadmap.WorkflowBoundaryEvidence
 import org.flowlang.serialization.FlowYaml
 
@@ -44,7 +45,7 @@ data class OperationalDomainAdequacyLifecycleReport(
 
 /** Owns only the C1.0 lifecycle after the completed AR0.1 architecture boundary. */
 class OperationalDomainAdequacyRoadmapLifecycleAuthority(
-    private val rootDir: File = File(".")
+    private val rootDir: File = FlowRepository.root()
 ) {
     fun analyze(): OperationalDomainAdequacyLifecycleReport {
         val workPackage = requiredYaml(WORK_PACKAGE)

@@ -41,7 +41,10 @@ object ImageBuildProjectionValues {
     ): String {
         val inputNames = inputs.map { it.name }.toSet()
         requireKnownInputInterpolations(value, inputNames, context)
-        return TargetProjectionValue.render(syntax, value, inputNames)
+        // Native payloads carry explicit Flow interpolation markers. Literal names stay data.
+        return INPUT_INTERPOLATION.replace(value) { match ->
+            syntax.renderInputInterpolation(match.groupValues[1].trim())
+        }
     }
 
     fun requireLiteralWorkspacePath(value: String, context: String): String {

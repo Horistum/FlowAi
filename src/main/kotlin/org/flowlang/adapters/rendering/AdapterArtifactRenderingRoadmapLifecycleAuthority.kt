@@ -1,6 +1,7 @@
 package org.flowlang.adapters.rendering
 
 import java.io.File
+import org.flowlang.io.FlowRepository
 import org.flowlang.adapters.portfolio.AdapterRoadmapSequence
 import org.flowlang.adapters.portfolio.AdapterWorkflowEvidence
 import org.flowlang.serialization.FlowYaml
@@ -42,7 +43,7 @@ data class AdapterArtifactRenderingLifecycleReport(
 
 /** A0.6 owns its local historical boundary and never selects a later roadmap stream. */
 class AdapterArtifactRenderingRoadmapLifecycleAuthority(
-    private val rootDir: File = File(".")
+    private val rootDir: File = FlowRepository.root()
 ) {
     fun analyze(): AdapterArtifactRenderingLifecycleReport {
         val workPackage = requiredYaml(WORK_PACKAGE)

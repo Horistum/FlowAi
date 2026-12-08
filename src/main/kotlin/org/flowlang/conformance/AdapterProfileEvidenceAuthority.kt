@@ -2,6 +2,7 @@ package org.flowlang.conformance
 
 import org.flowlang.distribution.reference.ReferenceAdapterEvidence
 import java.io.File
+import org.flowlang.io.FlowRepository
 import java.security.MessageDigest
 import org.flowlang.adapters.binding.AdapterCapabilityBindingMigrationAuthority
 import org.flowlang.adapters.binding.AdapterCapabilityBindingDocument
@@ -35,7 +36,7 @@ import org.flowlang.targets.builtin.BuiltInTargetProjections
  * negative claim does not make the conformance report fail.
  */
 class AdapterProfileEvidenceAuthority(
-    private val rootDir: File = File("."),
+    private val rootDir: File = FlowRepository.root(),
     private val registry: ModuleRegistry = ModuleRegistry.fromDirectory(File(rootDir, "modules")),
     private val targets: Map<String, TargetCapability> =
         TargetRegistryYamlLoader.loadDirectory(File(rootDir, "targets")),

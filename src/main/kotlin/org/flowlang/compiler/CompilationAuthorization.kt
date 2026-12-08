@@ -143,12 +143,19 @@ fun CompilationAuthorization.requireAuthorizedTask(task: TaskNode): AuthorizedCa
 /** The integrity check brackets the complete projection, even for caller-owned mutable collections. */
 fun <T> CompilationAuthorization.withAuthorizedTasks(project: (AuthorizedTaskIndex) -> T): T {
     requireIntegrity()
-    val result = project(AuthorizedTaskIndex(this))
-    requireIntegrity()
-    return result
+    val index = AuthorizedTaskIndex(this)
+    return try {
+        project(index).also { requireIntegrity() }
+    } finally {
+        index.close()
+    }
 }
 
 class AuthorizedTaskIndex internal constructor(authorization: CompilationAuthorization) {
+    private val owner = Thread.currentThread()
+    private var active = true
+    internal fun close() { active = false }
+
     val graphDigest = authorization.graphDigest
     private val tasks = authorization.workflowPlanSet.workflows
         .flatMap { PlanDependencyRelations.flatten(it.executionPlan.nodes) }
@@ -158,6 +165,7 @@ class AuthorizedTaskIndex internal constructor(authorization: CompilationAuthori
     private val bindings = authorization.bindings.tasks.associateBy { it.nodeId }
 
     fun requireAuthorizedTask(task: TaskNode): AuthorizedCanonicalTask {
+        check(Thread.currentThread() === owner && active) { "Task lookup is outside its validated projection." }
         val projectedTask = tasks[task.id]?.singleOrNull()
             ?: error("Task '${task.id}' is not uniquely present in the graph-derived ExecutionPlan.")
         require(projectedTask == task) { "Task '${task.id}' differs from the graph-derived compatibility view." }
@@ -173,6 +181,7 @@ class AuthorizedTaskIndex internal constructor(authorization: CompilationAuthori
 }
 
 object CanonicalExecutionGraphGate {
+    @JvmSynthetic
     internal fun authorizeCompilation(
         source: CompilationSource,
         intentValidation: IntentValidationReport?,
@@ -204,6 +213,7 @@ object CanonicalExecutionGraphGate {
         )
     }
 
+    @JvmSynthetic
     internal fun authorizeCompilation(
         source: CompilationSource,
         intentValidation: IntentValidationReport?,
@@ -230,6 +240,7 @@ object CanonicalExecutionGraphGate {
         )
     }
 
+    @JvmSynthetic
     internal fun authorizeCompilation(
         source: CompilationSource,
         intentValidation: IntentValidationReport?,
@@ -284,6 +295,7 @@ object CanonicalExecutionGraphGate {
      * Compatibility entrypoint within the compiler for non-AI frontends.
      * Reviewed proposals must use the proposal-aware overload above.
      */
+    @JvmSynthetic
     internal fun authorizeCompilation(
         source: CompilationSource,
         intentValidation: IntentValidationReport?,

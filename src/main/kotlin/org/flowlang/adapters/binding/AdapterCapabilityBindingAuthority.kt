@@ -3,6 +3,7 @@ package org.flowlang.adapters.binding
 import org.flowlang.io.BoundedIo
 
 import java.io.File
+import org.flowlang.io.FlowRepository
 import org.flowlang.intent.IntentBindingContractAuthority
 import org.flowlang.intent.IntentBindingEffectPolicy
 import org.flowlang.intent.StandardCapability
@@ -66,7 +67,7 @@ object AdapterCapabilityBindingLoader {
     const val SUPPORTED_VERSION = "1.2"
     const val C04_FROZEN_VERSION = "1.0"
 
-    fun load(rootDir: File = File(".")): AdapterCapabilityBindingDocument {
+    fun load(rootDir: File = FlowRepository.root()): AdapterCapabilityBindingDocument {
         val baseline = loadV11(rootDir)
         val additions = loadAt(rootDir, ADDITIONS_PATH, SUPPORTED_VERSION)
         return additions.copy(records = baseline.records + additions.records)
@@ -74,7 +75,7 @@ object AdapterCapabilityBindingLoader {
 
     fun loadV11(rootDir: File): AdapterCapabilityBindingDocument = loadAt(rootDir, PATH, "1.1")
 
-    fun loadFrozenC04(rootDir: File = File(".")): AdapterCapabilityBindingDocument =
+    fun loadFrozenC04(rootDir: File = FlowRepository.root()): AdapterCapabilityBindingDocument =
         loadAt(rootDir, C04_FROZEN_PATH, C04_FROZEN_VERSION)
 
     private fun loadAt(rootDir: File, relativePath: String, expectedVersion: String): AdapterCapabilityBindingDocument {
@@ -174,7 +175,7 @@ object AdapterCapabilityBindingLoader {
  * claim has one exact adapter-owned evidence record matching that derivation.
  */
 class AdapterCapabilityBindingAuthority(
-    private val rootDir: File = File("."),
+    private val rootDir: File = FlowRepository.root(),
     private val registry: ModuleRegistry = ModuleRegistry.fromDirectory(File(rootDir, "modules"))
 ) {
     fun analyze(document: AdapterCapabilityBindingDocument = AdapterCapabilityBindingLoader.load(rootDir)): AdapterCapabilityBindingReport {
@@ -302,7 +303,7 @@ data class AdapterCapabilityBindingMigrationReport(
 )
 
 class AdapterCapabilityBindingMigrationAuthority(
-    private val rootDir: File = File("."),
+    private val rootDir: File = FlowRepository.root(),
     private val registry: ModuleRegistry = ModuleRegistry.fromDirectory(File(rootDir, "modules"))
 ) {
     fun analyze(): AdapterCapabilityBindingMigrationReport {

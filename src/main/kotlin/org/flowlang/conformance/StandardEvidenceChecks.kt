@@ -77,7 +77,7 @@ internal class StandardEvidenceChecks(
             requiredArtifacts = bundle.requiredArtifacts + "invented-public-report.json",
             pipeline = bundle.pipeline + "invented-public-report.json"
         )
-        require(runCatching { StandardContractIndexAnalyzer().analyze(unknown) }.isFailure) {
+        require(rejects<IllegalStateException>("invented-public-report.json") { StandardContractIndexAnalyzer().analyze(unknown) }) {
             "An unknown artifact must not receive fictional pre-0.3.10 introduction metadata."
         }
     }
@@ -131,7 +131,7 @@ internal class StandardEvidenceChecks(
             requiredArtifacts = bundle.requiredArtifacts + "invented-public-report.json",
             pipeline = bundle.pipeline + "invented-public-report.json"
         )
-        require(runCatching { ArtifactEvidenceAnalyzer().analyze(unknown) }.isFailure) {
+        require(rejects<IllegalStateException>("invented-public-report.json") { ArtifactEvidenceAnalyzer().analyze(unknown) }) {
             "An unknown public artifact must not receive a generic producer provenance."
         }
     }

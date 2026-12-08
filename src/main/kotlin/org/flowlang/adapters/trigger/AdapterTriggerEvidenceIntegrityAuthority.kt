@@ -1,6 +1,7 @@
 package org.flowlang.adapters.trigger
 
 import java.io.File
+import org.flowlang.io.FlowRepository
 import org.flowlang.adapters.portfolio.AdapterPortfolioDocument
 import org.flowlang.adapters.portfolio.AdapterPortfolioLoader
 import org.flowlang.adapters.portfolio.AdapterPortfolioRole
@@ -19,7 +20,7 @@ import org.flowlang.generators.manifest.requireProvider
  * production rendering behavior and an independent repository behavior test.
  */
 class AdapterTriggerEvidenceIntegrityAuthority(
-    private val rootDir: File = File("."),
+    private val rootDir: File = FlowRepository.root(),
     private val targets: Map<String, TargetCapability>,
     private val projections: AdapterCatalog<TargetProjectionProvider>,
     private val portfolio: AdapterPortfolioDocument = AdapterPortfolioLoader.load(rootDir)

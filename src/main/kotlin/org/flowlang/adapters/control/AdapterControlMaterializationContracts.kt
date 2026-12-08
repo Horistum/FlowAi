@@ -1,6 +1,7 @@
 package org.flowlang.adapters.control
 
 import java.io.File
+import org.flowlang.io.FlowRepository
 import org.flowlang.serialization.FlowYaml
 
 enum class AdapterControlFamily {
@@ -216,7 +217,7 @@ object AdapterControlMaterializationLoader {
     const val PATH = "adapters/controls/builtin-control-materialization.yaml"
     const val SUPPORTED_VERSION = "1.0"
 
-    fun load(rootDir: File = File(".")): AdapterControlMaterializationDocument {
+    fun load(rootDir: File = FlowRepository.root()): AdapterControlMaterializationDocument {
         val file = File(rootDir, PATH)
         require(file.isFile) { "Adapter control materialization manifest is missing: ${file.path}" }
         val root = FlowYaml.readMap(file)

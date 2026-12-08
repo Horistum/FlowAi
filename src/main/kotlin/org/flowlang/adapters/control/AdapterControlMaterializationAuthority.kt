@@ -1,6 +1,7 @@
 package org.flowlang.adapters.control
 
 import java.io.File
+import org.flowlang.io.FlowRepository
 import org.flowlang.adapters.AdapterDiagnosticReconciliation
 import org.flowlang.capabilities.CompatibilityIssue
 import org.flowlang.capabilities.CompatibilityLevel
@@ -22,7 +23,7 @@ import org.flowlang.planner.ExecutionPlan
  * evidence. Core meaning remains target-neutral throughout.
  */
 class AdapterControlMaterializationAuthority(
-    private val rootDir: File = File("."),
+    private val rootDir: File = FlowRepository.root(),
     private val targets: Map<String, TargetCapability>,
     private val projections: AdapterCatalog<TargetProjectionProvider>,
     private val documentOverride: AdapterControlMaterializationDocument? = null

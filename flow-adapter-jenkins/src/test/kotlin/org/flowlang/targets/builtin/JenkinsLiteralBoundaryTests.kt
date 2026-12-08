@@ -11,6 +11,14 @@ class JenkinsLiteralBoundaryTests {
     private fun evaluate(source: String, variables: Map<String, Any> = emptyMap()): Any? =
         GroovyShell(Binding(variables)).evaluate(source)
 
+    @Test fun literalImageNameMatchingAnInputRemainsLiteral() {
+        val inputs = listOf(org.flowlang.generators.manifest.TargetInput("image"))
+        val variables = mapOf("params" to mapOf("image" to "registry.example/app:1"))
+        fun render(value: String) = JenkinsImageBuildProjectionValues.jenkinsImageArgument(value, inputs, "test")
+        assertEquals("image", evaluate(render("image"), variables))
+        assertEquals("registry.example/app:1", evaluate(render("\${image}"), variables).toString())
+    }
+
     @Test fun diagnosticTextRemainsOneGroovyComment() {
         for (separator in listOf("\r", "\r\n", "\n", "\u0085", "\u2028", "\u2029", "\\u000a")) {
             val comment = buildString { appendProjectionComment("// first${separator}last") }

@@ -3,6 +3,7 @@ package org.flowlang.conformance
 import org.flowlang.distribution.reference.ReferenceAdapterEvidence
 import org.flowlang.materialization.CompatibilityMaterializationBoundary
 import java.io.File
+import org.flowlang.io.FlowRepository
 import org.flowlang.adapters.continuity.AdapterContinuityEvidenceStatus
 import org.flowlang.adapters.continuity.AdapterContinuitySatisfactionAuthority
 import org.flowlang.adapters.rendering.AdapterArtifactRenderingBundle
@@ -72,7 +73,7 @@ private const val SEMANTIC_EFFECT_METADATA_PREFIX = "semanticEffect."
  * rendering receipt and the independent adapter continuity authority.
  */
 class SemanticImplementationObservationAuthority(
-    private val rootDir: File = File("."),
+    private val rootDir: File = FlowRepository.root(),
     private val targets: Map<String, TargetCapability> =
         TargetRegistryYamlLoader.loadDirectory(File(rootDir, "targets")),
     private val projections: TargetProjectionRegistry = ReferenceTargetProjections.registry

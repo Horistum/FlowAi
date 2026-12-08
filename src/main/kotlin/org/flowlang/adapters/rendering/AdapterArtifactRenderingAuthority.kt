@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.SerializationFeature
 import com.fasterxml.jackson.module.kotlin.registerKotlinModule
 import java.io.File
+import org.flowlang.io.FlowRepository
 import java.security.MessageDigest
 import org.flowlang.generators.manifest.TargetManifest
 import org.flowlang.adapters.contract.AdapterCatalog
@@ -26,7 +27,7 @@ import org.flowlang.generators.manifest.TargetStep
  * a Jenkinsfile, workflow or Pipeline that merely happens to contain YAML prose.
  */
 class AdapterArtifactRenderingAuthority(
-    private val rootDir: File = File("."),
+    private val rootDir: File = FlowRepository.root(),
     private val projections: AdapterCatalog<TargetProjectionProvider>,
     private val documentOverride: AdapterArtifactRenderingDocument? = null
 ) {

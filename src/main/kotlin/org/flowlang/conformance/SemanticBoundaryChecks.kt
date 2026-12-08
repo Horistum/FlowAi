@@ -66,14 +66,14 @@ internal class SemanticBoundaryChecks(
         require(migration.report.openQuestions.any { it.severity == ClarificationSeverity.REQUIRED && it.field == "entities.database" }) {
             "Database migration without a concrete database must ask a required question."
         }
-        val unsupportedGithub = runCatching {
+        val unsupportedGithub = rejects<TargetExpressionTranslationException> {
             TargetExpressionTranslator.github(
                 "environment matches 'prod.*'",
                 listOf(TargetInput("environment")),
                 targets.getValue("github-actions").expressionSupport
             )
         }
-        require(unsupportedGithub.isFailure) { "Unsupported condition operators must not be translated to silent true/false." }
+        require(unsupportedGithub) { "Unsupported condition operators must not be translated to silent true/false." }
     }
 
     private fun checkV042StandardBoundary(): ConformanceCheck = runCheck("v0.4.2.standard-boundary-no-sdk-runtime") {

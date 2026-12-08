@@ -1,6 +1,7 @@
 package org.flowlang.conformance
 
 import java.io.File
+import org.flowlang.io.FlowRepository
 import org.flowlang.capabilities.TargetCapability
 import org.flowlang.modules.ModuleRegistry
 import org.flowlang.serialization.FlowYaml
@@ -73,7 +74,7 @@ data class AbstractTopologyMatrixConformanceInventory(
         const val VERSION = "1.0"
         private val KEYS = setOf("version", "checks")
 
-        fun load(rootDir: File = File(".")): AbstractTopologyMatrixConformanceInventory {
+        fun load(rootDir: File = FlowRepository.root()): AbstractTopologyMatrixConformanceInventory {
             val file = File(rootDir, PATH)
             require(file.isFile) { "C0.2 conformance inventory is missing: ${file.path}" }
             val yaml = FlowYaml.readMap(file)

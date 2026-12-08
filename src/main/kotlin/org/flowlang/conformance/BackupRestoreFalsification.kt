@@ -3,6 +3,7 @@ package org.flowlang.conformance
 import org.flowlang.modules.ModuleRegistry
 
 import java.io.File
+import org.flowlang.io.FlowRepository
 import org.flowlang.effects.EffectDomain
 import org.flowlang.effects.EffectOperation
 import org.flowlang.effects.RecoveryEffectKind
@@ -67,7 +68,7 @@ data class BackupRestoreFalsificationReport(
  * A MODEL_GAP is evidence, not a test failure and never authorization to smuggle product
  * vocabulary into Core.
  */
-class BackupRestoreFalsification(private val rootDir: File = File(".")) {
+class BackupRestoreFalsification(private val rootDir: File = FlowRepository.root()) {
     fun evaluate(): BackupRestoreFalsificationReport {
         val corpus = ExternalCorpusLoader(rootDir).load()
         require(corpus.manifest.status == ExternalCorpusStatus.EVIDENCE_ACTIVE) {

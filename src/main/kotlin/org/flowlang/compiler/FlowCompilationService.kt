@@ -270,7 +270,8 @@ class FlowCompilationService(
                     availability = availability,
                     workflowIdentity = identity,
                     nodeIdNamespace = workflow.name.takeIf { multiple },
-                    approvalGates = approvalGates
+                    approvalGates = approvalGates,
+                    continuityBudget = availabilityBudget
                 )
             } catch (failure: Exception) {
                 return CompilationResult.Rejected(
@@ -279,7 +280,7 @@ class FlowCompilationService(
                         stage = CompilationStage.PLANNING,
                         diagnostics = listOf(
                             CompilationDiagnostic(
-                                "compiler.planning.failed",
+                                (failure as? FlowAvailabilityLimitException)?.code ?: "compiler.planning.failed",
                                 "[workflow ${workflow.name}] ${failure.message ?: failure.javaClass.simpleName}"
                             )
                         ),
@@ -426,7 +427,7 @@ class FlowCompilationService(
                     stage = CompilationStage.PLANNING,
                     diagnostics = listOf(
                         CompilationDiagnostic(
-                            "compiler.planning.failed",
+                            (failure as? FlowAvailabilityLimitException)?.code ?: "compiler.planning.failed",
                             failure.message ?: failure.javaClass.simpleName
                         )
                     ),

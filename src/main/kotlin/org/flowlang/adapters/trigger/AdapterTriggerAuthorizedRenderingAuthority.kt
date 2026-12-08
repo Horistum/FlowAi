@@ -1,6 +1,7 @@
 package org.flowlang.adapters.trigger
 
 import java.io.File
+import org.flowlang.io.FlowRepository
 import org.flowlang.adapters.rendering.AdapterArtifactRenderingAuthority
 import org.flowlang.adapters.rendering.AdapterArtifactRenderingBundle
 import org.flowlang.adapters.rendering.AdapterRenderedArtifactKind
@@ -19,7 +20,7 @@ import org.flowlang.generators.manifest.requireProvider
  * produce review evidence only, never executable target syntax.
  */
 class AdapterTriggerAuthorizedRenderingAuthority(
-    rootDir: File = File("."),
+    rootDir: File = FlowRepository.root(),
     projections: AdapterCatalog<TargetProjectionProvider>,
     private val delegate: AdapterArtifactRenderingAuthority =
         AdapterArtifactRenderingAuthority(rootDir, projections)

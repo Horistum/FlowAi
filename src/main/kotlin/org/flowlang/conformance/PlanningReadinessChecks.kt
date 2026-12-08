@@ -263,12 +263,12 @@ internal class PlanningReadinessChecks(
                 "Decision trace recommendation diverged from validated target selection."
             }
 
-            val duplicateManifestRejected = runCatching {
+            val duplicateManifestRejected = rejects<IllegalArgumentException>("duplicate targets") {
                 TargetCompatibilityReadinessAnalyzer.reconcile(
                     preliminarySelection,
                     listOf(artifacts.manifest, artifacts.manifest)
                 )
-            }.isFailure
+            }
             require(duplicateManifestRejected) {
                 "Duplicate manifest evidence was silently overwritten by target identity."
             }
@@ -278,9 +278,9 @@ internal class PlanningReadinessChecks(
                 "Repository governance failed integrity validation: ${governance.issues.joinToString { it.code }}"
             }
             val corrupted = governance.copy(status = "FAIL")
-            val corruptedStatusRejected = runCatching {
+            val corruptedStatusRejected = rejects<org.flowlang.architecture.InvalidArchitectureGovernanceException> {
                 ArchitectureGovernanceIntegrityAuthority.requireValid(rootDir, corrupted)
-            }.isFailure
+            }
             require(corruptedStatusRejected) {
                 "Governance summary status was accepted independently from its issue evidence."
             }

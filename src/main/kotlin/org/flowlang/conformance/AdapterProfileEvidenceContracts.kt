@@ -1,6 +1,7 @@
 package org.flowlang.conformance
 
 import java.io.File
+import org.flowlang.io.FlowRepository
 import org.flowlang.adapters.portfolio.AdapterPortfolioRole
 import org.flowlang.adapters.portfolio.AdapterSupportClass
 import org.flowlang.serialization.FlowYaml
@@ -135,7 +136,7 @@ object AdapterProfileSourceManifestLoader {
     private val ROOT_KEYS = setOf("version", "adapterBoundary", "sources")
     private val SOURCE_KEYS = setOf("id", "path", "documentVersion", "sha256")
 
-    fun load(rootDir: File = File(".")): AdapterProfileSourceManifest {
+    fun load(rootDir: File = FlowRepository.root()): AdapterProfileSourceManifest {
         val file = File(rootDir, PATH)
         require(file.isFile) { "Adapter profile source manifest is missing: ${file.path}" }
         val yaml = FlowYaml.readMap(file)

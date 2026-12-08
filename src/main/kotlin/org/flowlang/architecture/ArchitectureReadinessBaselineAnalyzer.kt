@@ -1,6 +1,7 @@
 package org.flowlang.architecture
 
 import java.io.File
+import org.flowlang.io.FlowRepository
 import org.flowlang.conformance.ConformanceSuiteInventory
 import org.flowlang.standard.FlowStandardVersions
 
@@ -25,7 +26,7 @@ data class ArchitectureReadinessBaselineReport(
  * is intended to make later structural simplification measurable instead of relying
  * on hand-maintained class counts or prose estimates.
  */
-class ArchitectureReadinessBaselineAnalyzer(private val rootDir: File = File(".")) {
+class ArchitectureReadinessBaselineAnalyzer(private val rootDir: File = FlowRepository.root()) {
     fun analyze(): ArchitectureReadinessBaselineReport {
         val errors = mutableListOf<String>()
         val sourceRoot = File(rootDir, SOURCE_ROOT)

@@ -1,6 +1,7 @@
 package org.flowlang.adapters.continuity
 
 import java.io.File
+import org.flowlang.io.FlowRepository
 
 data class AdapterContinuityScopedSupportFinding(
     val code: String,
@@ -16,7 +17,7 @@ data class AdapterContinuityScopedSupportReport(
 
 /** Validates supplied evidence without choosing or loading a concrete adapter. */
 class AdapterContinuityScopedSupportIntegrityAuthority(
-    private val rootDir: File = File("."),
+    private val rootDir: File = FlowRepository.root(),
     private val declarations: List<AdapterContinuityScopedSupport>
 ) {
     fun analyze(): AdapterContinuityScopedSupportReport {

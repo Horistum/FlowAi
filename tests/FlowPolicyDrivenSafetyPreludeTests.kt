@@ -34,7 +34,7 @@ class FlowPolicyDrivenSafetyPreludeTests {
 
         val unknown = policy.classify(mapOf("namespace" to "customer-a"))
         assertEquals(EnvironmentSensitivity.UNKNOWN, unknown.sensitivity)
-        assertFalse(unknown.evidenceAvailable)
+        assertTrue(unknown.evidenceAvailable)
         assertNull(unknown.approvalEnvironment)
     }
 

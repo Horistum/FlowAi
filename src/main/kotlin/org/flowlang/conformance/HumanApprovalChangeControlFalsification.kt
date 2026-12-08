@@ -3,6 +3,7 @@ package org.flowlang.conformance
 import org.flowlang.modules.ModuleRegistry
 
 import java.io.File
+import org.flowlang.io.FlowRepository
 import org.flowlang.controls.ControlDecisionStatus
 import org.flowlang.controls.ControlEvidenceStatus
 import org.flowlang.controls.ControlRequirement
@@ -79,7 +80,7 @@ data class HumanApprovalChangeControlFalsificationReport(
  * preserve the authored obligation. An APPROVE node is a mechanism, not a fabricated human
  * decision; strings such as reviewer, quorum or revision do not gain meaning by surviving in prose.
  */
-class HumanApprovalChangeControlFalsification(private val rootDir: File = File(".")) {
+class HumanApprovalChangeControlFalsification(private val rootDir: File = FlowRepository.root()) {
     fun evaluate(): HumanApprovalChangeControlFalsificationReport {
         val corpus = ExternalCorpusLoader(rootDir).load()
         require(corpus.manifest.status == ExternalCorpusStatus.EVIDENCE_ACTIVE) {

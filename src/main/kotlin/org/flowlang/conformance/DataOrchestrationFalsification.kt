@@ -3,6 +3,7 @@ package org.flowlang.conformance
 import org.flowlang.modules.ModuleRegistry
 
 import java.io.File
+import org.flowlang.io.FlowRepository
 import org.flowlang.intent.IntentCapabilityValidator
 import org.flowlang.intent.IntentDocument
 import org.flowlang.intent.IntentSchedule
@@ -69,7 +70,7 @@ data class DataOrchestrationFalsificationReport(
  * A field surviving serialization is not sufficient: the evaluator also requires semantic
  * distinguishability and rejects opaque/provider-specific lookalikes where applicable.
  */
-class DataOrchestrationFalsification(private val rootDir: File = File(".")) {
+class DataOrchestrationFalsification(private val rootDir: File = FlowRepository.root()) {
     fun evaluate(): DataOrchestrationFalsificationReport {
         val corpus = ExternalCorpusLoader(rootDir).load()
         require(corpus.manifest.status == ExternalCorpusStatus.EVIDENCE_ACTIVE) {

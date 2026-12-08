@@ -1,6 +1,7 @@
 package org.flowlang.adapters.portfolio
 
 import java.io.File
+import org.flowlang.io.FlowRepository
 import org.flowlang.capabilities.TargetCapability
 import org.flowlang.capabilities.TargetProjectionMode
 import org.flowlang.adapters.contract.AdapterCatalog
@@ -86,7 +87,7 @@ data class AdapterPortfolioReport(
 object AdapterPortfolioLoader {
     const val PATH = "adapters/portfolio/builtin-adapter-portfolio.yaml"
 
-    fun load(rootDir: File = File(".")): AdapterPortfolioDocument {
+    fun load(rootDir: File = FlowRepository.root()): AdapterPortfolioDocument {
         val file = File(rootDir, PATH)
         require(file.isFile) { "Adapter portfolio document is missing: ${file.path}" }
         val yaml = FlowYaml.readMap(file)
@@ -165,7 +166,7 @@ object AdapterPortfolioLoader {
  * claims remain separately certified by adapter conformance evidence.
  */
 class AdapterPortfolioAuthority(
-    private val rootDir: File = File("."),
+    private val rootDir: File = FlowRepository.root(),
     private val targets: Map<String, TargetCapability>,
     private val projections: AdapterCatalog<TargetProjectionProvider>,
     private val compositionEvidenceReference: String

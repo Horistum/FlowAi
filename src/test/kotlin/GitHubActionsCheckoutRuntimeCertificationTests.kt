@@ -129,6 +129,16 @@ class GitHubActionsCheckoutRuntimeCertificationTests {
 object GitHubActionsStagedCompositionProbe {
     @JvmStatic fun main(args: Array<String>) {
         val root = File(args.single())
+        check(org.flowlang.io.FlowRepository.root() == root.canonicalFile)
+        check(org.flowlang.modules.ModuleRegistry().findModule("git") != null)
+        check(org.flowlang.safety.StandardEnvironmentSafetyPolicyNotes.policy().recognizesParameter("namespace"))
+        System.setProperty("flow.repository.root", File(".").canonicalPath)
+        try {
+            val rejection = runCatching { org.flowlang.io.FlowRepository.root() }.exceptionOrNull()
+            check(rejection is IllegalArgumentException && "absolute Flow repository root" in rejection.message.orEmpty())
+        } finally {
+            System.clearProperty("flow.repository.root")
+        }
         GitHubActionsCheckoutRuntimeCertification.prepare(root, "a".repeat(40), "b".repeat(40), "20261001.1.0",
             File(root, GitHubActionsCheckoutRuntimeCertification.WORKFLOW).readBytes())
     }

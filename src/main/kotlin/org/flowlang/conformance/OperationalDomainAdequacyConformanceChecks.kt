@@ -1,6 +1,7 @@
 package org.flowlang.conformance
 
 import java.io.File
+import org.flowlang.io.FlowRepository
 import org.flowlang.capabilities.TargetCapability
 import org.flowlang.generators.manifest.TargetProjectionRegistry
 import org.flowlang.modules.ModuleRegistry
@@ -249,7 +250,7 @@ data class OperationalDomainAdequacyConformanceInventory(
         const val VERSION = "1.0"
         private val KEYS = setOf("version", "checks")
 
-        fun load(rootDir: File = File(".")): OperationalDomainAdequacyConformanceInventory {
+        fun load(rootDir: File = FlowRepository.root()): OperationalDomainAdequacyConformanceInventory {
             val file = File(rootDir, PATH)
             require(file.isFile) { "C1.0 conformance inventory is missing: ${file.path}" }
             val yaml = FlowYaml.readMap(file)

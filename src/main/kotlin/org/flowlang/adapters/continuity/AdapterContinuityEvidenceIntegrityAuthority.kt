@@ -1,6 +1,7 @@
 package org.flowlang.adapters.continuity
 
 import java.io.File
+import org.flowlang.io.FlowRepository
 import org.flowlang.adapters.portfolio.AdapterPortfolioDocument
 import org.flowlang.adapters.portfolio.AdapterPortfolioLoader
 import org.flowlang.adapters.portfolio.AdapterPortfolioRole
@@ -19,7 +20,7 @@ import org.flowlang.generators.manifest.requireProvider
  * evidence and an independent behavioral test in this repository.
  */
 class AdapterContinuityEvidenceIntegrityAuthority(
-    private val rootDir: File = File("."),
+    private val rootDir: File = FlowRepository.root(),
     private val targets: Map<String, TargetCapability>,
     private val projections: AdapterCatalog<TargetProjectionProvider>,
     private val portfolio: AdapterPortfolioDocument = AdapterPortfolioLoader.load(rootDir)

@@ -1,12 +1,13 @@
 package org.flowlang.conformance
 
 import java.io.File
+import org.flowlang.io.FlowRepository
 import org.flowlang.artifacts.ConformanceAreaSummary
 import org.flowlang.artifacts.ConformanceManifestReport
 import org.flowlang.artifacts.ConformanceSchemaEntry
 import org.flowlang.artifacts.ConformanceVectorEntry
 
-class ConformanceManifestBuilder(private val rootDir: File = File(".")) {
+class ConformanceManifestBuilder(private val rootDir: File = FlowRepository.root()) {
     fun build(summary: ConformanceSummary, implementation: String = "flow-kotlin-cli"): ConformanceManifestReport {
         val areas = summary.checks.groupBy { areaOf(it.name) }
             .toSortedMap()

@@ -1,6 +1,7 @@
 package org.flowlang.conformance
 
 import java.io.File
+import org.flowlang.io.FlowRepository
 import org.flowlang.serialization.FlowYaml
 
 enum class AdapterProfileEvidenceLifecyclePhase {
@@ -92,7 +93,7 @@ data class AdapterProfileEvidenceLifecycleReport(
 
 /** Owns only the C0.4 lifecycle and its dependency on the completed A0.6/C0.3 boundaries. */
 class AdapterProfileEvidenceRoadmapLifecycleAuthority(
-    private val rootDir: File = File(".")
+    private val rootDir: File = FlowRepository.root()
 ) {
     fun analyze(): AdapterProfileEvidenceLifecycleReport {
         val workPackage = requiredYaml(WORK_PACKAGE)

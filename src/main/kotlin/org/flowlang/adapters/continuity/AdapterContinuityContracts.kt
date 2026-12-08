@@ -1,6 +1,7 @@
 package org.flowlang.adapters.continuity
 
 import java.io.File
+import org.flowlang.io.FlowRepository
 import org.flowlang.continuity.StateLifetime
 import org.flowlang.identity.CollisionSafeIdentityAuthority
 import org.flowlang.identity.CollisionSafeIdentityCandidate
@@ -227,7 +228,7 @@ object AdapterContinuityEvidenceLoader {
     const val PATH = "adapters/continuity/builtin-continuity-satisfaction.yaml"
     const val SUPPORTED_VERSION = "1.0"
 
-    fun load(rootDir: File = File(".")): AdapterContinuityEvidenceDocument {
+    fun load(rootDir: File = FlowRepository.root()): AdapterContinuityEvidenceDocument {
         val file = File(rootDir, PATH)
         require(file.isFile) { "Adapter continuity evidence is missing: ${file.path}" }
         val root = FlowYaml.readMap(file)

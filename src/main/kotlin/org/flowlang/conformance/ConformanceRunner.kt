@@ -1,6 +1,7 @@
 package org.flowlang.conformance
 
 import java.io.File
+import org.flowlang.io.FlowRepository
 import org.flowlang.adapters.yaml.TargetRegistryYamlLoader
 import org.flowlang.generators.manifest.TargetProjectionRegistry
 import org.flowlang.modules.ModuleRegistry
@@ -24,7 +25,7 @@ import org.flowlang.targets.builtin.BuiltInTargetProjections
  * implementation output as Core meaning.
  */
 class ConformanceRunner(
-    private val rootDir: File = File("."),
+    private val rootDir: File = FlowRepository.root(),
     private val registry: ModuleRegistry =
         if (File(rootDir, "modules").isDirectory) ModuleRegistry.fromDirectory(File(rootDir, "modules")) else ModuleRegistry(),
     private val targets: Map<String, org.flowlang.capabilities.TargetCapability> =

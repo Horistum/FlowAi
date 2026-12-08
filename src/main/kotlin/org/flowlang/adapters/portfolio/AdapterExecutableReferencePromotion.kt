@@ -2,6 +2,7 @@ package org.flowlang.adapters.portfolio
 
 import org.flowlang.adapters.continuity.AdapterContinuityScopedSupport
 import java.io.File
+import org.flowlang.io.FlowRepository
 import org.flowlang.capabilities.TargetCapability
 import org.flowlang.adapters.contract.AdapterCatalog
 import org.flowlang.generators.manifest.TargetProjectionProvider
@@ -43,7 +44,7 @@ object AdapterExecutableReferencePromotionLoader {
     const val KIND = "FlowAdapterExecutableReferencePromotions"
     const val VERSION = "1.0"
 
-    fun load(rootDir: File = File(".")): AdapterExecutableReferencePromotionDocument {
+    fun load(rootDir: File = FlowRepository.root()): AdapterExecutableReferencePromotionDocument {
         val file = File(rootDir, PATH)
         require(file.isFile) { "Adapter executable-reference promotion document is missing: ${file.path}" }
         val yaml = FlowYaml.readMap(file)
@@ -100,7 +101,7 @@ object AdapterExecutableReferencePromotionLoader {
 }
 
 class AdapterExecutableReferencePromotionAuthority(
-    private val rootDir: File = File("."),
+    private val rootDir: File = FlowRepository.root(),
     private val targets: Map<String, TargetCapability>,
     private val projections: AdapterCatalog<TargetProjectionProvider>,
     private val scopedSupports: List<AdapterContinuityScopedSupport>

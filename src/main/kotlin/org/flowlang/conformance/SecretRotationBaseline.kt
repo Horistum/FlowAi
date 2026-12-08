@@ -1,6 +1,7 @@
 package org.flowlang.conformance
 
 import java.io.File
+import org.flowlang.io.FlowRepository
 import org.flowlang.serialization.FlowYaml
 import org.flowlang.serialization.FlowYamlException
 
@@ -31,7 +32,7 @@ data class SecretRotationBaselineVerification(
  * independently authorized semantic correction.
  */
 class SecretRotationBaselineVerifier(
-    private val rootDir: File = File("."),
+    private val rootDir: File = FlowRepository.root(),
     private val evaluator: SecretRotationFalsification = SecretRotationFalsification(rootDir)
 ) {
     fun verify(current: SecretRotationFalsificationReport = evaluator.evaluate()): SecretRotationBaselineVerification {
@@ -115,7 +116,7 @@ class SecretRotationBaselineVerifier(
     }
 }
 
-class SecretRotationConformanceRunner(private val rootDir: File = File(".")) {
+class SecretRotationConformanceRunner(private val rootDir: File = FlowRepository.root()) {
     fun checks(): List<ConformanceCheck> {
         val evaluation = runCatching { SecretRotationFalsification(rootDir).evaluate() }
         val report = evaluation.getOrNull()

@@ -1,10 +1,11 @@
 package org.flowlang.conformance
 
 import java.io.File
+import org.flowlang.io.FlowRepository
 import org.flowlang.roadmap.ToolchainModernizationLifecycle
 
 /** Independent conformance projection of the orthogonal toolchain lifecycle. */
-class ToolchainModernizationConformanceRunner(private val rootDir: File = File(".")) {
+class ToolchainModernizationConformanceRunner(private val rootDir: File = FlowRepository.root()) {
     fun checks(): List<ConformanceCheck> {
         val result = runCatching { ToolchainModernizationLifecycle(rootDir).analyze() }
         val report = result.getOrNull()

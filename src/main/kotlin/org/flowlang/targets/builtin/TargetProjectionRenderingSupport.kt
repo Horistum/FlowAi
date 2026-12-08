@@ -76,12 +76,17 @@ object TargetProjectionValue {
     fun render(syntax: ProjectionValueSyntax, value: String, inputNames: Set<String>): String {
         val opaqueRendered = opaqueRefRegex.replace(value) { match -> syntax.renderOpaque(match.groupValues[1]) }
         if (opaqueRendered in inputNames) return syntax.renderInput(opaqueRendered)
-        val regex = Regex("""(?<!\\)""" + Regex.escape("\${") + "([^}]+)}")
-        return regex.replace(opaqueRendered) { match ->
-            val expression = match.groupValues[1].trim()
-            if (expression in inputNames) syntax.renderInputInterpolation(expression) else match.value
+        return displayInterpolation.replace(opaqueRendered) { match ->
+            val expression = match.groupValues[2].trim()
+            when {
+                match.groupValues[1].isNotEmpty() -> match.value.drop(1)
+                expression in inputNames -> syntax.renderInputInterpolation(expression)
+                else -> match.value
+            }
         }
     }
+
+    private val displayInterpolation = Regex("""(\\?)""" + Regex.escape("\${") + "([^}]+)}")
 
     fun runtimeEnvName(name: String): String = "$" + safeEnvName(name)
 }
@@ -91,8 +96,22 @@ fun safeEnvName(value: String): String = "FLOW_SECRET_" + value.uppercase()
     .replace(Regex("[^A-Z0-9_]+"), "_").trim('_').ifBlank { "OPAQUE" }
 fun safeIdentifier(value: String): String = value.replace(Regex("[^A-Za-z0-9_-]+"), "_")
     .trim('_').ifBlank { "flow" }
-fun yamlScalar(value: String): String = "\"" + value.replace("\\", "\\\\")
-    .replace("\"", "\\\"").replace("\n", "\\n") + "\""
+fun yamlScalar(value: String): String = buildString {
+    append('"')
+    for (character in value) {
+        when (character) {
+            '"' -> append("\\\"")
+            '\\' -> append("\\\\")
+            '\n' -> append("\\n")
+            '\r' -> append("\\r")
+            '\t' -> append("\\t")
+            else -> if (character.isISOControl() || character == '\u2028' || character == '\u2029') {
+                append("\\u").append(character.code.toString(16).padStart(4, '0'))
+            } else append(character)
+        }
+    }
+    append('"')
+}
 fun TargetStep.flatten(): List<TargetStep> = listOf(this) + children.flatMap { it.flatten() }
 
 /** Shared checks accept the concrete adapter's name projections rather than selecting a target by id. */

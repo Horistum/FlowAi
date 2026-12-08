@@ -1,6 +1,7 @@
 package org.flowlang.roadmap
 
 import java.io.File
+import org.flowlang.io.FlowRepository
 import org.flowlang.serialization.FlowYaml
 
 enum class ToolchainModernizationPhase {
@@ -21,7 +22,7 @@ data class ToolchainModernizationLifecycleReport(
  * External Falsification remains a strategic successor until separately
  * activated after this enabling milestone.
  */
-class ToolchainModernizationLifecycle(private val rootDir: File = File(".")) {
+class ToolchainModernizationLifecycle(private val rootDir: File = FlowRepository.root()) {
     fun analyze(): ToolchainModernizationLifecycleReport {
         val roadmap = requiredYaml(ROADMAP)
         val releaseState = requiredYaml(RELEASE_STATE)

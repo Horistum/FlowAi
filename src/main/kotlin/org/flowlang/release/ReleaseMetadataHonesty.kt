@@ -1,6 +1,7 @@
 package org.flowlang.release
 
 import java.io.File
+import org.flowlang.io.FlowRepository
 import org.flowlang.serialization.FlowYaml
 import org.flowlang.standard.FlowStandardVersions
 
@@ -41,7 +42,7 @@ data class ReleaseMetadataHonestyReport(
  * present only while the closure item is genuinely READY/next. A reopened or
  * completed track therefore cannot describe the closure identity as future work.
  */
-class ReleaseMetadataHonestyAuthority(private val rootDir: File = File(".")) {
+class ReleaseMetadataHonestyAuthority(private val rootDir: File = FlowRepository.root()) {
     fun analyze(): ReleaseMetadataHonestyReport {
         val releaseStateFile = File(rootDir, RELEASE_STATE)
         val roadmapFile = File(rootDir, ROADMAP)

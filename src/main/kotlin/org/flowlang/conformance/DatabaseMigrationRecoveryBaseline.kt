@@ -1,6 +1,7 @@
 package org.flowlang.conformance
 
 import java.io.File
+import org.flowlang.io.FlowRepository
 import org.flowlang.serialization.FlowYaml
 import org.flowlang.serialization.FlowYamlException
 
@@ -33,7 +34,7 @@ data class DatabaseMigrationRecoveryBaselineVerification(
  * authorized semantic-correction track.
  */
 class DatabaseMigrationRecoveryBaselineVerifier(
-    private val rootDir: File = File("."),
+    private val rootDir: File = FlowRepository.root(),
     private val evaluator: DatabaseMigrationRecoveryFalsification = DatabaseMigrationRecoveryFalsification(rootDir)
 ) {
     fun verify(
@@ -147,7 +148,7 @@ class DatabaseMigrationRecoveryBaselineVerifier(
     }
 }
 
-class DatabaseMigrationRecoveryConformanceRunner(private val rootDir: File = File(".")) {
+class DatabaseMigrationRecoveryConformanceRunner(private val rootDir: File = FlowRepository.root()) {
     fun checks(): List<ConformanceCheck> {
         val evaluation = runCatching { DatabaseMigrationRecoveryFalsification(rootDir).evaluate() }
         val report = evaluation.getOrNull()
