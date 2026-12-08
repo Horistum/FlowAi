@@ -172,6 +172,15 @@ object CanonicalExecutionGraphValidator {
                 )
             }
         }
+        val handlerTerminals = graph.nodes.filterIsInstance<CanonicalTryNode>().mapNotNull { region ->
+            region.errorHandlerNodeIds.lastOrNull()?.takeIf { region.errorHandlerNodeIds.size > 1 }
+        }.toSet()
+        graph.nodes.filterIsInstance<CanonicalControlOperationNode>()
+            .filter { it.operation == CanonicalControlOperationKind.RETHROW_CAUGHT_FAILURE }
+            .filter { it.id !in handlerTerminals }.forEach { node ->
+                issues += issue("graph.rethrow.scope.invalid", "nodes.${node.id}",
+                    "Caught-failure transfer must be the terminal operation of a nonempty local error handler.")
+            }
         validateStructuralAcyclic(graph, nodeById, issues)
         validateWorkflowFailureRegions(graph, nodeById, issues)
 

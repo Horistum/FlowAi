@@ -223,6 +223,7 @@ object ExecutionPlanCanonicalizer {
 
     private fun controlKind(node: ControlNode): String = when (node.kind) {
         "Fail" -> CanonicalPlanNodeKind.FAIL.wireValue
+        "RethrowCaughtFailure" -> CanonicalPlanNodeKind.RETHROW_CAUGHT_FAILURE.wireValue
         "Skip" -> CanonicalPlanNodeKind.SKIP.wireValue
         "Set" -> CanonicalPlanNodeKind.SET.wireValue
         "Expect" -> CanonicalPlanNodeKind.EXPECT.wireValue

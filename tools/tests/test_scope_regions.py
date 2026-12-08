@@ -19,7 +19,7 @@ class ScopeRegionTests(unittest.TestCase):
         task = {"kind": "task", "module": "kubernetes", "action": "get"}
         notice = {"kind": "notification", "module": "mail", "action": "send"}
         retry = {"kind": "retry", "max": 3, "delay": "5s", "backoff": "fixed", "body": [task]}
-        node = {"kind": "try", "requiredCapabilities": ["errorHandlers.finally"], "body": [retry], "errorHandler": [notice, {"kind": "fail", "detail": "error"}]}
+        node = {"kind": "try", "requiredCapabilities": ["errorHandlers.finally"], "body": [retry], "errorHandler": [notice, {"kind": "rethrow-caught-failure"}]}
         body = {"node": 1, "kind": "try", "arm": "body", "propagate": True}
         nested = {"node": 1, "kind": "retry", "arm": "body", "max": 3, "delay": "5s", "backoff": "fixed"}
         scope = [{"regionPath": [body, nested]}, {"regionPath": [dict(body, arm="errorHandler")]}]

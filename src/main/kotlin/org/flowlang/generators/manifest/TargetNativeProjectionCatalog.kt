@@ -253,6 +253,15 @@ class TargetNativeProjectionCatalog private constructor(
         return payload
     }
 
+    /** This payload belongs to a compiled terminal transfer, never an action template. */
+    fun compileCaughtFailureRethrow(): TargetRendererPayload? {
+        val definition = definitionsByKey[DefinitionKey("scoped-control", "rethrow-caught-failure")] ?: return null
+        val payload = TargetRendererPayload(definition.kind, target, definition.reference,
+            evidenceReference = "provider:$target/scoped-control/rethrow-caught-failure")
+        requirePayload(payload, definition)
+        return payload
+    }
+
     /** Returns null when this provider has no owned implementation for the approval capability. */
     fun compileApproval(node: ApprovalNode): TargetRendererPayload? {
         val requestedCapability = node.requiredCapabilities

@@ -320,7 +320,8 @@ class FlowPlanner(registry: ModuleCatalog) {
             ctx.registerProducer(availability.producerAt(path, statement.name), id)
             ControlNode(id, "Set", "${statement.name} = ${ExpressionRenderer.render(statement.value)}")
         }
-        is FailNode -> ControlNode(ctx.id("fail"), "Fail", ExpressionRenderer.render(statement.message))
+        is FailNode -> if (statement.rethrowCaughtFailure) ControlNode(ctx.id("rethrow"), "RethrowCaughtFailure")
+            else ControlNode(ctx.id("fail"), "Fail", ExpressionRenderer.render(statement.message))
         is SkipNode -> ControlNode(ctx.id("skip"), "Skip", ExpressionRenderer.render(statement.message))
         is ExpectNode -> ControlNode(
             ctx.id("expect"),

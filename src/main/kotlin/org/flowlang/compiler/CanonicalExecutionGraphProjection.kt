@@ -221,8 +221,10 @@ object CanonicalExecutionGraphProjection {
                 )
                 is CanonicalControlOperationNode -> ControlNode(
                     id = projectionId,
-                    kind = projection.planNodeKind,
-                    detail = projection.projectionDetail ?: node.detail
+                    kind = if (node.operation == CanonicalControlOperationKind.RETHROW_CAUGHT_FAILURE)
+                        "RethrowCaughtFailure" else projection.planNodeKind,
+                    detail = if (node.operation == CanonicalControlOperationKind.RETHROW_CAUGHT_FAILURE)
+                        null else projection.projectionDetail ?: node.detail
                 )
             }
         }
@@ -427,6 +429,7 @@ object CanonicalExecutionGraphProjection {
                     id = projectionId,
                     kind = when (node.operation) {
                         CanonicalControlOperationKind.FAIL -> CanonicalPlanNodeKind.FAIL
+                        CanonicalControlOperationKind.RETHROW_CAUGHT_FAILURE -> CanonicalPlanNodeKind.RETHROW_CAUGHT_FAILURE
                         CanonicalControlOperationKind.SKIP -> CanonicalPlanNodeKind.SKIP
                         CanonicalControlOperationKind.SET -> CanonicalPlanNodeKind.SET
                         CanonicalControlOperationKind.EXPECT -> CanonicalPlanNodeKind.EXPECT

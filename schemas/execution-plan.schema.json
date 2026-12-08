@@ -221,6 +221,7 @@
             "validate",
             "aggregate",
             "fail",
+            "rethrow-caught-failure",
             "skip",
             "set",
             "expect"

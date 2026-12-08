@@ -115,6 +115,28 @@ class PlanProbeTests(unittest.TestCase):
         with self.assertRaises(UnsupportedPlan):
             check_controls([conditional_handler])
 
+    def test_caught_failure_transfer_keeps_original_even_if_handler_fails(self):
+        transfer = {"kind": "rethrow-caught-failure", "id": "transfer", "dependencies": []}
+        attempt = {"kind": "try", "id": "local", "dependencies": [], "body": [self.task("original")],
+                   "errorHandler": [self.task("handler"), transfer]}
+        for failed_handler in (False, True):
+            seen = []
+
+            def dispatch(node, _):
+                name = node["id"]
+                seen.append(name)
+                if name == "original" or failed_handler:
+                    raise OperationFailure(name)
+
+            self.assertEqual(("original", []), run_plan({"nodes": [attempt]}, dispatch))
+            self.assertEqual(["original", "handler"], seen)
+        with self.assertRaisesRegex(UnsupportedPlan, "end of its local handler"):
+            check_controls([self.task("prefix"), transfer])
+        with self.assertRaisesRegex(UnsupportedPlan, "end of its local handler"):
+            check_controls([dict(attempt, errorHandler=[transfer, self.task("handler")])])
+        with self.assertRaisesRegex(UnsupportedPlan, "Unsupported compiled node fail"):
+            check_controls([dict(attempt, errorHandler=[self.task("handler"), {"kind": "fail", "detail": "error"}])])
+
     def test_failed_attempt_keeps_calls_but_discards_completed_ids_and_values(self):
         def task(name, **fields):
             return dict({"id": name, "module": "rest", "action": "call", "kind": "task", "dependencies": [],

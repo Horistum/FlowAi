@@ -499,6 +499,7 @@ data class CanonicalDataOperationNode(
 
 enum class CanonicalControlOperationKind {
     FAIL,
+    RETHROW_CAUGHT_FAILURE,
     SKIP,
     SET,
     EXPECT
@@ -512,7 +513,7 @@ data class CanonicalControlOperationNode(
     override val semantics: CanonicalNodeSemantics = CanonicalNodeSemantics()
 ) : CanonicalExecutionNode {
     override val kind: CanonicalExecutionNodeKind = when (operation) {
-        CanonicalControlOperationKind.FAIL -> CanonicalExecutionNodeKind.FAIL
+        CanonicalControlOperationKind.FAIL, CanonicalControlOperationKind.RETHROW_CAUGHT_FAILURE -> CanonicalExecutionNodeKind.FAIL
         CanonicalControlOperationKind.SKIP -> CanonicalExecutionNodeKind.SKIP
         CanonicalControlOperationKind.SET -> CanonicalExecutionNodeKind.SET
         CanonicalControlOperationKind.EXPECT -> CanonicalExecutionNodeKind.EXPECT
@@ -520,6 +521,9 @@ data class CanonicalControlOperationNode(
 
     init {
         require(detail == null || detail.isNotBlank()) { "Canonical control-operation detail must be absent or non-blank." }
+        require(operation != CanonicalControlOperationKind.RETHROW_CAUGHT_FAILURE || detail == null) {
+            "Caught-failure transfer cannot supply a message or expression."
+        }
     }
 
     override fun structuralChildren(): List<CanonicalNodeId> = emptyList()

@@ -20,6 +20,20 @@ class JenkinsManifestRenderer : TargetManifestRenderer {
         TargetRendererContractValidator.requireRenderable(manifest, target)
         TargetRenderingIdentityChecks.requireValid(manifest, { it }, { it }, JenkinsConditionSecrets.names(manifest))
         manifest.jobs.forEach { job ->
+            val steps = job.steps.flatMap { it.flatten() }
+            val localTransfers = steps.filter { it.type == "try" && it.metadata["workflowFailurePolicy"] != "true" }
+                .mapNotNull { region -> region.children.singleOrNull { it.type == "error-handler" }?.children
+                    ?.takeIf { it.size > 1 }?.lastOrNull()?.takeIf { it.type == "rethrow-caught-failure" } }
+            steps.filter { it.type == "rethrow-caught-failure" || it.rendererPayload?.kind == "scoped-control" }.forEach {
+                val payload = it.rendererPayload
+                require(it in localTransfers && payload?.kind == "scoped-control" &&
+                    payload.reference == "rethrow-caught-failure" && payload.target == target &&
+                    payload.evidenceReference == "provider:jenkins/scoped-control/rethrow-caught-failure" &&
+                    payload.bindings.isEmpty() && it.children.isEmpty() && it.params.isEmpty() &&
+                    it.module == null && it.action == null && it.target == null) {
+                    "A caught-failure transfer is valid only as the terminal step of its local Jenkins error handler."
+                }
+            }
             val imageIds = job.steps.flatMap { it.flatten() }.filter {
                 val payload = it.rendererPayload
                 payload?.kind == JenkinsProjectionPayloadKinds.JENKINS_STEP && payload.reference == "docker-build"
@@ -224,13 +238,27 @@ class JenkinsManifestRenderer : TargetManifestRenderer {
         // not task failures. Do not start recovery effects or swallow the abort.
         sb.appendLine("${indent}} catch (org.jenkinsci.plugins.workflow.steps.FlowInterruptedException \$flowInterrupted) {")
         sb.appendLine("${indent}  throw \$flowInterrupted")
-        sb.appendLine("${indent}} catch (flowError) {")
-        if (workflowFailure) {
-            sb.appendLine("${indent}  def $errorBinding = flowError")
-        }
-        handler?.children.orEmpty().forEach { renderJenkinsStep(it, manifest, sb, "$indent  ", bindings) }
-        if (workflowFailure && disposition == "PROPAGATE") {
-            sb.appendLine("${indent}  throw flowError")
+        val handlerSteps = handler?.children.orEmpty()
+        if (handlerSteps.lastOrNull()?.type == "rethrow-caught-failure") {
+            val original = "\$flowOriginalFailure_${sb.length}"
+            sb.appendLine("${indent}} catch ($original) {")
+            sb.appendLine("${indent}  try {")
+            handlerSteps.dropLast(1).forEach { renderJenkinsStep(it, manifest, sb, "$indent    ", bindings) }
+            sb.appendLine("${indent}  } catch (org.jenkinsci.plugins.workflow.steps.FlowInterruptedException \$flowHandlerInterrupted) {")
+            sb.appendLine("${indent}    throw \$flowHandlerInterrupted")
+            sb.appendLine("${indent}  } catch (Exception \$flowHandlerFailure) {")
+            sb.appendLine("${indent}    echo 'Flow error handler also failed; preserving the original failure.'")
+            sb.appendLine("${indent}  }")
+            sb.appendLine("${indent}  throw $original")
+        } else {
+            sb.appendLine("${indent}} catch (flowError) {")
+            if (workflowFailure) {
+                sb.appendLine("${indent}  def $errorBinding = flowError")
+            }
+            handlerSteps.forEach { renderJenkinsStep(it, manifest, sb, "$indent  ", bindings) }
+            if (workflowFailure && disposition == "PROPAGATE") {
+                sb.appendLine("${indent}  throw flowError")
+            }
         }
         sb.appendLine("${indent}}")
     }

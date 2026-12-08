@@ -274,7 +274,7 @@ class IntentToAstPlanner(
             is IntentAttempt -> listOf(TryNode(steps = lowerBody(statement.body, intent, bindings, identities),
                 errorHandler = ErrorHandlerNode(steps = lowerBody(statement.onFailure, intent, bindings, identities) +
                     if (statement.disposition == IntentFailureDisposition.PROPAGATE)
-                        listOf(FailNode(message = ReferenceNode(path = listOf("error")))) else emptyList())))
+                        listOf(FailNode(message = ReferenceNode(path = listOf("error")), rethrowCaughtFailure = true)) else emptyList())))
         }
     }
 

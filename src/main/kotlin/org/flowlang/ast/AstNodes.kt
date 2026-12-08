@@ -179,7 +179,9 @@ data class RetryPolicyNode(
 
 data class FailNode(
     override val type: String = "Fail",
-    val message: ExpressionNode
+    val message: ExpressionNode,
+    // Only structured Intent lowering produces this terminal handler transfer.
+    val rethrowCaughtFailure: Boolean = false
 ) : StatementNode
 
 data class SkipNode(

@@ -582,6 +582,7 @@ object CanonicalExecutionGraphBuilder {
 
     private fun ControlNode.controlOperationKind(): CanonicalControlOperationKind = when (kind) {
         "Fail" -> CanonicalControlOperationKind.FAIL
+        "RethrowCaughtFailure" -> CanonicalControlOperationKind.RETHROW_CAUGHT_FAILURE
         "Skip" -> CanonicalControlOperationKind.SKIP
         "Set" -> CanonicalControlOperationKind.SET
         "Expect" -> CanonicalControlOperationKind.EXPECT

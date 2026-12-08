@@ -108,11 +108,13 @@ internal class RecoveryFidelityEvaluator(private val graph: CanonicalExecutionGr
         if (parents[region.id] != null || region.id !in workflow.rootNodeIds || workflow.failurePolicy.handler != null) review()
         val actualProtected = operations(region.bodyNodeIds, true)
         val last = region.errorHandlerNodeIds.lastOrNull()?.let(nodes::getValue)
-        val hasFail = last is CanonicalControlOperationNode && last.operation == CanonicalControlOperationKind.FAIL
+        val propagates = last is CanonicalControlOperationNode &&
+            last.operation == CanonicalControlOperationKind.RETHROW_CAUGHT_FAILURE
+        val hasFail = propagates || last is CanonicalControlOperationNode && last.operation == CanonicalControlOperationKind.FAIL
         val actualHandler = operations(if (hasFail) region.errorHandlerNodeIds.dropLast(1) else region.errorHandlerNodeIds, true)
         if (actualHandler.any { "error" in nodes.getValue(it).semantics.outputs }) review()
         val dispositionMatches = when (check.disposition) {
-            RequiredFailureDisposition.PROPAGATE -> hasFail && (last as CanonicalControlOperationNode).detail == "error"
+            RequiredFailureDisposition.PROPAGATE -> propagates
             RequiredFailureDisposition.RECOVER -> !hasFail
         }
         return actualProtected == protected && actualHandler == handler && dispositionMatches

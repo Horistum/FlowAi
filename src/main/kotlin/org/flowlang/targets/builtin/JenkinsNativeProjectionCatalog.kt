@@ -15,6 +15,7 @@ object JenkinsNativeProjectionCatalog {
     val catalog: TargetNativeProjectionCatalog = TargetNativeProjectionCatalog.of(
         target = "jenkins",
         definitions = listOf(
+            TargetNativeProjectionDefinition(kind = "scoped-control", reference = "rethrow-caught-failure"),
             TargetNativeProjectionDefinition(
                 kind = JenkinsProjectionPayloadKinds.JENKINS_STEP,
                 reference = "git",

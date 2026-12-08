@@ -790,7 +790,7 @@ def verify_independent_scenarios(root, cli, work, config, sequence):
         if change == "early-delete":
             operations[1], operations[2] = operations[2], operations[1]
         elif change == "cancel-second-repo":
-            block["errorHandler"].append({"id": "abort", "kind": "fail", "detail": "error", "dependencies": []})
+            block["errorHandler"].append({"id": "abort", "kind": "rethrow-caught-failure", "dependencies": []})
         elif change == "wrong-host":
             operations[1]["inputs"]["baseUrl"] = '"https://other.example.test"'
         else:
