@@ -15,7 +15,6 @@ object JenkinsNativeProjectionCatalog {
     val catalog: TargetNativeProjectionCatalog = TargetNativeProjectionCatalog.of(
         target = "jenkins",
         definitions = listOf(
-            TargetNativeProjectionDefinition(kind = "scoped-control", reference = "rethrow-caught-failure"),
             TargetNativeProjectionDefinition(
                 kind = JenkinsProjectionPayloadKinds.JENKINS_STEP,
                 reference = "git",
@@ -91,7 +90,7 @@ object JenkinsNativeProjectionCatalog {
                 behavioralEvidenceReference = "src/test/kotlin/TargetStructuralProjectionHonestyTests.kt#jenkinsErrorBoundaryPreservesHandlerExecution"
             )
         )
-    )
+    ).withCaughtFailureRethrow()
 
     private fun imageBuildBindings(): Map<String, TargetNativeProjectionBindingContract> = mapOf(
         "image" to TargetNativeProjectionBindingContract(setOf(ProjectionBindingKind.TASK_PARAMETER)),
