@@ -87,8 +87,8 @@ def api_jobs(repository, run_id, attempt, token):
     raise ValueError("GitHub job inventory exceeds the observation budget")
 
 
-def completed_jobs(fetch_jobs, required_names, attempts=13, delay_seconds=5):
-    """Wait only for required native jobs to become observable, never retry a final verdict."""
+def completed_jobs(fetch_jobs, required_names, attempts=13, delay_seconds=5, *, pending_steps=None):
+    """Wait for required job records and optional step evidence, never retry a final verdict."""
     require(required_names and attempts > 0 and delay_seconds >= 0, "Invalid GitHub observation budget")
     for observation in range(attempts):
         jobs = fetch_jobs()
@@ -104,6 +104,8 @@ def completed_jobs(fetch_jobs, required_names, attempts=13, delay_seconds=5):
                     f"Unknown GitHub API job status for {name}: {job['status']}")
             if job["status"] != "completed" or job["conclusion"] is None:
                 pending.append(f"{name}: {job['status']}/{job['conclusion']}")
+        if not pending and pending_steps is not None:
+            pending = pending_steps(jobs)
         if not pending:
             return jobs
         if observation + 1 < attempts:
