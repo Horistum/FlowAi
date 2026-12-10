@@ -136,6 +136,49 @@ class AnchoredArgumentTests(unittest.TestCase):
         op, = proposal["normalizedIntent"]["workflows"][0]["body"]
         self.assertEqual({"resource": "meter-blue"}, op["params"])
 
+    def test_approval_wording_from_another_instruction_requires_explicit_support(self):
+        staged = examples.StagedProviderTests()
+        staged.setUp()
+        inputs = staged.payload["input"]
+        inputs["capabilityCatalog"][-1]["optionalParams"] = ["message"]
+        text = "Inspect turbine-35"
+        for wording, context, answers, keep in (
+                ("Ask for approval.", {}, [], False),
+                ('Display "Inspect turbine-35" for approval.', {}, [], True),
+                ("Ask for approval.", {"prompt": text}, [], True),
+                ("Ask for approval.", {}, [{"question": "What wording?", "answer": text}], True)):
+            with self.subTest(wording=wording, context=context, answers=answers):
+                inputs["request"].update(userText=wording + " " + text + ".", context=context)
+                inputs["userAnswers"] = answers
+                dialogue = StagedDialogue(staged.payload)
+                draft = catalog_draft(dialogue)
+                proposal = draft.read('APPROVE(message=quote("Inspect turbine-35"))')
+                model = Mock(return_value={"requiresCustomMessage": False})
+                review_expected_states(draft, ClauseSelection(dialogue).clauses, proposal, model)
+                op, = proposal["normalizedIntent"]["workflows"][0]["body"]
+                self.assertEqual({"message": text} if keep else {}, op["params"])
+                self.assertEqual(0 if keep else 1, model.call_count)
+
+    def test_one_state_token_cannot_also_populate_an_unmentioned_optional_filter(self):
+        staged = examples.StagedProviderTests()
+        staged.setUp()
+        staged.payload["input"]["capabilityCatalog"].append(
+            {"capability": "CHECK", "description": "Inspect a meter", "requiredParams": ["resource"],
+             "optionalParams": ["filter", "criteria"], "localizableParams": ["criteria"], "bindingOnlyParams": [],
+             "loweringStrategy": "standard", "requiredDesignQuestions": []})
+        for source, context, keep in (("Check meter-blue for steady.", {}, False),
+                                      ("Check meter-blue for steady using filter steady.", {}, True),
+                                      ("Check meter-blue for steady.", {"filter": "steady"}, True)):
+            staged.payload["input"]["request"].update(userText=source, context=context)
+            dialogue = StagedDialogue(staged.payload)
+            draft = catalog_draft(dialogue)
+            proposal = draft.read('CHECK(resource="meter-blue", filter="steady", criteria="steady")')
+            review_expected_states(draft, ClauseSelection(dialogue).clauses, proposal,
+                                   Mock(return_value={"meaning": "expected condition"}))
+            op, = proposal["normalizedIntent"]["workflows"][0]["body"]
+            self.assertEqual(keep, "filter" in op["params"])
+            self.assertEqual("steady", op["params"]["criteria"])
+
 
     def test_finite_inventory_rejects_repeated_or_colliding_positions(self):
         draft, _, _, clauses, _ = example()

@@ -110,11 +110,25 @@ def review_literal_assignments(dialogue, intent):
 
 
 def review_expected_states(draft, clauses, proposal, ask):
-    """Review literal check conditions from every authoring path before accepting the proposal."""
+    """Review proposed check conditions and approval wording against the user's instructions."""
     evidence = {clause: GroundedArguments({"request": {"userText": clause, "context": {}}, "userAnswers": []})
                 for clause in clauses.values()}
+    supplied = {turn["answer"] for turn in draft.dialogue.inputs["userAnswers"]}
+    supplied.update(x for x in draft.dialogue.arguments.context.values() if isinstance(x, str))
     for params, field, choice, _, _ in draft.optional_text(proposal):
         cap = choice.selector["capability"]
+        if draft.display_roles.get((cap, field)) == "approvalWording":
+            message = params[field]
+            if (message not in draft.dialogue.arguments.quoted and message not in supplied and
+                    any(message.rstrip(".!?").casefold() == text.rstrip(".!?").casefold() for text in evidence)):
+                prompt = "Does the request explicitly require custom wording for the approval prompt? Asking for approval alone does not require a custom message."
+                decision = ask(draft.dialogue.conversation(prompt), record({"requiresCustomMessage": {"type": "boolean"}}),
+                               32, "approval wording evidence")
+                if decision == {"requiresCustomMessage": False}:
+                    del params[field]
+                elif decision != {"requiresCustomMessage": True}:
+                    raise ValueError("Invalid approval wording evidence.")
+            continue
         if field != "criteria" or field not in draft.dialogue.capabilities[cap].get("localizableParams", ()):
             continue
         value = params[field]
@@ -128,6 +142,13 @@ def review_expected_states(draft, clauses, proposal, ask):
             clause, words, term = matches[0]
             if term not in words.quoted and not check_state_operand(draft.dialogue, clause, term, others, ask):
                 del params[field]
+            elif clause.count(term) == 1 and not {term, value}.intersection(supplied):
+                primary = set(choice.required) | draft.dialogue.capabilities[cap].get("authoringAliases", {}).keys()
+                for other in list(params):
+                    if (other != field and other not in primary and (cap, other) not in draft.display_roles
+                            and params[other] in (term, value)
+                            and not re.search(r"(?<!\w)" + re.escape(other) + r"(?!\w)", clause, re.I)):
+                        del params[other]
 
 
 def confirm_optional_text(llm, draft, clauses, result, usage, request_id, budget, *, clause_bound=False):

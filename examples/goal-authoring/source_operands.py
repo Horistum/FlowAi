@@ -79,6 +79,36 @@ def review_channel(dialogue, params, source, words, ask):
     params["to"] = params.pop("channel")
 
 
+def review_fixed_operands(dialogue, node, source, words, ask):
+    """Check additional optional literals when one input already consumes runtime data."""
+    choice = dialogue.choices[node["capability"]]
+    params = node["params"]
+    protected = {*choice.required, *dialogue.capabilities[node["capability"]].get("authoringAliases", {})}
+    uncertain = {}
+    for field, value in params.items():
+        if (field in protected or not isinstance(value, str) or value.startswith("ref:") or
+                value in words.quoted or value in dialogue.arguments.context.values() or
+                re.search(r"[0-9_./:@-]", value) or re.search(r"(?<!\w)" + re.escape(field) + r"(?!\w)", source, re.I)):
+            continue
+        if value in source and not any(value in turn["answer"] for turn in dialogue.inputs["userAnswers"]):
+            uncertain[field] = value
+    if len(uncertain) < 2:
+        return
+    note = (f"Operation: {node['capability']}\nSentence: {source}\nWhich additional FIXED values does the user "
+            "supply alongside the runtime result? Copy exact values only. Words describing the producing action "
+            "or its returned data are not separate fixed inputs. If the result is the entire input, return an empty list.")
+    schema = record({"fixed": {"type": "array", "items": {"type": "string"}, "maxItems": 8}})
+    answer = ask(dialogue.conversation("Extract fixed input values independently of data computed during execution. "
+                                      "Return JSON.", goal=note), schema, 80, "fixed inputs alongside returned data")
+    if not isinstance(answer, dict) or answer.keys() != {"fixed"} or not isinstance(answer["fixed"], list):
+        raise ValueError("Invalid inventory of fixed inputs.")
+    for value in answer["fixed"]:
+        words.resolve({"quote": value})
+    for field, value in uncertain.items():
+        if value not in answer["fixed"]:
+            del params[field]
+
+
 def review_source_operands(dialogue, intent, sentences, ask):
     evidence = [(s, GroundedArguments({"request": {"userText": s, "context": {}}, "userAnswers": []}))
                 for s in [*sentences.values(), *(t["answer"] for t in dialogue.inputs["userAnswers"])]]
@@ -95,6 +125,8 @@ def review_source_operands(dialogue, intent, sentences, ask):
                 continue
             if channel:
                 review_channel(dialogue, params, *instruction, ask)
+            if references and "uses" not in node:
+                review_fixed_operands(dialogue, node, *instruction, ask)
             for field, ref in references.items():
                 producer = nodes.get(ref.partition(".")[0], {})
                 fields = (dialogue.actions[node["uses"]]["inputs"] if "uses" in node else dialogue.choices[node["capability"]].fields)

@@ -14,7 +14,7 @@ class SourceOperandTests(unittest.TestCase):
         self.dialogue = SimpleNamespace(
             actions={"load.item": {"inputs": {}, "outputs": {"path": "text", "ok": "boolean"}},
                      "format.item": {"inputs": {"pattern": "text"}, "outputs": {"status": "number", "bytes": "text", "ok": "boolean"}}},
-            choices={"INSPECT": SimpleNamespace(fields={"sample": "any", "suite": "text"}),
+            choices={"INSPECT": SimpleNamespace(fields={"sample": "any", "suite": "text"}, required=[]),
                      "NOTICE": SimpleNamespace(fields={"channel": "text", "to": "text"})},
             capabilities={"LOAD": {}, "FORMAT": {}, "INSPECT": {}, "NOTICE": {"category": "communication"}},
             arguments=SimpleNamespace(context={}), inputs={"userAnswers": []},
@@ -66,3 +66,24 @@ class SourceOperandTests(unittest.TestCase):
             node = {"kind": "operation", "id": "notice", "capability": "NOTICE", "params": {"channel": "survey-ops"}}
             review_source_operands(self.dialogue, {"workflows": [{"body": [node]}]}, {"c1": phrase}, Mock(side_effect=replies))
             self.assertEqual({field: "survey-ops"}, node["params"])
+
+    def test_words_describing_a_returned_value_do_not_become_literal_configuration(self):
+        self.dialogue.capabilities["INSPECT"]["authoringAliases"] = {"sample": ["item"]}
+        node = {"kind": "operation", "id": "read", "capability": "INSPECT",
+                "params": {"sample": "ref:one", "area": "produced by collection", "filter": "identifier",
+                           "suite": "trial-17", "note": "ivory"}}
+        source = "Inspect the identifier produced by collection using trial-17 with the note ivory."
+        review_source_operands(self.dialogue, {"workflows": [{"body": [node]}]}, {"c1": source},
+                               Mock(return_value={"fixed": ["trial-17", "ivory"]}))
+        self.assertEqual({"sample": "ref:one", "suite": "trial-17", "note": "ivory"}, node["params"])
+
+    def test_independent_fixed_input_and_followup_survive_beside_a_producer(self):
+        node = {"kind": "operation", "id": "read", "capability": "INSPECT",
+                "params": {"sample": "ref:one", "detail": "produced by collection",
+                           "filter": "ivory", "location": "north"}}
+        self.dialogue.inputs["userAnswers"] = [{"question": "Which location?", "answer": "north"}]
+        source = "Inspect the item produced by collection for ivory in the north."
+        model = Mock(return_value={"fixed": ["ivory"]})
+        review_source_operands(self.dialogue, {"workflows": [{"body": [node]}]}, {"c1": source}, model)
+        self.assertEqual({"sample": "ref:one", "filter": "ivory", "location": "north"}, node["params"])
+        model.assert_called_once()
