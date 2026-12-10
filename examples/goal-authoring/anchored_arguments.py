@@ -1,8 +1,49 @@
 """Bind a source-aligned outline using the installed input and output contracts."""
+from dataclasses import replace
 import json
 import re
 
 from operations_profile import GroundedArguments, record
+
+
+def operand_instructions(plan, ask):
+    """Bind separate comma-delimited instructions only when each supplies identifiable data."""
+    def wording(text):
+        return GroundedArguments({"request": {"userText": text, "context": {}}, "userAnswers": []})
+
+    def names_data(text):
+        words = wording(text)
+        return bool(words.quoted) or any(re.search(r"\d|\w[-_./:@]\w", word) for word in words.atoms)
+
+    groups = {}
+    for key, slot in plan.slots.items():
+        groups.setdefault(slot.evidence, {})[key] = slot
+    scoped = {}
+    for sentence, slots in groups.items():
+        if not 2 <= len(slots) <= 8 or not all(slot.choice.fields for slot in slots.values()):
+            continue
+        parts = re.split(r",\s+", sentence)
+        if len(parts) != len(slots):
+            continue
+        if any(re.search(r",\s+", value) for value in wording(sentence).quoted):
+            continue
+        # A coordinated instruction with a shared operand needs the complete
+        # sentence. Only separate fragments that each name their own data.
+        fragments = {f"part{i}": part for i, part in enumerate(parts, 1)}
+        if not all(names_data(part) for part in parts):
+            continue
+        focus = {"original": sentence, "parts": fragments,
+                 "operations": {key: slot.choice.selector for key, slot in slots.items()}}
+        prompt = ("Which complete source instruction supplies the inputs to each operation? Assign each part "
+                  "once only if it is a separate command with its own inputs. Use shared if one part just "
+                  "modifies another, a condition applies to both, or operands are shared across the parts.")
+        options = {"enum": [*fragments, "shared"]}
+        reply = ask(plan.dialogue.conversation(prompt, goal=json.dumps(focus, ensure_ascii=False)),
+                    record(dict.fromkeys(slots, options)), 32 + 12 * len(slots), "compound argument scope")
+        if (isinstance(reply, dict) and reply.keys() == slots.keys()
+                and all(isinstance(x, str) for x in reply.values()) and set(reply.values()) == fragments.keys()):
+            scoped.update({key: fragments[part] for key, part in reply.items()})
+    return scoped
 
 
 def clause_literal_schema(arguments):
@@ -113,9 +154,12 @@ def bind_anchored_arguments(draft, plan, ask):
     choices = {tuple(sorted(choice.selector.items())): choice for choice in draft.choices.values()}
     inputs = draft.dialogue.inputs
     context = draft.dialogue.arguments.context
+    focused = operand_instructions(plan, ask)
     for key, slot in plan.slots.items():
         choice = choices[tuple(sorted(slot.choice.selector.items()))]
         slot.choice = choice
+        if key in focused:
+            slot = replace(slot, evidence=focused[key])
         # The schema for this occurrence contains its own literals and visible results only.
         # Full-request drafting remains available for anaphora or cross-clause literals.
         local = GroundedArguments({"request": {"userText": slot.evidence, "context": {}},

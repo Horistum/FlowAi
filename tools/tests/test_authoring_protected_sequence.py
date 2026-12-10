@@ -4,7 +4,7 @@ from unittest.mock import Mock
 
 import test_authoring_staged as examples
 from catalog_author import RequestedOperations, catalog_draft
-from anchored_arguments import bind_anchored_arguments, clause_literal_schema
+from anchored_arguments import bind_anchored_arguments, clause_literal_schema, operand_instructions
 from workflow_source_review import check_state_operand, review_expected_states, remove_unstated_duplicates
 from source_sequence import single_occurrences, source_sequence
 from source_slots import apply_results
@@ -73,6 +73,38 @@ class ProtectedSequenceTests(unittest.TestCase):
 
 
 class AnchoredArgumentTests(unittest.TestCase):
+    def compound_plan(self, sentence):
+        staged = examples.StagedProviderTests()
+        staged.setUp()
+        staged.payload["input"]["request"]["userText"] = sentence
+        dialogue = StagedDialogue(staged.payload)
+        steps = [{"do": name, "for": sentence} for name in ("READ", "INSPECT")]
+        return catalog_draft(dialogue), OperationFields(dialogue, {"manual": False, "body": steps})
+
+    def test_separate_instructions_cannot_exchange_named_operands(self):
+        sentence = "Read meter-71, then inspect meter-25."
+        draft, plan = self.compound_plan(sentence)
+        assignment = {"s1": "part1", "s2": "part2"}
+        def answers(value):
+            return Mock(side_effect=[assignment, {"item": "meter-71"}, {"source": value}])
+        proposal = bind_anchored_arguments(draft, plan, answers("meter-25"))
+        first, second = proposal["normalizedIntent"]["workflows"][0]["body"]
+        self.assertEqual("meter-71", first["params"]["item"])
+        self.assertEqual("meter-25", second["params"]["source"])
+        with self.assertRaises(ValueError):
+            bind_anchored_arguments(draft, plan, answers("meter-71"))
+
+    def test_shared_operands_and_quoted_punctuation_keep_their_source_scope(self):
+        for source in ("Read and inspect meter-71.", 'Read "zone-9, north" and inspect meter-71.',
+                       "Read meter-71, then inspect its contents."):
+            _, plan = self.compound_plan(source)
+            self.assertEqual({}, operand_instructions(plan, Mock(side_effect=AssertionError("inseparable source"))))
+        _, plan = self.compound_plan("Inspect meter-25, after reading meter-71.")
+        for decision in ({"s1": "shared", "s2": "part1"}, {"s1": "part2", "s2": "part2"}):
+            self.assertEqual({}, operand_instructions(plan, Mock(return_value=decision)))
+        self.assertEqual({"s1": "after reading meter-71.", "s2": "Inspect meter-25"},
+                         operand_instructions(plan, Mock(return_value={"s1": "part2", "s2": "part1"})))
+
     def test_result_composition_does_not_silently_replace_an_explicit_identifier(self):
         draft, _, _, _, _ = example()
         clause = "Inspect catalog-east after collection."
