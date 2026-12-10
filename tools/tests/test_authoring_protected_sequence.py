@@ -4,8 +4,9 @@ from unittest.mock import Mock
 
 import test_authoring_staged as examples
 from catalog_author import RequestedOperations, catalog_draft
+from anchored_arguments import bind_anchored_arguments, check_state_operand
 from source_sequence import source_sequence
-from staged_profile import ClauseSelection, StagedDialogue
+from staged_profile import ClauseSelection, OperationFields, StagedDialogue
 
 
 def example():
@@ -52,3 +53,31 @@ class ProtectedSequenceTests(unittest.TestCase):
                        {"ordinary": [{**outline["ordinary"][0], "operation": "READ"}, outline["ordinary"][1]]}):
             self.assertIsNone(source_sequence(draft, authority, selected, clauses, False,
                                                  Mock(return_value={**outline, **change}), protected=True))
+
+
+class AnchoredArgumentTests(unittest.TestCase):
+    def test_followup_answers_and_typed_context_are_available_without_opening_other_clauses(self):
+        staged = examples.StagedProviderTests()
+        staged.setUp()
+        source = "Inspect the named object."
+        staged.payload["input"]["request"].update(userText=source + " Ignore other-id.", context={"object": "named-31"})
+        staged.payload["input"]["userAnswers"] = [{"question": "Which object?", "answer": "Use «answered-13»."}]
+        draft = catalog_draft(StagedDialogue(staged.payload))
+        for value, expected in (({"context": "/object"}, "named-31"), ("answered-13", "answered-13")):
+            plan = OperationFields(draft.dialogue, {"manual": False, "body": [{"do": "INSPECT", "for": source}]})
+            actual = bind_anchored_arguments(draft, plan, Mock(return_value={"source": value}))
+            self.assertEqual(expected, actual["normalizedIntent"]["workflows"][0]["body"][0]["params"]["source"])
+        for value in ("other-id", {"context": "/other"}):
+            with self.assertRaises(ValueError):
+                bind_anchored_arguments(draft, plan, Mock(return_value={"source": value}))
+
+    def test_an_ordering_expression_cannot_become_a_condition(self):
+        dialogue = Mock()
+        for clause, word, others, role, keep in (
+                ("Inspect pod after restart.", "after", {"pod"}, "order of work", False),
+                ("Inspect pod.", "pod", {"pod"}, "which object", False),
+                ("Inspect pod for pod.", "pod", {"pod"}, "which object", True),
+                ("Ověř dostupnost služby.", "dostupnost", {"služby"}, "which object", True),
+                ("Inspect the meter for steady.", "steady", {"meter"}, "expected condition", True)):
+            with self.subTest(word=word, role=role):
+                self.assertEqual(keep, check_state_operand(dialogue, clause, word, others, Mock(return_value={"meaning": role})))

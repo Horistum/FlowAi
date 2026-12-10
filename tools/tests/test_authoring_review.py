@@ -15,9 +15,40 @@ try:
     from authoring_host.operation_expectations import expected_checks
     from authoring_host.operation_check import _show_findings
     from authoring_host.target_output import export_result
-    from evaluate_goal_scenarios import scenario_trials, select_trials, shard_trials, trial, unexpected_parameters
+    from evaluate_goal_scenarios import scenario_trials, select_trials, shard_trials, trial, unexpected_parameters, verified_clarification
 finally:
     sys.path.pop(0)
+
+
+class ClarificationScenarioTests(unittest.TestCase):
+    def test_only_the_declared_compiler_block_and_user_decision_satisfy_a_negative_trial(self):
+        catalog = [{"capability": "PRUNE", "requiredDesignQuestions": ["Which retention interval?"]}]
+        expected = {"capability": "PRUNE", "diagnostic": "RETENTION_MISSING"}
+        pending = {"status": "awaiting-user", "questions": [{"question": "Which retention interval?"}]}
+        review = {"semanticAcceptance": "rejected", "targetDisposition": "withheld", "renderAuthorized": False,
+                  "diagnostics": [{"code": "RETENTION_MISSING", "severity": "ERROR"}]}
+        def verifies(view, *reviews):
+            return verified_clarification(view, {"attempts": [{"review": r} for r in reviews]}, catalog, expected)
+
+        self.assertTrue(verifies(pending, review))
+        for view in (dict(pending, questions=[]), dict(pending, questions=[{"question": "Which resource?"}]),
+                     dict(pending, planFile="plan.json"), dict(pending, status="provider-error")):
+            self.assertFalse(verifies(view, review))
+        self.assertFalse(verifies(pending))
+        for change in ({"renderAuthorized": True}, {"semanticAcceptance": "accepted"}, {"targetDisposition": "ready"},
+                       {"diagnostics": [*review["diagnostics"], {"code": "UNRELATED", "severity": "ERROR"}]}):
+            self.assertFalse(verifies(pending, review, dict(review, **change)))
+
+    def test_a_negative_trial_cannot_skip_positive_checks_or_carry_a_target(self):
+        example = {"id": "missing-input", "goals": ["Prune the archive."],
+                   "expectedClarification": {"capability": "PRUNE", "diagnostic": "RETENTION_MISSING"}}
+        def parse(case):
+            return list(scenario_trials({"formatVersion": 1, "scenarios": [case]}, {"PRUNE"}))
+        case, = parse(example)
+        self.assertEqual({"request"}, set(case.criteria))
+        for field, value in (("checks", {}), ("target", "jenkins"), ("counts", {"PRUNE": 1})):
+            with self.assertRaises(HostError):
+                parse(dict(example, **{field: value}))
 
 
 class OperationCoverageTests(unittest.TestCase):

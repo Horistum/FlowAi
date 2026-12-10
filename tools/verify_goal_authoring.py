@@ -676,6 +676,18 @@ def verify_independent_scenarios(root, cli, work, config, sequence):
         {"id": "check", "capability": "VERIFY", "requires": ["restore"], "params": {"target": "isolated-lab"}},
     ]
     assess("restore-bare-approval", registered["restore-1"], restore_ticket, "plan-verified")
+    generalization = loads(read(root / "conformance/goal-scenarios/authoring-generalization.json"))
+    guarded = next(case for case in scenario_trials(generalization, catalog) if case.name == "guarded-cleanup-inspection-1")
+    cleanup = copy.deepcopy(restore_ticket)
+    cleanup_steps = [{"id": "inspect", "capability": "VERIFY", "params": {"resource": "stale-queue"}},
+                     {"id": "approve", "capability": "APPROVE", "requires": ["inspect"], "params": {}},
+                     {"id": "cleanup", "capability": "CLEANUP", "requires": ["approve"],
+                      "params": {"resource": "stale-queue", "retention": "P30D"}}]
+    cleanup["response"]["normalizedIntent"]["workflows"][0]["steps"] = cleanup_steps
+    assess("guarded-cleanup", guarded, cleanup, "plan-verified")
+    cleanup_steps[-1]["params"]["retention"] = "P1D"
+    assess("wrong-cleanup-retention", guarded, cleanup, "properties-failed", ["retention"])
+
     restore_workflow["steps"][0]["params"]["message"] = "After"
     assess("restore-invented-approval-text", registered["restore-1"], restore_ticket, "properties-failed",
            ["unexpected-parameter:APPROVE.message"])

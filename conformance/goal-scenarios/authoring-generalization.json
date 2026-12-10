@@ -196,6 +196,16 @@
       "goals": [
         "Inspect stale-queue. After manual approval, clean up stale-queue. The neighboring queue seasonal-cache must be left alone."
       ],
+      "expectedClarification": {
+        "capability": "CLEANUP",
+        "diagnostic": "SAFETY_CLEANUP_REQUIRES_RETENTION"
+      }
+    },
+    {
+      "id": "guarded-cleanup-inspection",
+      "goals": [
+        "Inspect stale-queue. After manual approval, clean up stale-queue with retention P30D. The neighboring queue seasonal-cache must be left alone."
+      ],
       "counts": {
         "VERIFY": 1,
         "APPROVE": 1,
@@ -207,7 +217,8 @@
         ],
         "APPROVE": [],
         "CLEANUP": [
-          "resource"
+          "resource",
+          "retention"
         ]
       },
       "checks": {
@@ -244,6 +255,14 @@
           "after": {
             "capability": "CLEANUP"
           }
+        },
+        "retention": {
+          "kind": "literal-parameter",
+          "selector": {
+            "capability": "CLEANUP"
+          },
+          "parameter": "retention",
+          "expected": "P30D"
         }
       }
     }

@@ -82,8 +82,13 @@ object AuthoredControlEvidenceTextAuthority {
         return changeReference.matches(value) || uriReference.matches(value)
     }
 
-    private fun concreteRetentionRule(raw: String): Boolean =
-        retentionDuration.containsMatchIn(raw.trim())
+    private fun concreteRetentionRule(raw: String): Boolean {
+        val value = raw.trim()
+        if (isoDurationPrefix.containsMatchIn(value)) {
+            return isoRetentionDuration.matches(value) && value.any { it in '1'..'9' }
+        }
+        return retentionDuration.containsMatchIn(value)
+    }
 
     private fun concreteSafetyControl(raw: String): Boolean {
         val value = raw.trim()
@@ -150,6 +155,12 @@ object AuthoredControlEvidenceTextAuthority {
         "(?i)(backup|snapshot|archive)\\s+[A-Za-z0-9._/-]*[0-9:/][A-Za-z0-9._:/-]*"
     )
     private val changeReference = Regex("(?i)([A-Z][A-Z0-9]{1,9}-[0-9]+|CHG[0-9]+|RFC[0-9]+)")
+    // Parse the complete ISO operand. A malformed signed component must never fall
+    // through to the free-text matcher and turn its magnitude into a positive guard.
+    private val isoDurationPrefix = Regex("""^[+-]?[Pp](?=[0-9Tt+-])""")
+    private val isoRetentionDuration = Regex(
+        """P(?:[0-9]+W|(?:[0-9]+Y)?(?:[0-9]+M)?(?:[0-9]+D)?(?:T(?=[0-9])(?:[0-9]+H)?(?:[0-9]+M)?(?:[0-9]+(?:[.,][0-9]+)?S)?)?)"""
+    )
     private val retentionDuration = Regex(
         "(?i)\\b[1-9][0-9]*\\s*(minutes?|mins?|m|hours?|hrs?|h|days?|d|weeks?|wks?|w|months?|mos?|mo|years?|yrs?|y)\\b"
     )

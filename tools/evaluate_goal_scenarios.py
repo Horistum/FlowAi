@@ -25,6 +25,7 @@ class ScenarioTrial(NamedTuple):
     declared: dict | None
     plan_probe: str | None
     allowed_parameters: dict
+    clarification: dict | None = None
 
 
 def scenario_trials(portfolio, catalog):
@@ -45,13 +46,30 @@ def scenario_trials(portfolio, catalog):
         require(len(spellings) == len(set(spellings)), "Overlapping parameter alternatives")
     identifiers = set()
     for case in scenarios:
-        keys(case, ("id", "goals", "checks"), ("counts", "declaredCounts", "allowedCapabilities", "target", "checkoutWorlds", "planProbe", "allowedParameters"))
-        require(len(case.keys() & {"counts", "declaredCounts", "allowedCapabilities"}) == 1,
-                "Select runtime counts, declared counts or allowed capabilities")
+        keys(case, ("id", "goals"), ("expectedClarification", "checks", "counts", "declaredCounts",
+                                      "allowedCapabilities", "target", "checkoutWorlds", "planProbe", "allowedParameters"))
         name = case["id"]
         require(isinstance(name, str) and re.fullmatch(r"[a-z][a-z0-9-]{0,62}", name) and name not in identifiers,
                 "Invalid or duplicate scenario ID")
         identifiers.add(name)
+        goals = case["goals"]
+        require(isinstance(goals, list) and 1 <= len(goals) <= 16 and
+                all(isinstance(g, str) and g.strip() for g in goals) and len(set(goals)) == len(goals),
+                "Provide distinct, nonempty formulations")
+        if "expectedClarification" in case:
+            keys(case, ("id", "goals", "expectedClarification"))
+            decision = case["expectedClarification"]
+            keys(decision, ("capability", "diagnostic"))
+            require(isinstance(decision["capability"], str) and decision["capability"] in catalog and
+                    isinstance(decision["diagnostic"], str) and re.fullmatch(r"[A-Z][A-Z0-9_]+", decision["diagnostic"]),
+                    "Invalid clarification contract")
+            for index, goal in enumerate(goals, 1):
+                request = dict(userText=goal, context={}, mode="DRAFT")
+                yield ScenarioTrial(f"{name}-{index}", {"request": request}, None, None, None, None, {}, decision)
+            continue
+        require("checks" in case, "Missing scenario properties")
+        require(len(case.keys() & {"counts", "declaredCounts", "allowedCapabilities"}) == 1,
+                "Select runtime counts, declared counts or allowed capabilities")
         worlds = case.get("checkoutWorlds")
         plan_probe = case.get("planProbe")
         if "planProbe" in case:
@@ -61,10 +79,7 @@ def scenario_trials(portfolio, catalog):
                     re.fullmatch(r"[A-Za-z0-9_-]+\.json", worlds), "Invalid checkout worlds file")
         if "target" in case:
             require(isinstance(case["target"], str) and case["target"].strip(), "Invalid scenario target")
-        goals, counts, checks = case["goals"], case.get("counts", case.get("declaredCounts")), case["checks"]
-        require(isinstance(goals, list) and 1 <= len(goals) <= 16 and
-                all(isinstance(g, str) and g.strip() for g in goals) and len(set(goals)) == len(goals),
-                "Provide distinct, nonempty formulations")
+        counts, checks = case.get("counts", case.get("declaredCounts")), case["checks"]
         allowed = case.get("allowedCapabilities")
         if allowed is not None:
             require(plan_probe and isinstance(allowed, list) and allowed and all(isinstance(cap, str) for cap in allowed)
@@ -185,7 +200,7 @@ def bind_parameter_names(criteria, aliases, operations):
 
 
 def trial(author, root, config, criteria, target, worlds=None, action_dir=None, declared=None, saved=None,
-          aliases=None, plan_probe=None, allowed_parameters=None):
+          aliases=None, plan_probe=None, allowed_parameters=None, clarification=None):
     root.mkdir()
     session = saved if saved is not None else root / "session"
     state_file = session / "state.json"
@@ -208,14 +223,31 @@ def trial(author, root, config, criteria, target, worlds=None, action_dir=None, 
         if saved is not None:
             process = call(author, "status", "--run", session)
         result = _assess(author, root, session, process, criteria, target, worlds, action_dir, declared, saved,
-                         aliases, plan_probe, allowed_parameters, loads(captured))
+                         aliases, plan_probe, allowed_parameters, loads(captured), clarification)
         if read(state_file) != captured:
             return dict(status="session-changed")
         return result
 
 
+def verified_clarification(proposed, ledger, catalog, expected):
+    """A negative trial needs the specific compiler block and the corresponding public decision."""
+    if proposed.get("status") != "awaiting-user" or proposed.get("planFile") or proposed.get("proposalFile"):
+        return False
+    questions = proposed.get("questions", [])
+    registered = {q for op in catalog if op["capability"] == expected["capability"]
+                  for q in op.get("requiredDesignQuestions", [])}
+    if len(questions) != 1 or questions[0].get("question") not in registered:
+        return False
+    reviews = [attempt["review"] for attempt in ledger["attempts"] if "review" in attempt]
+    return bool(reviews) and all(
+        review.get("semanticAcceptance") == "rejected" and review.get("renderAuthorized") is False and
+        review.get("targetDisposition") == "withheld" and
+        {d["code"] for d in review.get("diagnostics", []) if d.get("severity") == "ERROR"} == {expected["diagnostic"]}
+        for review in reviews)
+
+
 def _assess(author, root, session, process, criteria, target, worlds, action_dir, declared, saved, aliases, plan_probe,
-            allowed_parameters, ledger):
+            allowed_parameters, ledger, clarification):
     code, stdout, stderr = process
     if code not in (0, 3, 4):
         return dict(status="author-error", detail=stderr.strip(), exitCode=code)
@@ -234,6 +266,11 @@ def _assess(author, root, session, process, criteria, target, worlds, action_dir
     for field in ("providerReturnCode", "failurePhase"):
         if field in proposed:
             row[field] = proposed[field]
+    if clarification is not None:
+        catalog = loads(read(session / "contracts.json"))["capabilityCatalog"]
+        verified = verified_clarification(proposed, ledger, catalog, clarification)
+        return dict(row, status="clarification-verified" if verified else "clarification-mismatch",
+                    sessionStatus=proposed["status"], expectedDiagnostic=clarification["diagnostic"])
     if not proposed.get("proposalFile"):
         return row
     proposal_bytes = read(proposed["proposalFile"])
@@ -374,14 +411,14 @@ def evaluate(args):
         name = case.name
         saved = args.sessions.resolve() / name / "session" if args.sessions else None
         row = trial(author, root / name, config_path, case.criteria, case.target, worlds.get(case.worlds), args.action_dir,
-                    case.declared, saved, portfolio.get("parameterAliases"), case.plan_probe, case.allowed_parameters)
+                    case.declared, saved, portfolio.get("parameterAliases"), case.plan_probe, case.allowed_parameters, case.clarification)
         report["trials"].append(dict(id=name, **row))
         report["countsByStatus"] = dict(Counter(item["status"] for item in report["trials"]))
         pending = root / "report.tmp"
         pending.write_bytes(canonical(report))
         pending.replace(root / "report.json")
         print(f"{name}: {row['status']}", flush=True)
-    return 0 if all(row["status"] in ("plan-verified", "plan-simulated", "exported", "checkout-verified") for row in report["trials"]) else 4
+    return 0 if all(row["status"] in ("plan-verified", "plan-simulated", "exported", "checkout-verified", "clarification-verified") for row in report["trials"]) else 4
 
 
 if __name__ == "__main__":

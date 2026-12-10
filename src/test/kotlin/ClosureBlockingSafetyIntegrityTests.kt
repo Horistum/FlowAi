@@ -67,6 +67,18 @@ class ClosureBlockingSafetyIntegrityTests {
     }
 
     @Test
+    fun retentionAcceptsPositiveIsoIntervalsAndRejectsIncompleteOrSignedOperands() {
+        for (value in listOf("P30D", "P6M", "P2W", "P1Y3M2DT4H5M", "PT0.5S", "keep 14 days")) {
+            assertEquals(AuthoredControlEvidenceTextStatus.CONFIRMED,
+                AuthoredControlEvidenceTextAuthority.assess("retention", IntentString(value)).status, value)
+        }
+        for (value in listOf("P0D", "PT0.0S", "P", "PT", "P1DT", "-P1D", "P-9D", "P1D10D", "P1D 7h", "P1W2D")) {
+            assertEquals(AuthoredControlEvidenceTextStatus.UNKNOWN,
+                AuthoredControlEvidenceTextAuthority.assess("retention", IntentString(value)).status, value)
+        }
+    }
+
+    @Test
     fun concreteControlSpecificEvidenceCanBeConfirmed() {
         assertEquals(
             AuthoredControlEvidenceTextStatus.CONFIRMED,
