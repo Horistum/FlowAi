@@ -77,9 +77,21 @@ class SourceRequest:
         return f"{label}({', '.join(self.slots)}) implements {self.capability} via {self.binding}: {self.method} {self.path} at {self.address}"
 
 
+def explicit_field_equivalence(statement, left, right):
+    """Recognize standalone field assignments. Partial words, negations and exceptions are not bindings."""
+    text = statement.strip().removesuffix(".").strip()
+    for source, target in ((re.escape(left), re.escape(right)), (re.escape(right), re.escape(left))):
+        assignment = rf"{target}\s*=\s*{source}"
+        instruction = (rf"use (?:the )?{source}(?: name| value)? as (?:the )?{target} "
+                       r"(?:for each|for each record|in every record|for all records|for both records)")
+        if re.fullmatch(assignment, text, re.I) or re.fullmatch(instruction, text, re.I):
+            return True
+    return False
+
+
 class UnresolvedRecordIdentity(ValueError):
     def __init__(self, route, left, right):
-        super().__init__(f"The {left} and {right} path fields copy the same varying identifier in every record "
+        super().__init__(f"The {left} and {right} path fields copy the same varying identifier "
                          "without an explicit source association.")
         self.question = (f"Which values should '{left}' and '{right}' receive for each record in "
                          f"{route.method} {route.path}? The draft uses the same identifier for both.")
@@ -94,7 +106,6 @@ class RouteCoverage:
         self.selected = {}
         self.reviewed = {}
         self.shared_values = {}
-        self.confirmed_aliases = set()
 
     def schema(self):
         from operations_profile import record
@@ -113,7 +124,6 @@ class RouteCoverage:
                 or any(mode not in self.modes for mode in answer.values())):
             raise ValueError("Invalid source service route selection.")
         self.shared_values.clear()
-        self.confirmed_aliases.clear()
         self.reviewed = dict(answer)
         self.selected = {key: mode for key, mode in answer.items() if mode != "available only"}
 
@@ -152,41 +162,31 @@ class RouteCoverage:
             values[name] = source.resolve({"quote": claim["value"]})
         self.shared_values = values
 
-    def check_distinct_fields(self, route, rows, dialogue, ask):
+    def check_distinct_fields(self, route, rows, dialogue):
         """Require a source association before reusing every record ID in another path field."""
-        from operations_profile import record
         from staged_profile import ClauseSelection
-        for left, right in combinations(route.slots, 2):
-            values = {row[left] for row in rows}
-            pair = (left, right)
-            identity = (route.address, route.method, route.path, pair, frozenset(values))
-            if len(values) < 2 or any(row[right] != row[left] for row in rows) or identity in self.confirmed_aliases:
-                continue
-            paths = {dialogue.arguments.formatted(route.path, {k: {"quote": row[k]} for k in route.slots}) for row in rows}
-            if paths <= dialogue.arguments.atoms:
-                continue
-            expected = {(row[left], row[right]) for row in rows}
-            if any(isinstance(table, list) and expected <= {
-                    (entry[left], entry[right]) for entry in table if isinstance(entry, dict)
-                    and all(isinstance(entry.get(k), str) for k in pair)}
-                   for table in dialogue.arguments.context.values()):
-                continue
-            # An interface signature only defines placeholders. It cannot also
-            # establish a relationship between the requested records' values.
-            statements = [*ClauseSelection(dialogue).clauses.values(), *(a["answer"] for a in dialogue.inputs["userAnswers"])]
-            candidates = {f"source{i}": text for i, text in enumerate(statements, 1)
-                          if "{" not in text and all(re.search(r"(?<!\w)" + re.escape(k), text, re.I) for k in pair)}
-            if ask and candidates:
-                prompt = ("Which source statement explicitly equates these two path fields in every record? "
-                          "Merely mentioning both fields or defining the service interface does not equate them.")
-                message = dialogue.conversation(prompt, goal=json.dumps({"fields": pair, "source": candidates}, ensure_ascii=False))
-                answer = ask(message, record({"statement": {"enum": [*candidates, "none"]}}), 32, "record field equivalence")
-                if isinstance(answer, dict) and isinstance(answer.get("statement"), str) and answer.keys() == {"statement"} and answer["statement"] in candidates:
-                    self.confirmed_aliases.add(identity)
-                    continue
-            raise UnresolvedRecordIdentity(route, left, right)
 
-    def check(self, nodes, systems, dialogue, ask=None):
+        statements = [*ClauseSelection(dialogue).clauses.values(), *(a["answer"] for a in dialogue.inputs["userAnswers"])]
+        for left, right in combinations(route.slots, 2):
+            pair = (left, right)
+            if any(explicit_field_equivalence(text, left, right) for text in statements):
+                if any(row[left] != row[right] for row in rows):
+                    raise ValueError(f"The declared field assignment requires equal values for {left} and {right}.")
+                continue
+            if all(len({row[key] for row in rows}) < 2 for key in pair):
+                continue
+            duplicates = [row for row in rows if row[left] == row[right]]
+            if not duplicates:
+                continue
+            public_rows = [entry for table in dialogue.arguments.context.values() if isinstance(table, list)
+                           for entry in table if isinstance(entry, dict)]
+            for row in duplicates:
+                path = dialogue.arguments.formatted(route.path, {k: {"quote": row[k]} for k in route.slots})
+                if path not in dialogue.arguments.atoms and not any(
+                        all(entry.get(k) == row[k] for k in route.slots) for entry in public_rows):
+                    raise UnresolvedRecordIdentity(route, left, right)
+
+    def check(self, nodes, systems, dialogue):
         records = {}
         for key, mode in self.reviewed.items():
             route = self.routes[key]
@@ -215,8 +215,8 @@ class RouteCoverage:
                 for name in self.shared_values.keys() & set(route.slots):
                     if any(row[name] != self.shared_values[name] for row in rows):
                         raise ValueError(f"Every {key} call must preserve the shared source value for {name}.")
-                self.check_distinct_fields(route, rows, dialogue, ask)
                 records[key] = rows
+            self.check_distinct_fields(route, rows, dialogue)
         for index, (left, first) in enumerate(records.items()):
             for right, second in list(records.items())[index + 1:]:
                 shared = sorted(first[0].keys() & second[0].keys())

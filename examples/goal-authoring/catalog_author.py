@@ -221,7 +221,7 @@ class RequestedOperations:
             "approval. Classify just the supplied sentence.", goal=sentence)
         return schema, messages
 
-    def check(self, intent, selected, ask=None):
+    def check(self, intent, selected):
         def walk(group):
             for node in group:
                 if node["kind"] == "operation":
@@ -230,7 +230,7 @@ class RequestedOperations:
                     yield from walk(node.get(key, ()))
         nodes = [node for flow in intent["workflows"] for node in walk(flow["body"])]
         systems = {row["name"]: row.get("config", {}) for row in intent.get("systems", [])}
-        self.route_coverage.check(nodes, systems, self.dialogue, ask)
+        self.route_coverage.check(nodes, systems, self.dialogue)
         seen = {node["capability"] for node in nodes}
         wanted = {self.dialogue.choices[name].selector["uses"] for name in self.bindings}
         missing = wanted - {node.get("uses") for node in nodes}
@@ -584,7 +584,7 @@ def catalog_completion(llm, payload, output_tokens):
 
         review_grammar = LlamaGrammar.from_json_schema(json.dumps(review.schema()), verbose=False)
         def checked(proposal, operations):
-            selection.check(proposal["normalizedIntent"], operations, structured)
+            selection.check(proposal["normalizedIntent"], operations)
             ControlSelection.check(proposal["normalizedIntent"], scope)
             review_expected_states(draft, review.clauses, proposal, structured)
             verdict = ask(review.messages(proposal["normalizedIntent"]), 32 + 24 * len(review.clauses), phase="source review", grammar=review_grammar)
@@ -665,7 +665,7 @@ def catalog_completion(llm, payload, output_tokens):
                     if decision not in ({"decision": "essential information missing"}, {"decision": "unsupported operation"}):
                         raise ValueError("Invalid source decision about the missing information.")
                     return proposal, usage, request_id
-                selection.check(proposal["normalizedIntent"], selected, structured)
+                selection.check(proposal["normalizedIntent"], selected)
                 scoped = None
                 if len(review.clauses) > 1 and needs_source_binding(layout["plan"], layout["fields"], optional):
                     scoped = bind_source_slots(draft, layout["plan"], review.clauses, structured, known_clauses=confirmed_gates)

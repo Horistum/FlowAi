@@ -106,8 +106,10 @@ class RecordProcedureTests(unittest.TestCase):
         chosen = selection.read({"operations": ["route1"]})
         selection.route_coverage.read({"route1": "for each record"})
         nodes = draft.read('route1("reef-9", "reef-9")\nroute1("reef-3", "reef-3")')["normalizedIntent"]
-        selection.check(nodes, chosen, Mock(return_value={"statement":"source2"}))
         selection.check(nodes, chosen)
+        changed = draft.read('route1("reef-9", "reef-3")\nroute1("reef-3", "reef-3")')["normalizedIntent"]
+        with self.assertRaisesRegex(ValueError, "requires equal values"):
+            selection.check(changed, chosen)
 
     def test_structured_source_records_can_independently_authorize_equal_placeholders(self):
         text = ("Inspect reef-9 and reef-3. Visit https://survey.example.test using HEAD /samples/{station}/{sensor}.")
@@ -119,3 +121,24 @@ class RecordProcedureTests(unittest.TestCase):
         selection.route_coverage.read({"route1": "for each record"})
         intent = draft.read('route1("reef-9", "reef-9")\nroute1("reef-3", "reef-3")')["normalizedIntent"]
         selection.check(intent, chosen)
+
+    def test_repeated_calls_need_path_evidence_even_when_classified_as_one_request(self):
+        text = ("Inspect reef-9 and reef-3 with sensor 77. Keep the other stations and sensors alone. "
+                "Visit https://survey.example.test using HEAD /samples/{station}/{sensor}.")
+        d = dialogue(text)
+        draft, selection = catalog_draft(d), RequestedOperations(d)
+        chosen = selection.read({"operations": ["route1"]})
+        selection.route_coverage.read({"route1": "requested"})
+        for second in ("reef-3", "77"):
+            intent = draft.read(f'route1("reef-9", "reef-9")\nroute1("reef-3", "{second}")')["normalizedIntent"]
+            with self.assertRaisesRegex(ValueError, "same varying identifier"):
+                selection.check(intent, chosen)
+
+    def test_alias_declarations_require_complete_field_names_and_unconditional_scope(self):
+        from source_http import explicit_field_equivalence
+        for statement in ("sensor = station", "Use the station name as the sensor for each."):
+            self.assertTrue(explicit_field_equivalence(statement, "station", "sensor"))
+        for statement in ("Use the station as the sensor except for the first record.",
+                          "Do not use the station as the sensor for each.", "stationary = sensor",
+                          "Keep the sensor and continue with the other station."):
+            self.assertFalse(explicit_field_equivalence(statement, "station", "sensor"))
