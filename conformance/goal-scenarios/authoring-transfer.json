@@ -13,6 +13,10 @@
         "APPROVE": 1
       },
       "checks": {
+        "no-unspecified-launch": {
+          "kind": "trigger-kinds",
+          "kinds": []
+        },
         "backup": {
           "kind": "literal-parameter",
           "selector": {

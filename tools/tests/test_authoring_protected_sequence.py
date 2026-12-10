@@ -7,6 +7,7 @@ from catalog_author import RequestedOperations, catalog_draft
 from anchored_arguments import bind_anchored_arguments, clause_literal_schema
 from workflow_source_review import check_state_operand, review_expected_states
 from source_sequence import single_occurrences, source_sequence
+from source_slots import apply_results
 from staged_profile import ClauseSelection, OperationFields, StagedDialogue
 
 
@@ -72,6 +73,26 @@ class ProtectedSequenceTests(unittest.TestCase):
 
 
 class AnchoredArgumentTests(unittest.TestCase):
+    def test_result_composition_does_not_silently_replace_an_explicit_identifier(self):
+        draft, _, _, _, _ = example()
+        clause = "Inspect catalog-east after collection."
+        slot = Mock(evidence=clause)
+        literal, link = {"quote": "catalog-east"}, {"from": "s1.record"}
+        for optional in (True, False):
+            slot.optional_only = optional
+            def packet(value):
+                return {"s2": {"bindings": [{"field": "source", "value": value}]} if optional else {"source": value}}
+            for role, expected in (("named literal", literal), ("value returned during the run", link)):
+                with self.subTest(optional=optional, role=role):
+                    candidate = apply_results(slot, "s2", packet(literal), {"source": link}, dialogue=draft.dialogue,
+                                              ask=Mock(return_value={"use": role}))
+                    self.assertEqual(packet(expected), candidate)
+            with self.assertRaisesRegex(ValueError, "does not resolve"):
+                apply_results(slot, "s2", packet(literal), {"source": link}, dialogue=draft.dialogue,
+                              ask=Mock(return_value={"use": "unclear"}))
+            with self.assertRaisesRegex(ValueError, "unrequested data source"):
+                apply_results(slot, "s2", packet({"from": "s7"}), {"source": link}, dialogue=draft.dialogue, ask=Mock())
+
     def test_followup_answers_and_typed_context_are_available_without_opening_other_clauses(self):
         staged = examples.StagedProviderTests()
         staged.setUp()
@@ -91,6 +112,7 @@ class AnchoredArgumentTests(unittest.TestCase):
         dialogue = Mock()
         for clause, word, others, role, keep in (
                 ("Inspect pod after restart.", "after", {"pod"}, "order of work", False),
+                ("Po změně ověř pump-27.", "ověř", {"pump-27"}, "other", False),
                 ("Inspect pod.", "pod", {"pod"}, "which object", False),
                 ("Inspect pod for pod.", "pod", {"pod"}, "which object", True),
                 ("Ověř dostupnost služby.", "dostupnost", {"služby"}, "which object", True),
@@ -171,6 +193,20 @@ class AnchoredArgumentTests(unittest.TestCase):
                 replies = [{"item": "meter-27", "filter": "steady", "criteria": None}, {"expectedState": copied}, *extra]
                 node, = bind_anchored_arguments(draft, plan, Mock(side_effect=replies))["normalizedIntent"]["workflows"][0]["body"]
                 self.assertEqual(expected, node["params"])
+
+    def test_tied_positions_in_separate_clauses_require_order_evidence_for_both(self):
+        draft, _, _, _, _ = example()
+        clauses = {"c1": "After catalog-east has been read, obtain approval.", "c2": "Read catalog-east."}
+        draft.dialogue.inputs["request"]["userText"] = " ".join(clauses.values())
+        draft.dialogue.arguments = type(draft.dialogue.arguments)(draft.dialogue.inputs)
+        choices = {k: draft.choices[k] for k in ("APPROVE", "READ")}
+        packet = {"APPROVE": {"clause": "c1", "position": 1}, "READ": {"clause": "c2", "position": 1}}
+        model = Mock(side_effect=[packet, {"first": "READ"}, {"item": "catalog-east"}])
+        result = single_occurrences(draft, choices, clauses, False, model)
+        self.assertEqual(["READ", "APPROVE"], [op["capability"] for op in result["normalizedIntent"]["workflows"][0]["body"]])
+        order_prompt = model.call_args_list[1].args[0][-1]["content"]
+        self.assertTrue(all(source in order_prompt for source in clauses.values()))
+        self.assertIsNone(single_occurrences(draft, choices, clauses, False, Mock(side_effect=[packet, {"first": "unclear"}])))
 
     def test_literal_grammar_covers_phrases_quoted_labels_and_long_sources(self):
         from operations_profile import GroundedArguments

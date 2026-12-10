@@ -352,10 +352,27 @@ class CatalogAuthorTests(unittest.TestCase):
             def decide(messages, *_):
                 self.assertEqual(clauses["c2"], messages[-1]["content"])
                 return {"condition": meaning}
-            self.assertEqual(expected, ControlSelection.resolve_branch(packet, clauses, dialogue, selection, decide)["controls"])
+            self.assertEqual(expected, ControlSelection.resolve_controls(packet, clauses, dialogue, selection, decide)["controls"])
         dialogue.predicates["native.measure"] = ["valid"]
         selection.bindings = {"native.measure"}
-        self.assertEqual([key], ControlSelection.resolve_branch(packet, clauses, dialogue, selection, None)["controls"])
+        self.assertEqual([key], ControlSelection.resolve_controls(packet, clauses, dialogue, selection, None)["controls"])
+
+    def test_approval_alone_does_not_require_manually_launching_the_entire_workflow(self):
+        dialogue = StagedDialogue(inputs())
+        selected = RequestedOperations(dialogue)
+        packet = dict.fromkeys([*ControlSelection.controls, ControlSelection.iteration], "absent")
+        control = "on-demand workflow start"
+        packet[control] = "c1"
+        for clause, evidence, expected in (
+                ("Seek approval before changing the account.", None, []),
+                ("Start this workflow manually and seek approval.", "Start this workflow manually", [control])):
+            with self.subTest(evidence=evidence):
+                result = ControlSelection.resolve_controls(packet, {"c1": clause}, dialogue, selected,
+                                                           lambda *_: {"launchMechanism": evidence}, ["c1"])
+                self.assertEqual(expected, result["controls"])
+        with self.assertRaisesRegex(ValueError, "must occur"):
+            ControlSelection.resolve_controls(packet, {"c1": "Ask for approval."}, dialogue, selected,
+                                              lambda *_: {"launchMechanism": "press Start"}, ["c1"])
 
     def test_control_selection_requires_a_source_clause_for_each_active_control(self):
         clauses = {"c1": "Stop on failure.", "c2": "On error report to observer."}

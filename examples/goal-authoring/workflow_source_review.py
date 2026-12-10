@@ -68,7 +68,7 @@ def check_state_operand(dialogue, clause, value, other_operands, ask):
     answer = ask(messages, record({"meaning": {"enum": roles}}), 40, "expected state evidence")
     if not isinstance(answer, dict) or answer.keys() != {"meaning"} or answer["meaning"] not in roles:
         raise ValueError("Missing or invalid source role for an expected state.")
-    if answer["meaning"] == "order of work":
+    if answer["meaning"] in ("order of work", "other"):
         return False
     # Some languages express the property as the grammatical object of the check.
     # An object verdict alone does not establish that the property is redundant.

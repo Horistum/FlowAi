@@ -125,14 +125,16 @@ class RouteCoverage:
         columns = sorted({slot for route in routes for slot in route.slots})
         if not 2 <= len(columns) <= 8:
             return
-        options = {"oneOf": [{"type": "null"}, record({"clause": {"enum": list(clauses)},
+        evidence = {**clauses, **{f"answer{i}": turn["answer"]
+                                 for i, turn in enumerate(dialogue.inputs["userAnswers"], 1)}}
+        options = {"oneOf": [{"type": "null"}, record({"clause": {"enum": list(evidence)},
                                                       "value": {"type": "string", "minLength": 1}})]}
         prompt = ("Which path placeholders take one fixed value for ALL of the requested records? "
                   "For each field return null if it varies by record or if no common value is stated. "
                   "Otherwise copy the exact shared value and identify the sentence supplying it. "
                   "For an operation affecting a source object distinguish that source from its destination. "
                   "The service description declares paths, not record values.")
-        goal = {"instructions": clauses, "paths": [f"{route.method} {route.path}" for route in routes]}
+        goal = {"instructions": evidence, "paths": [f"{route.method} {route.path}" for route in routes]}
         reply = ask(dialogue.conversation(prompt, goal=json.dumps(goal, ensure_ascii=False)),
                     record(dict.fromkeys(columns, options)), 48 + 32 * len(columns), "common service inputs")
         if not isinstance(reply, dict) or reply.keys() != set(columns):
@@ -142,10 +144,10 @@ class RouteCoverage:
             if claim is None:
                 continue
             if (not isinstance(claim, dict) or claim.keys() != {"clause", "value"} or
-                    not isinstance(claim["clause"], str) or claim["clause"] not in clauses or
+                    not isinstance(claim["clause"], str) or claim["clause"] not in evidence or
                     not isinstance(claim["value"], str) or len(claim["value"]) > 256):
                 raise ValueError("Invalid source for a shared service input.")
-            clause = clauses[claim["clause"]]
+            clause = evidence[claim["clause"]]
             source = GroundedArguments({"request": {"userText": clause, "context": {}}, "userAnswers": []})
             values[name] = source.resolve({"quote": claim["value"]})
         self.shared_values = values

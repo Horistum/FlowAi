@@ -61,7 +61,7 @@ def result_inputs(plan, key, ask):
     return bindings
 
 
-def apply_results(slot, key, packet, bindings):
+def apply_results(slot, key, packet, bindings, *, dialogue, ask):
     """Combine the independently selected result edges with the literal argument response."""
     if not isinstance(packet, dict) or packet.keys() != {key} or not isinstance(packet[key], dict):
         raise ValueError("Invalid source argument response.")
@@ -71,13 +71,32 @@ def apply_results(slot, key, packet, bindings):
         if not isinstance(rows, list) or any(not isinstance(row, dict) or row.keys() != {"field", "value"}
                                              or not isinstance(row["field"], str) for row in rows):
             raise ValueError("Invalid source argument bindings.")
-        rows = [row for row in rows if row["field"] not in bindings]
-        if any(isinstance(row["value"], dict) and "from" in row["value"] for row in rows):
-            raise ValueError("The candidate added an unrequested data source.")
-        return {key: {"bindings": rows + [{"field": field, "value": value} for field, value in bindings.items()]}}
-    if any(isinstance(value, dict) and "from" in value for field, value in args.items() if field not in bindings):
+        args = {row["field"]: row["value"] for row in rows}
+        if len(args) != len(rows):
+            raise ValueError("Duplicate literal bindings for one input.")
+    if any(isinstance(value, dict) and "from" in value and value != bindings.get(field)
+           for field, value in args.items()):
         raise ValueError("The candidate added an unrequested data source.")
-    return {key: {**args, **bindings}}
+    combined = dict(args)
+    evidence = GroundedArguments({"request": {"userText": slot.evidence, "context": {}}, "userAnswers": []})
+    explicit_names = named_values(evidence)
+    for field, ref in bindings.items():
+        value = args.get(field)
+        literal = value.get("quote") if isinstance(value, dict) else value
+        if isinstance(literal, str) and literal in explicit_names:
+            roles = ["named literal", "value returned during the run", "unclear"]
+            question = (f"Sentence: {slot.evidence}\nNamed operand: {literal}\n"
+                        "Does this instruction use the named operand itself or data produced by the previous action?")
+            answer = ask(dialogue.conversation("Identify the source of the operation input.", goal=question),
+                         record({"use": {"enum": roles}}), 40, "competing result and literal")
+            if not isinstance(answer, dict) or answer.keys() != {"use"} or answer["use"] not in roles[:2]:
+                raise ValueError(f"The request does not resolve the literal and returned value for {key}.{field}.")
+            if answer["use"] == roles[0]:
+                continue
+        combined[field] = ref
+    if slot.optional_only:
+        return {key: {"bindings": [{"field": field, "value": value} for field, value in combined.items()]}}
+    return {key: combined}
 
 
 def bind_source_slots(draft, layout, clauses, ask, *, known_clauses=None):
@@ -157,7 +176,7 @@ def bind_source_slots(draft, layout, clauses, ask, *, known_clauses=None):
             finally:
                 slot.sources = sources
         if key in result_roles:
-            packet = apply_results(slot, key, packet, result_roles[key])
+            packet = apply_results(slot, key, packet, result_roles[key], dialogue=plan.dialogue, ask=ask)
         response = binder.accept(packet)
         if key in literal_evidence and key in binder.fields:
             named = {v if isinstance(v, str) else v.get("quote") for v in binder.fields[key].values()

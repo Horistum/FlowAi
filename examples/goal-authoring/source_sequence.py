@@ -31,11 +31,13 @@ def single_occurrences(draft, labels, clauses, manual, ask):
     for position in sorted(ordered):
         group = ordered[position]
         if len(group) > 1:
-            if len(group) != 2 or group[0]["for"] != group[1]["for"]:
+            if len(group) != 2:
                 return None
-            source = group[0]["for"]
+            anchors = {step["do"]: step["for"] for step in group}
+            source = (group[0]["for"] if len(set(anchors.values())) == 1
+                      else json.dumps(anchors, ensure_ascii=False))
             names = [step["do"] for step in group]
-            prompt = ("Which of these two operations must happen first in the supplied sentence? "
+            prompt = ("Which of these two operations must happen first according to the supplied instructions? "
                       "Choose unclear if their execution order cannot be established. Operations: " + ", ".join(names))
             order = ask(draft.dialogue.conversation(prompt, goal=source), record({"first": {"enum": [*names, "unclear"]}}),
                         32, "compound operation order")

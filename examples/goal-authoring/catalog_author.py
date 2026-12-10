@@ -271,9 +271,24 @@ class ControlSelection:
         return {"controls": [control for control, value in packet.items() if value != "absent"]}
 
     @classmethod
-    def resolve_branch(cls, packet, clauses, dialogue, selection, ask):
-        """Separate normal completion from a branch when the inventory has no guaranteed Boolean output."""
+    def resolve_controls(cls, packet, clauses, dialogue, selection, ask, gate_clauses=()):
+        """Resolve overlaps between a trigger and approval, or completion and a returned predicate."""
         scope = cls.from_evidence(packet, clauses)
+        launch = "on-demand workflow start"
+        if launch in scope["controls"] and packet[launch] in gate_clauses:
+            clause = clauses[packet[launch]]
+            prompt = ("Extract the exact words specifying how the entire workflow is launched. "
+                      "A request for approval of a step gives no launch mechanism. If the sentence gives "
+                      "no explicit launch mechanism, return null. Preserve the source language.")
+            schema = record({"launchMechanism": {"oneOf": [{"type": "null"}, {"type": "string", "minLength": 1}]}})
+            response = ask(dialogue.conversation(prompt, goal=clause), schema, 64, "workflow launch evidence")
+            if not isinstance(response, dict) or response.keys() != {"launchMechanism"}:
+                raise ValueError("Invalid launch mechanism evidence.")
+            phrase = response["launchMechanism"]
+            if phrase is None:
+                scope["controls"].remove(launch)
+            elif not isinstance(phrase, str) or not phrase.strip() or phrase not in clause:
+                raise ValueError("The launch mechanism must occur in the approval clause.")
         control = "returned boolean branch"
         if control not in scope["controls"] or any(dialogue.predicates.get(name) for name in selection.bindings):
             return scope
@@ -564,7 +579,8 @@ def catalog_completion(llm, payload, output_tokens):
             schema, prompts = ControlSelection.evidence(dialogue, review.clauses)
             grammar = LlamaGrammar.from_json_schema(json.dumps(schema), verbose=False)
             packet = json.loads(ask(prompts, 180, phase="control selection", grammar=grammar))
-            return ControlSelection.resolve_branch(packet, review.clauses, dialogue, selection, structured)
+            return ControlSelection.resolve_controls(packet, review.clauses, dialogue, selection, structured,
+                                                     confirmed_gates.values())
 
         review_grammar = LlamaGrammar.from_json_schema(json.dumps(review.schema()), verbose=False)
         def checked(proposal, operations):

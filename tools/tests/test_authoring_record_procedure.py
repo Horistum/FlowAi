@@ -86,6 +86,18 @@ class RecordProcedureTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "same varying identifier"):
             selection.check(plan, chosen)
 
+    def test_a_followup_can_supply_a_new_shared_field_only_from_the_answer_that_contains_it(self):
+        d = self.draft.dialogue
+        d.inputs["userAnswers"] = [{"question": "Which sensor applies to both stations?", "answer": "Use sensor-52."}]
+        d.arguments = type(d.arguments)(d.inputs)
+        coverage = self.selection.route_coverage
+        claims = {"station": None, "sensor": {"clause": "answer1", "value": "sensor-52"}}
+        coverage.bind_shared_values(d, ClauseSelection(d).clauses, Mock(return_value=claims))
+        self.assertEqual({"sensor": "sensor-52"}, coverage.shared_values)
+        with self.assertRaisesRegex(ValueError, "supplied literal"):
+            coverage.bind_shared_values(d, ClauseSelection(d).clauses,
+                                        Mock(return_value={**claims, "sensor": {"clause": "c1", "value": "sensor-52"}}))
+
     def test_a_source_statement_can_explicitly_share_two_varying_path_fields(self):
         text = ("Visit reef-9 and reef-3 independently. Use the station name as the sensor for each. "
                 "Visit https://survey.example.test using HEAD /samples/{station}/{sensor}.")
