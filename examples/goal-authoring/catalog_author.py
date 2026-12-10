@@ -269,6 +269,28 @@ class ControlSelection:
             raise ValueError("Invalid source control evidence.")
         return {"controls": [control for control, value in packet.items() if value != "absent"]}
 
+    @staticmethod
+    def check(intent, scope):
+        if scope is None:
+            return
+        selected = set(scope["controls"]) - {ControlSelection.iteration}
+        expected_kinds = {"retry": "bounded retry", "attempt": "failure-only work", "branch": "returned boolean branch"}
+        used = set()
+        if any(trigger.get("type") == "MANUAL" for trigger in intent.get("triggers", [])):
+            used.add("on-demand workflow start")
+
+        def visit(nodes):
+            for node in nodes:
+                if node["kind"] in expected_kinds:
+                    used.add(expected_kinds[node["kind"]])
+                for arm in ("body", "onFailure", "then", "otherwise"):
+                    visit(node.get(arm, []))
+
+        for workflow in intent["workflows"]:
+            visit(workflow["body"])
+        if selected != used:
+            raise ValueError(f"Source controls missing: {sorted(selected - used)}. Unexpected: {sorted(used - selected)}.")
+
     @classmethod
     def project(cls, draft, roles, packet):
         if (not isinstance(packet, dict) or packet.keys() != {"controls"} or not isinstance(packet["controls"], list)
@@ -526,6 +548,7 @@ def catalog_completion(llm, payload, output_tokens):
         review_grammar = LlamaGrammar.from_json_schema(json.dumps(review.schema()), verbose=False)
         def checked(proposal, operations):
             selection.check(proposal["normalizedIntent"], operations)
+            ControlSelection.check(proposal["normalizedIntent"], scope)
             verdict = ask(review.messages(proposal["normalizedIntent"]), 32 + 24 * len(review.clauses), phase="source review", grammar=review_grammar)
             issues = review.corrections(json.loads(verdict))
             if issues:
@@ -557,7 +580,8 @@ def catalog_completion(llm, payload, output_tokens):
                 compact = source_sequence(draft, selection, selected, review.clauses,
                                           "on-demand workflow start" in controls, structured, protected=False)
             if compact is not None:
-                review_control_policy(compact, draft, review.clauses, structured)
+                # This outline already bound its regions to the source before choosing any inputs.
+                # Preserve them for the independent whole-request review.
                 return checked(compact, operations)
         except ValueError as error:
             compact_error = str(error)

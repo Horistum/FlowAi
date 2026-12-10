@@ -24,7 +24,7 @@ def bind_anchored_arguments(draft, plan, ask):
                        draft.dialogue.capabilities[capability].get("localizableParams", ()))
         schema = {}
         for field in choice.fields:
-            forms = [{"type": "null"}, {"type": "string", "minLength": 1, "maxLength": 2048}]
+            forms = [{"type": "null"}, {"type": "string", "minLength": 1}]
             if visible := plan.sources(slot, field):
                 forms.append(record({"from": {"enum": visible}}))
             if field in localizable:
@@ -65,7 +65,7 @@ def bind_anchored_arguments(draft, plan, ask):
                     raise ValueError("The workflow assigns conflicting meanings to one source term.")
                 args[field] = {"sourceTerm": source}
                 continue
-            if not isinstance(value, str):
+            if not isinstance(value, str) or len(value) > 2048:
                 raise ValueError(f"Unknown source or output for {key}.{field}.")
             local.resolve({"quote": value})
             echoes_clause = value.rstrip(".!?").casefold() == slot.evidence.rstrip(".!?").casefold()

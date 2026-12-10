@@ -81,6 +81,15 @@ must identify the same records across the selected routes. A compiler safety
 diagnostic can return a missing policy decision to the author using the
 installed catalog question.
 
+For a sequence of operations, the author can attach each occurrence to the
+clause that requests it. Several operations can share a clause. Each occurrence
+receives its installed input fields and the outputs visible on its execution
+path. Fixed inputs on this path must be copied from that clause. An omitted
+optional input stays absent. A returned value keeps its producer identity.
+The same input checks apply inside a protected sequence and a retry. The
+whole-request review checks the resulting operations and the selected control
+flow before handing the proposal to the compiler.
+
 For bounded retries, the author can assign the repeated operation and the
 exhaustion handler to separate original clauses. The source supplies each
 region's total attempt limit and interval. A shared procedure over explicit

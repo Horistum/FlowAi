@@ -330,6 +330,16 @@ class CatalogAuthorTests(unittest.TestCase):
         self.assertEqual({"destination": "observer"}, body[1]["params"])
         self.assertEqual(["s1"], body[1]["requires"])
 
+    def test_review_checks_actual_nested_controls_against_source_selection(self):
+        plan = catalog_draft(StagedDialogue(inputs())).read(
+            'try:\n    with retry(attempts=2, delay=1):\n        SAMPLE("node-blue")\n'
+            'except Failure:\n    DELIVER("observer")\n    raise')["normalizedIntent"]
+        scope = {"controls": ["bounded retry", "failure-only work"]}
+        ControlSelection.check(plan, scope)
+        for expected in ([], ["bounded retry"], [*scope["controls"], "on-demand workflow start"]):
+            with self.subTest(expected=expected), self.assertRaises(ValueError):
+                ControlSelection.check(plan, {"controls": expected})
+
     def test_control_selection_requires_a_source_clause_for_each_active_control(self):
         clauses = {"c1": "Stop on failure.", "c2": "On error report to observer."}
         packet = {**SCOPE, "failure-only work": "c2"}

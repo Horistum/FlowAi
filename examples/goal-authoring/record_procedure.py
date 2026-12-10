@@ -9,7 +9,7 @@ def source_rows(draft, routes, ask):
     columns = list(dict.fromkeys(column for route in routes.values() for column in route.slots))
     if not 1 <= len(columns) <= 8:
         return None
-    cell = {"type": "string", "minLength": 1, "maxLength": 256}
+    cell = {"type": "string", "minLength": 1}
     schema = record({"rows": {"type": "array", "items": record({key: cell for key in columns}), "maxItems": 16}})
     descriptions = "\n".join(route.describe(key) for key, route in routes.items())
     prompt = ("Which exact source records must this one procedure handle? Fill each route-template column with "
@@ -25,7 +25,7 @@ def source_rows(draft, routes, ask):
         if not isinstance(row, dict) or row.keys() != set(columns):
             return None
         for value in row.values():
-            if not isinstance(value, str) or value not in draft.dialogue.arguments.atoms:
+            if not isinstance(value, str) or len(value) > 256 or value not in draft.dialogue.arguments.atoms:
                 return None
         for route in routes.values():
             if route.slots:
