@@ -22,6 +22,17 @@ def number(value):
     return int(value) if value.isascii() and value.isdigit() else NUMBERS[value]
 
 
+def only_retry_policy(text):
+    """Identify a standalone bound and interval that cannot identify the work operand."""
+    if not BOUND.search(text) or not INTERVAL.search(text):
+        return False
+    residual = INTERVAL.sub(" ", BOUND.sub(" ", text))
+    words = re.findall(r"[\w-]+", residual.casefold())
+    connectors = {"try", "retry", "repeat", "make", "allow", "with", "and", "it",
+                  "zkus", "zkoušej", "opakuj", "to", "a", "s", "se"}
+    return all(word in connectors for word in words)
+
+
 def source_retries(clauses):
     policies = {}
     for key, text in clauses.items():

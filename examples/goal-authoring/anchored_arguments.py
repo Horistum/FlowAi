@@ -25,6 +25,76 @@ def clause_literal_schema(arguments):
     return {"enum": sorted(spans)} if spans else {"type": "string", "minLength": 1}
 
 
+def recover_empty_inputs(draft, slot, local, localizable, ask):
+    """Reverse the extraction question when a model discarded every field of a named operation."""
+    choice = slot.choice
+    capability = choice.selector["capability"]
+    entry = draft.dialogue.capabilities[capability]
+    if entry.get("loweringStrategy") == "approval-gate":
+        return {}
+    operation = ("notification" if entry.get("category") == "communication" else
+                 "verification" if "criteria" in localizable else "operation")
+    terms = sorted(word for word in local.atoms if word in slot.evidence and
+                   (word in local.quoted or re.search(r"[./:@_-]", word) and any(c.isalpha() for c in word)))
+    if not 1 <= len(terms) <= 8:
+        return {}
+    args = {}
+    options = [*choice.fields, "unused"]
+    for term in terms:
+        question = (f"Sentence: {slot.evidence}\nTerm: {term}\n"
+                    f"Which {operation} field does this term supply?")
+        answer = ask(draft.dialogue.conversation("Identify the argument supplied by the specified term.", goal=question),
+                     record({"field": {"enum": options}}), 32, "named input role")
+        if not isinstance(answer, dict) or answer.keys() != {"field"} or answer["field"] not in options:
+            raise ValueError("Invalid source role for a named input.")
+        field = answer["field"]
+        if field != "unused":
+            if field in args:
+                raise ValueError(f"Distinct operands compete for {capability}.{field}.")
+            args[field] = {"quote": term}
+    return args
+
+
+def recover_condition(draft, slot, args, local, ask):
+    """Bind the independently extracted expected state even when initial extraction mislabelled it."""
+    question = ("Sentence: " + json.dumps(slot.evidence, ensure_ascii=False) +
+                "\nWhat particular condition or expected state should the check establish? "
+                "Copy the exact word or phrase in its original language. If no expected state is given, "
+                "return null. Do not copy timing or the name of the object.")
+    answer = ask(draft.dialogue.conversation("Answer the extraction question about the quoted sentence. Return JSON.", goal=question),
+                 record({"expectedState": {"oneOf": [{"type": "null"}, {"type": "string", "minLength": 1}]}}), 56,
+                 "omitted condition evidence")
+    if not isinstance(answer, dict) or answer.keys() != {"expectedState"}:
+        raise ValueError("Invalid evidence for an omitted condition.")
+    state = answer["expectedState"]
+    if state is None:
+        return
+    if not isinstance(state, str) or not 1 <= len(state) <= 2048:
+        raise ValueError("Invalid source term for the expected condition.")
+    local.resolve({"quote": state})
+    choice = slot.choice
+    entry = draft.dialogue.capabilities[choice.selector["capability"]]
+    identity = {*choice.required, *entry.get("authoringAliases", {})}
+    if any(args.get(field, {}).get("quote") == state for field in identity):
+        return
+    matches = [field for field, value in args.items() if value == {"quote": state}]
+    if matches and (len(matches) != 1 or len(args) == 1 or slot.evidence.count(state) != 1):
+        return
+    # The request may explicitly use equal literals in distinct roles. Only a
+    # single grounded occurrence can be moved out of a competing optional role.
+    messages = draft.dialogue.conversation("Translate this expected condition to a short English state. "
+        "Preserve English terms exactly.", goal=state)
+    meaning = ask(messages, record({"state": {"type": "string"}}), 32, "expected condition translation")
+    translated = meaning.get("state") if isinstance(meaning, dict) else None
+    if not isinstance(translated, str) or not re.fullmatch(r"[A-Za-z]+(?:[ -][A-Za-z]+){0,4}", translated):
+        raise ValueError("Invalid translation of the source condition.")
+    if draft.terms.setdefault(state, translated) != translated:
+        raise ValueError("Conflicting translations of the source condition.")
+    if matches:
+        del args[matches[0]]
+    args["criteria"] = {"sourceTerm": state}
+
+
 def bind_anchored_arguments(draft, plan, ask):
     fields = {}
     choices = {tuple(sorted(choice.selector.items())): choice for choice in draft.choices.values()}
@@ -111,5 +181,8 @@ def bind_anchored_arguments(draft, plan, ask):
             if (capability, field) in draft.display_roles and echoes_clause and value not in local.quoted:
                 raise ValueError(f"{key}.{field} repeats the instruction as display text.")
             args[field] = {"quote": value}
+        args = args or recover_empty_inputs(draft, slot, local, localizable, ask)
+        if args and "criteria" in localizable and "criteria" not in args and any("quote" in v for v in args.values()):
+            recover_condition(draft, slot, args, local, ask)
         fields[key] = args
     return plan.reply(fields)

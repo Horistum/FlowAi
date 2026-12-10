@@ -4,6 +4,7 @@ import json
 from anchored_arguments import bind_anchored_arguments
 from operations_profile import record
 from staged_profile import OperationFields
+from source_retry import only_retry_policy
 
 
 def retry_procedure(draft, selected, clauses, ask):
@@ -16,7 +17,8 @@ def retry_procedure(draft, selected, clauses, ask):
     if not selected or not selected <= caps.keys():
         return None
     instructions = [*clauses, "unresolved"]
-    schema = record({key: record({"workClause": {"enum": instructions}, "work": {"enum": sorted(selected)},
+    work_clauses = [key for key, text in clauses.items() if not only_retry_policy(text)]
+    schema = record({key: record({"workClause": {"enum": [*work_clauses, "unresolved"]}, "work": {"enum": sorted(selected)},
                                   "exhaustionClause": {"enum": instructions}, "onExhaustion": {"enum": list(caps)},
                                   "afterHandling": {"enum": ["propagate", "recover"]}})
                      for key in policies})
@@ -39,7 +41,7 @@ def retry_procedure(draft, selected, clauses, ask):
         if (not isinstance(row, dict) or row.keys() != {"workClause", "work", "exhaustionClause", "onExhaustion", "afterHandling"}
                 or not all(isinstance(value, str) for value in row.values())
                 or row["work"] not in selected or row["onExhaustion"] not in caps
-                or row["workClause"] not in clauses or row["exhaustionClause"] not in clauses
+                or row["workClause"] not in work_clauses or row["exhaustionClause"] not in clauses
                 or row["afterHandling"] not in ("recover", "propagate")):
             return None
         work, handler = (row["workClause"], row["work"]), (row["exhaustionClause"], row["onExhaustion"])

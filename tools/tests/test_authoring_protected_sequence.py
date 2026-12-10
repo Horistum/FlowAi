@@ -124,6 +124,54 @@ class AnchoredArgumentTests(unittest.TestCase):
             self.assertIsNone(single_occurrences(draft, labels, clauses, False, Mock(return_value=packet)))
 
 
+    def test_empty_optional_bindings_are_recovered_from_the_named_operand_and_expected_state(self):
+        staged = examples.StagedProviderTests()
+        staged.setUp()
+        clause = "Inspect meter-27 for steady."
+        staged.payload["input"]["request"]["userText"] = clause
+        staged.payload["input"]["capabilityCatalog"].append(
+            {"capability": "MEASURE", "description": "Inspect a named device", "requiredParams": [],
+             "optionalParams": ["item", "criteria"], "localizableParams": ["criteria"], "bindingOnlyParams": [],
+             "loweringStrategy": "standard", "requiredDesignQuestions": []})
+        draft = catalog_draft(StagedDialogue(staged.payload))
+        plan = OperationFields(draft.dialogue, {"manual": False, "body": [{"do": "MEASURE", "for": clause}]})
+        model = Mock(side_effect=[{"item": None, "criteria": None}, {"field": "item"},
+                                  {"expectedState": "steady"}, {"state": "steady"}])
+        node, = bind_anchored_arguments(draft, plan, model)["normalizedIntent"]["workflows"][0]["body"]
+        self.assertEqual({"item": "meter-27", "criteria": "steady"}, node["params"])
+
+    def test_tied_operations_in_one_clause_use_the_source_prerequisite(self):
+        for sentence, names in (("After approval, read «catalog-east».", ["APPROVE", "READ"]),
+                                ("Read «catalog-east» before requesting approval.", ["READ", "APPROVE"])):
+            staged = examples.StagedProviderTests()
+            staged.setUp()
+            staged.payload["input"]["request"]["userText"] = sentence
+            draft = catalog_draft(StagedDialogue(staged.payload))
+            labels = {k: draft.choices[k] for k in names}
+            occurrence = dict.fromkeys(labels, {"clause": "c1", "position": 1})
+            calls = [occurrence, {"first": names[0]}, {"item": "catalog-east"}]
+            proposal = single_occurrences(draft, labels, {"c1": sentence}, False, Mock(side_effect=calls))
+            self.assertEqual(names, [op["capability"] for op in proposal["normalizedIntent"]["workflows"][0]["body"]])
+
+    def test_condition_rebinding_preserves_the_object_and_moves_only_its_single_optional_match(self):
+        clause = "Inspect meter-27 for steady."
+        staged = examples.StagedProviderTests()
+        staged.setUp()
+        staged.payload["input"]["request"]["userText"] = clause
+        staged.payload["input"]["capabilityCatalog"].append(
+            {"capability": "MEASURE", "description": "Inspect a named device", "requiredParams": ["item"],
+             "optionalParams": ["filter", "criteria"], "localizableParams": ["criteria"], "bindingOnlyParams": [],
+             "loweringStrategy": "standard", "requiredDesignQuestions": []})
+        for copied, extra, expected in (
+                ("steady", [{"state": "steady"}], {"item": "meter-27", "criteria": "steady"}),
+                ("meter-27", [], {"item": "meter-27", "filter": "steady"})):
+            with self.subTest(copied=copied):
+                draft = catalog_draft(StagedDialogue(staged.payload))
+                plan = OperationFields(draft.dialogue, {"manual": False, "body": [{"do": "MEASURE", "for": clause}]})
+                replies = [{"item": "meter-27", "filter": "steady", "criteria": None}, {"expectedState": copied}, *extra]
+                node, = bind_anchored_arguments(draft, plan, Mock(side_effect=replies))["normalizedIntent"]["workflows"][0]["body"]
+                self.assertEqual(expected, node["params"])
+
     def test_literal_grammar_covers_phrases_quoted_labels_and_long_sources(self):
         from operations_profile import GroundedArguments
         def grammar(text):

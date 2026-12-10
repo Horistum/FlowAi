@@ -5,7 +5,7 @@ from unittest.mock import Mock
 from test_authoring_source_http import dialogue
 from catalog_author import RequestedOperations, catalog_draft
 from record_procedure import record_procedure
-from staged_profile import StagedDialogue
+from staged_profile import ClauseSelection, StagedDialogue
 
 
 class RecordProcedureTests(unittest.TestCase):
@@ -51,3 +51,59 @@ class RecordProcedureTests(unittest.TestCase):
                         [self.layout, {"rows": [self.rows[0], {"station": "reef-7", "sensor": "77"}]}]):
             with self.subTest(replies=replies):
                 self.assertIsNone(record_procedure(self.draft, self.selection, self.chosen, Mock(side_effect=replies)))
+
+    def test_an_explicit_common_path_input_survives_table_expansion_and_sketch_fallback(self):
+        text = ("Inspect tile-one and tile-two. Use probe-3 for both. "
+                "The service https://survey.example.test accepts HEAD /tiles/{tile}/{probe}.")
+        d = dialogue(text)
+        draft = catalog_draft(d)
+        selection = RequestedOperations(d)
+        selected = selection.read({"operations": ["route1"]})
+        coverage = selection.route_coverage
+        coverage.read({"route1": "for each record"})
+        clauses = ClauseSelection(d).clauses
+        coverage.bind_shared_values(d, clauses, Mock(return_value={"probe": {"clause": "c2", "value": "probe-3"},
+                                                                  "tile": None}))
+        from record_procedure import source_rows
+        table = source_rows(draft, coverage.routes, coverage.shared_values, Mock(side_effect=[
+            {"rows": [{"tile": "tile-one"}, {"tile": "tile-two"}]}, {"table": "exact"}]))
+        self.assertEqual([{"tile": "tile-one", "probe": "probe-3"}, {"tile": "tile-two", "probe": "probe-3"}], table[1])
+        def plan(second_probe):
+            return draft.read(f'route1("tile-one", "probe-3")\nroute1("tile-two", "{second_probe}")')["normalizedIntent"]
+        selection.check(plan("probe-3"), selected)
+        with self.assertRaisesRegex(ValueError, "shared source value"):
+            selection.check(plan("tile-two"), selected)
+        with self.assertRaisesRegex(ValueError, "supplied literal"):
+            coverage.bind_shared_values(d, clauses, Mock(return_value={"probe": {"clause": "c1", "value": "probe-3"},
+                                                                      "tile": None}))
+
+    def test_a_service_template_cannot_justify_copying_one_record_key_into_another(self):
+        d = self.draft.dialogue
+        plan = self.draft.read('route1("reef-9", "reef-9")\nroute1("reef-3", "reef-3")')["normalizedIntent"]
+        selection = RequestedOperations(d)
+        chosen = selection.read({"operations": ["route1"]})
+        selection.route_coverage.read({"route1": "for each record", "route2": "available only"})
+        with self.assertRaisesRegex(ValueError, "same varying identifier"):
+            selection.check(plan, chosen)
+
+    def test_a_source_statement_can_explicitly_share_two_varying_path_fields(self):
+        text = ("Visit reef-9 and reef-3 independently. Use the station name as the sensor for each. "
+                "Visit https://survey.example.test using HEAD /samples/{station}/{sensor}.")
+        d = dialogue(text)
+        draft, selection = catalog_draft(d), RequestedOperations(d)
+        chosen = selection.read({"operations": ["route1"]})
+        selection.route_coverage.read({"route1": "for each record"})
+        nodes = draft.read('route1("reef-9", "reef-9")\nroute1("reef-3", "reef-3")')["normalizedIntent"]
+        selection.check(nodes, chosen, Mock(return_value={"statement":"source2"}))
+        selection.check(nodes, chosen)
+
+    def test_structured_source_records_can_independently_authorize_equal_placeholders(self):
+        text = ("Inspect reef-9 and reef-3. Visit https://survey.example.test using HEAD /samples/{station}/{sensor}.")
+        d = dialogue(text)
+        d.inputs["request"]["context"] = {"samples": [{"station": s, "sensor": s} for s in ("reef-9", "reef-3")]}
+        d.arguments = type(d.arguments)(d.inputs)
+        draft, selection = catalog_draft(d), RequestedOperations(d)
+        chosen = selection.read({"operations": ["route1"]})
+        selection.route_coverage.read({"route1": "for each record"})
+        intent = draft.read('route1("reef-9", "reef-9")\nroute1("reef-3", "reef-3")')["normalizedIntent"]
+        selection.check(intent, chosen)

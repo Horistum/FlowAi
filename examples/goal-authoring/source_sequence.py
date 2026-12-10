@@ -24,10 +24,26 @@ def single_occurrences(draft, labels, clauses, manual, ask):
     for name, row in answer.items():
         if (not isinstance(row, dict) or row.keys() != {"clause", "position"} or not isinstance(row["clause"], str)
                 or row["clause"] not in clauses or type(row["position"]) is not int
-                or row["position"] not in positions or row["position"] in ordered):
+                or row["position"] not in positions):
             return None
-        ordered[row["position"]] = {"do": name, "for": clauses[row["clause"]]}
-    plan = OperationFields(draft.dialogue, {"manual": manual, "body": [ordered[p] for p in positions]})
+        ordered.setdefault(row["position"], []).append({"do": name, "for": clauses[row["clause"]]})
+    steps = []
+    for position in sorted(ordered):
+        group = ordered[position]
+        if len(group) > 1:
+            if len(group) != 2 or group[0]["for"] != group[1]["for"]:
+                return None
+            source = group[0]["for"]
+            names = [step["do"] for step in group]
+            prompt = ("Which of these two operations must happen first in the supplied sentence? "
+                      "Choose unclear if their execution order cannot be established. Operations: " + ", ".join(names))
+            order = ask(draft.dialogue.conversation(prompt, goal=source), record({"first": {"enum": [*names, "unclear"]}}),
+                        32, "compound operation order")
+            if not isinstance(order, dict) or order.get("first") not in names:
+                return None
+            group.sort(key=lambda step: step["do"] != order["first"])
+        steps.extend(group)
+    plan = OperationFields(draft.dialogue, {"manual": manual, "body": steps})
     return bind_anchored_arguments(draft, plan, ask)
 
 

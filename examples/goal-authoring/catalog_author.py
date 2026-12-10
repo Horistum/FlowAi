@@ -8,7 +8,7 @@ from source_sequence import source_sequence
 from record_procedure import record_procedure
 from retry_procedure import retry_procedure
 from source_control_review import review_control_policy
-from source_http import RouteCoverage, source_requests
+from source_http import RouteCoverage, UnresolvedRecordIdentity, source_requests
 from source_occurrences import reconcile_occurrences
 from source_retry import source_retries
 from source_slots import bind_source_slots, needs_source_binding
@@ -221,7 +221,7 @@ class RequestedOperations:
             "approval. Classify just the supplied sentence.", goal=sentence)
         return schema, messages
 
-    def check(self, intent, selected):
+    def check(self, intent, selected, ask=None):
         def walk(group):
             for node in group:
                 if node["kind"] == "operation":
@@ -230,7 +230,7 @@ class RequestedOperations:
                     yield from walk(node.get(key, ()))
         nodes = [node for flow in intent["workflows"] for node in walk(flow["body"])]
         systems = {row["name"]: row.get("config", {}) for row in intent.get("systems", [])}
-        self.route_coverage.check(nodes, systems, self.dialogue)
+        self.route_coverage.check(nodes, systems, self.dialogue, ask)
         seen = {node["capability"] for node in nodes}
         wanted = {self.dialogue.choices[name].selector["uses"] for name in self.bindings}
         missing = wanted - {node.get("uses") for node in nodes}
@@ -554,6 +554,7 @@ def catalog_completion(llm, payload, output_tokens):
             packet = json.loads(ask(coverage.messages(dialogue), 24 + 16 * len(selection.routes),
                                     phase="service route selection", grammar=grammar))
             coverage.read(packet)
+            coverage.bind_shared_values(dialogue, review.clauses, structured)
             for key in coverage.selected:
                 route = selection.routes[key]
                 selected.add(route.capability)
@@ -567,7 +568,7 @@ def catalog_completion(llm, payload, output_tokens):
 
         review_grammar = LlamaGrammar.from_json_schema(json.dumps(review.schema()), verbose=False)
         def checked(proposal, operations):
-            selection.check(proposal["normalizedIntent"], operations)
+            selection.check(proposal["normalizedIntent"], operations, structured)
             ControlSelection.check(proposal["normalizedIntent"], scope)
             review_expected_states(draft, review.clauses, proposal, structured)
             verdict = ask(review.messages(proposal["normalizedIntent"]), 32 + 24 * len(review.clauses), phase="source review", grammar=review_grammar)
@@ -604,6 +605,8 @@ def catalog_completion(llm, payload, output_tokens):
                 # This outline already bound its regions to the source before choosing any inputs.
                 # Preserve them for the independent whole-request review.
                 return checked(compact, operations)
+        except UnresolvedRecordIdentity as error:
+            return dialogue.clarification([error.question]), usage, request_id
         except ValueError as error:
             compact_error = str(error)
         draft.choices = {name: choice for name, choice in draft.choices.items()
@@ -646,7 +649,7 @@ def catalog_completion(llm, payload, output_tokens):
                     if decision not in ({"decision": "essential information missing"}, {"decision": "unsupported operation"}):
                         raise ValueError("Invalid source decision about the missing information.")
                     return proposal, usage, request_id
-                selection.check(proposal["normalizedIntent"], selected)
+                selection.check(proposal["normalizedIntent"], selected, structured)
                 scoped = None
                 if len(review.clauses) > 1 and needs_source_binding(layout["plan"], layout["fields"], optional):
                     scoped = bind_source_slots(draft, layout["plan"], review.clauses, structured, known_clauses=confirmed_gates)
@@ -662,6 +665,8 @@ def catalog_completion(llm, payload, output_tokens):
                 proposal = reconcile_occurrences(proposal, dialogue, structured)
                 review_control_policy(proposal, draft, review.clauses, structured)
                 return checked(proposal, selected)
+            except UnresolvedRecordIdentity as error:
+                return dialogue.clarification([error.question]), usage, request_id
             except ValueError as error:
                 if attempt == 2:
                     raise

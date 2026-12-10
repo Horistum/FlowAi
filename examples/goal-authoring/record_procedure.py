@@ -5,25 +5,31 @@ from textwrap import indent
 from operations_profile import record
 
 
-def source_rows(draft, routes, ask):
+def source_rows(draft, routes, shared, ask):
     columns = list(dict.fromkeys(column for route in routes.values() for column in route.slots))
     if not 1 <= len(columns) <= 8:
         return None
+    variable = [key for key in columns if key not in shared]
+    if not variable:
+        return None
     cell = {"type": "string", "minLength": 1}
-    schema = record({"rows": {"type": "array", "items": record({key: cell for key in columns}), "maxItems": 16}})
+    schema = record({"rows": {"type": "array", "items": record({key: cell for key in variable}), "maxItems": 16}})
     descriptions = "\n".join(route.describe(key) for key, route in routes.items())
     prompt = ("Which exact source records must this one procedure handle? Fill each route-template column with "
               "its source value for that record. Preserve the association between each identifier and its record. "
               "Common values repeat across the rows. For a route affecting a source object, use its source name, "
               "distinguishing it from a destination. Exclude negative examples and service documentation. Return "
               "empty rows if any required value, association or membership is unclear. Routes:\n" + descriptions)
+    if shared:
+        prompt += "\nThe source already fixes these inputs across all rows: " + json.dumps(shared, ensure_ascii=False)
     packet = ask(draft.dialogue.conversation(prompt), schema, 64 + 28 * len(columns) * 4, "service record table")
     rows = packet.get("rows") if isinstance(packet, dict) and packet.keys() == {"rows"} else None
     if not isinstance(rows, list) or not 2 <= len(rows) <= 16:
         return None
+    if any(not isinstance(row, dict) or row.keys() != set(variable) for row in rows):
+        return None
+    rows = [dict(row, **shared) for row in rows]
     for row in rows:
-        if not isinstance(row, dict) or row.keys() != set(columns):
-            return None
         for value in row.values():
             if not isinstance(value, str) or len(value) > 256 or value not in draft.dialogue.arguments.atoms:
                 return None
@@ -106,7 +112,7 @@ def record_procedure(draft, selection, selected, ask):
     ordered = body + handler
     if set(ordered) != set(names) or any(ordered.count(key) != 1 for key in routes):
         return None
-    table = source_rows(draft, routes, ask)
+    table = source_rows(draft, routes, coverage.shared_values, ask)
     if table is None:
         return None
     columns, rows = table

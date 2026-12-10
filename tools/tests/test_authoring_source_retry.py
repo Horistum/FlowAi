@@ -5,7 +5,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "examples/goal-authoring"))
 from catalog_author import catalog_draft
-from source_retry import source_retries
+from source_retry import only_retry_policy, source_retries
 from staged_profile import StagedDialogue
 from test_catalog_author import inputs
 
@@ -16,6 +16,12 @@ class SourceRetryTests(unittest.TestCase):
                    "c2": "Zkus to maximálně čtyřikrát, mezi pokusy počkej osm sekund.",
                    "c3": "Allow no more than 11 tries, 13 seconds apart."}
         self.assertEqual({"retry_c1": (6, 9), "retry_c2": (4, 8), "retry_c3": (11, 13)}, source_retries(clauses))
+
+    def test_a_pure_retry_instruction_never_supplies_the_object_being_retried(self):
+        self.assertTrue(only_retry_policy("Try at most three times with five seconds between attempts."))
+        self.assertTrue(only_retry_policy("Opakuj maximálně dvakrát, mezi pokusy počkej tři sekundy."))
+        self.assertFalse(only_retry_policy("Inspect the archive up to 2 attempts, 4 seconds apart."))
+        self.assertFalse(only_retry_policy("Try at most three times with five seconds between attempts, then inspect."))
 
     def test_missing_ambiguous_or_out_of_range_limits_are_not_guessed(self):
         for clause in ("Timeout after 99 seconds.", "At most 4 attempts, timeout after 7 seconds.",
