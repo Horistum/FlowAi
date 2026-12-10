@@ -1,6 +1,7 @@
 """Check source meaning independently of the proposed runnable workflow."""
 import json
 
+from operations_profile import GroundedArguments
 from staged_profile import TEXT, record
 
 
@@ -56,6 +57,43 @@ def review_failure_scope(llm, clauses, usage, budget):
         # The review did not localize the work. Preserve the original scope.
         return True, set()
     return bool(matched & stopped), stopped - matched
+
+
+def check_state_operand(dialogue, clause, value, other_operands, ask):
+    """Distinguish an optional expected state from an ordering or object expression."""
+    roles = ["which object", "expected condition", "order of work", "other"]
+    question = (f"Sentence: {clause}\nWord: {value}\nDoes this word tell us which object, "
+                "its expected condition, the order of work, or something else?")
+    messages = dialogue.conversation("Identify the role of the specified word in its sentence.", goal=question)
+    answer = ask(messages, record({"meaning": {"enum": roles}}), 40, "expected state evidence")
+    if not isinstance(answer, dict) or answer.keys() != {"meaning"} or answer["meaning"] not in roles:
+        raise ValueError("Missing or invalid source role for an expected state.")
+    if answer["meaning"] == "order of work":
+        return False
+    # Some languages express the property as the grammatical object of the check.
+    # An object verdict alone does not establish that the property is redundant.
+    return not (answer["meaning"] == "which object" and value in other_operands and clause.count(value) == 1)
+
+
+def review_expected_states(draft, clauses, proposal, ask):
+    """Review literal check conditions from every authoring path before accepting the proposal."""
+    evidence = {clause: GroundedArguments({"request": {"userText": clause, "context": {}}, "userAnswers": []})
+                for clause in clauses.values()}
+    for params, field, choice, _, _ in draft.optional_text(proposal):
+        cap = choice.selector["capability"]
+        if field != "criteria" or field not in draft.dialogue.capabilities[cap].get("localizableParams", ()):
+            continue
+        value = params[field]
+        spellings = {value, *(term for term, meaning in draft.terms.items() if meaning == value)}
+        matches = [(clause, words, term) for clause, words in evidence.items()
+                   for term in spellings if term in words.atoms]
+        others = {v for k, v in params.items() if k != field and isinstance(v, str)}
+        if len(matches) > 1:
+            matches = [match for match in matches if others & match[1].atoms]
+        if len(matches) == 1:
+            clause, words, term = matches[0]
+            if term not in words.quoted and not check_state_operand(draft.dialogue, clause, term, others, ask):
+                del params[field]
 
 
 def confirm_optional_text(llm, draft, clauses, result, usage, request_id, budget, *, clause_bound=False):

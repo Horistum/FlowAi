@@ -14,6 +14,7 @@ from source_retry import source_retries
 from source_slots import bind_source_slots, needs_source_binding
 from staged_profile import ClauseSelection, StagedDialogue
 from workflow_draft import ConflictingUnaryOperand, WorkflowDraft
+from workflow_source_review import review_expected_states
 
 
 def catalog_draft(dialogue):
@@ -268,6 +269,25 @@ class ControlSelection:
                 or any(not isinstance(value, str) or value not in {*clauses, "absent"} for value in packet.values())):
             raise ValueError("Invalid source control evidence.")
         return {"controls": [control for control, value in packet.items() if value != "absent"]}
+
+    @classmethod
+    def resolve_branch(cls, packet, clauses, dialogue, selection, ask):
+        """Separate normal completion from a branch when the inventory has no guaranteed Boolean output."""
+        scope = cls.from_evidence(packet, clauses)
+        control = "returned boolean branch"
+        if control not in scope["controls"] or any(dialogue.predicates.get(name) for name in selection.bindings):
+            return scope
+        roles = ["previous operation succeeded", "value returned by an operation", "unclear"]
+        prompt = ("What determines whether the next operation executes? Completion of a preceding operation "
+                  "uses its success or failure. Testing a named flag or business value uses returned data. "
+                  "Classify the condition in this sentence.")
+        messages = dialogue.conversation(prompt, goal=clauses[packet[control]])
+        answer = ask(messages, record({"condition": {"enum": roles}}), 40, "branch condition evidence")
+        if not isinstance(answer, dict) or answer.keys() != {"condition"} or answer["condition"] not in roles:
+            raise ValueError("Invalid source decision about a conditional branch.")
+        if answer["condition"] == "previous operation succeeded":
+            scope["controls"].remove(control)
+        return scope
 
     @staticmethod
     def check(intent, scope):
@@ -543,12 +563,13 @@ def catalog_completion(llm, payload, output_tokens):
             schema, prompts = ControlSelection.evidence(dialogue, review.clauses)
             grammar = LlamaGrammar.from_json_schema(json.dumps(schema), verbose=False)
             packet = json.loads(ask(prompts, 180, phase="control selection", grammar=grammar))
-            return ControlSelection.from_evidence(packet, review.clauses)
+            return ControlSelection.resolve_branch(packet, review.clauses, dialogue, selection, structured)
 
         review_grammar = LlamaGrammar.from_json_schema(json.dumps(review.schema()), verbose=False)
         def checked(proposal, operations):
             selection.check(proposal["normalizedIntent"], operations)
             ControlSelection.check(proposal["normalizedIntent"], scope)
+            review_expected_states(draft, review.clauses, proposal, structured)
             verdict = ask(review.messages(proposal["normalizedIntent"]), 32 + 24 * len(review.clauses), phase="source review", grammar=review_grammar)
             issues = review.corrections(json.loads(verdict))
             if issues:

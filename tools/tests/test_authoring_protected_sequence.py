@@ -4,8 +4,9 @@ from unittest.mock import Mock
 
 import test_authoring_staged as examples
 from catalog_author import RequestedOperations, catalog_draft
-from anchored_arguments import bind_anchored_arguments, check_state_operand
-from source_sequence import source_sequence
+from anchored_arguments import bind_anchored_arguments, clause_literal_schema
+from workflow_source_review import check_state_operand, review_expected_states
+from source_sequence import single_occurrences, source_sequence
 from staged_profile import ClauseSelection, OperationFields, StagedDialogue
 
 
@@ -55,6 +56,21 @@ class ProtectedSequenceTests(unittest.TestCase):
                                                  Mock(return_value={**outline, **change}), protected=True))
 
 
+    def test_exclusions_padded_with_repeated_operations_need_independent_evidence(self):
+        draft, authority, selected, clauses, outline = example()
+        clause = "Leave the other catalog alone."
+        draft.dialogue.arguments = type(draft.dialogue.arguments)({"request": {
+            "userText": " ".join([*clauses.values(), clause]), "context": {}}, "userAnswers": []})
+        clauses["c4"] = clause
+        outline["ordinary"].extend([{"operation": "INSPECT", "clause": "c4"}] * 2)
+        model = Mock(side_effect=[outline, {"role": "exclusion or background"}, {"item": "catalog-east"},
+                                  {"source": {"from": "s1.record"}}, {"recipient": "duty-team"}])
+        proposal = source_sequence(draft, authority, selected, clauses, True, model, protected=True)
+        self.assertEqual(2, len(proposal["normalizedIntent"]["workflows"][0]["body"][0]["body"]))
+        self.assertIsNone(source_sequence(draft, authority, selected, clauses, True,
+                                         Mock(side_effect=[outline, {"role": "requests work"}]), protected=True))
+
+
 class AnchoredArgumentTests(unittest.TestCase):
     def test_followup_answers_and_typed_context_are_available_without_opening_other_clauses(self):
         staged = examples.StagedProviderTests()
@@ -81,3 +97,40 @@ class AnchoredArgumentTests(unittest.TestCase):
                 ("Inspect the meter for steady.", "steady", {"meter"}, "expected condition", True)):
             with self.subTest(word=word, role=role):
                 self.assertEqual(keep, check_state_operand(dialogue, clause, word, others, Mock(return_value={"meaning": role})))
+
+
+    def test_a_materialized_sketch_and_a_compact_outline_receive_the_same_state_review(self):
+        staged = examples.StagedProviderTests()
+        staged.setUp()
+        sample = {"capability": "CHECK", "description": "Inspect a resource", "requiredParams": ["resource"],
+                  "optionalParams": ["criteria"], "bindingOnlyParams": [], "localizableParams": ["criteria"],
+                  "loweringStrategy": "standard", "requiredDesignQuestions": []}
+        staged.payload["input"]["capabilityCatalog"].append(sample)
+        staged.payload["input"]["request"]["userText"] = "Open meter-blue. Check meter-blue after restart."
+        dialogue = StagedDialogue(staged.payload)
+        draft = catalog_draft(dialogue)
+        proposal = draft.read('CHECK(resource="meter-blue", criteria="after")')
+        review_expected_states(draft, ClauseSelection(dialogue).clauses, proposal, Mock(return_value={"meaning": "order of work"}))
+        op, = proposal["normalizedIntent"]["workflows"][0]["body"]
+        self.assertEqual({"resource": "meter-blue"}, op["params"])
+
+
+    def test_finite_inventory_rejects_repeated_or_colliding_positions(self):
+        draft, _, _, clauses, _ = example()
+        labels = {k: draft.choices[k] for k in ("READ", "INSPECT")}
+        for missing in ({"clause": "repeated", "position": 2}, {"clause": "c2", "position": 1},
+                        {"clause": "c2", "position": True}):
+            packet = {"READ": {"clause": "c1", "position": 1}, "INSPECT": missing}
+            self.assertIsNone(single_occurrences(draft, labels, clauses, False, Mock(return_value=packet)))
+
+
+    def test_literal_grammar_covers_phrases_quoted_labels_and_long_sources(self):
+        from operations_profile import GroundedArguments
+        def grammar(text):
+            return clause_literal_schema(GroundedArguments({"request": {"userText": text, "context": {}}, "userAnswers": []}))
+        values = grammar("Read «meter seven» after collection.")["enum"]
+        self.assertIn("meter seven", values)
+        self.assertIn("after collection", values)
+        self.assertNotIn("any", values)
+        self.assertNotIn("collect", values)
+        self.assertEqual({"type": "string", "minLength": 1}, grammar("unit " * 50))

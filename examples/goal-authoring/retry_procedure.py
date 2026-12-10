@@ -15,25 +15,23 @@ def retry_procedure(draft, selected, clauses, ask):
             if name in draft.dialogue.capabilities}
     if not selected or not selected <= caps.keys():
         return None
-    instructions = list(clauses)
+    instructions = [*clauses, "unresolved"]
     schema = record({key: record({"workClause": {"enum": instructions}, "work": {"enum": sorted(selected)},
                                   "exhaustionClause": {"enum": instructions}, "onExhaustion": {"enum": list(caps)},
                                   "afterHandling": {"enum": ["propagate", "recover"]}})
                      for key in policies})
-    schema = {"oneOf": [schema, record({"differentProcedure": {"const": True}})]}
     source = {key: clauses[key.removeprefix("retry_")] for key in policies}
     prompt = ("Map each explicit retry policy to the source instruction requesting the repeated operation and "
               "the instruction requesting work ONLY after all attempts are exhausted. Read every clause. Choose "
-              "the installed capability for each. Report a differentProcedure if these regions cannot express ALL "
-              "requested work, if either arm needs several actions, if there is cross-region data, if an installed "
-              "implementation is required, or if any policy lacks an exhaustion action. Use propagate unless the "
-              "author asks to recover or continue. Exclusions and background are not actions. A limit can be in "
-              "a different clause from the repeated operation. Bind exhaustion work even if it is missing from "
-              "the initial selection. Return a row per policy.")
+              "the installed capability for each. Mark the corresponding clause unresolved when a single action "
+              "cannot represent its work, when data crosses the regions, or when the source requests no "
+              "exhaustion action. A limit can be stated separately from the repeated work. An additional "
+              "exhaustion action can come from the catalog even when omitted from the initial inventory. "
+              "Use propagate for a failed run, recover for continuation. Return one row for each policy.")
     goal = json.dumps({"source": clauses, "policies": source, "selectedOperations": sorted(selected),
                        "operationCatalog": caps}, ensure_ascii=False)
     packet = ask(draft.dialogue.conversation(prompt, goal=goal), schema, 40 + 100 * len(policies), "retry procedure")
-    if packet == {"differentProcedure": True} or not isinstance(packet, dict) or packet.keys() != policies.keys():
+    if not isinstance(packet, dict) or packet.keys() != policies.keys():
         return None
     body, anchored, observed = [], set(), set()
     for key, (count, delay) in policies.items():

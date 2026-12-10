@@ -1,4 +1,5 @@
 """Compile sequential work, optionally inside a shared failure boundary, from source clauses."""
+from collections import Counter
 import json
 
 from operations_profile import record
@@ -6,11 +7,38 @@ from anchored_arguments import bind_anchored_arguments
 from staged_profile import OperationFields
 
 
+def single_occurrences(draft, labels, clauses, manual, ask):
+    """Try a finite sequence in which each selected operation occurs once."""
+    positions = list(range(1, len(labels) + 1))
+    cell = record({"clause": {"enum": [*clauses, "repeated", "unresolved"]}, "position": {"enum": positions}})
+    prompt = ("Locate each selected operation in the source and number the operations in execution order "
+              "starting at 1. Use repeated when that operation must execute more than once. Use unresolved "
+              "when it is absent or its source is unclear. Several different operations can share a sentence. "
+              "A prohibition or a later reference does not request another occurrence.")
+    focus = {"source": clauses, "operations": {key: choice.row() for key, choice in labels.items()}}
+    answer = ask(draft.dialogue.conversation(prompt, goal=json.dumps(focus, ensure_ascii=False)),
+                 record(dict.fromkeys(labels, cell)), 32 + 34 * len(labels), "operation occurrence inventory")
+    if not isinstance(answer, dict) or answer.keys() != labels.keys():
+        return None
+    ordered = {}
+    for name, row in answer.items():
+        if (not isinstance(row, dict) or row.keys() != {"clause", "position"} or not isinstance(row["clause"], str)
+                or row["clause"] not in clauses or type(row["position"]) is not int
+                or row["position"] not in positions or row["position"] in ordered):
+            return None
+        ordered[row["position"]] = {"do": name, "for": clauses[row["clause"]]}
+    plan = OperationFields(draft.dialogue, {"manual": manual, "body": [ordered[p] for p in positions]})
+    return bind_anchored_arguments(draft, plan, ask)
+
+
 def source_sequence(draft, selection, selected, clauses, manual, ask, *, protected):
     labels = {name: draft.choices[name] for name, cap in selection.labels.items()
               if cap in selected and name in draft.choices}
     if not labels:
         return None
+    if not protected and len(labels) == len(selected) and 2 <= len(labels) <= 8:
+        # Repeated or ambiguous work proceeds through the general sketch author.
+        return single_occurrences(draft, labels, clauses, manual, ask)
     step = record({"operation": {"enum": list(labels)}, "clause": {"enum": list(clauses)}})
     arm = {"type": "array", "items": step, "minItems": 1, "maxItems": 12}
     structure = {"ordinary": arm}
@@ -31,7 +59,7 @@ def source_sequence(draft, selection, selected, clauses, manual, ask, *, protect
         return None
     if protected and answer["afterHandling"] not in ("recover", "propagate"):
         return None
-    groups, used = {}, set()
+    groups = {}
     for arm in (("ordinary", "onFailure") if protected else ("ordinary",)):
         rows = answer[arm]
         if not isinstance(rows, list) or not 1 <= len(rows) <= 12:
@@ -43,9 +71,25 @@ def source_sequence(draft, selection, selected, clauses, manual, ask, *, protect
                     or row["operation"] not in labels or row["clause"] not in clauses):
                 return None
             name = row["operation"]
-            used.add(name)
             group.append({"do": name, "for": clauses[row["clause"]]})
         groups[arm] = group
+    # A repeated label anchored to the very same sentence has no occurrence identity.
+    # Remove a non-executing clause only on an independent source decision. Real
+    # compound work needs the richer sketch with distinct operands for each call.
+    counts = Counter((step["do"], step["for"]) for group in groups.values() for step in group)
+    ambiguous = {source for (_, source), count in counts.items() if count > 1}
+    for source in sorted(ambiguous):
+        roles = ["requests work", "exclusion or background", "unclear"]
+        prompt = ("Does this sentence request an operation to perform inside the workflow, "
+                  "or only say what must be left alone or describe its surroundings?")
+        verdict = ask(draft.dialogue.conversation(prompt, goal=source), record({"role": {"enum": roles}}),
+                      32, "repeated occurrence evidence")
+        if verdict != {"role": "exclusion or background"}:
+            return None
+        groups = {arm: [step for step in group if step["for"] != source] for arm, group in groups.items()}
+    if not all(groups.values()):
+        return None
+    used = {step["do"] for group in groups.values() for step in group}
     if {labels[name].selector["capability"] for name in used} != selected or not selection.bindings <= used:
         return None
     body = groups["ordinary"]

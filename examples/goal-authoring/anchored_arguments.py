@@ -5,20 +5,24 @@ import re
 from operations_profile import GroundedArguments, record
 
 
-def check_state_operand(dialogue, clause, value, other_operands, ask):
-    """Distinguish an optional expected state from an ordering or object expression."""
-    roles = ["which object", "expected condition", "order of work", "other"]
-    question = (f"Sentence: {clause}\nWord: {value}\nDoes this word tell us which object, "
-                "its expected condition, the order of work, or something else?")
-    messages = dialogue.conversation("Identify the role of the specified word in its sentence.", goal=question)
-    answer = ask(messages, record({"meaning": {"enum": roles}}), 40, "expected state evidence")
-    if not isinstance(answer, dict) or answer.keys() != {"meaning"} or answer["meaning"] not in roles:
-        raise ValueError("Missing or invalid source role for an expected state.")
-    if answer["meaning"] == "order of work":
-        return False
-    # Some languages express the property as the grammatical object of the check.
-    # An object verdict alone does not establish that the property is redundant.
-    return not (answer["meaning"] == "which object" and value in other_operands and clause.count(value) == 1)
+def clause_literal_schema(arguments):
+    """Use exact source spans for a small clause, retaining open extraction for long or compound inputs."""
+    spans = set(arguments.atoms)
+    size = sum(len(span) for span in spans)
+    for sentence, starts, ends in arguments.spans:
+        if len(starts) * len(ends) > 512 or size > 8192:
+            return {"type": "string", "minLength": 1}
+        for start in starts:
+            for end in ends:
+                if end <= start:
+                    continue
+                span = sentence[start:end]
+                if span not in spans:
+                    spans.add(span)
+                    size += len(span)
+                    if size > 8192:
+                        return {"type": "string", "minLength": 1}
+    return {"enum": sorted(spans)} if spans else {"type": "string", "minLength": 1}
 
 
 def bind_anchored_arguments(draft, plan, ask):
@@ -42,14 +46,15 @@ def bind_anchored_arguments(draft, plan, ask):
         localizable = (set() if choice.selector.get("uses") else
                        draft.dialogue.capabilities[capability].get("localizableParams", ()))
         schema = {}
+        literal = {"$ref": "#/$defs/copied"}
         for field in choice.fields:
-            forms = [{"type": "null"}, {"type": "string", "minLength": 1}]
+            forms = [{"type": "null"}, literal]
             if visible := plan.sources(slot, field):
                 forms.append(record({"from": {"enum": visible}}))
             if context:
                 forms.append(record({"context": {"enum": sorted(context)}}))
             if field in localizable:
-                forms.append(record({"sourceTerm": {"type": "string"}, "meaning": {"type": "string"}}))
+                forms.append(record({"sourceTerm": literal, "meaning": {"type": "string"}}))
             schema[field] = {"oneOf": forms}
         prompt = (
             "Extract the keyword arguments of ONE operation from its source sentence. For each declared field "
@@ -65,10 +70,15 @@ def bind_anchored_arguments(draft, plan, ask):
             prompt += (" Use submitted answers for the decision they resolve. Select a context pointer for a "
                        "requested value supplied in session context.")
         focus = {"operation": choice.selector, "definition": draft.dialogue.capabilities[capability]["description"],
-                 "required": choice.required, "inputs": choice.fields, "visibleResults": outputs,
+                 "required": choice.required, "optional": [field for field in choice.fields if field not in choice.required],
+                 "visibleResults": outputs,
                  "instruction": slot.evidence}
+        types = {field: kind for field, kind in choice.fields.items() if kind != "any"}
+        if types:
+            focus["inputTypes"] = types
         messages = draft.dialogue.conversation(prompt, goal=json.dumps(focus, ensure_ascii=False))
-        packet = ask(messages, record(schema), 80 + 25 * len(schema), "source operation inputs")
+        signature = {"$defs": {"copied": clause_literal_schema(local)}, **record(schema)}
+        packet = ask(messages, signature, 80 + 25 * len(schema), "source operation inputs")
         if not isinstance(packet, dict) or packet.keys() != schema.keys():
             raise ValueError(f"Incomplete source inputs for {key}.")
         args = {}
@@ -101,12 +111,5 @@ def bind_anchored_arguments(draft, plan, ask):
             if (capability, field) in draft.display_roles and echoes_clause and value not in local.quoted:
                 raise ValueError(f"{key}.{field} repeats the instruction as display text.")
             args[field] = {"quote": value}
-        state = args.get("criteria")
-        if "criteria" in localizable and "criteria" not in choice.required and state:
-            word = state.get("quote", state.get("sourceTerm"))
-            if word and word in slot.evidence and word not in local.quoted:
-                others = {arg["quote"] for name, arg in args.items() if name != "criteria" and "quote" in arg}
-                if not check_state_operand(draft.dialogue, slot.evidence, word, others, ask):
-                    del args["criteria"]
         fields[key] = args
     return plan.reply(fields)

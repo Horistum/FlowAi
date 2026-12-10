@@ -57,8 +57,8 @@ class CatalogAuthorTests(unittest.TestCase):
             with self.subTest(first=first, last=last):
                 data = inputs()
                 data["input"]["request"]["userText"] = f"Sample {first}. Deliver its returned value to {last}."
-                packets = [SCOPE, {"ordinary": [{"operation": "SAMPLE", "clause": "c1"},
-                                                {"operation": "DELIVER", "clause": "c2"}]},
+                packets = [SCOPE, {"SAMPLE": {"clause": "c1", "position": 1},
+                                   "DELIVER": {"clause": "c2", "position": 2}},
                            {"resource": first}, {"destination": last, "content": {"from": "s1"}},
                            {"c1": "satisfied", "c2": "satisfied"}]
                 response, _, _ = self.complete(Model(list(map(json.dumps, packets))), payload=data)
@@ -339,6 +339,23 @@ class CatalogAuthorTests(unittest.TestCase):
         for expected in ([], ["bounded retry"], [*scope["controls"], "on-demand workflow start"]):
             with self.subTest(expected=expected), self.assertRaises(ValueError):
                 ControlSelection.check(plan, {"controls": expected})
+
+    def test_completion_conditions_and_unavailable_business_predicates_remain_distinct(self):
+        dialogue = StagedDialogue(inputs())
+        selection = RequestedOperations(dialogue)
+        selection.read({"operations": ["SAMPLE", "DELIVER"]})
+        clauses = {"c1": "Collect the sample.", "c2": "Deliver only after collection succeeds."}
+        key = "returned boolean branch"
+        packet = {**SCOPE, key: "c2"}
+        for meaning, expected in (("previous operation succeeded", []),
+                                  ("value returned by an operation", [key]), ("unclear", [key])):
+            def decide(messages, *_):
+                self.assertEqual(clauses["c2"], messages[-1]["content"])
+                return {"condition": meaning}
+            self.assertEqual(expected, ControlSelection.resolve_branch(packet, clauses, dialogue, selection, decide)["controls"])
+        dialogue.predicates["native.measure"] = ["valid"]
+        selection.bindings = {"native.measure"}
+        self.assertEqual([key], ControlSelection.resolve_branch(packet, clauses, dialogue, selection, None)["controls"])
 
     def test_control_selection_requires_a_source_clause_for_each_active_control(self):
         clauses = {"c1": "Stop on failure.", "c2": "On error report to observer."}

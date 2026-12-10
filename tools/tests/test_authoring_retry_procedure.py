@@ -43,6 +43,7 @@ class RetryProcedureTests(unittest.TestCase):
 
     def test_overlapping_evidence_other_controls_or_unrequested_handler_decline_the_form(self):
         for replies in ([{"differentProcedure": True}], [self.regions, {"requested": False}],
+                        [{**self.regions, "retry_c1": {**self.regions["retry_c1"], "workClause": "unresolved"}}],
                         [{**self.regions, "retry_c3": {**self.regions["retry_c3"], "workClause": "c1"}}],
                         [{**self.regions, "retry_c1": {**self.regions["retry_c1"], "onExhaustion": "MISSING"}}]):
             with self.subTest(replies=replies):
