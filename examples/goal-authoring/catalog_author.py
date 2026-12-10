@@ -4,7 +4,7 @@ import re
 from dataclasses import replace
 
 from operations_profile import record
-from protected_sequence import protected_sequence
+from source_sequence import source_sequence
 from record_procedure import record_procedure
 from retry_procedure import retry_procedure
 from source_control_review import review_control_policy
@@ -475,6 +475,7 @@ def catalog_completion(llm, payload, output_tokens):
         reply = ask(selection.messages(), 32 + 14 * len(selection.catalog), phase="operation selection", grammar=select_grammar)
         selected = selection.read(json.loads(reply))
         gate_schema, gate_messages = selection.gate_evidence(review.clauses)
+        confirmed_gates = {}
         if gate_schema:
             grammar = LlamaGrammar.from_json_schema(json.dumps(gate_schema), verbose=False)
             gates = json.loads(ask(gate_messages, 32 + 12 * len(gate_schema["properties"]), phase="approval evidence", grammar=grammar))
@@ -493,6 +494,8 @@ def catalog_completion(llm, payload, output_tokens):
                         raise ValueError("Invalid source decision about the approval prerequisite.")
                     if answer["responsibility"] == "human authorization to continue":
                         selected.add(name)
+                if name in selected and clause != "none":
+                    confirmed_gates[name] = clause
             selection.bindings = {name for name in selection.bindings
                                   if dialogue.choices[name].selector["capability"] in selected}
         if blocking := blocking_source_decision(dialogue, selected, review.clauses):
@@ -532,9 +535,7 @@ def catalog_completion(llm, payload, output_tokens):
                 "its source meaning. The provider validated its operands and result scope. Confidence is unmeasured."]
             return response, usage, request_id
 
-        bound_mechanisms = {name for name, cap in selection.labels.items()
-                            if name in dialogue.choices and dialogue.choices[name].selector.get("uses") and cap in selected}
-        if draft.source_calls or draft.source_retries or (len(selected) >= 3 and bound_mechanisms):
+        if draft.source_calls or draft.source_retries or (len(selected) >= 2 and len(review.clauses) >= 2):
             scope = read_scope()
         controls = set(scope["controls"]) if scope else set()
         compact, operations = None, selected
@@ -543,15 +544,18 @@ def catalog_completion(llm, payload, output_tokens):
             if "failure-only work" in controls:
                 if selection.routes and controls <= {ControlSelection.iteration, "failure-only work"}:
                     compact = record_procedure(draft, selection, selected, structured)
-                elif bound_mechanisms and not selection.routes and controls <= {"failure-only work", "on-demand workflow start"}:
-                    compact = protected_sequence(draft, selection, selected, review.clauses,
-                                                 "on-demand workflow start" in controls, structured)
+                elif not selection.routes and controls <= {"failure-only work", "on-demand workflow start"}:
+                    compact = source_sequence(draft, selection, selected, review.clauses,
+                                              "on-demand workflow start" in controls, structured, protected=True)
                 elif draft.source_retries and not selection.routes and not selection.bindings:
                     supported = {"bounded retry", "failure-only work"}
                     if len(draft.source_retries) > 1:
                         supported.add(ControlSelection.iteration)
                     if "bounded retry" in controls and controls <= supported:
                         compact, operations = retry_procedure(draft, selected, review.clauses, structured) or (None, selected)
+            elif scope is not None and not selection.routes and controls <= {"on-demand workflow start"}:
+                compact = source_sequence(draft, selection, selected, review.clauses,
+                                          "on-demand workflow start" in controls, structured, protected=False)
             if compact is not None:
                 review_control_policy(compact, draft, review.clauses, structured)
                 return checked(compact, operations)
@@ -600,7 +604,7 @@ def catalog_completion(llm, payload, output_tokens):
                 selection.check(proposal["normalizedIntent"], selected)
                 scoped = None
                 if len(review.clauses) > 1 and needs_source_binding(layout["plan"], layout["fields"], optional):
-                    scoped = bind_source_slots(draft, layout["plan"], review.clauses, structured)
+                    scoped = bind_source_slots(draft, layout["plan"], review.clauses, structured, known_clauses=confirmed_gates)
                 if scoped is not None:
                     proposal = scoped
                 elif optional:

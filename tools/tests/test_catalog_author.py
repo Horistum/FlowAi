@@ -25,6 +25,9 @@ def inputs():
 SCOPE = {key: "absent" for key in (*ControlSelection.controls, ControlSelection.iteration)}
 
 
+SKETCH_FALLBACK = [json.dumps(SCOPE), '{"differentProcedure":true}']
+
+
 def grammar_stub():
     return types.SimpleNamespace(from_json_schema=lambda *args, **kwargs: object(),
                                  from_string=lambda *args, **kwargs: object())
@@ -49,48 +52,63 @@ class CatalogAuthorTests(unittest.TestCase):
         with patch.dict(sys.modules, {"llama_cpp": types.SimpleNamespace(LlamaGrammar=grammar)}):
             return catalog_completion(model, payload or inputs(), limit)
 
+    def test_source_outline_keeps_named_objects_distinct_from_produced_data(self):
+        for first, last in (("unit-blue", "store-61"), ("unit-red", "store-25")):
+            with self.subTest(first=first, last=last):
+                data = inputs()
+                data["input"]["request"]["userText"] = f"Sample {first}. Deliver its returned value to {last}."
+                packets = [SCOPE, {"ordinary": [{"operation": "SAMPLE", "clause": "c1"},
+                                                {"operation": "DELIVER", "clause": "c2"}]},
+                           {"resource": first}, {"destination": last, "content": {"from": "s1"}},
+                           {"c1": "satisfied", "c2": "satisfied"}]
+                response, _, _ = self.complete(Model(list(map(json.dumps, packets))), payload=data)
+                sample, delivery = response["normalizedIntent"]["workflows"][0]["body"]
+                self.assertEqual({"resource": first}, sample["params"])
+                self.assertEqual({"content": "ref:" + sample["id"], "destination": last}, delivery["params"])
+                self.assertEqual([sample["id"]], delivery["requires"])
+
     def test_repairs_missing_work_and_checks_the_actual_materialized_value(self):
         complete = 'v = SAMPLE(resource="node-blue")\nDELIVER(destination="observer", content=v)'
-        model = Model(['SAMPLE(resource="node-blue")\nDELIVER(destination="observer")', json.dumps({"c1": "satisfied", "c2": "wrong operand or result"}),
+        model = Model([*SKETCH_FALLBACK, 'SAMPLE(resource="node-blue")\nDELIVER(destination="observer")', json.dumps({"c1": "satisfied", "c2": "wrong operand or result"}),
                        "SAMPLE(resource): take a sample.\nDELIVER(destination, content): send it.",
-                       json.dumps(SCOPE), complete, '{"c1":"satisfied","c2":"satisfied"}'])
+                       complete, '{"c1":"satisfied","c2":"satisfied"}'])
         response, usage, request_id = self.complete(model)
         body = response["normalizedIntent"]["workflows"][0]["body"]
         self.assertEqual("ref:" + body[0]["id"], body[1]["params"]["content"])
-        self.assertEqual({"completion_tokens": 35, "prompt_tokens": 70}, usage)
-        self.assertEqual("7", request_id)
+        self.assertEqual({"completion_tokens": 40, "prompt_tokens": 80}, usage)
+        self.assertEqual("8", request_id)
         self.assertIn('"content":"ref:s1"', model.calls[-1]["messages"][-1]["content"])
 
     def test_a_truncated_draft_is_discarded_and_repaired_within_the_same_budget(self):
         class TruncatedModel(Model):
             def create_chat_completion(self, **args):
                 reply = super().create_chat_completion(**args)
-                if len(self.calls) in (2, 3):
+                if len(self.calls) in (4, 5):
                     reply["choices"][0]["finish_reason"] = "length"
                 return reply
-        model = TruncatedModel(['SAMPLE(resource="wrong partial', "An unfinished interpretation",
-                                json.dumps(SCOPE), 'v = SAMPLE(resource="node-blue")\nDELIVER(destination="observer", content=v)',
+        model = TruncatedModel([*SKETCH_FALLBACK, 'SAMPLE(resource="wrong partial', "An unfinished interpretation",
+                                'v = SAMPLE(resource="node-blue")\nDELIVER(destination="observer", content=v)',
                                 '{"c1":"satisfied","c2":"satisfied"}'])
         response, usage, _ = self.complete(model)
         body = response["normalizedIntent"]["workflows"][0]["body"]
         self.assertEqual(["SAMPLE", "DELIVER"], [node["capability"] for node in body])
-        self.assertEqual(30, usage["completion_tokens"])
+        self.assertEqual(35, usage["completion_tokens"])
         self.assertNotIn("wrong partial", model.calls[-2]["messages"][-1]["content"])
 
     def test_bad_field_never_reaches_source_review_and_uses_one_shared_budget(self):
-        model = Model(['v = SAMPLE(resource="node-blue")\nDELIVER(destination="observer", content=v.id)'])
-        response, usage, _ = self.complete(model, 32)
+        model = Model([*SKETCH_FALLBACK, 'v = SAMPLE(resource="node-blue")\nDELIVER(destination="observer", content=v.id)'])
+        response, usage, _ = self.complete(model, 42)
         self.assertEqual("cannot-plan", response["kind"])
-        self.assertEqual(10, usage["completion_tokens"])
-        self.assertEqual(2, len(model.calls))
+        self.assertEqual(20, usage["completion_tokens"])
+        self.assertEqual(4, len(model.calls))
 
     def test_review_cannot_supply_external_operands(self):
         pair = ['SAMPLE(resource="node-blue")\nDELIVER(destination="observer")', '{"c1":"satisfied","c2":"fabricated site"}']
-        model = Model([*pair, "Sample and deliver.", json.dumps(SCOPE), *pair, *pair])
+        model = Model([*SKETCH_FALLBACK, *pair, "Sample and deliver.", *pair, *pair])
         response, _, _ = self.complete(model)
         self.assertEqual("cannot-plan", response["kind"])
         self.assertNotIn("normalizedIntent", response)
-        self.assertNotIn("fabricated site", model.calls[5]["messages"][-1]["content"])
+        self.assertNotIn("fabricated site", model.calls[6]["messages"][-1]["content"])
 
     def test_optional_literal_repair_needs_both_field_and_clause_review(self):
         source = inputs()
@@ -115,7 +133,7 @@ class CatalogAuthorTests(unittest.TestCase):
         optional = {}
         draft.read(program, optional_literals=optional)
         self.assertEqual({"s1": "SAMPLE"}, optional["s2", "content"]["results"])
-        model = Model([program, '{"s2.content":"use s1"}', '{"c1":"satisfied","c2":"satisfied"}'])
+        model = Model([*SKETCH_FALLBACK, program, '{"s2.content":"use s1"}', '{"c1":"satisfied","c2":"satisfied"}'])
         response, _, _ = self.complete(model)
         body = response["normalizedIntent"]["workflows"][0]["body"]
         self.assertEqual("ref:" + body[0]["id"], body[1]["params"]["content"])
@@ -236,7 +254,7 @@ class CatalogAuthorTests(unittest.TestCase):
         self.assertEqual("sealed-zone", response["normalizedIntent"]["workflows"][0]["body"][0]["params"]["compartment"])
 
     def test_competing_operands_are_rebound_to_their_own_source_occurrences(self):
-        model = Model(['SAMPLE(resource="node-blue")\nDELIVER(destination="node-blue")',
+        model = Model([*SKETCH_FALLBACK, 'SAMPLE(resource="node-blue")\nDELIVER(destination="node-blue")',
                        '{"s1":"c1","s2":"c2"}', '{"source":"both kinds of data"}', '{"s1":"content"}',
                        '{"s1":{"resource":"node-blue"}}',
                        '{"s2":{"destination":"observer","content":{"from":"s1"}}}',
@@ -245,14 +263,14 @@ class CatalogAuthorTests(unittest.TestCase):
         body = response["normalizedIntent"]["workflows"][0]["body"]
         self.assertEqual({"destination": "observer", "content": "ref:s1"}, body[1]["params"])
         self.assertEqual(["s1"], body[1]["requires"])
-        self.assertNotIn("node-blue", model.calls[3]["messages"][-1]["content"])
+        self.assertNotIn("node-blue", model.calls[5]["messages"][-1]["content"])
 
     def test_a_requested_runtime_result_cannot_be_filled_with_a_description_of_that_result(self):
         payload = inputs()
         payload["input"]["request"]["userText"] = "Sample node-blue. Record the returned reading."
         payload["input"]["capabilityCatalog"][1].update(capability="RECORD", requiredParams=["reading"],
                                                       optionalParams=[], description="Record an observation.")
-        model = Model(['SAMPLE(resource="node-blue")\nRECORD(reading="node-blue")',
+        model = Model([*SKETCH_FALLBACK, 'SAMPLE(resource="node-blue")\nRECORD(reading="node-blue")',
                        '{"s1":"c1","s2":"c2"}', '{"source":"runtime result"}', '{"s1":"reading"}',
                        '{"s1":{"resource":"node-blue"}}', '{"c1":"satisfied","c2":"satisfied"}'],
                       selected=("SAMPLE", "RECORD"))
@@ -268,7 +286,7 @@ class CatalogAuthorTests(unittest.TestCase):
         target = payload["input"]["capabilityCatalog"][1]
         target.update(capability="INSPECT", requiredParams=[], optionalParams=["object", "item", "expected"],
                       authoringAliases={"object": ["item"]})
-        model = Model(['v = SAMPLE(resource="site-blue")\nINSPECT(object=v)',
+        model = Model([*SKETCH_FALLBACK, 'v = SAMPLE(resource="site-blue")\nINSPECT(object=v)',
                        '{"s1":"c1","s2":"c2"}', '{"source":"runtime result"}', '{"s1":"expected"}',
                        '{"s1":{"resource":"site-blue"}}',
                        '{"s2":{"bindings":[{"field":"object","value":{"quote":"site-blue"}}]}}',
@@ -280,7 +298,7 @@ class CatalogAuthorTests(unittest.TestCase):
     def test_an_unselected_producer_needs_a_verifiable_literal_in_the_consumers_own_clause(self):
         payload = inputs()
         payload["input"]["request"]["userText"] = "Sample node-blue. Afterwards deliver to courier-42."
-        model = Model(['SAMPLE(resource="node-blue")\nDELIVER(destination="node-blue")',
+        model = Model([*SKETCH_FALLBACK, 'SAMPLE(resource="node-blue")\nDELIVER(destination="node-blue")',
                        '{"s1":"c1","s2":"c2"}', '{"source":"runtime result"}', '{"s1":"unused"}',
                        '{"s1":{"resource":"node-blue"}}', '{"s2":{"destination":"courier-42"}}',
                        '{"c1":"satisfied","c2":"satisfied"}'])
@@ -292,7 +310,7 @@ class CatalogAuthorTests(unittest.TestCase):
     def test_clause_scoping_keeps_ordinary_order_without_granting_a_value_edge(self):
         payload = inputs()
         payload["input"]["request"]["userText"] = "Sample node-blue. Afterwards deliver to observer."
-        model = Model(['SAMPLE(resource="node-blue")\nDELIVER(destination="node-blue")',
+        model = Model([*SKETCH_FALLBACK, 'SAMPLE(resource="node-blue")\nDELIVER(destination="node-blue")',
                        '{"s1":"c1","s2":"c2"}', '{"source":"supplied operands"}',
                        '{"s1":{"resource":"node-blue"}}', '{"s2":{"destination":"observer"}}',
                        '{"c1":"satisfied","c2":"satisfied"}'])
@@ -302,7 +320,7 @@ class CatalogAuthorTests(unittest.TestCase):
         self.assertEqual(["s1"], second["requires"])
 
     def test_overlapping_operand_forms_are_resolved_without_rewriting_neighboring_work(self):
-        model = Model(['v = SAMPLE("node-blue")\nDELIVER(v, destination="observer")',
+        model = Model([*SKETCH_FALLBACK, 'v = SAMPLE("node-blue")\nDELIVER(v, destination="observer")',
                        '{"operand":"named operand"}', '{"c1":"satisfied","c2":"satisfied"}'])
         payload = inputs()
         payload["input"]["request"]["userText"] = "Sample node-blue. Afterwards deliver to observer."

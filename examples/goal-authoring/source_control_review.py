@@ -25,12 +25,12 @@ def review_control_policy(proposal, draft, clauses, ask):
         choices = [*retries, "missing or wrong region", "available only"]
         schema = record({key: {"enum": choices} for key in policies})
         regions = {key: operations(node["body"]) for key, node in retries.items()}
-        prompt = ("Which existing retry region protects exactly the work covered by each source policy? "
+        prompt = ("Match each numbered source policy to the identifier of the candidate retry that repeats its work. "
                   "If the operation is not repeated or the wrong operation is repeated, choose missing or wrong region. "
                   "Choose available only for background policy that does not request repetition. An optional service "
-                  "timeout is distinct from the interval between attempts. Source clauses: " + json.dumps(policies, ensure_ascii=False)
-                  + "\nWork repeated by each candidate region: " + json.dumps(regions, ensure_ascii=False))
-        answer = ask(draft.dialogue.conversation(prompt), schema, 32 + 14 * len(policies), "retry policy alignment")
+                  "timeout is distinct from the interval between attempts. Use the other source clauses to resolve pronouns.")
+        goal = json.dumps({"source": clauses, "policies": policies, "candidateRetries": regions}, ensure_ascii=False)
+        answer = ask(draft.dialogue.conversation(prompt, goal=goal), schema, 32 + 14 * len(policies), "retry policy alignment")
         if not isinstance(answer, dict) or answer.keys() != policies.keys() or any(v not in choices for v in answer.values()):
             raise ValueError("Invalid source alignment for a retry policy.")
         assigned = {}
@@ -54,9 +54,9 @@ def review_control_policy(proposal, draft, clauses, ask):
                   "continue after handling for explicit recovery or continuation to the next independent object. "
                   "Choose keep the run failed for explicit propagation or a failed overall result. For ordinary "
                   "stop use the default failed outcome. Sending an alert alone does not request recovery. "
-                  "The candidate regions below identify the operations, without specifying the outcome: "
-                  + json.dumps(focus, ensure_ascii=False))
-        answer = ask(draft.dialogue.conversation(prompt), schema, 32 + 14 * len(failures), "failure outcome alignment")
+                  "Use the source instructions governing each specific set of protected operations.")
+        goal = json.dumps({"source": clauses, "candidateHandlers": focus}, ensure_ascii=False)
+        answer = ask(draft.dialogue.conversation(prompt, goal=goal), schema, 32 + 14 * len(failures), "failure outcome alignment")
         if not isinstance(answer, dict) or answer.keys() != failures.keys() or any(v not in meanings for v in answer.values()):
             raise ValueError("Invalid source outcome for a failure handler.")
         for key, outcome in answer.items():

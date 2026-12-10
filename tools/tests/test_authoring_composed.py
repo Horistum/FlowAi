@@ -112,6 +112,10 @@ class ComposedAuthorTests(unittest.TestCase):
                     + self.program.replace('[("tide-7", "6"), ("wind-2", "9")]', "records")
                         .replace('recipient="day-shift"', 'recipient=recipient'))
         self.assertEqual(self.draft.read(self.program), self.draft.read(declared))
+        table = declared.replace('("wind-2", 9)', '[station, 9]').replace('("tide-7", 6)', '["tide-7", 6]')
+        self.assertEqual(self.draft.read(self.program), self.draft.read('station = "wind-2"\n' + table))
+        with self.assertRaises(ValueError):
+            self.draft.read(table)
         for changed in (declared.replace("tide-7", "unlisted-station"),
                         declared.replace('recipient = "day-shift"', 'recipient = "day-shift"\nrecipient = "survey-hub"'),
                         declared.replace('item1, item2 in records', 'recipient, item2 in records'),

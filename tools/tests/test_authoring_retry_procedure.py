@@ -25,8 +25,8 @@ class RetryProcedureTests(unittest.TestCase):
 
     def test_handler_missing_from_first_inventory_requires_its_own_source_evidence(self):
         model = Mock(side_effect=[self.regions, {"requested": True}, {"requested": True},
-                                  {"s1": {"resource": "north-8"}}, {"s2": {"destination": "amber"}},
-                                  {"s3": {"resource": "south-3"}}, {"s4": {"destination": "violet"}}])
+                                  {"resource": "north-8"}, {"destination": "amber", "content": None},
+                                  {"resource": "south-3"}, {"destination": "violet", "content": None}])
         proposal, selected = retry_procedure(self.draft, {"SAMPLE"}, self.clauses, model)
         self.assertEqual({"SAMPLE", "DELIVER"}, selected)
         regions = proposal["normalizedIntent"]["workflows"][0]["body"]
@@ -49,6 +49,6 @@ class RetryProcedureTests(unittest.TestCase):
                 self.assertIsNone(retry_procedure(self.draft, {"SAMPLE"}, self.clauses, Mock(side_effect=replies)))
 
     def test_out_of_source_resource_does_not_bind(self):
-        model = Mock(side_effect=[self.regions, {"s1": {"resource": "south-8"}}])
+        model = Mock(side_effect=[self.regions, {"resource": "south-3"}])
         with self.assertRaises(ValueError):
             retry_procedure(self.draft, {"SAMPLE", "DELIVER"}, self.clauses, model)

@@ -24,14 +24,16 @@ def source_declarations(body, arguments):
         name = stmt.targets[0].id
         if name in constants or len(constants) >= 32:
             raise ValueError("Expected distinct source declarations within the workflow limit.")
-        value = stmt.value
+        # A later table may reuse a previously declared scalar. Substitute only
+        # validated immutable declarations, then validate every resulting cell.
+        value = Substitution(constants).visit(copy.deepcopy(stmt.value))
         if isinstance(value, ast.Constant):
             constants[name] = source_cell(value, arguments)
         else:
             if not 1 <= len(value.elts) <= 32:
                 raise ValueError("Expected one to thirty-two source records.")
             for row in value.elts:
-                cells = row.elts if isinstance(row, ast.Tuple) else [row]
+                cells = row.elts if isinstance(row, (ast.List, ast.Tuple)) else [row]
                 if not 1 <= len(cells) <= 8:
                     raise ValueError("Expected one to eight source columns.")
                 for cell in cells:
@@ -54,7 +56,7 @@ def records(statement, arguments):
         raise ValueError("A numeric retry uses with retry(attempts=N, delay=S):, not source-record iteration. "
                          "Put an exhaustion handler around the complete retry.")
     target = statement.target
-    columns = target.elts if isinstance(target, ast.Tuple) else [target]
+    columns = target.elts if isinstance(target, (ast.List, ast.Tuple)) else [target]
     if (statement.orelse or not 1 <= len(columns) <= 8 or
             not all(isinstance(item, ast.Name) and re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_]{0,47}", item.id) for item in columns)):
         raise ValueError("Iteration requires one to eight simple column names.")
@@ -63,7 +65,7 @@ def records(statement, arguments):
     if len(set(names)) != len(names) or not isinstance(rows, (ast.List, ast.Tuple)) or not 1 <= len(rows.elts) <= 32:
         raise ValueError("Expected one to thirty-two explicit source records and distinct column names.")
     for row in rows.elts:
-        cells = row.elts if isinstance(row, ast.Tuple) else [row]
+        cells = row.elts if isinstance(row, (ast.List, ast.Tuple)) else [row]
         if len(cells) != len(names):
             raise ValueError("Every record needs a supplied literal for each column.")
         yield {name: source_cell(cell, arguments) for name, cell in zip(names, cells)}
