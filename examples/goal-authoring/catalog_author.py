@@ -11,10 +11,11 @@ from source_control_review import review_control_policy
 from source_http import RouteCoverage, UnresolvedRecordIdentity, source_requests
 from source_occurrences import reconcile_occurrences
 from source_retry import source_retries
+from source_operands import review_source_operands
 from source_slots import bind_source_slots, needs_source_binding
 from staged_profile import ClauseSelection, StagedDialogue
 from workflow_draft import ConflictingUnaryOperand, WorkflowDraft
-from workflow_source_review import review_expected_states
+from workflow_source_review import review_expected_states, review_literal_assignments
 
 
 def catalog_draft(dialogue):
@@ -270,25 +271,37 @@ class ControlSelection:
             raise ValueError("Invalid source control evidence.")
         return {"controls": [control for control, value in packet.items() if value != "absent"]}
 
+    @staticmethod
+    def source_phrase(dialogue, clause, prompt, name, phase, ask):
+        schema = record({name: {"oneOf": [{"type": "null"}, {"type": "string", "minLength": 1}]}})
+        response = ask(dialogue.conversation(prompt, goal=clause), schema, 80, phase)
+        if not isinstance(response, dict) or response.keys() != {name}:
+            raise ValueError(f"Invalid {phase}.")
+        phrase = response[name]
+        if phrase is not None and (not isinstance(phrase, str) or not phrase.strip() or phrase not in clause):
+            raise ValueError(f"The {phase} must occur in its source instruction.")
+        return phrase
+
     @classmethod
     def resolve_controls(cls, packet, clauses, dialogue, selection, ask, gate_clauses=()):
         """Resolve overlaps between a trigger and approval, or completion and a returned predicate."""
         scope = cls.from_evidence(packet, clauses)
+        failure = "failure-only work"
+        if failure in scope["controls"] and not {cls.iteration, "bounded retry"}.intersection(scope["controls"]):
+            clause = clauses[packet[failure]]
+            prompt = ("What extra action or recovery does this sentence direct AFTER an operation fails? "
+                      "Copy its exact wording. A mere instruction to stop, propagate the failure, or skip later tasks "
+                      "needs no handler; return null in that case. The failed operation already ran.")
+            if cls.source_phrase(dialogue, clause, prompt, "handler", "failure-only action evidence", ask) is None:
+                scope["controls"].remove(failure)
         launch = "on-demand workflow start"
         if launch in scope["controls"] and packet[launch] in gate_clauses:
             clause = clauses[packet[launch]]
             prompt = ("Extract the exact words specifying how the entire workflow is launched. "
                       "A request for approval of a step gives no launch mechanism. If the sentence gives "
                       "no explicit launch mechanism, return null. Preserve the source language.")
-            schema = record({"launchMechanism": {"oneOf": [{"type": "null"}, {"type": "string", "minLength": 1}]}})
-            response = ask(dialogue.conversation(prompt, goal=clause), schema, 64, "workflow launch evidence")
-            if not isinstance(response, dict) or response.keys() != {"launchMechanism"}:
-                raise ValueError("Invalid launch mechanism evidence.")
-            phrase = response["launchMechanism"]
-            if phrase is None:
+            if cls.source_phrase(dialogue, clause, prompt, "launchMechanism", "workflow launch evidence", ask) is None:
                 scope["controls"].remove(launch)
-            elif not isinstance(phrase, str) or not phrase.strip() or phrase not in clause:
-                raise ValueError("The launch mechanism must occur in the approval clause.")
         control = "returned boolean branch"
         if control not in scope["controls"] or any(dialogue.predicates.get(name) for name in selection.bindings):
             return scope
@@ -586,6 +599,8 @@ def catalog_completion(llm, payload, output_tokens):
         def checked(proposal, operations):
             selection.check(proposal["normalizedIntent"], operations)
             ControlSelection.check(proposal["normalizedIntent"], scope)
+            review_source_operands(dialogue, proposal["normalizedIntent"], review.clauses, structured)
+            review_literal_assignments(dialogue, proposal["normalizedIntent"])
             review_expected_states(draft, review.clauses, proposal, structured)
             verdict = ask(review.messages(proposal["normalizedIntent"]), 32 + 24 * len(review.clauses), phase="source review", grammar=review_grammar)
             issues = review.corrections(json.loads(verdict))

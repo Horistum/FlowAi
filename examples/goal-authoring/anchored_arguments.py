@@ -80,6 +80,19 @@ def recover_condition(draft, slot, args, local, ask):
     matches = [field for field, value in args.items() if value == {"quote": state}]
     if matches and (len(matches) != 1 or len(args) == 1 or slot.evidence.count(state) != 1):
         return
+    if not matches:
+        objects = [value["quote"] for key, value in args.items() if "quote" in value and (not identity or key in identity)]
+        if not objects:
+            return
+        question = (f"Object of the check: {', '.join(objects)}\nSource: {slot.evidence}\n"
+                    "What property does the check establish about this object itself? Copy the exact words "
+                    "explicitly describing this property. If the request only says to inspect the object, "
+                    "return null. Ignore when to act and observations about other objects.")
+        messages = draft.dialogue.conversation("Extract a stated test condition for the named object in its source language. Return JSON.",
+                                               goal=question)
+        schema = record({"expectedState": {"oneOf": [{"type": "null"}, {"type": "string", "minLength": 1}]}})
+        if ask(messages, schema, 56, "condition on the named object") != {"expectedState": state}:
+            return
     # The request may explicitly use equal literals in distinct roles. Only a
     # single grounded occurrence can be moved out of a competing optional role.
     messages = draft.dialogue.conversation("Translate this expected condition to a short English state. "

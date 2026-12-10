@@ -87,7 +87,10 @@ object AuthoredControlEvidenceTextAuthority {
         if (isoDurationPrefix.containsMatchIn(value)) {
             return isoRetentionDuration.matches(value) && value.any { it in '1'..'9' }
         }
-        return retentionDuration.containsMatchIn(value)
+        val durations = retentionDuration.findAll(value).map { it.groupValues[1] }.toList()
+        return durations.isNotEmpty() && durations.all { amount ->
+            amount.first().isDigit() && amount.any { it in '1'..'9' }
+        }
     }
 
     private fun concreteSafetyControl(raw: String): Boolean {
@@ -162,7 +165,7 @@ object AuthoredControlEvidenceTextAuthority {
         """P(?:[0-9]+W|(?:[0-9]+Y)?(?:[0-9]+M)?(?:[0-9]+D)?(?:T(?=[0-9])(?:[0-9]+H)?(?:[0-9]+M)?(?:[0-9]+(?:[.,][0-9]+)?S)?)?)"""
     )
     private val retentionDuration = Regex(
-        "(?i)\\b[1-9][0-9]*\\s*(minutes?|mins?|m|hours?|hrs?|h|days?|d|weeks?|wks?|w|months?|mos?|mo|years?|yrs?|y)\\b"
+        """(?i)(?<![\p{L}\p{N}_.+−-])((?:[+−-]\s*)?[0-9]+(?:[.,][0-9]+)?)\s*(?:minutes?|mins?|m|hours?|hrs?|h|days?|d|weeks?|wks?|w|months?|mos?|mo|years?|yrs?|y)\b"""
     )
     private val dryRunControl = Regex("(?i)\\bdry[ -]?run\\b")
     private val rollbackActions = setOf("restore", "rollback", "roll back", "revert", "redeploy", "fail over", "failover", "recover")

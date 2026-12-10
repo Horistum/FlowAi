@@ -1,5 +1,6 @@
 """Check source meaning independently of the proposed runnable workflow."""
 import json
+import re
 
 from operations_profile import GroundedArguments
 from staged_profile import TEXT, record
@@ -73,6 +74,39 @@ def check_state_operand(dialogue, clause, value, other_operands, ask):
     # Some languages express the property as the grammatical object of the check.
     # An object verdict alone does not establish that the property is redundant.
     return not (answer["meaning"] == "which object" and value in other_operands and clause.count(value) == 1)
+
+
+def remove_unstated_duplicates(evidence, args, required):
+    """One literal explicitly assigned to one field cannot silently populate unrelated optional fields."""
+    groups = {}
+    for key, value in args.items():
+        if isinstance(value, str) and not value.startswith("ref:"):
+            groups.setdefault(value, []).append(key)
+    for literal, keys in groups.items():
+        if len(keys) < 2 or evidence.count(literal) != 1:
+            continue
+        named = [key for key in keys if re.search(r"(?<!\w)" + re.escape(key) + r"(?!\w)", evidence, re.I)]
+        if len(named) != 1:
+            continue
+        assigned = re.escape(named[0]) + r"\s*(?:[:=]\s*|\s+)" + re.escape(literal)
+        if re.search(r"(?<!\w)" + assigned + r"(?!\w)", evidence, re.I):
+            for key in keys:
+                if key != named[0] and key not in required:
+                    del args[key]
+
+
+def review_literal_assignments(dialogue, intent):
+    """Apply the same literal rule to compact, repaired and freely drafted portable operations."""
+    from source_control_review import walk
+
+    request = dialogue.inputs["request"]
+    evidence = "\n".join([request["userText"], json.dumps(request["context"], ensure_ascii=False),
+                          *(turn["answer"] for turn in dialogue.inputs["userAnswers"])])
+    for workflow in intent["workflows"]:
+        for node in walk(workflow["body"]):
+            if node["kind"] == "operation" and "uses" not in node and node.get("params"):
+                choice = dialogue.choices[node["capability"]]
+                remove_unstated_duplicates(evidence, node["params"], choice.required)
 
 
 def review_expected_states(draft, clauses, proposal, ask):

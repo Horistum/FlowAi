@@ -5,7 +5,7 @@ from unittest.mock import Mock
 import test_authoring_staged as examples
 from catalog_author import RequestedOperations, catalog_draft
 from anchored_arguments import bind_anchored_arguments, clause_literal_schema
-from workflow_source_review import check_state_operand, review_expected_states
+from workflow_source_review import check_state_operand, review_expected_states, remove_unstated_duplicates
 from source_sequence import single_occurrences, source_sequence
 from source_slots import apply_results
 from staged_profile import ClauseSelection, OperationFields, StagedDialogue
@@ -158,9 +158,36 @@ class AnchoredArgumentTests(unittest.TestCase):
         draft = catalog_draft(StagedDialogue(staged.payload))
         plan = OperationFields(draft.dialogue, {"manual": False, "body": [{"do": "MEASURE", "for": clause}]})
         model = Mock(side_effect=[{"item": None, "criteria": None}, {"field": "item"},
+                                  {"expectedState": "steady"},
                                   {"expectedState": "steady"}, {"state": "steady"}])
         node, = bind_anchored_arguments(draft, plan, model)["normalizedIntent"]["workflows"][0]["body"]
         self.assertEqual({"item": "meter-27", "criteria": "steady"}, node["params"])
+
+    def test_new_optional_state_requires_agreement_about_the_named_object(self):
+        staged = examples.StagedProviderTests()
+        staged.setUp()
+        clause = "Once storage is full, inspect meter-31."
+        staged.payload["input"]["request"]["userText"] = clause
+        staged.payload["input"]["capabilityCatalog"].append(
+            {"capability": "MEASURE", "description": "Inspect a named device", "requiredParams": ["item"],
+             "optionalParams": ["criteria"], "localizableParams": ["criteria"], "bindingOnlyParams": [],
+             "loweringStrategy": "standard", "requiredDesignQuestions": []})
+        draft = catalog_draft(StagedDialogue(staged.payload))
+        plan = OperationFields(draft.dialogue, {"manual": False, "body": [{"do": "MEASURE", "for": clause}]})
+        model = Mock(side_effect=[{"item": "meter-31", "criteria": None}, {"expectedState": "full"}, {"expectedState": None}])
+        node, = bind_anchored_arguments(draft, plan, model)["normalizedIntent"]["workflows"][0]["body"]
+        self.assertEqual({"item": "meter-31"}, node["params"])
+
+    def test_explicit_field_assignment_does_not_also_populate_an_unmentioned_optional_field(self):
+        for clause, required, expected in (
+                ("Set quota Q27.", [], {"quota"}),
+                ("Set quota = Q27.", [], {"quota"}),
+                ("Set quota Q27 and note Q27.", [], {"quota", "note"}),
+                ("Use Q27 for both note and quota.", [], {"quota", "note"}),
+                ("Set quota Q27.", ["note"], {"quota", "note"})):
+            args = dict.fromkeys(("quota", "note"), "Q27")
+            remove_unstated_duplicates(clause, args, required)
+            self.assertEqual(expected, set(args))
 
     def test_tied_operations_in_one_clause_use_the_source_prerequisite(self):
         for sentence, names in (("After approval, read «catalog-east».", ["APPROVE", "READ"]),

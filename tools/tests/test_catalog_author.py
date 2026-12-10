@@ -374,6 +374,20 @@ class CatalogAuthorTests(unittest.TestCase):
             ControlSelection.resolve_controls(packet, {"c1": "Ask for approval."}, dialogue, selected,
                                               lambda *_: {"launchMechanism": "press Start"}, ["c1"])
 
+    def test_default_stop_is_distinct_from_requested_failure_work(self):
+        dialogue = StagedDialogue(inputs())
+        selected = RequestedOperations(dialogue)
+        packet = dict.fromkeys([*ControlSelection.controls, ControlSelection.iteration], "absent")
+        control = "failure-only work"
+        packet[control] = "c1"
+        for clause, phrase, expected in (
+                ("Stop on collection failure.", None, []),
+                ("On error, send a notice and propagate the failure.", "send a notice", [control]),
+                ("Recover and continue with the next item.", "Recover and continue", [control])):
+            result = ControlSelection.resolve_controls(packet, {"c1": clause}, dialogue, selected,
+                                                       lambda *_: {"handler": phrase})
+            self.assertEqual(expected, result["controls"])
+
     def test_control_selection_requires_a_source_clause_for_each_active_control(self):
         clauses = {"c1": "Stop on failure.", "c2": "On error report to observer."}
         packet = {**SCOPE, "failure-only work": "c2"}

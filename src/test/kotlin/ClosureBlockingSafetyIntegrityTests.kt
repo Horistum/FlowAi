@@ -68,11 +68,12 @@ class ClosureBlockingSafetyIntegrityTests {
 
     @Test
     fun retentionAcceptsPositiveIsoIntervalsAndRejectsIncompleteOrSignedOperands() {
-        for (value in listOf("P30D", "P6M", "P2W", "P1Y3M2DT4H5M", "PT0.5S", "keep 14 days")) {
+        for (value in listOf("P30D", "P6M", "P2W", "P1Y3M2DT4H5M", "PT0.5S", "keep 14 days", "0.5d")) {
             assertEquals(AuthoredControlEvidenceTextStatus.CONFIRMED,
                 AuthoredControlEvidenceTextAuthority.assess("retention", IntentString(value)).status, value)
         }
-        for (value in listOf("P0D", "PT0.0S", "P", "PT", "P1DT", "-P1D", "P-9D", "P1D10D", "P1D 7h", "P1W2D")) {
+        for (value in listOf("P0D", "PT0.0S", "P", "PT", "P1DT", "-P1D", "P-9D", "P1D10D", "P1D 7h", "P1W2D",
+                "-7d", "retain for -3 days", "-0.5d", "0.0d", "14 days or −2 weeks")) {
             assertEquals(AuthoredControlEvidenceTextStatus.UNKNOWN,
                 AuthoredControlEvidenceTextAuthority.assess("retention", IntentString(value)).status, value)
         }

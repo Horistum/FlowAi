@@ -1,0 +1,102 @@
+"""Disambiguate competing input sources against a uniquely identified operation instruction."""
+import re
+
+from operations_profile import GroundedArguments, record
+from source_control_review import walk
+
+
+def instruction_for(params, clauses):
+    values = {v for k, v in params.items() if k != "system" and isinstance(v, str) and not v.startswith("ref:")}
+    ranked = [(len(values & words.atoms), source, words) for source, words in clauses]
+    best = max((score for score, _, _ in ranked), default=0)
+    matches = [(source, words) for score, source, words in ranked if score == best and best]
+    return matches[0] if len(matches) == 1 else None
+
+
+def review_result(dialogue, node, field, field_type, reference, producer, source, words, ask):
+    outputs = dialogue.actions[producer["uses"]].get("outputs", {})
+    original = reference.split(".", 1)[-1]
+    if original not in outputs:
+        return
+    named = {v for v in words.atoms if v in words.quoted or re.search(r"[/:@_.-]", v)}
+    pattern = r"(?<!\w)" + re.escape(field) + r"(?:\s*[:=]\s*|\s+)"
+    literals = {value for value in named if re.search(pattern + re.escape(value) + r"(?!\w)", source, re.I)}
+    if len(literals) == 1:
+        literal, = literals
+        note = (f"Sentence: {source}\nValue: {literal}\n"
+                "Is this a requested operand, an excluded alternative, or merely background?")
+        options = ["requested operand", "excluded alternative", "background", "unclear"]
+        answer = ask(dialogue.conversation("Classify how the specified value is used in the source instruction.", goal=note),
+                     record({"role": {"enum": options}}), 32, "explicit operand evidence")
+        if answer == {"role": "requested operand"}:
+            node["params"][field] = words.resolve({"quote": literal})
+            return
+        if answer not in ({"role": "excluded alternative"}, {"role": "background"}):
+            raise ValueError("The source does not distinguish the supplied operand from a produced value.")
+    types = sorted(set(outputs.values()))
+    if field_type != "any" or len(types) < 2 or not set(types) <= {"text", "number", "boolean"}:
+        return
+    hints = ", ".join(f"{name} ({kind})" for name, kind in outputs.items())
+    note = (f"Instruction: {source}\nReceiving input: {node['capability']}.{field}\nProducer fields: {hints}. "
+            "Which type of value does the operation actually consume? Distinguish the result content from the status of its execution.")
+    reply = ask(dialogue.conversation("Identify the type of data consumed by the named operation.", goal=note),
+                record({"type": {"enum": [*types, "unclear"]}}), 32, "consumed output type")
+    if not isinstance(reply, dict) or reply.keys() != {"type"} or reply["type"] not in [*types, "unclear"]:
+        raise ValueError("Invalid source decision about the consumed output.")
+    if reply["type"] in ("unclear", outputs[original]):
+        return
+    matches = [name for name, kind in outputs.items() if kind == reply["type"]]
+    if len(matches) != 1:
+        raise ValueError("Multiple producer fields have the requested result type.")
+    node["params"][field] = f"ref:{producer['id']}.{matches[0]}"
+
+
+def review_channel(dialogue, params, source, words, ask):
+    destination = params["channel"]
+    if destination.startswith("#") or destination in dialogue.arguments.context.values():
+        return
+    question = (f"Destination: {destination}\nSentence: {source}\nWhich source word explicitly says that this "
+                "destination is a channel? Copy that word in its original language. If the text just says who to notify, return null.")
+    schema = record({"channelWording": {"oneOf": [{"type": "null"}, {"type": "string", "minLength": 1}]}})
+    answer = ask(dialogue.conversation("Identify an explicitly named delivery channel type. "
+                                       "The recipient name itself is not evidence of a channel.", goal=question),
+                 schema, 40, "channel evidence")
+    if not isinstance(answer, dict) or answer.keys() != {"channelWording"}:
+        raise ValueError("Invalid delivery channel evidence.")
+    term = answer["channelWording"]
+    if term is not None and term != destination:
+        words.resolve({"quote": term})
+        if term.casefold() == "channel":
+            return
+        question = term + "\nDoes this word denote a channel, denote an action, or convey something else?"
+        meaning = ask(dialogue.conversation("Interpret a word in its original language. Classify the meaning, "
+                                           "not the surrounding activity.", goal=question),
+                      record({"meaning": {"enum": ["channel", "action", "other"]}}), 32, "channel wording")
+        if meaning in ({"meaning": "channel"}, {"meaning": "other"}):
+            return
+        if meaning != {"meaning": "action"}:
+            raise ValueError("Invalid meaning for the channel wording.")
+    params["to"] = params.pop("channel")
+
+
+def review_source_operands(dialogue, intent, sentences, ask):
+    evidence = [(s, GroundedArguments({"request": {"userText": s, "context": {}}, "userAnswers": []}))
+                for s in [*sentences.values(), *(t["answer"] for t in dialogue.inputs["userAnswers"])]]
+    for workflow in intent["workflows"]:
+        nodes = {node["id"]: node for node in walk(workflow["body"]) if node["kind"] == "operation"}
+        for node in nodes.values():
+            params = node.get("params", {})
+            references = {key: value[4:] for key, value in params.items() if isinstance(value, str) and value.startswith("ref:")}
+            name = node["capability"]
+            channel = ("uses" not in node and dialogue.capabilities[name].get("category") == "communication"
+                       and "to" in dialogue.choices[name].fields and "to" not in params and isinstance(params.get("channel"), str)
+                       and "channel" not in references)
+            if not (references or channel) or not (instruction := instruction_for(params, evidence)):
+                continue
+            if channel:
+                review_channel(dialogue, params, *instruction, ask)
+            for field, ref in references.items():
+                producer = nodes.get(ref.partition(".")[0], {})
+                fields = (dialogue.actions[node["uses"]]["inputs"] if "uses" in node else dialogue.choices[node["capability"]].fields)
+                if producer.get("uses") in dialogue.actions and fields.get(field) in ("text", "any"):
+                    review_result(dialogue, node, field, fields[field], ref, producer, *instruction, ask)
