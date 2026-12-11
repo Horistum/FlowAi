@@ -3,9 +3,11 @@ import json
 from textwrap import indent
 
 from operations_profile import record
+from source_http import UnresolvedRecordIdentity
+from source_value_facts import source_value_facts
 
 
-def source_rows(draft, routes, shared, ask):
+def source_rows(draft, routes, shared, ask, *, identity_check=None):
     columns = list(dict.fromkeys(column for route in routes.values() for column in route.slots))
     if not 1 <= len(columns) <= 8:
         return None
@@ -22,22 +24,45 @@ def source_rows(draft, routes, shared, ask):
               "empty rows if any required value, association or membership is unclear. Routes:\n" + descriptions)
     if shared:
         prompt += "\nThe source already fixes these inputs across all rows: " + json.dumps(shared, ensure_ascii=False)
-    packet = ask(draft.dialogue.conversation(prompt), schema, 64 + 28 * len(columns) * 4, "service record table")
-    rows = packet.get("rows") if isinstance(packet, dict) and packet.keys() == {"rows"} else None
-    if not isinstance(rows, list) or not 2 <= len(rows) <= 16:
-        return None
-    if any(not isinstance(row, dict) or row.keys() != set(variable) for row in rows):
-        return None
-    rows = [dict(row, **shared) for row in rows]
-    for row in rows:
-        for value in row.values():
-            if not isinstance(value, str) or len(value) > 256 or value not in draft.dialogue.arguments.atoms:
-                return None
-        for route in routes.values():
-            if route.slots:
-                draft.dialogue.arguments.formatted(route.path, {key: {"quote": row[key]} for key in route.slots})
-    if len({tuple(row[col] for col in columns) for row in rows}) != len(rows):
-        return None
+    messages = draft.dialogue.conversation(prompt)
+    for attempt in range(2):
+        packet = ask(messages, schema, 64 + 28 * len(columns) * 4, "service record table")
+        rows = packet.get("rows") if isinstance(packet, dict) and packet.keys() == {"rows"} else None
+        if not isinstance(rows, list) or not 2 <= len(rows) <= 16:
+            return None
+        if any(not isinstance(row, dict) or row.keys() != set(variable) for row in rows):
+            return None
+        rows = [dict(row, **shared) for row in rows]
+        for row in rows:
+            for value in row.values():
+                if not isinstance(value, str) or len(value) > 256 or value not in draft.dialogue.arguments.atoms:
+                    return None
+            for route in routes.values():
+                if route.slots:
+                    draft.dialogue.arguments.formatted(route.path, {key: {"quote": row[key]} for key in route.slots})
+        if len({tuple(row[col] for col in columns) for row in rows}) != len(rows):
+            return None
+        if identity_check is None:
+            break
+        try:
+            identity_check(rows)
+            break
+        except UnresolvedRecordIdentity as error:
+            if attempt:
+                raise
+            facts = source_value_facts(draft.dialogue, ask)
+            candidates = sorted({value for row in rows for value in row.values()} |
+                                {item["value"] for values in facts.values() for item in values
+                                 if item["value"] in draft.dialogue.arguments.atoms})
+            # Constrain the bounded repair to copied data; role descriptions never introduce new values.
+            schema = record({"rows": {"type": "array", "maxItems": 16,
+                                      "items": record({key: {"enum": candidates} for key in variable})}})
+            messages = [*draft.dialogue.conversation(prompt),
+                        {"role": "assistant", "content": "Copied source values with fallible role descriptions: " + json.dumps(facts, ensure_ascii=False)},
+                        {"role": "user", "content": "Re-extract the record table from the original source. "
+                         "The rejected assignment confused distinct path fields: " + str(error) +
+                         " Check each role against the original clauses; do not infer new names or copy a destination into a source field. "
+                         "Available copied values: " + json.dumps(candidates, ensure_ascii=False)}]
     judgments = ["exact", "wrong or missing data"]
     prompt = ("Independently verify that the table contains every requested record exactly once, with its "
               "own identifiers. Check shared settings and the role of each path parameter against the original "
@@ -112,7 +137,10 @@ def record_procedure(draft, selection, selected, ask):
     ordered = body + handler
     if set(ordered) != set(names) or any(ordered.count(key) != 1 for key in routes):
         return None
-    table = source_rows(draft, routes, coverage.shared_values, ask)
+    def check_identity(rows):
+        for route in routes.values():
+            coverage.check_distinct_fields(route, rows, draft.dialogue)
+    table = source_rows(draft, routes, coverage.shared_values, ask, identity_check=check_identity)
     if table is None:
         return None
     columns, rows = table

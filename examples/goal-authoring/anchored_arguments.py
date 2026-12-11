@@ -241,5 +241,55 @@ def bind_anchored_arguments(draft, plan, ask):
         args = args or recover_empty_inputs(draft, slot, local, localizable, ask)
         if args and "criteria" in localizable and "criteria" not in args and any("quote" in v for v in args.values()):
             recover_condition(draft, slot, args, local, ask)
+        bind_described_results(draft, plan, slot, args, local, ask)
         fields[key] = args
     return plan.reply(fields)
+
+
+def bind_described_results(draft, plan, slot, arguments, source, ask):
+    """Resolve descriptions of runtime values without replacing explicit names or quoted text."""
+    candidates = {}
+    for field, argument in arguments.items():
+        value = argument.get("quote")
+        outputs = plan.sources(slot, field)
+        if (outputs and isinstance(value, str) and len(value.split()) > 1
+                and value not in source.quoted and value not in draft.dialogue.arguments.context.values()
+                and not re.search(r"[0-9_./:@-]", value)):
+            candidates[field] = (value, outputs)
+    if not candidates:
+        return
+    schema = record({field: record({
+        "kind": {"enum": ["literal", "result", "absent"]},
+        "value": {"enum": [value, *outputs, ""]}
+    }) for field, (value, outputs) in candidates.items()})
+    visible = {ref: plan.slots[ref.partition(".")[0]].choice.selector["capability"]
+               for _, outputs in candidates.values() for ref in outputs}
+    focus = {"operation": slot.choice.selector["capability"],
+             "proposedWords": {field: value for field, (value, _) in candidates.items()},
+             "instruction": slot.evidence, "availableResults": visible}
+    prompt = ("Bind the requested inputs for just one operation. First decide how each input obtains its value. "
+              "Use literal for a name or constant already supplied, result for data produced by an earlier "
+              "operation, and absent for wording that is not an input of this operation. Timing and other "
+              "operations have no input binding. A description such as a record just read designates its "
+              "producing operation, not a string containing that description.")
+    reply = ask(draft.dialogue.conversation(prompt, goal=json.dumps(focus, ensure_ascii=False)),
+                schema, 32 + 38 * len(candidates), "described result bindings")
+    if not isinstance(reply, dict) or reply.keys() != candidates.keys():
+        raise ValueError("Incomplete source decisions about described results.")
+    changes = {}
+    for field, decision in reply.items():
+        value, outputs = candidates[field]
+        if decision == {"kind": "literal", "value": value}:
+            continue
+        if decision == {"kind": "absent", "value": ""} and field not in slot.choice.required:
+            changes[field] = None
+        elif isinstance(decision, dict) and decision.keys() == {"kind", "value"} and (
+                decision["kind"] == "result" and decision["value"] in outputs):
+            changes[field] = {"from": decision["value"]}
+        else:
+            raise ValueError("Invalid source decision about a described result.")
+    for field, value in changes.items():
+        if value is None:
+            del arguments[field]
+        else:
+            arguments[field] = value

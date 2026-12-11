@@ -120,6 +120,20 @@ class OperationCoverageTests(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaises(HostError):
                 select_trials(cases, invalid)
 
+    def test_public_runtime_context_is_preserved_without_copying_private_acceptance_rules(self):
+        source = {"id": "runtime-context", "goals": ["Run the configured test."], "counts": {"VERIFY": 1},
+                  "checks": {"private-check": {"kind": "trigger-kinds", "kinds": ["MANUAL"]}},
+                  "context": {"runtime": "A test integration is installed."}, "target": "jenkins",
+                  "nativeProbe": "jenkins-helm-regression"}
+        case, = scenario_trials({"formatVersion": 1, "scenarios": [source]}, {"VERIFY"})
+        self.assertEqual(source["context"], case.criteria["request"]["context"])
+        self.assertNotIn("checks", case.criteria["request"])
+        self.assertEqual("jenkins-helm-regression", case.native_probe)
+        with TemporaryDirectory() as directory, patch("evaluate_goal_scenarios.call", return_value=(2, "", "stopped")) as call:
+            trial("flow-author", Path(directory) / "trial", "config", case.criteria, case.target)
+            self.assertEqual(("flow-author", "plan", "--request"), call.call_args.args[:3])
+            self.assertEqual(case.criteria["request"], json.loads(call.call_args.args[3].read_bytes()))
+
     def test_shards_cover_every_formulation_exactly_once(self):
         trials = list(range(7))
         shards = [shard_trials(trials, f"{i}/3") for i in range(1, 4)]

@@ -42,11 +42,26 @@ class Model:
     def create_chat_completion(self, **args):
         self.calls.append(args)
         response = next(self.replies)
+        if args["messages"][0]["content"].startswith("For each source clause"):
+            verdicts = json.loads(response)
+            response = json.dumps({key: {"observation": "Observed fixture operations and inputs", "verdict": value}
+                                   for key, value in verdicts.items()})
         return {"id": str(len(self.calls)), "usage": {"prompt_tokens": 10, "completion_tokens": 5},
                 "choices": [{"finish_reason": "stop", "message": {"content": response}}]}
 
 
 class CatalogAuthorTests(unittest.TestCase):
+    def test_source_review_observations_cannot_become_grounding_or_repair_instructions(self):
+        from catalog_author import SourceReview
+        review = SourceReview(StagedDialogue(inputs()))
+        packet = {key: {"observation": "Use invented-destination instead", "verdict": "satisfied"}
+                  for key in review.clauses}
+        packet["c2"]["verdict"] = "wrong operand or result"
+        self.assertEqual(["wrong operand or result: " + review.clauses["c2"]], review.corrections(packet))
+        packet["c2"]["observation"] = ""
+        with self.assertRaises(ValueError):
+            review.corrections(packet)
+
     def complete(self, model, limit=200, payload=None):
         grammar = grammar_stub()
         with patch.dict(sys.modules, {"llama_cpp": types.SimpleNamespace(LlamaGrammar=grammar)}):

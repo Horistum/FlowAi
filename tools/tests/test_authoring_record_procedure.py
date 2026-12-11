@@ -44,6 +44,34 @@ class RecordProcedureTests(unittest.TestCase):
             self.assertEqual(row["station"] + " success", delivered["params"]["heading"])
             self.assertEqual(row["station"] + " failure", failed["params"]["heading"])
 
+    def test_confused_record_fields_repair_only_the_table_from_grounded_source_values(self):
+        bad = [{"station": row["station"], "sensor": row["station"]} for row in self.rows]
+        clauses = ClauseSelection(self.draft.dialogue).clauses
+        facts = {key: [] for key in clauses}
+        facts["c1"] = [{"value": value, "role": field} for row in self.rows for field, value in row.items()]
+        notice = {"arguments": [{"field": "destination", "parts": [{"quote": "field-office"}]}]}
+        ask = Mock(side_effect=[self.layout, {"rows": bad}, facts, {"rows": self.rows}, {"table": "exact"}, notice, notice])
+        proposal = record_procedure(self.draft, self.selection, self.chosen, ask)
+        self.selection.check(proposal["normalizedIntent"], self.chosen)
+        self.assertEqual(2, len(proposal["normalizedIntent"]["workflows"][0]["body"]))
+        self.assertEqual("recover", proposal["normalizedIntent"]["workflows"][0]["body"][0]["disposition"])
+        self.assertEqual(7, ask.call_count)
+
+        from source_http import UnresolvedRecordIdentity
+        unchanged = Mock(side_effect=[self.layout, {"rows": bad}, facts, {"rows": bad}])
+        with self.assertRaises(UnresolvedRecordIdentity):
+            record_procedure(self.draft, self.selection, self.chosen, unchanged)
+        self.assertEqual(4, unchanged.call_count)
+
+    def test_role_descriptions_never_authorize_fabricated_values_or_wrong_source_clauses(self):
+        from source_value_facts import source_value_facts
+        clauses = ClauseSelection(self.draft.dialogue).clauses
+        facts = {key: [] for key in clauses}
+        for clause, value in (("c1", "sensor-invented"), ("c2", "reef-9")):
+            with self.subTest(clause=clause, value=value), self.assertRaisesRegex(ValueError, "supplied literal"):
+                source_value_facts(self.draft.dialogue, Mock(return_value={**facts, clause: [
+                    {"value": value, "role": "authoritative common input"}]}))
+
     def test_missing_route_swapped_records_or_fabricated_cells_cannot_be_authorized(self):
         for replies in ([{**self.layout, "ordinary": ["route2", "DELIVER"]}],
                         [self.layout, {"rows": self.rows}, {"table": "wrong or missing data"}],

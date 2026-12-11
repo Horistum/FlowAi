@@ -98,6 +98,7 @@ modules/database.yaml
 modules/docker.yaml
 modules/git.yaml
 modules/helm.yaml
+modules/jenkins.yaml
 modules/kubernetes.yaml
 modules/notify.yaml
 modules/rest.yaml
@@ -220,6 +221,8 @@ src/main/kotlin/org/flowlang/targets/builtin/GitHubActionsManifestRenderer.kt
 src/main/kotlin/org/flowlang/targets/builtin/GitHubActionsNativeProjectionCatalog.kt
 src/main/kotlin/org/flowlang/targets/builtin/GitHubActionsTriggerProjectionPlanner.kt
 src/main/kotlin/org/flowlang/targets/builtin/GitHubActionsWorkspaceContinuityPlanner.kt
+src/main/kotlin/org/flowlang/targets/builtin/JenkinsDataProjectionScope.kt
+src/main/kotlin/org/flowlang/targets/builtin/JenkinsDataValueScope.kt
 src/main/kotlin/org/flowlang/targets/builtin/JenkinsLoopProjectionScope.kt
 src/main/kotlin/org/flowlang/targets/builtin/JenkinsManifestRenderer.kt
 src/main/kotlin/org/flowlang/targets/builtin/JenkinsMatchProjectionScope.kt
@@ -239,6 +242,7 @@ src/test/kotlin/GitHubActionsWorkspaceContinuityTests.kt
 src/test/kotlin/GitHubWorkspaceCompositionTests.kt
 src/test/kotlin/JenkinsLoopRuntimeCertificationTests.kt
 src/test/kotlin/JenkinsMatchRuntimeCertificationTests.kt
+src/test/kotlin/JenkinsNativeDataProjectionTests.kt
 src/test/kotlin/JenkinsParallelCancellationRuntimeTests.kt
 src/test/kotlin/JenkinsParallelRuntimeCertificationTests.kt
 src/test/kotlin/JenkinsParallelWorkspaceRuntimeTests.kt
@@ -258,3 +262,4 @@ standard/notes/packages/safety-core.yaml
 targets/builtin-targets.yaml
 tests/FlowFirstExecutableReferenceScenarioTests.kt
 tests/FlowRendererFailureSemanticsTests.kt
+tools/probe_jenkins_output.py

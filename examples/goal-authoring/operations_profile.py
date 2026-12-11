@@ -376,12 +376,13 @@ class OperationDialogue:
 
     def conversation(self, instructions, *, goal=None):
         request = self.inputs["request"]
+        focused_goal = goal if self.inputs["userAnswers"] else None
         context = {"context": request["context"], "previousResponse": self.inputs["previousResponse"],
                    "compilerFeedback": self.inputs["compilerFeedback"]}
         if "infrastructureScope" in self.inputs:
             context["infrastructureScope"] = self.inputs["infrastructureScope"]
         background = {k: v for k, v in context.items() if v}
-        if goal is None:
+        if goal is None or focused_goal is not None:
             goal = request["userText"]
         if background:
             goal = "Session data: " + json.dumps(background, ensure_ascii=False) + "\n\n" + goal
@@ -390,6 +391,8 @@ class OperationDialogue:
         for answer in self.inputs["userAnswers"]:
             messages.extend([{"role": "assistant", "content": answer.get("question") or "Additional input for this goal?"},
                              {"role": "user", "content": answer["answer"]}])
+        if focused_goal is not None:
+            messages.append({"role": "user", "content": focused_goal})
         return messages
 
     @staticmethod

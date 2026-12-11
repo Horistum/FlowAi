@@ -1,0 +1,45 @@
+kind: FlowModule
+name: jenkins
+version: "1.0"
+description: "Invoke configured test and notification jobs on the current Jenkins controller."
+systemTypes:
+  jenkins:
+    input: {}
+actions:
+  test:
+    kind: action
+    implements: [TEST]
+    targetTypes: [jenkins]
+    input:
+      suite:
+        type: text
+        required: true
+      target:
+        type: text
+        required: true
+    output:
+      ok:
+        type: boolean
+    effects:
+      executes: [jenkins.test]
+    safety:
+      destructive: false
+  notify:
+    kind: action
+    implements: [NOTIFY]
+    targetTypes: [jenkins]
+    input:
+      channel:
+        type: text
+        required: true
+      subject:
+        type: text
+      body:
+        type: text
+    output:
+      ok:
+        type: boolean
+    effects:
+      executes: [jenkins.notify]
+    safety:
+      destructive: false

@@ -168,7 +168,7 @@ class TargetNativeProjectionArchitectureTests {
     @Test
     fun builtInDistributionDeclaresOnlyActuallyImplementedNativeCoverage() {
         val jenkins = BuiltInNativeProjectionCatalogs.jenkins
-        assertEquals(2, jenkins.definitions.size)
+        assertEquals(5, jenkins.definitions.size)
         assertEquals("rethrow-caught-failure", assertNotNull(jenkins.compileCaughtFailureRethrow()).reference)
         assertNull(BuiltInNativeProjectionCatalogs.githubActions.compileCaughtFailureRethrow())
         val actionTemplate = nativeRule().copy(payload = TargetRendererPayloadTemplate(

@@ -51,7 +51,7 @@ jobs:
       - name: Install compiler and local inference
         run: |
           ./gradlew --no-daemon :flow-cli:installDist
-          python -m pip install --only-binary=llama-cpp-python --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu llama-cpp-python==0.3.38 PyYAML
+          python -m pip install --only-binary=llama-cpp-python --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu llama-cpp-python==0.3.38 PyYAML==6.0.3
           python examples/goal-authoring/local_gguf.py configure --download-example qwen3.5-9b --profile composed --out "$RUNNER_TEMP/author.json"
       - name: Author and independently evaluate fresh sessions
         env:

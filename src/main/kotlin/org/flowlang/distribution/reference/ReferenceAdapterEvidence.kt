@@ -8,7 +8,6 @@ import org.flowlang.adapters.continuity.AdapterContinuityProjectionExecutionGate
 import org.flowlang.adapters.continuity.AdapterContinuitySatisfactionAuthority
 import org.flowlang.adapters.continuity.AdapterContinuityScopedSupport
 import org.flowlang.adapters.continuity.AdapterContinuityScopedSupportIntegrityAuthority
-import org.flowlang.adapters.continuity.BuiltInAdapterContinuityScopedSupport
 import org.flowlang.adapters.control.AdapterControlAssessment
 import org.flowlang.adapters.control.AdapterControlMaterializationAuthority
 import org.flowlang.adapters.control.AdapterControlMaterializationDocument
@@ -40,7 +39,7 @@ object ReferenceAdapterEvidence {
         rootDir: File = FlowRepository.root(),
         targets: Map<String, TargetCapability>,
         projections: AdapterCatalog<TargetProjectionProvider>,
-        scopedSupports: List<AdapterContinuityScopedSupport> = BuiltInAdapterContinuityScopedSupport.declarations
+        scopedSupports: List<AdapterContinuityScopedSupport> = ReferenceTargetProjections.scopedContinuity
     ): AdapterExecutableReferencePromotionAuthority = AdapterExecutableReferencePromotionAuthority(
         rootDir = rootDir,
         targets = targets,
@@ -105,7 +104,7 @@ object ReferenceAdapterEvidence {
         rootDir = rootDir,
         targets = targets,
         projections = projections,
-        scopedSupports = BuiltInAdapterContinuityScopedSupport.declarations,
+        scopedSupports = ReferenceTargetProjections.scopedContinuity,
         capabilityResolver = ReferenceTargetProjections.capabilityResolver(projections)
     )
 
@@ -115,7 +114,7 @@ object ReferenceAdapterEvidence {
         projections: AdapterCatalog<TargetProjectionProvider> = ReferenceTargetProjections.fromContracts(rootDir),
         documentOverride: AdapterContinuityEvidenceDocument? = null,
         scopedSupports: List<AdapterContinuityScopedSupport> =
-            BuiltInAdapterContinuityScopedSupport.declarations
+            ReferenceTargetProjections.scopedContinuity
     ): AdapterContinuitySatisfactionAuthority = AdapterContinuitySatisfactionAuthority(
         rootDir = rootDir,
         targets = targets,
@@ -138,7 +137,7 @@ object ReferenceAdapterEvidence {
 
     fun scopedSupportIntegrity(
         rootDir: File = FlowRepository.root(),
-        declarations: List<AdapterContinuityScopedSupport> = BuiltInAdapterContinuityScopedSupport.declarations
+        declarations: List<AdapterContinuityScopedSupport> = ReferenceTargetProjections.scopedContinuity
     ): AdapterContinuityScopedSupportIntegrityAuthority = AdapterContinuityScopedSupportIntegrityAuthority(
         rootDir = rootDir,
         declarations = declarations

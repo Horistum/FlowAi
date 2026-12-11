@@ -4,6 +4,7 @@ import java.io.File
 import org.flowlang.io.FlowRepository
 import org.flowlang.modules.ModuleCatalog
 import org.flowlang.modules.ModuleRegistry
+import org.flowlang.adapters.continuity.BuiltInAdapterContinuityScopedSupport
 import org.flowlang.adapters.continuity.AdapterContinuityScopedCapabilityResolver
 import org.flowlang.adapters.control.AdapterControlAssessment
 import org.flowlang.adapters.control.AdapterControlMaterializationAuthority
@@ -19,6 +20,7 @@ import org.flowlang.generators.manifest.TargetStructuralProjectionKind
 import org.flowlang.generators.manifest.TargetStructuralProjectionSupportScope
 import org.flowlang.generators.manifest.providerFor
 import org.flowlang.targets.builtin.GitHubConditionProjectionScope
+import org.flowlang.targets.builtin.JenkinsDataProjectionScope
 import org.flowlang.targets.builtin.JenkinsRetryProjectionScope
 import org.flowlang.targets.builtin.JenkinsMatchProjectionScope
 import org.flowlang.targets.builtin.JenkinsParallelProjectionScope
@@ -37,6 +39,8 @@ import org.flowlang.targets.builtin.TektonManifestRenderer
 
 /** Concrete adapter composition owned by the reference distribution, never by generic authorities. */
 object ReferenceTargetProjections {
+    internal val scopedContinuity = BuiltInAdapterContinuityScopedSupport.declarations + JenkinsDataProjectionScope.support
+
     val registry: TargetProjectionRegistry by lazy { create(StandardEnvironmentSafetyPolicyNotes.policy()) }
 
     fun fromContracts(rootDir: File): TargetProjectionRegistry = create(StandardEnvironmentSafetyPolicyNotes.policy(rootDir))
@@ -53,7 +57,9 @@ object ReferenceTargetProjections {
     internal fun capabilityResolver(
         projections: AdapterCatalog<TargetProjectionProvider>
     ): TargetProjectionCapabilityResolver = TargetProjectionCapabilityResolver { authorization, target, declared ->
-        val continuity = AdapterContinuityScopedCapabilityResolver().resolve(authorization, target, declared)
+        val base = AdapterContinuityScopedCapabilityResolver().resolve(authorization, target, declared)
+        val continuity = JenkinsDataProjectionScope(projections.providerFor(target)?.nativeProjectionCatalog)
+            .resolve(authorization, target, base)
         val retry = JenkinsRetryProjectionScope(projections.providerFor(target)?.nativeProjectionCatalog)
             .resolve(authorization, target, continuity)
         val loop = JenkinsLoopProjectionScope(projections.providerFor(target)?.nativeProjectionCatalog)

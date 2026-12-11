@@ -17,7 +17,9 @@ import org.flowlang.planner.TryPlanNode
 /** Adapter-owned applicability, not an alternative definition of Core continuity. */
 enum class AdapterContinuityEndpointScope {
     /** Producer and consumer occur once; the consumer retains every producer branch. */
-    CONDITION_SCOPED_SINGLE_SOURCE_WORKSPACE
+    CONDITION_SCOPED_SINGLE_SOURCE_WORKSPACE,
+    /** A declared output field feeds one input after normal completion in the same lexical block. */
+    SEQUENTIAL_SINGLE_SOURCE_VALUE
 }
 
 /** Bounded continuity evidence supplied explicitly by a concrete adapter. */
@@ -30,14 +32,19 @@ data class AdapterContinuityScopedSupport(
     val channel: String,
     val endpointScope: AdapterContinuityEndpointScope,
     val evidenceReferences: List<String>,
-    val limitations: List<String>
+    val limitations: List<String>,
+    val targetInput: String? = null
 ) {
     val identity: String = listOf(
         target, family.name, semantic, sourceAction, targetAction, channel,
         endpointScope.name
-    ).joinToString("|")
+    ).plus(listOfNotNull(targetInput)).joinToString("|")
 
     init {
+        require((endpointScope == AdapterContinuityEndpointScope.SEQUENTIAL_SINGLE_SOURCE_VALUE) == (targetInput != null)) {
+            "A sequential value contract must identify its consumer input."
+        }
+        require(targetInput == null || Regex("[A-Za-z_][A-Za-z0-9_]*").matches(targetInput))
         require(target.isNotBlank()) { "Scoped continuity support target must not be blank." }
         require(semantic in AdapterContinuitySemanticContract.byFamily.getValue(family)) {
             "Scoped continuity semantic '$semantic' does not belong to family '$family'."
@@ -91,7 +98,9 @@ object AdapterContinuityScopedSupportAuthority {
                 declaration.semantic == requirement.semantic &&
                 declaration.sourceAction == sourceAction &&
                 declaration.targetAction == targetAction &&
-                declaration.channel == requirement.channel &&
+                (declaration.channel == requirement.channel ||
+                    declaration.endpointScope == AdapterContinuityEndpointScope.SEQUENTIAL_SINGLE_SOURCE_VALUE &&
+                    source.resultName != null && requirement.channel in setOf(source.resultName, "${source.resultName}.${declaration.channel}")) &&
                 when (declaration.endpointScope) {
                     AdapterContinuityEndpointScope.CONDITION_SCOPED_SINGLE_SOURCE_WORKSPACE ->
                         requirement.relationKind == PlanDependencyKind.WORKSPACE &&
@@ -101,7 +110,35 @@ object AdapterContinuityScopedSupportAuthority {
                             plan.dependencyRelations.count {
                                 it.kind == PlanDependencyKind.WORKSPACE && it.targetNodeId == consumer.id
                             } == 1
+                    AdapterContinuityEndpointScope.SEQUENTIAL_SINGLE_SOURCE_VALUE -> {
+                        val positions = plan.nodes.sequentialTaskPositions()
+                        val from = positions[source.id]; val to = positions[consumer.id]
+                        requirement.relationKind == PlanDependencyKind.VALUE && from != null && to != null &&
+                            from.first == to.first && from.second < to.second && source.id in consumer.dependsOn &&
+                            source.resultName != null && consumer.params[declaration.targetInput] ==
+                            "${source.resultName}.${declaration.channel}" &&
+                            plan.dependencyRelations.count { it.kind == PlanDependencyKind.VALUE && it.targetNodeId == consumer.id } == 1
+                    }
                 }
+        }
+    }
+}
+
+private fun List<PlanNode>.sequentialTaskPositions(path: List<String> = emptyList()): Map<String, Pair<List<String>, Int>> = buildMap {
+    this@sequentialTaskPositions.forEachIndexed { index, node ->
+        fun block(name: String, nodes: List<PlanNode>) { putAll(nodes.sequentialTaskPositions(path + node.id + name)) }
+        when (node) {
+            is TaskNode -> put(node.id, path to index)
+            is TryPlanNode -> { block("body", node.body); block("handler", node.errorHandler) }
+            is ConditionNode -> { block("then", node.then); block("otherwise", node.otherwise) }
+            is RetryGroupNode -> block("retry", node.body)
+            is LoopNode -> block("loop", node.body)
+            is MatchPlanNode -> {
+                node.cases.forEachIndexed { i, branch -> block("case$i", branch.steps) }
+                block("default", node.defaultSteps); block("error", node.errorCase)
+            }
+            is ParallelGroupNode -> node.branches.forEachIndexed { i, branch -> block("branch$i", branch.steps) }
+            is ApprovalNode, is DataOpNode, is ControlNode -> Unit
         }
     }
 }

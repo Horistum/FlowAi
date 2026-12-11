@@ -232,6 +232,16 @@ class StagedProviderTests(unittest.TestCase):
             with self.subTest(invented=invented), self.assertRaises(ValueError):
                 details.reply({"s1": {"recipient": {"quote": invented}}})
 
+    def test_followup_answers_preserve_the_current_operand_question(self):
+        self.payload["input"]["userAnswers"] = [{"question": "Which team?", "answer": "Use team bravo."}]
+        dialogue = StagedDialogue(self.payload)
+        question = "Which source field receives the returned record?"
+        messages = dialogue.conversation("Extract the requested argument.", goal=question)
+        self.assertEqual(question, messages[-1]["content"])
+        self.assertIn(self.payload["input"]["request"]["userText"], messages[1]["content"])
+        self.assertEqual({"role": "user", "content": "Use team bravo."}, messages[-2])
+        self.assertEqual("Use team bravo.", dialogue.conversation("Review the whole request.")[-1]["content"])
+
     def test_retry_bounds_and_local_outputs(self):
         outline = {"manual": False, "body": [
             {"retry": [self.body[0]], "maxAttempts": 3, "delaySeconds": 7}, self.body[-1]]}
@@ -483,7 +493,8 @@ class StagedProviderTests(unittest.TestCase):
         selected = {"c1": clause("READ"), "c2": clause(on_failure=[
             {"at": "3:alert", "do": "NOTICE"}, {"at": "4:duty.", "do": "NOTICE"}])}
         review = reader.next(selected)
-        self.assertEqual("duty", review.messages()[-1]["content"])
+        self.assertEqual("duty", review.messages()[-2]["content"])
+        self.assertEqual("On failure alert duty.", json.loads(review.messages()[-1]["content"])["sentence"])
         with self.assertRaisesRegex(ValueError, "owning this control"):
             reader.next(selected).next({"occurrences": 0})
         layout = review.next({"occurrences": 1})

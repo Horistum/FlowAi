@@ -1,4 +1,6 @@
 org/flowlang/generators/JenkinsGroovyExpr.kt
+org/flowlang/targets/builtin/JenkinsDataProjectionScope.kt
+org/flowlang/targets/builtin/JenkinsDataValueScope.kt
 org/flowlang/targets/builtin/JenkinsImageBuildProjectionValues.kt
 org/flowlang/targets/builtin/JenkinsLoopProjectionScope.kt
 org/flowlang/targets/builtin/JenkinsManifestGenerator.kt

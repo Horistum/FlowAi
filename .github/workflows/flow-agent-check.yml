@@ -31,6 +31,9 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
 
+      - name: Install Runtime Observation Parser
+        run: python3 -m pip install PyYAML==6.0.3
+
       - name: Test Flow Agent Tooling
         run: python3 -m unittest discover -s tools/tests -p 'test_*.py'
 
@@ -187,6 +190,9 @@ jobs:
         run: |
           chmod +x ./gradlew
           mkdir -p ci-logs
+
+      - name: Install Runtime Observation Parser
+        run: python3 -m pip install PyYAML==6.0.3
 
       - name: Test Flow Agent Tooling
         run: python3 -m unittest discover -s tools/tests -p 'test_*.py'
@@ -387,6 +393,9 @@ jobs:
         run: |
           chmod +x ./gradlew
           mkdir -p ci-logs
+
+      - name: Install Runtime Observation Parser
+        run: python3 -m pip install PyYAML==6.0.3
 
       - name: Test Flow Agent Tooling
         run: python3 -m unittest discover -s tools/tests -p 'test_*.py'
