@@ -1,6 +1,7 @@
 package org.flowlang.conformance
 
 import java.io.File
+import org.flowlang.io.FlowRepository
 import org.flowlang.serialization.FlowYaml
 
 /**
@@ -30,7 +31,7 @@ data class ConformanceSuiteInventory(
         const val PATH = "standard/conformance/pre-closure-check-inventory.yaml"
         private val TOP_LEVEL_KEYS = setOf("version", "closureCheck", "preClosureChecks")
 
-        fun load(rootDir: File = File(".")): ConformanceSuiteInventory {
+        fun load(rootDir: File = FlowRepository.root()): ConformanceSuiteInventory {
             val file = File(rootDir, PATH)
             require(file.isFile) { "Conformance suite inventory is missing: ${file.path}" }
             val document = FlowYaml.readMap(file)

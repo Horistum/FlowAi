@@ -109,14 +109,14 @@ internal class CliReleaseHonestyChecks(
             val workspace = java.nio.file.Files.createTempDirectory("release-publication-gate-").toFile()
             try {
                 val destination = File(workspace, "published")
-                val failure = runCatching {
+                val rejected = rejects<IllegalStateException>("injected release verification rejection") {
                     org.flowlang.artifacts.AtomicArtifactWriter().publish(destination, mapOf(
                         "base.txt" to org.flowlang.artifacts.ArtifactContent.encode("base.txt", "verified base"))) { staged ->
                         require(File(staged.directory, "base.txt").isFile)
                         error("injected release verification rejection")
                     }
                 }
-                require(failure.isFailure && !destination.exists() && workspace.listFiles()!!.isEmpty()) {
+                require(rejected && !destination.exists() && workspace.listFiles()!!.isEmpty()) {
                     "Rejected staged release verification left a published or partial bundle."
                 }
                 require("assembly.publish(outputDir, readStandardDirectories())" in releaseAssembly &&

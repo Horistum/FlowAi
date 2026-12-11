@@ -14,16 +14,16 @@ internal class AtomicPublicationConformanceChecks {
             val report = ArtifactPublicationVerifier().verify(destination, receipt.manifest)
             require(report.publication!!.coveredFiles.single().sizeBytes == File(destination, "result.txt").length())
             File(destination, "result.txt").appendText("changed")
-            require(runCatching { ArtifactPublicationVerifier().verify(destination) }.isFailure)
+            require(rejects<IllegalArgumentException>("Publication bytes or validation differ") { ArtifactPublicationVerifier().verify(destination) })
         },
         check("architecture-recovery.artifacts.failed-preparation-never-publishes") { root ->
             val destination = File(root, "published")
-            require(runCatching {
+            require(rejects<IllegalStateException>("Injected validation failure") {
                 AtomicArtifactWriter().publish(destination, mapOf("result.txt" to ArtifactContent.encode("result.txt", "actual bytes"))) {
                     require(File(it.directory, "result.txt").isFile)
                     error("Injected validation failure")
                 }
-            }.isFailure)
+            })
             require(!destination.exists() && root.listFiles()!!.isEmpty())
         }
     )

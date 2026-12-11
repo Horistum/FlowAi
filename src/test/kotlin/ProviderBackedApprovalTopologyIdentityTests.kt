@@ -33,6 +33,8 @@ import org.flowlang.intent.IntentWorkflowKind
 import org.flowlang.intent.StandardCapability
 import org.flowlang.planner.ApprovalNode
 import org.flowlang.planner.ExecutionPlan
+import org.flowlang.planner.ExpressionRenderer
+import org.flowlang.ast.StringLiteralNode
 import org.flowlang.targets.builtin.BuiltInNativeProjectionCatalogs
 import org.flowlang.targets.builtin.GitHubActionsManifestGenerator
 import org.flowlang.targets.builtin.GitHubActionsManifestRenderer
@@ -64,6 +66,15 @@ class ProviderBackedApprovalTopologyIdentityTests {
 
         val rendered = JenkinsManifestRenderer().render(manifest)
         assertTrue(rendered.contains("input message: 'Approve production release'"))
+    }
+
+    @Test
+    fun nativeApprovalReceivesLiteralDisplayTextFromTheCanonicalEncoding() {
+        val display = "Review \"invoice\"\nPath C:\\new\\test\tconfirmed"
+        val encoded = ExpressionRenderer.approvalMessage(StringLiteralNode(value = display))
+        val node = ApprovalNode(id = "review", message = encoded)
+        val payload = assertNotNull(JenkinsManifestGenerator().nativeProjectionCatalog.compileApproval(node))
+        assertEquals(display, payload.bindings.getValue("message").value)
     }
 
     @Test

@@ -9,30 +9,31 @@ internal class StrictContractConformanceChecks {
     data class Probe(val name: String = "accepted", val enabled: Boolean = true)
     fun checks(): List<ConformanceCheck> = listOf(
         check(STRICT) {
-            val readers: List<(String) -> Probe> = listOf(
-                { FlowYaml.read(it, Probe::class.java) }, { FlowYaml.readStrict(it, Probe::class.java) },
-                { FlowJson.read(it, Probe::class.java) })
-            readers.all { read ->
-                read("""{"name":"accepted","enabled":false}""") == Probe("accepted", false) &&
-                    listOf("""{"unknown":true}""", """{"enabled":"false"}""", """{"enabled":null}""",
-                        """{"name":"a","name":"b"}""", "{} {}", "null").all { runCatching { read(it) }.isFailure }
-            }
+            val yamlReaders: List<(String) -> Probe> = listOf(
+                { FlowYaml.read(it, Probe::class.java) }, { FlowYaml.readStrict(it, Probe::class.java) })
+            val valid = """{"name":"accepted","enabled":false}"""
+            val invalid = listOf("""{"unknown":true}""", """{"enabled":"false"}""", """{"enabled":null}""",
+                """{"name":"a","name":"b"}""", "{} {}", "null")
+            yamlReaders.all { read ->
+                read(valid) == Probe("accepted", false) && invalid.all { rejects<FlowYamlException> { read(it) } }
+            } && FlowJson.read(valid, Probe::class.java) == Probe("accepted", false) &&
+                invalid.all { text -> rejects<FlowJsonException> { FlowJson.read(text, Probe::class.java) } }
         },
         check(MAPS) {
             val valid = """{"a":{"id":1},"b":{"id":2}}"""
             FlowYaml.readMap(valid).size == 2 && FlowJson.readTree(valid).size() == 2 &&
                 listOf("""{"a":1,"a":2}""", """{"a":{"id":1,"id":2}}""", "{} {}").all { text ->
-                    runCatching { FlowYaml.readMap(text) }.isFailure && runCatching { FlowJson.readTree(text) }.isFailure
-                } && runCatching { FlowYaml.readMap("{}\n---\n{}") }.isFailure
+                    rejects<FlowYamlException> { FlowYaml.readMap(text) } && rejects<FlowJsonException> { FlowJson.readTree(text) }
+                } && rejects<FlowYamlException> { FlowYaml.readMap("{}\n---\n{}") }
         },
         check(BOUNDS) {
             val valid = "{\"value\":[[1]]}"
             val deep = "{\"value\":" + "[".repeat(ContractReadLimits.MAX_DEPTH + 1) + "1" +
                 "]".repeat(ContractReadLimits.MAX_DEPTH + 1) + "}"
             FlowYaml.readMap(valid).isNotEmpty() && FlowJson.readTree(valid).size() == 1 &&
-                runCatching { FlowYaml.readMap(deep) }.isFailure &&
-                runCatching { FlowJson.readTree(deep) }.isFailure &&
-                runCatching { FlowYaml.readMap("first: &x safe\nsecond: *x") }.isFailure &&
+                rejects<FlowYamlException> { FlowYaml.readMap(deep) } &&
+                rejects<FlowJsonException> { FlowJson.readTree(deep) } &&
+                rejects<FlowYamlException> { FlowYaml.readMap("first: &x safe\nsecond: *x") } &&
                 FlowYaml.readMap("value: '*literal'")["value"] == "*literal"
         },
         check(VOCABULARY) {
@@ -54,8 +55,8 @@ internal class StrictContractConformanceChecks {
             """.trimIndent()
             IntentYamlLoader.loadText(intent).name == "strict-probe" &&
                 CanonicalModuleLoader.loadText(module).name == "strict-probe" &&
-                runCatching { IntentYamlLoader.loadText(intent + "\nunknown: true") }.isFailure &&
-                runCatching { CanonicalModuleLoader.loadText(module + "\nunknown: true") }.isFailure
+                rejects<org.flowlang.intent.IntentSourceException>("UNKNOWN_INTENT_FIELD") { IntentYamlLoader.loadText(intent + "\nunknown: true") } &&
+                rejects<CanonicalModuleLoader.ContractException> { CanonicalModuleLoader.loadText(module + "\nunknown: true") }
         }
     )
 

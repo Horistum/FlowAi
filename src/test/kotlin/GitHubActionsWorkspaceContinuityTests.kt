@@ -38,7 +38,7 @@ class GitHubActionsWorkspaceContinuityTests {
 
         val report = ReferenceAdapterEvidence.scopedSupportIntegrity(root).analyze()
         assertEquals("PASS", report.status, report.findings.joinToString { "${it.code}:${it.message}" })
-        assertEquals(1, report.declarationCount)
+        assertEquals(2, report.declarationCount)
         assertTrue(scope.evidenceReferences.any { it.startsWith("src/main/") })
         assertTrue(scope.evidenceReferences.any { it.startsWith("src/test/") })
         assertTrue(scope.evidenceReferences.any { it.endsWith("github-actions.executable.yaml") })

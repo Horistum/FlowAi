@@ -12,6 +12,7 @@ import org.flowlang.core.FlowAvailabilityAnalysis
 import org.flowlang.core.FlowAvailabilityAnalyzer
 import org.flowlang.core.FlowAvailabilityState
 import org.flowlang.core.FlowMergeContract
+import org.flowlang.core.FlowAvailabilityBudget
 import org.flowlang.core.FlowProducerIdentity
 import org.flowlang.core.FlowStatementPath
 import org.flowlang.core.FlowWorkflowIdentity
@@ -73,7 +74,9 @@ class FlowPlanner(registry: ModuleCatalog) {
         document: FlowDocument,
         availability: FlowAvailabilityAnalysis,
         workflowIdentity: FlowWorkflowIdentity = FlowWorkflowIdentity.Main,
-        nodeIdNamespace: String? = null
+        nodeIdNamespace: String? = null,
+        approvalGates: Map<ActionNode, ApproveNode> = emptyMap(),
+        continuityBudget: FlowAvailabilityBudget = FlowAvailabilityBudget()
     ): FlowPlanningResult {
         document.flow.input.forEach(InputApprovalValueSupport::requireSupported)
         GlobalVariableInitializerSupport.requireSupported(document)
@@ -81,7 +84,9 @@ class FlowPlanner(registry: ModuleCatalog) {
         val ctx = Ctx(
             inputNames = document.flow.input.map { it.name }.toSet(),
             systems = document.flow.systems.associateBy { it.name },
-            nodeIdNamespace = nodeIdNamespace
+            nodeIdNamespace = nodeIdNamespace,
+            approvalGates = approvalGates,
+            continuityBudget = continuityBudget
         )
         val nodes = planStatements(document.flow.steps, ctx, availability) { index ->
             FlowStatementPath.flowStep(index, workflowIdentity)
@@ -315,7 +320,8 @@ class FlowPlanner(registry: ModuleCatalog) {
             ctx.registerProducer(availability.producerAt(path, statement.name), id)
             ControlNode(id, "Set", "${statement.name} = ${ExpressionRenderer.render(statement.value)}")
         }
-        is FailNode -> ControlNode(ctx.id("fail"), "Fail", ExpressionRenderer.render(statement.message))
+        is FailNode -> if (statement.rethrowCaughtFailure) ControlNode(ctx.id("rethrow"), "RethrowCaughtFailure")
+            else ControlNode(ctx.id("fail"), "Fail", ExpressionRenderer.render(statement.message))
         is SkipNode -> ControlNode(ctx.id("skip"), "Skip", ExpressionRenderer.render(statement.message))
         is ExpectNode -> ControlNode(
             ctx.id("expect"),
@@ -374,6 +380,7 @@ class FlowPlanner(registry: ModuleCatalog) {
             ctx.resolveOrderingProducer(availability, path, binding)
         }.distinct()
         val id = ctx.id("approve")
+        ctx.approvalIds[approval] = id
         ctx.dependencyRelations += explicitDependencies.map { sourceNodeId ->
             PlanDependencyRelation(
                 sourceNodeId = sourceNodeId,
@@ -392,7 +399,7 @@ class FlowPlanner(registry: ModuleCatalog) {
         return ApprovalNode(
             id = id,
             mode = approval.mode,
-            message = approval.params["message"]?.let(ExpressionRenderer::render)?.removeSurrounding("\""),
+            message = approval.params["message"]?.let(ExpressionRenderer::approvalMessage),
             resultName = approval.result?.name,
             sourceId = approval.sourceId,
             sourceDescription = approval.sourceDescription,
@@ -424,9 +431,10 @@ class FlowPlanner(registry: ModuleCatalog) {
                 DataDependency(sourceNodeId, binding)
             }
         }.distinct()
-        val explicitDependencies = action.dependsOn.mapNotNull { binding ->
+        val safetyGate = ctx.approvalGates[action]?.let { gate -> ctx.approvalIds.getValue(gate) }
+        val explicitDependencies = (action.dependsOn.mapNotNull { binding ->
             ctx.resolveOrderingProducer(availability, path, binding)
-        }.distinct()
+        } + listOfNotNull(safetyGate)).distinct()
         // Match the declared-ordering then data-ordering relation projection below.
         // Both describe the same prerequisite set; divergent list order used to reject
         // valid plans when value binding names sorted differently from declared gates.
@@ -435,7 +443,9 @@ class FlowPlanner(registry: ModuleCatalog) {
             .filter { it != id }
 
         val continuityRelations = contract.continuity.requires.map { requirement ->
-            ctx.resolveContinuityRequirement(id, dependencies, requirement, action.module, action.action)
+            ctx.continuityBudget.visit(path, action.sourceLocation) {
+                ctx.resolveContinuityRequirement(id, dependencies, requirement, action.module, action.action)
+            }
         }
         val declaredOrderingRelations = explicitDependencies
             .filter { it != id }
@@ -607,8 +617,11 @@ class FlowPlanner(registry: ModuleCatalog) {
     private class Ctx(
         val inputNames: Set<String>,
         val systems: Map<String, SystemNode> = emptyMap(),
-        nodeIdNamespace: String? = null
+        nodeIdNamespace: String? = null,
+        val approvalGates: Map<ActionNode, ApproveNode>,
+        val continuityBudget: FlowAvailabilityBudget
     ) {
+        val approvalIds = java.util.IdentityHashMap<ApproveNode, String>()
         private val encodedNodeIdNamespace = nodeIdNamespace?.let { value ->
             Base64.getUrlEncoder().withoutPadding()
                 .encodeToString(value.toByteArray(StandardCharsets.UTF_8))
@@ -710,9 +723,15 @@ class FlowPlanner(registry: ModuleCatalog) {
             module: String,
             action: String
         ): PlanDependencyRelation {
-            val matches = dependencies.flatMap { dependency ->
-                findProviders(dependency, requirement, linkedSetOf())
-            }.distinctBy { it.providerNodeId }
+            val providers = mutableMapOf<String, List<ContinuityPath>>()
+            val unique = linkedMapOf<String, ContinuityPath>()
+            for (dependency in dependencies) {
+                for (path in findProviders(dependency, requirement, providers)) {
+                    continuityBudget.work()
+                    unique.putIfAbsent(path.providerNodeId, path)
+                }
+            }
+            val matches = unique.values
             val evidenceReference = "$module.$action.continuity.requires.${requirement.kind.name.lowercase()}.${requirement.name}"
             return when (matches.size) {
                 1 -> PlanDependencyRelation(
@@ -723,7 +742,7 @@ class FlowPlanner(registry: ModuleCatalog) {
                     stateLifetime = requirement.effectiveStateLifetime,
                     evidence = PlanDependencyEvidence.MODULE_CONTRACT,
                     resolution = PlanDependencyResolution.RESOLVED,
-                    path = matches.single().path + targetNodeId,
+                    path = matches.single().routeTo(targetNodeId),
                     evidenceReference = evidenceReference
                 )
                 0 -> PlanDependencyRelation(
@@ -751,35 +770,71 @@ class FlowPlanner(registry: ModuleCatalog) {
         private fun findProviders(
             nodeId: String,
             requirement: ContinuityChannel,
-            visited: LinkedHashSet<String>
+            cache: MutableMap<String, List<ContinuityPath>>
         ): List<ContinuityPath> {
-            if (!visited.add(nodeId)) return emptyList()
-            mergeDependencies[nodeId]?.let { sources ->
-                if (requirement.kind != ContinuityKind.VALUE) return emptyList()
-                val bySource = sources.map { source ->
-                    findProviders(source, requirement, LinkedHashSet(visited))
-                }
-                if (bySource.any(List<ContinuityPath>::isEmpty)) return emptyList()
-                if (bySource.all { it.size == 1 }) {
-                    return listOf(ContinuityPath(nodeId, listOf(nodeId)))
-                }
-                return bySource.flatten().distinctBy(ContinuityPath::providerNodeId)
+            cache[nodeId]?.let { return it }
+            // Only already planned predecessors participate. Postorder traversal keeps long chains off the JVM stack.
+            fun predecessors(id: String): List<String> {
+                val merge = mergeDependencies[id]
+                if (merge != null) return if (requirement.kind == ContinuityKind.VALUE) merge else emptyList()
+                val continuity = taskContinuity[id] ?: return emptyList()
+                if (continuity.provides.any { it.satisfies(requirement) }) return emptyList()
+                return if (continuity.preserves.any { it.satisfies(requirement) }) taskDependencies[id].orEmpty() else emptyList()
             }
-            val continuity = taskContinuity[nodeId] ?: return emptyList()
-            if (continuity.provides.any { it.satisfies(requirement) }) {
-                return listOf(ContinuityPath(nodeId, listOf(nodeId)))
+            val pending = ArrayDeque<Pair<String, Iterator<String>>>()
+            val active = mutableSetOf<String>()
+            fun enter(id: String) {
+                continuityBudget.work()
+                check(active.add(id)) { "Cyclic continuity dependency at '$id'." }
+                pending.addLast(id to predecessors(id).iterator())
             }
-            if (continuity.preserves.none { it.satisfies(requirement) }) return emptyList()
-            return taskDependencies[nodeId].orEmpty().flatMap { dependency ->
-                findProviders(dependency, requirement, LinkedHashSet(visited)).map { providerPath ->
-                    providerPath.copy(path = providerPath.path + nodeId)
+            enter(nodeId)
+            while (pending.isNotEmpty()) {
+                val (id, children) = pending.last()
+                if (children.hasNext()) {
+                    continuityBudget.work()
+                    val child = children.next()
+                    if (child !in cache) enter(child)
+                    continue
                 }
+                val sources = predecessors(id)
+                val merge = id in mergeDependencies
+                cache[id] = when {
+                    merge && (sources.isEmpty() || sources.any { cache.getValue(it).isEmpty() }) -> emptyList()
+                    merge && sources.all { cache.getValue(it).size == 1 } -> listOf(ContinuityPath(id, id))
+                    !merge && taskContinuity[id]?.provides?.any { it.satisfies(requirement) } == true -> listOf(ContinuityPath(id, id))
+                    else -> {
+                        val unique = linkedMapOf<String, ContinuityPath>()
+                        for (source in sources) {
+                            for (path in cache.getValue(source)) {
+                                continuityBudget.work()
+                                unique.getOrPut(path.providerNodeId) {
+                                    if (merge) path else ContinuityPath(path.providerNodeId, id, path)
+                                }
+                            }
+                        }
+                        unique.values.toList()
+                    }
+                }
+                active.remove(id)
+                pending.removeLast()
             }
+            return cache.getValue(nodeId)
         }
 
         private data class OutputCandidate(val output: PlanOutput, val producer: FlowProducerIdentity)
 
-        private data class ContinuityPath(val providerNodeId: String, val path: List<String>)
+        private class ContinuityPath(val providerNodeId: String, val node: String, val previous: ContinuityPath? = null) {
+            fun routeTo(target: String): List<String> = buildList {
+                add(target)
+                var current: ContinuityPath? = this@ContinuityPath
+                while (current != null) {
+                    add(current.node)
+                    current = current.previous
+                }
+                reverse()
+            }
+        }
     }
 }
 

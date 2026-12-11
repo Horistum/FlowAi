@@ -1,12 +1,10 @@
 package org.flowlang.frontend.ai
 
-import org.flowlang.ast.*
 import org.flowlang.compiler.*
 import org.flowlang.core.FlowAvailabilityLimits
 import org.flowlang.effects.EffectOperation
 import org.flowlang.effects.EffectDomain
 import org.flowlang.intent.StandardCapability
-import org.flowlang.parser.ExpressionParser
 
 /** Structural obligations over the authorized graph; never a recovery executor or runtime-success claim. */
 internal class RecoveryFidelityEvaluator(private val graph: CanonicalExecutionGraph) {
@@ -29,11 +27,10 @@ internal class RecoveryFidelityEvaluator(private val graph: CanonicalExecutionGr
                 selector.workflow != null && workflows.getValue(node.workflow).name != selector.workflow) return@filter false
             var uncertain = false
             for ((key, expected) in selector.parameters) {
-                val source = node.semantics.parameters[key] ?: return@filter false
-                when (val expression = runCatching { ExpressionParser.parseSource(source) }.getOrNull()) {
-                    is StringLiteralNode -> if (expression.value != expected) return@filter false
-                    is NumberLiteralNode, is BooleanLiteralNode, is NullLiteralNode -> return@filter false
-                    else -> uncertain = true
+                when (node.matchTextParameter(key, expected)) {
+                    TextParameterMatch.MATCH -> Unit
+                    TextParameterMatch.DYNAMIC -> uncertain = true
+                    else -> return@filter false
                 }
             }
             if (uncertain) dynamic = true
@@ -111,11 +108,13 @@ internal class RecoveryFidelityEvaluator(private val graph: CanonicalExecutionGr
         if (parents[region.id] != null || region.id !in workflow.rootNodeIds || workflow.failurePolicy.handler != null) review()
         val actualProtected = operations(region.bodyNodeIds, true)
         val last = region.errorHandlerNodeIds.lastOrNull()?.let(nodes::getValue)
-        val hasFail = last is CanonicalControlOperationNode && last.operation == CanonicalControlOperationKind.FAIL
+        val propagates = last is CanonicalControlOperationNode &&
+            last.operation == CanonicalControlOperationKind.RETHROW_CAUGHT_FAILURE
+        val hasFail = propagates || last is CanonicalControlOperationNode && last.operation == CanonicalControlOperationKind.FAIL
         val actualHandler = operations(if (hasFail) region.errorHandlerNodeIds.dropLast(1) else region.errorHandlerNodeIds, true)
         if (actualHandler.any { "error" in nodes.getValue(it).semantics.outputs }) review()
         val dispositionMatches = when (check.disposition) {
-            RequiredFailureDisposition.PROPAGATE -> hasFail && (last as CanonicalControlOperationNode).detail == "error"
+            RequiredFailureDisposition.PROPAGATE -> propagates
             RequiredFailureDisposition.RECOVER -> !hasFail
         }
         return actualProtected == protected && actualHandler == handler && dispositionMatches

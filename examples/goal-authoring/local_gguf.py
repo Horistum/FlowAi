@@ -24,6 +24,9 @@ class ExampleModel(NamedTuple):
 
 
 EXAMPLES = {
+    "qwen3.5-9b": ExampleModel("Qwen3.5-9B-Q4_K_M.gguf",
+        "https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/3885219b6810b007914f3a7950a8d1b469d598a5/Qwen3.5-9B-Q4_K_M.gguf",
+        5_680_522_464, "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8"),
     "qwen3.5-2b": ExampleModel("Qwen3.5-2B-Q4_K_M.gguf",
         "https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/f6d5376be1edb4d416d56da11e5397a961aca8ae/Qwen3.5-2B-Q4_K_M.gguf",
         1_280_835_840, "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223"),
@@ -106,19 +109,19 @@ def configure(args):
     version_label = "llama-cpp-python/" + backend
     profile = args.profile or ("operations" if args.download_example else "full")
     if profile != "full":
-        argv.extend(["--profile", profile])
+        argv.extend(["--profile", "composed-v2" if profile == "composed" else profile])
         version_label += "/" + {"operations": "operations-v2", "bindings": "bindings-v2",
-                                "bindings-v3": "bindings-v3", "staged": "staged-v4.3"}[profile]
+                                "bindings-v3": "bindings-v3", "staged": "staged-v6.3", "composed": "composed-v2"}[profile]
     config = {"formatVersion": 1,
               "provider": {"id": "local-gguf", "model": model_id, "version": version_label,
                            "evidenceKind": "live", "credentialEnv": [],
                            "argv": argv},
               "compiler": {"argv": [str(compiler)], "commit": commit, "contracts": str(root)},
-              "budget": {"maxInputTokensPerCall": 150000, "maxOutputTokensPerCall": 2048,
-                         "maxCalls": 3, "maxRepairs": 1, "maxTotalTokens": 456144,
+              "budget": {"maxInputTokensPerCall": 150000, "maxOutputTokensPerCall": 4096 if profile == "composed" else 2048,
+                         "maxCalls": 3, "maxRepairs": 1, "maxTotalTokens": 462288 if profile == "composed" else 456144,
                          "inputMicrousdPerMillionTokens": 0, "outputMicrousdPerMillionTokens": 0,
-                         "maxCostMicrousd": 0, "timeoutSeconds": 900}}
-    if profile in ("full", "bindings", "bindings-v3", "staged"):
+                         "maxCostMicrousd": 0, "timeoutSeconds": 1500 if profile == "composed" else 900}}
+    if profile in ("full", "bindings", "bindings-v3", "staged", "composed"):
         config["provider"]["includeModuleBindings"] = True
     payload = json.dumps(config, indent=2) + "\n"
     args.out.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -389,10 +392,10 @@ def authored_profile(profile, inputs):
         return profile
     scope = inputs.get("infrastructureScope")
     if scope:
-        if profile in ("operations", "staged") and any(step.get("regionPath") for step in scope.get("operations", [scope])):
+        if profile in ("operations", "staged", "composed", "composed-v2") and any(step.get("regionPath") for step in scope.get("operations", [scope])):
             return "full"
         return "source"
-    if profile == "staged" and ("sourceOperation" in inputs or "sourceSequence" in inputs):
+    if profile in ("staged", "composed", "composed-v2") and ("sourceOperation" in inputs or "sourceSequence" in inputs):
         from operations_profile import bound_choices
         operations = inputs["sourceSequence"] if "sourceSequence" in inputs else [inputs["sourceOperation"]]
         catalog = {row["capability"]: row for row in inputs["capabilityCatalog"]}
@@ -406,9 +409,9 @@ def authored_profile(profile, inputs):
     return profile
 
 
-def staged_completion(llm, payload, output_tokens=2048):
+def staged_completion(llm, payload, output_tokens=2048, *, stop_only=()):
     from llama_cpp import LlamaGrammar
-    from staged_profile import (ClauseCorrection, ClauseSelection, InvalidClauseDecision, MAX_STATEMENTS,
+    from staged_profile import (ClauseSelection, InvalidClauseDecision, MAX_STATEMENTS,
                                 OperationFields, SlotArguments, StagedDialogue, terminal)
 
     outline = StagedDialogue(payload)
@@ -440,15 +443,21 @@ def staged_completion(llm, payload, output_tokens=2048):
                             "constructed the Intent from those decisions. Confidence is unmeasured."]
                     return result, usage, answer["id"]
             else:
-                if result := terminal(value, outline.arguments.texts):
+                if result := terminal(value, (*outline.arguments.texts, *clauses.clauses.values())):
                     return result, usage, answer["id"]
                 if dialogue is clauses:
+                    # The source review identified these as intrinsic failure disposition only.
+                    if stop_only and isinstance(value, dict) and value.keys() == clauses.clauses.keys():
+                        value = {key: ({"actions": [], "onFailure": [], "controls": []} if key in stop_only else row)
+                                 for key, row in value.items()}
                     try:
                         dialogue = clauses.next(value)
                     except InvalidClauseDecision as error:
-                        dialogue = ClauseCorrection(clauses, value, error)
+                        dialogue = clauses.repair(value, error)
                 else:
                     dialogue = outline.details(value) if dialogue is outline else dialogue.next(value)
+                if isinstance(dialogue, dict) and dialogue.get("kind") == "clarify":
+                    return dialogue, usage, answer["id"]
                 if isinstance(dialogue, OperationFields):
                     dialogue = SlotArguments(dialogue)
         except ValueError as error:
@@ -458,6 +467,81 @@ def staged_completion(llm, payload, output_tokens=2048):
                     "before binding the operation arguments."}, usage, answer["id"]
 
 
+def structured_workflow_completion(llm, payload, output_tokens=2048):
+    """Choose the first decoder from the requested control flow and share one bounded allowance."""
+    from staged_profile import ClauseSelection, MAX_STATEMENTS, StagedDialogue
+    from llama_cpp import LlamaGrammar
+    from workflow_draft import WorkflowDraft
+    from workflow_source_review import confirm_optional_text, review_failure_scope
+
+    outline = StagedDialogue(payload)
+    clauses = ClauseSelection(outline)
+    if not 1 < len(clauses.clauses) <= min(MAX_STATEMENTS, output_tokens):
+        return staged_completion(llm, payload, output_tokens)
+    draft = WorkflowDraft(outline)
+    scope_grammar = LlamaGrammar.from_json_schema(json.dumps(draft.scope_schema()), verbose=False)
+    allowance = output_tokens // 2
+    if allowance < 64:
+        return staged_completion(llm, payload, output_tokens)
+    scope = llm.create_chat_completion(draft.scope_messages(), grammar=scope_grammar, temperature=0,
+                                       seed=42, max_tokens=min(128, allowance))
+    usage = {key: scope["usage"][key] for key in ("prompt_tokens", "completion_tokens")}
+    scope_choice = scope["choices"][0]
+    stop_only = set()
+    try:
+        if scope_choice["finish_reason"] != "stop":
+            raise ValueError("Incomplete workflow scope.")
+        flags = json.loads(scope_choice["message"]["content"])
+        if isinstance(flags, dict) and flags.get("failureHandler") is True:
+            flags["failureHandler"], stop_only = review_failure_scope(llm, clauses, usage, allowance)
+        draft.select_scope(flags)
+    except ValueError:
+        allowance = 0
+    tried_sequence = bool(allowance) and not draft.controls
+    if tried_sequence:
+        reserved = (output_tokens - usage["completion_tokens"]) // 2
+        previous, earlier, previous_id = staged_completion(llm, payload, reserved, stop_only=stop_only)
+        for key in usage:
+            usage[key] += earlier[key]
+        if previous.get("kind") == "clarify" or draft.accepts_sequence(previous):
+            return confirm_optional_text(llm, draft, clauses, previous, usage, previous_id, output_tokens, clause_bound=True)
+        allowance = output_tokens
+    issue = "The model did not complete a valid workflow within the output budget."
+    messages = draft.messages()
+    grammar = LlamaGrammar.from_string(draft.grammar(), verbose=False)
+    for attempt in range(2):
+        remaining = allowance - usage["completion_tokens"]
+        if remaining < 32:
+            break
+        answer = llm.create_chat_completion(messages, grammar=grammar, temperature=0, seed=42, max_tokens=min(remaining, 512))
+        for key in usage:
+            usage[key] += answer["usage"][key]
+        choice = answer["choices"][0]
+        if choice["finish_reason"] != "stop":
+            break
+        sketch = choice["message"]["content"]
+        try:
+            result = complete_full_proposal(draft.read(sketch), payload["input"]["request"])
+            if "report" in result:
+                result["report"]["explanation"] = ["The model authored the workflow structure and operands. "
+                    "The provider validated catalog arguments and result visibility. Confidence is unmeasured."]
+            if draft.repeats_on_both_paths(result):
+                issue = "The same work appears on the normal and failure paths and needs distinct source occurrences."
+                break
+            return confirm_optional_text(llm, draft, clauses, result, usage, answer["id"], output_tokens)
+        except ValueError as error:
+            issue = str(error)
+            if attempt == 0:
+                messages = [*messages, {"role": "assistant", "content": sketch}, {"role": "user", "content":
+                    "Correct the whole draft against the original request. The reader reported: " + str(error)}]
+    if tried_sequence:
+        return {"kind": "cannot-plan", "reason": issue}, usage, previous_id
+    result, later, request_id = staged_completion(llm, payload, output_tokens - usage["completion_tokens"], stop_only=stop_only)
+    for key in usage:
+        usage[key] += later[key]
+    return confirm_optional_text(llm, draft, clauses, result, usage, request_id, output_tokens, clause_bound=True)
+
+
 def generate(model, profile):
     from llama_cpp import Llama, LlamaGrammar
     payload = json.load(sys.stdin)
@@ -465,10 +549,16 @@ def generate(model, profile):
     if payload["schema"] != "command-reasoning/v2" or payload["model"] != model_id:
         raise ValueError("Provider protocol or GGUF digest changed.")
     profile = authored_profile(profile, payload["input"])
-    llm = Llama(model_path=str(model), n_ctx=16384, n_threads=min(4, os.cpu_count() or 1),
+    llm = Llama(model_path=str(model), n_ctx=8192 if profile in ("composed", "composed-v2") else 16384, n_threads=min(4, os.cpu_count() or 1),
                 n_threads_batch=min(4, os.cpu_count() or 1), verbose=False)
-    if profile == "staged":
-        result, usage, request_id = staged_completion(llm, payload)
+    if profile == "composed-v2":
+        from catalog_author import catalog_completion
+        result, usage, request_id = catalog_completion(llm, payload, 4096)
+    elif profile == "composed":
+        from composed_profile import composed_completion
+        result, usage, request_id = composed_completion(llm, payload)
+    elif profile == "staged":
+        result, usage, request_id = structured_workflow_completion(llm, payload)
     else:
         dialogue = None
         schema = None
@@ -514,9 +604,9 @@ def main():
     setup.add_argument("--out", type=Path, default=default_config)
     inference = commands.add_parser("generate")
     inference.add_argument("model", type=Path)
-    setup.add_argument("--profile", choices=("full", "operations", "bindings", "bindings-v3", "staged"),
+    setup.add_argument("--profile", choices=("full", "operations", "bindings", "bindings-v3", "staged", "composed"),
                        help="Defaults to operations for a downloaded example and full for an existing model file")
-    inference.add_argument("--profile", choices=("full", "operations", "bindings", "bindings-v3", "staged"), default="full")
+    inference.add_argument("--profile", choices=("full", "operations", "bindings", "bindings-v3", "staged", "composed", "composed-v2"), default="full")
     args = parser.parse_args()
     try:
         if args.command == "configure":

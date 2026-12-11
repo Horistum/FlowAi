@@ -48,8 +48,8 @@ class FlowSensitiveAvailabilityTests {
         val planner = File("src/main/kotlin/org/flowlang/planner/FlowPlanner.kt").readText()
 
         assertEquals(1, Regex(Regex.escape("flowAvailabilityAnalyzer.analyze(ast)")).findAll(compiler).count())
-        assertTrue(compiler.contains("flowValidator.validate(ast, availability)"))
-        assertTrue(compiler.contains("flowPlanner.planWithProvenance(ast, availability)"))
+        assertTrue(compiler.contains("flowValidator.validate(ast, availability, approvalGates::put)"))
+        assertTrue(compiler.contains("flowPlanner.planWithProvenance(ast, availability, approvalGates = approvalGates)"))
         assertFalse(planner.contains("val results = mutableMapOf<String, String>()"))
         assertTrue(planner.contains("private val producerNodeIds = mutableMapOf<FlowProducerIdentity, String>()"))
     }

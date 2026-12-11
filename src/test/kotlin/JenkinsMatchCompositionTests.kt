@@ -97,7 +97,7 @@ class JenkinsMatchCompositionTests {
         assertEquals(TargetRenderMode.REVIEW_ONLY, TargetRenderPolicy.evaluate(review).mode)
         assertFailsWith<TargetRenderBlockedException> { provider.render(review) }
         for (body in listOf("approve manual { message: \"Decision\" }", "for item in [1] { }",
-            "retry { max: 2 delay: \"1s\" backoff: fixed } { }",
+            "retry { max: 2 delay: \"1ms\" backoff: fixed } { }",
             "match \"nested\" { when true { } when true { } }", "match \"nested\" { when enabled { } }"))
             assertFails { provider.render(manifest(source(body))) }
         val original = manifest(source(RetryCompositionFixture.checkout("child")))

@@ -1,6 +1,7 @@
 package org.flowlang.roadmap
 
 import java.io.File
+import org.flowlang.io.FlowRepository
 import org.flowlang.architecture.AuthorityResponsibilityCatalog
 import org.flowlang.serialization.FlowYaml
 
@@ -33,7 +34,7 @@ data class RoadmapStreamTransitionReport(
  * dedicated lifecycle authorities. This authority verifies completed evidence
  * only when that evidence is required to enter the next global phase.
  */
-class RoadmapStreamTransitionAuthority(private val rootDir: File = File(".")) {
+class RoadmapStreamTransitionAuthority(private val rootDir: File = FlowRepository.root()) {
     fun analyze(): RoadmapStreamTransitionReport {
         val roadmap = requiredYaml(ROADMAP_INDEX)
         val adapterRoadmap = requiredYaml(ADAPTER_ROADMAP)

@@ -1,6 +1,7 @@
 package org.flowlang.parser
 
 import org.flowlang.ast.*
+import org.flowlang.modules.SchemaTypeCompatibility
 
 /**
  * Expression parser (docs/05). Precedence (low -> high):
@@ -138,7 +139,7 @@ class ExpressionParser(
         primaryNestingDepth++
         try {
             return when (t.type) {
-                TokenType.NUMBER -> { ts.next(); NumberLiteralNode(value = t.text.toDouble(), isInteger = t.isInteger) }
+                TokenType.NUMBER -> parseNumber(ts.next())
                 TokenType.STRING -> { ts.next(); parseStringContent(t) }
                 TokenType.LBRACKET -> parseList()
                 TokenType.LBRACE -> parseMap()
@@ -149,6 +150,14 @@ class ExpressionParser(
         } finally {
             primaryNestingDepth--
         }
+    }
+
+    private fun parseNumber(token: Token): NumberLiteralNode {
+        val number: Number? = if (token.isInteger) token.text.toLongOrNull() else token.text.toBigDecimalOrNull()
+        if (number == null || !SchemaTypeCompatibility.isRepresentableNumber(number)) {
+            throw ParseException("number literal exceeds the supported precision", token.line, token.column)
+        }
+        return NumberLiteralNode(value = number.toDouble(), isInteger = token.isInteger)
     }
 
     private fun parseIdentExpression(): ExpressionNode {
@@ -166,8 +175,10 @@ class ExpressionParser(
         // function call?
         if (ts.check(TokenType.LPAREN)) {
             val args = parseArgs()
-            if (first.text == "secret" && args.size == 1 && args[0] is StringLiteralNode) {
-                return SecretRefNode(name = (args[0] as StringLiteralNode).value)
+            if (first.text == "secret") {
+                val name = args.singleOrNull() as? StringLiteralNode
+                    ?: throw ParseException("secret requires one literal name", first.line, first.column)
+                return SecretRefNode(name = name.value)
             }
             return CallExpressionNode(function = first.text, args = args)
         }
@@ -282,7 +293,6 @@ class ExpressionParser(
 
     private fun parseStringContent(token: Token): ExpressionNode {
         val raw = token.rawValue.orEmpty()
-        if (!containsInterpolation(raw)) return StringLiteralNode(value = raw.replace("\\$", "$"))
         val parts = mutableListOf<ExpressionNode>()
         val literal = StringBuilder()
         var i = 0
@@ -292,7 +302,7 @@ class ExpressionParser(
         }
         while (i < raw.length) {
             val c = raw[i]
-            if (c == '\\' && i + 1 < raw.length && raw[i + 1] == '$') { literal.append('$'); i += 2; continue }
+            if (i in token.escapedDollarOffsets) { literal.append('$'); i += 2; continue }
             if (c == '$' && i + 1 < raw.length && raw[i + 1] == '{') {
                 flush()
                 val end = matchingBrace(raw, i + 1)
@@ -322,6 +332,7 @@ class ExpressionParser(
                 literal.append(c); i++
             }
         }
+        if (parts.isEmpty()) return StringLiteralNode(value = literal.toString())
         flush()
         return TemplateStringNode(parts = parts, sensitive = sensitive)
     }
@@ -330,16 +341,6 @@ class ExpressionParser(
         var offset = 0
         repeat(location.line - 1) { offset = source.indexOf('\n', offset) + 1 }
         return offset + location.column - 1
-    }
-
-    private fun containsInterpolation(raw: String): Boolean {
-        var i = 0
-        while (i < raw.length - 1) {
-            if (raw[i] == '\\' && raw[i + 1] == '$') { i += 2; continue }
-            if (raw[i] == '$' && raw[i + 1] == '{') return true
-            i++
-        }
-        return false
     }
 
     /** index of '{' is at `open`; returns index of the matching '}', ignoring braces inside string literals. */

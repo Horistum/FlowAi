@@ -1,6 +1,7 @@
 package org.flowlang.architecture
 
 import java.io.File
+import org.flowlang.io.FlowRepository
 import org.flowlang.artifacts.StandardSurface
 import org.flowlang.serialization.FlowYaml
 import org.flowlang.standard.FlowStandardVersions
@@ -77,7 +78,7 @@ data class ArchitectureGovernanceReport(
  * mechanisms. Architecture and conformance production packages are deliberately
  * scanned as well; governance cannot exempt its own implementation wholesale.
  */
-class ArchitectureGovernanceAnalyzer(private val rootDir: File = File(".")) {
+class ArchitectureGovernanceAnalyzer(private val rootDir: File = FlowRepository.root()) {
     fun analyze(): ArchitectureGovernanceReport {
         val files = requiredFiles().map { (path, terms) ->
             val file = File(rootDir, path)

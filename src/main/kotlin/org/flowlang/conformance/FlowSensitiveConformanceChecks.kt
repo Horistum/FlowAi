@@ -48,10 +48,10 @@ class FlowSensitiveConformanceChecks(
         if (analysisCalls != 1) {
             add("FlowCompilationService must compute exactly one shared availability result, found $analysisCalls calls.")
         }
-        if ("flowValidator.validate(ast, availability)" !in compiler) {
+        if ("flowValidator.validate(ast, availability, approvalGates::put)" !in compiler) {
             add("FlowCompilationService does not pass the shared availability result to FlowValidator.")
         }
-        if ("flowPlanner.planWithProvenance(ast, availability)" !in compiler) {
+        if ("flowPlanner.planWithProvenance(ast, availability, approvalGates = approvalGates)" !in compiler) {
             add("FlowCompilationService does not pass the shared availability result to FlowPlanner.")
         }
         if ("validate(document, FlowAvailabilityAnalyzer().analyze(document))" !in validator) {

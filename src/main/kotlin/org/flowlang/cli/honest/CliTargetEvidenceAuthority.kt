@@ -4,9 +4,11 @@ import org.flowlang.distribution.reference.ReferenceAdapterEvidence
 import org.flowlang.distribution.reference.ReferenceTargetProjections
 import org.flowlang.materialization.CompatibilityMaterializationBoundary
 import java.io.File
+import org.flowlang.io.FlowRepository
 import org.flowlang.adapters.continuity.AdapterContinuitySatisfactionAuthority
 import org.flowlang.adapters.continuity.UnresolvedAdapterContinuitySatisfactionException
 import org.flowlang.adapters.control.AdapterControlMaterializationAuthority
+import org.flowlang.adapters.control.AdapterControlDecision
 import org.flowlang.adapters.control.UnresolvedAdapterControlMaterializationException
 import org.flowlang.adapters.contract.AdapterDiagnosticIssue
 import org.flowlang.adapters.contract.AdapterDiagnosticSeverity
@@ -30,6 +32,7 @@ import org.flowlang.capabilities.TargetDecisionTraceAnalyzer
 import org.flowlang.capabilities.TargetDecisionTraceReport
 import org.flowlang.capabilities.TargetSelectionAnalyzer
 import org.flowlang.capabilities.TargetSelectionReport
+import org.flowlang.compiler.CompilationAuthorization
 import org.flowlang.compiler.CompilationUnit
 import org.flowlang.generators.manifest.TargetCompatibilityReadinessAnalyzer
 import org.flowlang.generators.manifest.TargetManifest
@@ -99,7 +102,7 @@ data class CliTargetEvidence(
 class CliTargetEvidenceAuthority(
     private val targets: Map<String, TargetCapability>,
     private val projections: TargetProjectionRegistry,
-    rootDir: File = File(".")
+    private val rootDir: File = FlowRepository.root()
 ) {
     private val pipeline = ReferenceTargetProjections.pipeline(targets, rootDir, projections,
         ModuleRegistry.fromDirectory(File(rootDir, "modules")))
@@ -129,7 +132,8 @@ class CliTargetEvidenceAuthority(
             strict = strict,
             renderRequested = renderRequested,
             materializationRequest = { materialization },
-            diagnosticRequest = { diagnostic }
+            diagnosticRequest = { diagnostic },
+            compiledAuthorization = compilation.authorization
         )
     }
 
@@ -166,7 +170,8 @@ class CliTargetEvidenceAuthority(
         strict: Boolean,
         renderRequested: Boolean,
         materializationRequest: () -> TargetMaterializationRequest,
-        diagnosticRequest: () -> TargetDiagnosticMaterializationRequest
+        diagnosticRequest: () -> TargetDiagnosticMaterializationRequest,
+        compiledAuthorization: CompilationAuthorization? = null
     ): CliTargetEvidence {
         val target = explicitSelection.target
         require(target in targets) {
@@ -174,18 +179,24 @@ class CliTargetEvidenceAuthority(
         }
         val materialization = lazy(LazyThreadSafetyMode.NONE) { materializationRequest() }
 
-        val compatibilityAnalyzer = CompatibilityAnalyzer(targets)
+        val effectiveTargets = compiledAuthorization?.let { pipeline.effectiveTargets(it, target) } ?: targets
+        val compatibilityAnalyzer = CompatibilityAnalyzer(effectiveTargets)
         val preliminaryNegotiation = compatibilityAnalyzer.negotiate(plan, strict = strict)
-        val preliminaryReadiness = ExecutionReadinessAnalyzer(targets).analyze(plan, target, strict = strict)
-        val preliminarySelection = TargetSelectionAnalyzer(targets).analyze(plan, strict = strict)
+        val preliminaryReadiness = ExecutionReadinessAnalyzer(effectiveTargets).analyze(plan, target, strict = strict)
+        val preliminarySelection = TargetSelectionAnalyzer(effectiveTargets).analyze(plan, strict = strict)
 
         val diagnostics = mutableListOf<CliTargetDiagnostic>()
         var fallbackUsed = false
+        val controlAssessment by lazy(LazyThreadSafetyMode.NONE) {
+            // The compatibility overload has no authored-source authority and cannot borrow scoped support.
+            compiledAuthorization?.let {
+                ReferenceAdapterEvidence.assessControl(rootDir, targets, projections, it, target)
+            } ?: controlAuthority.assess(materialization.value.authorization, target)
+        }
         val manifest = try {
-            val controlAssessment = controlAuthority.requireMatched(
-                materialization.value.authorization,
-                target
-            )
+            if (controlAssessment.decision != AdapterControlDecision.MATCHED) {
+                throw UnresolvedAdapterControlMaterializationException(controlAssessment)
+            }
             val continuityAssessment = continuityAuthority.requireMatched(plan, target)
             val triggerAssessment = triggerAuthority.requireMatched(plan, target)
             val generated = pipeline.generate(materialization.value)
@@ -202,10 +213,10 @@ class CliTargetEvidenceAuthority(
                 causeType = failure::class.simpleName
             )
             val diagnostic = pipeline.generateDiagnosticEvidence(diagnosticRequest())
-            val controlAssessment = when (failure) {
+            val assessedControls = when (failure) {
                 is UnresolvedAdapterControlMaterializationException -> failure.assessment
-                    else -> controlAuthority.assess(materialization.value.authorization, target)
-                }
+                else -> controlAssessment
+            }
             val continuityAssessment = when (failure) {
                 is UnresolvedAdapterContinuitySatisfactionException -> failure.assessment
                 else -> continuityAuthority.assess(plan, target)
@@ -214,7 +225,7 @@ class CliTargetEvidenceAuthority(
                 is UnresolvedAdapterTriggerMaterializationException -> failure.assessment
                 else -> triggerAuthority.assess(plan, target)
             }
-            val withControls = controlAuthority.reconcileDiagnostic(diagnostic, controlAssessment)
+            val withControls = controlAuthority.reconcileDiagnostic(diagnostic, assessedControls)
             val withContinuity = continuityAuthority.reconcileDiagnostic(withControls, continuityAssessment)
             triggerAuthority.reconcileDiagnostic(withContinuity, triggerAssessment)
         }
@@ -223,7 +234,7 @@ class CliTargetEvidenceAuthority(
         val readiness = TargetCompatibilityReadinessAnalyzer.reconcile(preliminaryReadiness, manifest)
         val negotiation = TargetCompatibilityReadinessAnalyzer.reconcile(preliminaryNegotiation, manifests)
         val selectionReport = TargetCompatibilityReadinessAnalyzer.reconcile(preliminarySelection, manifests)
-        val decisionTrace = TargetDecisionTraceAnalyzer(targets).analyze(
+        val decisionTrace = TargetDecisionTraceAnalyzer(effectiveTargets).analyze(
             plan = plan,
             requestedTarget = target,
             strict = strict,
@@ -231,7 +242,7 @@ class CliTargetEvidenceAuthority(
             selection = selectionReport
         )
         val adapterContract = reconcileAdapterContract(
-            TargetAdapterContractAnalyzer(targets).analyze(plan, target, strict = strict),
+            TargetAdapterContractAnalyzer(effectiveTargets).analyze(plan, target, strict = strict),
             readiness
         )
         // A renderer's certification can further narrow an otherwise executable manifest.

@@ -373,7 +373,7 @@ internal class StandardArchitectureNormalizationChecks(
         runCheck("flow.environment-safety.production-integration") {
             fun flow(namespace: String, approval: Boolean = false, input: Boolean = false): org.flowlang.ast.FlowDocument {
                 val inputBlock = if (input) "input { environment: text required }" else ""
-                val approvalLine = if (approval) "safety: requiresApproval" else ""
+                val approvalLine = if (approval) "approve manual { message: \"Approve target\" }" else ""
                 return FlowParser().parse(
                     """
                     version "1.0"
@@ -382,11 +382,11 @@ internal class StandardArchitectureNormalizationChecks(
                       $inputBlock
                       systems { system "k8s" { type: kubernetes } }
                       steps {
+                        $approvalLine
                         kubernetes.deploy k8s {
                           app: "demo"
                           namespace: $namespace
                           image: "demo:1"
-                          $approvalLine
                         }
                       }
                     }

@@ -24,7 +24,9 @@ data class StandardCapabilityDefinition(
     val requiredSystems: List<String> = emptyList(),
     val loweringStrategy: String = "semantic-action",
     val targetImplications: List<String> = emptyList(),
-    val notes: List<String> = emptyList()
+    val notes: List<String> = emptyList(),
+    val authoringAliases: Map<String, List<String>> = emptyMap(),
+    val localizableParams: List<String> = emptyList()
 ) {
     /** These parameters require an explicit module action on the step. */
     val bindingOnlyParams: List<String>
@@ -69,8 +71,10 @@ object StandardIntentCatalog {
             requiredSystems = listOf("standard")
         ),
         def(
-            StandardCapability.VERIFY, "delivery", "stable", "Verify the deployed or changed system health/status.", catalogModules("kubernetes", "argocd", "rest"),
+            StandardCapability.VERIFY, "delivery", "stable", "Inspect a resource or a returned result. The resource identifies what to inspect; criteria describes the expected state or supplies a prior observation.", catalogModules("kubernetes", "argocd", "rest"),
             optionalParams = listOf("system", "target", "subject", "resource", "selector", "environment", "criteria"),
+            authoringAliases = mapOf("resource" to listOf("target", "subject")),
+            localizableParams = listOf("criteria"),
             requiredSystems = listOf("standard")
         ),
         def(
@@ -79,7 +83,7 @@ object StandardIntentCatalog {
             loweringStrategy = "approval-gate"
         ),
         def(
-            StandardCapability.ROLLBACK, "resilience", "draft", "Return system to a previous known-good state.", catalogModules("standard", "kubernetes", "argocd", "helm"), listOf("What is the rollback strategy?"),
+            StandardCapability.ROLLBACK, "resilience", "draft", "Undo a deployed change by reverting to a previous version.", catalogModules("standard", "kubernetes", "argocd", "helm"), listOf("What is the rollback strategy?"),
             optionalParams = listOf("reason", "flow", "application", "system", "target")
         ),
         def(
@@ -116,7 +120,7 @@ object StandardIntentCatalog {
             optionalParams = listOf("retention", "destination", "system", "target")
         ),
         def(
-            StandardCapability.RESTORE, "operations", "draft", "Restore data/configuration/system state.", catalogModules("standard", "database", "file"), listOf("Which recovery point should be used?"),
+            StandardCapability.RESTORE, "operations", "draft", "Recover the subject resource from a backup, snapshot or named recovery point.", catalogModules("standard", "database", "file"), listOf("Which recovery point should be used?"),
             requiredParams = listOf("subject"),
             optionalParams = listOf("recoveryPoint", "system", "target")
         ),
@@ -234,7 +238,9 @@ object StandardIntentCatalog {
         optionalParams: List<String> = emptyList(),
         requiredSystems: List<String> = emptyList(),
         loweringStrategy: String = "semantic-action",
-        targetImplications: List<String> = emptyList()
+        targetImplications: List<String> = emptyList(),
+        authoringAliases: Map<String, List<String>> = emptyMap(),
+        localizableParams: List<String> = emptyList()
     ) = StandardCapabilityDefinition(
         capability = capability,
         category = category,
@@ -247,6 +253,8 @@ object StandardIntentCatalog {
         requiredSystems = requiredSystems,
         loweringStrategy = loweringStrategy,
         targetImplications = targetImplications,
-        notes = notes
+        notes = notes,
+        authoringAliases = authoringAliases,
+        localizableParams = localizableParams
     )
 }

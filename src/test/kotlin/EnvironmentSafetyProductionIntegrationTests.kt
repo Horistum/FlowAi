@@ -77,7 +77,7 @@ class EnvironmentSafetyProductionIntegrationTests {
             version "1.0"
             use module "kubernetes" version "1.0"
             flow "conditional environment approval" {
-              input { environment: text required }
+              input { environment: option ["dev", "prod"] required }
               systems { system "k8s" { type: kubernetes } }
               steps {
                 if environment == "prod" {
@@ -209,7 +209,7 @@ class EnvironmentSafetyProductionIntegrationTests {
         val inputBlock = if (input) "input { environment: text required }" else ""
         val namespaceLine = namespace?.let { "namespace: $it" }.orEmpty()
         val environmentLine = environment?.let { "environment: $it" }.orEmpty()
-        val approvalLine = if (approval) "safety: requiresApproval" else ""
+        val approvalLine = if (approval) "approve manual { message: \"Approve target\" }" else ""
         return """
             version "1.0"
             use module "kubernetes" version "1.0"
@@ -219,12 +219,12 @@ class EnvironmentSafetyProductionIntegrationTests {
                 system "k8s" { type: kubernetes }
               }
               steps {
+                $approvalLine
                 kubernetes.deploy k8s {
                   app: $app
                   $namespaceLine
                   $environmentLine
                   image: "demo:1"
-                  $approvalLine
                 }
               }
             }

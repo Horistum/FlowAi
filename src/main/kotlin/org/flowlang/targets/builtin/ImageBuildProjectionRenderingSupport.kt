@@ -41,7 +41,10 @@ object ImageBuildProjectionValues {
     ): String {
         val inputNames = inputs.map { it.name }.toSet()
         requireKnownInputInterpolations(value, inputNames, context)
-        return TargetProjectionValue.render(syntax, value, inputNames)
+        // Native payloads carry explicit Flow interpolation markers. Literal names stay data.
+        return INPUT_INTERPOLATION.replace(value) { match ->
+            syntax.renderInputInterpolation(match.groupValues[1].trim())
+        }
     }
 
     fun requireLiteralWorkspacePath(value: String, context: String): String {
@@ -78,6 +81,7 @@ object ImageBuildProjectionValues {
     }
 
     private fun requireKnownInputInterpolations(value: String, inputNames: Set<String>, context: String) {
+        require("\\\${" !in value) { "$context contains a literal interpolation marker, which is unsupported in this target value." }
         INPUT_INTERPOLATION.findAll(value).forEach { match ->
             val expression = match.groupValues[1].trim()
             require(expression in inputNames) { "$context contains unsupported interpolation '$expression'." }

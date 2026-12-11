@@ -1,6 +1,7 @@
 package org.flowlang.conformance
 
 import java.io.File
+import org.flowlang.io.FlowRepository
 import org.flowlang.serialization.FlowYaml
 import org.flowlang.serialization.FlowYamlException
 
@@ -31,7 +32,7 @@ data class IncidentRemediationBaselineVerification(
  * may improve only because a later independently authorized semantic correction changes Core.
  */
 class IncidentRemediationBaselineVerifier(
-    private val rootDir: File = File("."),
+    private val rootDir: File = FlowRepository.root(),
     private val evaluator: IncidentRemediationFalsification = IncidentRemediationFalsification(rootDir)
 ) {
     fun verify(
@@ -145,7 +146,7 @@ class IncidentRemediationBaselineVerifier(
     }
 }
 
-class IncidentRemediationConformanceRunner(private val rootDir: File = File(".")) {
+class IncidentRemediationConformanceRunner(private val rootDir: File = FlowRepository.root()) {
     fun checks(): List<ConformanceCheck> {
         val evaluation = runCatching { IncidentRemediationFalsification(rootDir).evaluate() }
         val report = evaluation.getOrNull()

@@ -2,13 +2,14 @@ package org.flowlang.generators.manifest
 
 import org.flowlang.capabilities.CompatibilityReport
 import org.flowlang.capabilities.TargetProjectionRule
-import org.flowlang.compiler.CompilationAuthorization
+import org.flowlang.compiler.AuthorizedTaskIndex
 import org.flowlang.effects.SemanticEffect
 import org.flowlang.effects.canonicalObservationValue
 import org.flowlang.planner.ApprovalNode
 import org.flowlang.planner.ConditionNode
 import org.flowlang.planner.ControlNode
 import org.flowlang.planner.DataOpNode
+import org.flowlang.planner.ExpressionRenderer
 import org.flowlang.planner.ExecutionPlan
 import org.flowlang.planner.LoopNode
 import org.flowlang.planner.MatchPlanNode
@@ -71,7 +72,7 @@ internal fun CompatibilityReport.toMappingNotes(targetName: String): List<Target
  * executable by accident.
  */
 internal fun PlanNode.toTargetSteps(
-    authorization: CompilationAuthorization,
+    authorization: AuthorizedTaskIndex,
     targetName: String = "notes-driven",
     projectionRules: List<TargetProjectionRule> = emptyList(),
     nativeProjections: TargetNativeProjectionCatalog = TargetNativeProjectionCatalog.empty(targetName)
@@ -207,7 +208,18 @@ internal fun PlanNode.toTargetSteps(
             id = sanitizeId("${id}_handler"),
             name = "$id error handler",
             type = "error-handler",
-            children = errorHandler.flatMap { it.toTargetSteps(authorization, targetName, projectionRules, nativeProjections) },
+            children = errorHandler.flatMapIndexed { index, node ->
+                val lowered = node.toTargetSteps(authorization, targetName, projectionRules, nativeProjections)
+                val transfer = node is ControlNode && node.kind == "RethrowCaughtFailure" &&
+                    node.detail == null && index == errorHandler.lastIndex && index > 0
+                val payload = if (transfer) nativeProjections.compileCaughtFailureRethrow() else null
+                if (payload == null) lowered else listOf(lowered.single().copy(
+                    type = "rethrow-caught-failure",
+                    materialization = TargetMaterialization.native("errorHandlers.finally",
+                        "This provider preserves the error caught by the enclosing local handler."),
+                    rendererPayload = payload
+                ))
+            },
             metadata = mapOf("sourceNodeKind" to kind, "tryRole" to "errorHandler")
         )
         val stepId = sanitizeId(id)
@@ -293,7 +305,7 @@ internal fun PlanNode.toTargetSteps(
 }
 
 internal fun TaskNode.toTargetStep(
-    authorization: CompilationAuthorization,
+    authorization: AuthorizedTaskIndex,
     targetName: String = "notes-driven",
     projectionRules: List<TargetProjectionRule> = emptyList(),
     nativeProjections: TargetNativeProjectionCatalog = TargetNativeProjectionCatalog.empty(targetName)
@@ -372,10 +384,7 @@ internal fun sanitizeId(value: String): String = value.lowercase()
 internal fun unquote(value: String): String {
     val normalized = value.trim()
     return if (normalized.length >= 2 && normalized.first() == '"' && normalized.last() == '"') {
-        normalized.substring(1, normalized.length - 1)
-            .replace("\\\"", "\"")
-            .replace("\\n", "\n")
-            .replace("\\t", "\t")
+        ExpressionRenderer.decodeStringContent(normalized.substring(1, normalized.length - 1))
     } else {
         normalized
     }

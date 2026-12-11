@@ -1,6 +1,7 @@
 package org.flowlang.conformance
 
 import java.io.File
+import org.flowlang.io.FlowRepository
 import org.flowlang.serialization.FlowYaml
 import org.flowlang.serialization.FlowYamlException
 
@@ -34,7 +35,7 @@ data class HumanApprovalChangeControlBaselineVerification(
  * Neither historical nor corrected representability may regress after completion.
  */
 class HumanApprovalChangeControlBaselineVerifier(
-    private val rootDir: File = File("."),
+    private val rootDir: File = FlowRepository.root(),
     private val evaluator: HumanApprovalChangeControlFalsification =
         HumanApprovalChangeControlFalsification(rootDir)
 ) {
@@ -177,7 +178,7 @@ class HumanApprovalChangeControlBaselineVerifier(
     }
 }
 
-class HumanApprovalChangeControlConformanceRunner(private val rootDir: File = File(".")) {
+class HumanApprovalChangeControlConformanceRunner(private val rootDir: File = FlowRepository.root()) {
     fun checks(): List<ConformanceCheck> {
         val evaluation = runCatching {
             HumanApprovalChangeControlFalsification(rootDir).evaluate()

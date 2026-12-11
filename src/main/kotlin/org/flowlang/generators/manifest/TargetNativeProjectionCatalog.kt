@@ -4,6 +4,7 @@ import org.flowlang.capabilities.TargetProjectionMode
 import org.flowlang.capabilities.TargetProjectionRule
 import org.flowlang.capabilities.TargetRendererPayloadTemplate
 import org.flowlang.planner.ApprovalNode
+import org.flowlang.planner.ExpressionRenderer
 import org.flowlang.planner.TaskNode
 import org.flowlang.projection.ProjectionBinding
 import org.flowlang.projection.ProjectionBindingContract
@@ -158,7 +159,8 @@ class TargetNativeProjectionCatalog private constructor(
     val target: String,
     actionDefinitions: Iterable<TargetNativeProjectionDefinition>,
     approvalProjectionDefinitions: Iterable<TargetNativeApprovalProjectionDefinition>,
-    structuralProjectionDefinitions: Iterable<TargetNativeStructuralProjectionDefinition>
+    structuralProjectionDefinitions: Iterable<TargetNativeStructuralProjectionDefinition>,
+    supportsCaughtFailureRethrow: Boolean
 ) {
     private val definitionsByKey: Map<DefinitionKey, TargetNativeProjectionDefinition>
     private val approvalDefinitionsByCapability: Map<String, TargetNativeApprovalProjectionDefinition>
@@ -173,6 +175,9 @@ class TargetNativeProjectionCatalog private constructor(
         val indexed = linkedMapOf<DefinitionKey, TargetNativeProjectionDefinition>()
         actionDefinitionValues.forEach { definition ->
             indexDefinition(indexed, definition)
+        }
+        if (supportsCaughtFailureRethrow) {
+            indexDefinition(indexed, TargetNativeProjectionDefinition("scoped-control", "rethrow-caught-failure"))
         }
         approvals.forEach { approval ->
             indexDefinition(indexed, approval.payloadDefinition())
@@ -211,6 +216,11 @@ class TargetNativeProjectionCatalog private constructor(
 
     fun hasStructuralProjection(kind: TargetStructuralProjectionKind): Boolean =
         kind in structuralDefinitionsByKind
+
+    /** Opt in only from a provider that implements lexical caught-failure transfer. */
+    fun withCaughtFailureRethrow(): TargetNativeProjectionCatalog = TargetNativeProjectionCatalog(
+        target, actionDefinitionValues, approvalDefinitionsByCapability.values, structuralDefinitionsByKind.values, true
+    )
 
     fun requireCompatibleRules(rules: Iterable<TargetProjectionRule>) {
         rules.filter { it.mode == TargetProjectionMode.NATIVE }.forEach { rule ->
@@ -252,6 +262,15 @@ class TargetNativeProjectionCatalog private constructor(
         return payload
     }
 
+    /** This payload belongs to a compiled terminal transfer, never an action template. */
+    fun compileCaughtFailureRethrow(): TargetRendererPayload? {
+        val definition = definitionsByKey[DefinitionKey("scoped-control", "rethrow-caught-failure")] ?: return null
+        val payload = TargetRendererPayload(definition.kind, target, definition.reference,
+            evidenceReference = "provider:$target/scoped-control/rethrow-caught-failure")
+        requirePayload(payload, definition)
+        return payload
+    }
+
     /** Returns null when this provider has no owned implementation for the approval capability. */
     fun compileApproval(node: ApprovalNode): TargetRendererPayload? {
         val requestedCapability = node.requiredCapabilities
@@ -263,7 +282,7 @@ class TargetNativeProjectionCatalog private constructor(
             val value = when (contract.field) {
                 TargetApprovalProjectionField.NODE_ID -> node.id
                 TargetApprovalProjectionField.MODE -> node.mode
-                TargetApprovalProjectionField.MESSAGE -> node.message ?: "Approval required"
+                TargetApprovalProjectionField.MESSAGE -> node.message?.let(ExpressionRenderer::approvalDisplayText) ?: "Approval required"
             }.takeIf(String::isNotBlank)
             if (value == null) {
                 require(!contract.required) {
@@ -389,6 +408,7 @@ class TargetNativeProjectionCatalog private constructor(
         template: TargetRendererPayloadTemplate,
         context: String
     ): TargetNativeProjectionDefinition {
+        require(template.kind != "scoped-control") { "A native action template cannot request a scoped control." }
         val definition = definitionFor(template.kind, template.reference)
         val unexpected = template.bindings.keys - definition.bindings.keys
         require(unexpected.isEmpty()) {
@@ -525,7 +545,8 @@ class TargetNativeProjectionCatalog private constructor(
             target,
             definitions,
             approvalDefinitions,
-            structuralDefinitions
+            structuralDefinitions,
+            false
         )
 
         fun of(

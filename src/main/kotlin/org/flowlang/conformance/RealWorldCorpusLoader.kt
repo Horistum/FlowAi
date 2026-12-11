@@ -3,9 +3,10 @@ package org.flowlang.conformance
 import org.flowlang.serialization.FlowJson
 
 import java.io.File
+import org.flowlang.io.FlowRepository
 import org.flowlang.cli.Json
 
-class RealWorldCorpusLoader(private val rootDir: File = File(".")) {
+class RealWorldCorpusLoader(private val rootDir: File = FlowRepository.root()) {
     private val repositoryRoot = rootDir.canonicalFile
     private val corpusRoot = File(repositoryRoot, RealWorldCorpusRunner.CORPUS_ROOT)
     private val manifestFile = File(corpusRoot, "manifest.yaml")

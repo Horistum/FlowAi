@@ -83,7 +83,7 @@ class JenkinsMatchSequentialCompositionTests {
 
     @Test fun nestedPoliciesAndLeavesAreValidatedEvenOnUnselectedPaths() {
         val leaf = RetryCompositionFixture.checkout("leaf")
-        for (body in listOf(retry(leaf).replace("0s", "1s"), loop(leaf, "inner").replace("[\"first\", \"first\", \"last\"]", "[1]"),
+        for (body in listOf(retry(leaf).replace("0s", "1ms"), loop(leaf, "inner").replace("[\"first\", \"first\", \"last\"]", "[1]"),
             match(leaf, "", "enabled"), "approve manual { message: \"Decision\" }")) {
             assertFails { provider.render(manifest(source(retry(match(loop(body), "", "false"))))) }
             assertFails { provider.render(manifest(source(loop(match("", retry(body)))))) }
@@ -124,7 +124,7 @@ class JenkinsMatchSequentialCompositionTests {
         fun render(changed: TargetStep) = provider.renderer.render(m.copy(jobs = listOf(job.copy(
             steps = listOf(outer.copy(children = listOf(changed)))))))
         val changedBodies = listOf(
-            attempt.copy(params = attempt.params + ("delay" to "1s")),
+            attempt.copy(params = attempt.params + ("delay" to "1ms")),
             attempt.copy(children = listOf(inner.copy(params = inner.params + ("item" to "entry")))),
             attempt.copy(children = listOf(inner.copy(params = inner.params + ("item" to "enabled")))),
             attempt.copy(rendererPayload = attempt.rendererPayload!!.copy(reference = "unknown")),

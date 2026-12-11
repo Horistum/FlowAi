@@ -54,7 +54,7 @@ def scoped_tasks(nodes):
             for field in controls:
                 if field == "propagate":
                     handler = node.get("errorHandler") or []
-                    base[field] = bool(handler and handler[-1]["kind"] == "fail" and handler[-1].get("detail") == "error")
+                    base[field] = bool(handler and handler[-1]["kind"] == "rethrow-caught-failure")
                 else:
                     base[field] = node.get(field)
             require(kind != "try" or node.get("body"),

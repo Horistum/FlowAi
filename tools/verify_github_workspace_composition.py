@@ -233,13 +233,21 @@ def verify_observations(results, expected, revision, model):
             raise ValueError("Guard-omission mutant escaped source-derived selection")
 
 
+class PendingProducerSteps(ValueError):
+    """A same-attempt response has not yet finalized required fault-producer steps."""
+
+    def __init__(self, pending):
+        self.pending = pending
+        super().__init__("Native producer failure step evidence is incomplete: " + "; ".join(pending))
+
+
 def authenticate_jobs(jobs, results, current, model):
     """Bind observations to final same-attempt jobs and actual producer-before-consumer timing."""
     names = BASELINES | MUTANTS | {"prepare"}
     native = [job for job in jobs if job["name"].startswith(JOB_PREFIX) and job["name"] != JOB_PREFIX + "collect"]
     require(len(native) == len(names) and {j["name"] for j in native} == {JOB_PREFIX + n for n in names} and
             len({j["id"] for j in native}) == len(native), "Native GitHub job inventory differs")
-    records, times = {}, {}
+    records, times, pending = {}, {}, []
     for job in native:
         name = job["name"][len(JOB_PREFIX):]
         require(type(job["id"]) is int and job["id"] > 0 and type(job["run_id"]) is int and type(job["run_attempt"]) is int and
@@ -268,10 +276,17 @@ def authenticate_jobs(jobs, results, current, model):
                 positions = []
                 for step_name, outcome in expected_steps:
                     matches = [(i, step) for i, step in enumerate(job["steps"]) if step["name"] == step_name]
-                    require(len(matches) == 1 and matches[0][1]["status"] == "completed" and
-                            matches[0][1]["conclusion"] == outcome,
-                            f"Native producer failure step differs: {name}/{step_name}")
-                    positions.append(matches[0][0])
+                    label = f"{name}/{step_name}"
+                    require(len(matches) == 1, f"Native producer failure step differs: {label}; matches={len(matches)}")
+                    position, step = matches[0]
+                    status, conclusion = step["status"], step["conclusion"]
+                    if status in ("queued", "in_progress", "completed") and conclusion is None:
+                        pending.append(f"{label}: {status}/null")
+                    else:
+                        require(status == "completed" and conclusion == outcome,
+                                f"Native producer failure step differs: {label}; expected completed/{outcome}, "
+                                f"observed {status!r}/{conclusion!r}")
+                    positions.append(position)
                 require(positions == sorted(positions), "Native failure step order differs")
                 required = set()
             elif name in FAILURE_MUTANTS:
@@ -314,7 +329,31 @@ def authenticate_jobs(jobs, results, current, model):
                 "Forced consumer preceded failed workspace producer")
     for name in TRANSFER_MUTANTS | {"guard-omission-mutant"}:
         require(times["git_checkout_1"][1] <= times[name][0], "Native mutant preceded workspace producer")
+    if pending:
+        raise PendingProducerSteps(sorted(pending))
     return [records[name] for name in sorted(records)]
+
+
+def collect_jobs(fetch, results, current, model, *, attempts=13, delay_seconds=5):
+    """Refresh only incomplete producer step records before publishing a proof."""
+    from cross_runtime_condition_composition import completed_jobs
+    names = {JOB_PREFIX + name for name in BASELINES | MUTANTS | {"prepare"}}
+    previous_ids = None
+
+    def pending_steps(jobs):
+        nonlocal previous_ids
+        # Pin the complete attempt's identifiers across refreshes. Authentication
+        # still rejects contradictory conclusions, provenance, order and duplicates.
+        ids = {job["name"]: job["id"] for job in jobs if job["name"] in names}
+        require(previous_ids is None or previous_ids == ids, "Native GitHub job identity changed during observation")
+        try:
+            authenticate_jobs(jobs, results, current, model)
+        except PendingProducerSteps as incomplete:
+            previous_ids = ids
+            return incomplete.pending
+        return []
+
+    return completed_jobs(fetch, names, attempts, delay_seconds, pending_steps=pending_steps)
 
 
 def assess(files, expected, current, jobs):
@@ -365,11 +404,12 @@ def main():
         write(directory / "expected.json", model | {"inventory": expected, "provenance": current})
     else:
         require(read("expected.json") == model | {"inventory": expected, "provenance": current}, "Prepared evidence or revision differs")
-        from cross_runtime_condition_composition import api_jobs, completed_jobs
+        from cross_runtime_condition_composition import api_jobs
         results = decode(os.environ["FLOW_JOB_RESULTS"])
+        verify_observations(results, expected, current["sourceRevision"], model)
         write(directory / "observations.json", results)
         fetch = lambda: api_jobs(os.environ["GITHUB_REPOSITORY"], current["runId"], current["attempt"], os.environ["GH_TOKEN"])
-        jobs = completed_jobs(fetch, {JOB_PREFIX + name for name in BASELINES | MUTANTS | {"prepare"}})
+        jobs = collect_jobs(fetch, results, current, model)
         assessment, authenticated = assess(snapshot(directory.absolute()), expected, current, jobs)
         write(directory / "github-jobs.json", authenticated)
         write(directory / "proof.json", current | assessment | {"formatVersion": 1, "status": "passed",

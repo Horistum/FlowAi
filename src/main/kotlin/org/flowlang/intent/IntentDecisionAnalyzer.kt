@@ -6,13 +6,13 @@ import org.flowlang.controls.ControlEvidenceStatus
 import org.flowlang.controls.ControlRequirementKind
 import org.flowlang.controls.ControlRequirementScopeKind
 import org.flowlang.controls.ControlRequirementSource
+import org.flowlang.effects.CanonicalIntentEffectAuthority
 import org.flowlang.modules.ModuleCatalog
 import org.flowlang.modules.ModuleCatalogIndex
 import org.flowlang.safety.EnvironmentParameterEvidence
 import org.flowlang.safety.EnvironmentSafetyPolicy
 import org.flowlang.safety.EnvironmentSensitivity
 import org.flowlang.safety.EnvironmentValueKind
-import org.flowlang.safety.StandardEnvironmentSafetyPolicyNotes
 import org.flowlang.standard.FlowStandardVersions
 
 data class IntentDecisionReport(
@@ -84,7 +84,7 @@ data class IntentLoweringDecision(
  */
 class IntentDecisionAnalyzer(
     registry: ModuleCatalog,
-    private val environmentPolicy: EnvironmentSafetyPolicy = StandardEnvironmentSafetyPolicyNotes.policy()
+    private val environmentPolicy: EnvironmentSafetyPolicy
 ) {
     private val registry = ModuleCatalogIndex.capture(registry)
 
@@ -100,7 +100,10 @@ class IntentDecisionAnalyzer(
         detectCleanupDecisions(steps, controls, missing, risks)
         detectBackupScheduleDecisions(steps, intent, missing)
         detectDatabaseMigrationDecisions(steps, intent, controls, missing, risks)
-        detectProductionDeployApproval(intent, missing, risks, gates)
+        val environment = IntentEnvironmentDecisions.assess(intent, environmentPolicy)
+        missing += environment.missing
+        risks += environment.risks
+        gates += environment.gates
         projectControlSafetyGates(controls, gates)
 
         val assumptions = ConventionResolver.assumptions(intent).mapIndexed { index, message ->
@@ -233,70 +236,6 @@ class IntentDecisionAnalyzer(
         }
     }
 
-    private fun detectProductionDeployApproval(
-        intent: IntentDocument,
-        missing: MutableList<IntentMissingDecision>,
-        risks: MutableList<IntentDecisionRisk>,
-        gates: MutableList<IntentSafetyGate>
-    ) {
-        intent.workflows.forEach { workflow ->
-            workflow.operations().filter { it.capability == StandardCapability.DEPLOY }.forEach deploy@ { step ->
-                val parameters = step.params.filterKeys(environmentPolicy::recognizesParameter)
-                    .map { (name, value) -> environmentParameter(name, value) } +
-                    intent.inputs.filter { input ->
-                        environmentPolicy.recognizesParameter(input.name) &&
-                            step.params.keys.none { it.equals(input.name, ignoreCase = true) }
-                    }.map { environmentParameter(it.name, it.default) }
-                val environment = environmentPolicy.classify(parameters)
-                if (environment.sensitivity == EnvironmentSensitivity.NON_SENSITIVE || !environment.evidenceAvailable) return@deploy
-                if (environment.sensitivity == EnvironmentSensitivity.UNKNOWN) {
-                    missing += IntentMissingDecision(
-                        "decision.environment.${workflow.name}.${step.id}", "safety.environment", "required",
-                        "Which explicit safety policy classifies the environment for '${step.id}'?",
-                        environment.reason, true
-                    )
-                    gates += IntentSafetyGate(
-                        "gate.environment.${workflow.name}.${step.id}", "resolveEnvironmentClassification", "blocked",
-                        environment.reason, true
-                    )
-                    return@deploy
-                }
-                // Presence is a frontend observation, not proof of scope or runtime approval.
-                // The compiler's safety/control boundaries remain authoritative for that proof.
-                val mechanismPresent = workflow.operations().any { it.capability == StandardCapability.APPROVE }
-                risks += IntentDecisionRisk(
-                    id = "risk.prod-deploy.${workflow.name}.${step.id}", severity = "high",
-                    message = "Production deployment '${step.id}' can affect live users.",
-                    mitigation = "Require compiler-validated approval scope and runtime enforcement.",
-                    mitigated = false
-                )
-                gates += IntentSafetyGate(
-                    id = "gate.prod-deploy.approval.${workflow.name}.${step.id}",
-                    policy = "forbidProductionWithoutApproval",
-                    status = if (mechanismPresent) "pending" else "blocked",
-                    reason = if (mechanismPresent) "An approval step is present; scope and runtime enforcement must still be validated by the compiler." else "Production deploy has no authored approval mechanism in its workflow.",
-                    blocksLowering = !mechanismPresent
-                )
-                if (!mechanismPresent) {
-                    missing += IntentMissingDecision(
-                        id = "decision.prod-deploy.approval.${workflow.name}.${step.id}",
-                        field = "safety.approval", severity = "required",
-                        question = "Who or what gate approves production deployment '${step.id}'?",
-                        reason = "An approval policy declaration alone is not an approval mechanism.",
-                        blocksLowering = true
-                    )
-                }
-            }
-        }
-    }
-
-    private fun environmentParameter(name: String, value: IntentValue?): EnvironmentParameterEvidence =
-        EnvironmentParameterEvidence(
-            parameterName = name,
-            valueKind = if (value is IntentString) EnvironmentValueKind.LITERAL else EnvironmentValueKind.DYNAMIC_EXPRESSION,
-            literalValue = (value as? IntentString)?.value
-        )
-
     private fun projectControlSafetyGates(controls: ControlAssessment, gates: MutableList<IntentSafetyGate>) {
         val evidenceById = controls.evidence.associateBy { it.requirementId }
         val policyNameCounts = controls.requirements.filter { it.source == ControlRequirementSource.INTENT_POLICY }
@@ -335,4 +274,84 @@ class IntentDecisionAnalyzer(
     private fun hasAnyDecision(intent: IntentDocument, steps: List<IntentStep>, vararg names: String): Boolean =
         intent.inputs.any { input -> names.any { it.equals(input.name, ignoreCase = true) } && input.default.asTextOrNull()?.isNotBlank() == true } ||
             steps.any { step -> names.any { name -> step.params[name].asTextOrNull()?.isNotBlank() == true } }
+}
+
+/** Shared by normalization, decision reporting and compiler admission. */
+data class IntentEnvironmentDecisions(
+    val missing: List<IntentMissingDecision>,
+    val risks: List<IntentDecisionRisk>,
+    val gates: List<IntentSafetyGate>
+) {
+    companion object {
+        fun assess(intent: IntentDocument, environmentPolicy: EnvironmentSafetyPolicy): IntentEnvironmentDecisions {
+            val missing = mutableListOf<IntentMissingDecision>()
+            val risks = mutableListOf<IntentDecisionRisk>()
+            val gates = mutableListOf<IntentSafetyGate>()
+            intent.workflows.forEach { workflow ->
+                val operations = workflow.operations()
+                val mechanismPresent = operations.any { it.capability == StandardCapability.APPROVE }
+                operations.forEach mutation@ { step ->
+                    val effects = CanonicalIntentEffectAuthority.effectsFor(step.capability, CanonicalIntentMeaningAuthority.semanticParameters(step))
+                    if (effects.none { it.operation.changesState }) return@mutation
+                    val parameters = step.params.filterKeys(environmentPolicy::recognizesParameter)
+                        .map { (name, value) -> environmentParameter(name, value) } +
+                        intent.inputs.filter { input ->
+                            step.capability == StandardCapability.DEPLOY && environmentPolicy.recognizesParameter(input.name) &&
+                                step.params.keys.none { it.equals(input.name, ignoreCase = true) }
+                        }.map { environmentParameter(it.name, it.default) }
+                    val environment = environmentPolicy.classify(parameters)
+                    if (environment.sensitivity == EnvironmentSensitivity.NON_SENSITIVE || !environment.evidenceAvailable) return@mutation
+                    if (environment.sensitivity == EnvironmentSensitivity.UNKNOWN) {
+                        if (!mechanismPresent) {
+                            missing += IntentMissingDecision(
+                                "decision.environment.${workflow.name}.${step.id}", "safety.environment", "required",
+                                "Which policy classifies the environment for '${step.id}', or which approval protects it?",
+                                environment.reason, true
+                            )
+                        }
+                        gates += IntentSafetyGate(
+                            "gate.environment.${workflow.name}.${step.id}", "resolveEnvironmentClassification",
+                            if (mechanismPresent) "pending" else "blocked",
+                            if (mechanismPresent) "Unknown environment. The compiler must verify approval scope." else environment.reason,
+                            !mechanismPresent
+                        )
+                        return@mutation
+                    }
+                    // Presence is a frontend observation, not proof of scope or runtime approval.
+                    // The compiler's safety/control boundaries remain authoritative for that proof.
+                    val riskKind = if (step.capability == StandardCapability.DEPLOY) "prod-deploy" else "environment-mutation"
+                    risks += IntentDecisionRisk(
+                        id = "risk.$riskKind.${workflow.name}.${step.id}", severity = "high",
+                        message = "Environment-sensitive operation '${step.id}' can affect live users.",
+                        mitigation = "Require compiler-validated approval scope and runtime enforcement.",
+                        mitigated = false
+                    )
+                    gates += IntentSafetyGate(
+                        id = "gate.$riskKind.approval.${workflow.name}.${step.id}",
+                        policy = "forbidProductionWithoutApproval",
+                        status = if (mechanismPresent) "pending" else "blocked",
+                        reason = if (mechanismPresent) "An approval step is present; scope and runtime enforcement must still be validated by the compiler." else "Sensitive operation has no authored approval mechanism in its workflow.",
+                        blocksLowering = !mechanismPresent
+                    )
+                    if (!mechanismPresent) {
+                        missing += IntentMissingDecision(
+                            id = "decision.$riskKind.approval.${workflow.name}.${step.id}",
+                            field = "safety.approval", severity = "required",
+                            question = "Who or what gate approves the operation '${step.id}'?",
+                            reason = "An approval policy declaration alone is not an approval mechanism.",
+                            blocksLowering = true
+                        )
+                    }
+                }
+            }
+            return IntentEnvironmentDecisions(missing, risks, gates)
+        }
+
+        private fun environmentParameter(name: String, value: IntentValue?): EnvironmentParameterEvidence =
+            EnvironmentParameterEvidence(
+                parameterName = name,
+                valueKind = if (value is IntentString) EnvironmentValueKind.LITERAL else EnvironmentValueKind.DYNAMIC_EXPRESSION,
+                literalValue = (value as? IntentString)?.value
+            )
+    }
 }

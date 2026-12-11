@@ -1,6 +1,7 @@
 package org.flowlang.adapters.trigger
 
 import java.io.File
+import org.flowlang.io.FlowRepository
 import org.flowlang.adapters.portfolio.AdapterRoadmapSequence
 import org.flowlang.adapters.portfolio.AdapterWorkflowEvidence
 import org.flowlang.serialization.FlowYaml
@@ -45,7 +46,7 @@ data class AdapterTriggerLifecycleReport(
 
 /** Bounded lifecycle authority for terminal A0.7; later adapter and cross-stream focus are out of scope. */
 class AdapterTriggerRoadmapLifecycleAuthority(
-    private val rootDir: File = File(".")
+    private val rootDir: File = FlowRepository.root()
 ) {
     fun analyze(): AdapterTriggerLifecycleReport {
         val workPackage = requiredYaml(WORK_PACKAGE)

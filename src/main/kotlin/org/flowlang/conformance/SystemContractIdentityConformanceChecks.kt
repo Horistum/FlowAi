@@ -48,8 +48,8 @@ internal class SystemContractIdentityConformanceChecks {
             val first = catalog.findSystemType("remote")
             first?.first?.name == "alpha" && first.second.name == "remote" &&
                 catalog.allModules().single().systemTypes.keys == setOf("remote") &&
-                runCatching { (first.first.systemTypes as MutableMap<*, *>).clear() }.isFailure &&
-                runCatching { (catalog.allModules() as MutableCollection<*>).clear() }.isFailure &&
+                rejects<UnsupportedOperationException> { (first.first.systemTypes as MutableMap<*, *>).clear() } &&
+                rejects<UnsupportedOperationException> { (catalog.allModules() as MutableCollection<*>).clear() } &&
                 catalog.findSystemType("remote") == first
         }
     )

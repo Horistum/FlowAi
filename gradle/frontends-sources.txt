@@ -30,10 +30,11 @@ org/flowlang/frontend/outcomes/RunEvidenceContracts.kt
 org/flowlang/frontend/outcomes/RunTraceReviewer.kt
 org/flowlang/frontend/outcomes/RuntimeResourceResolution.kt
 org/flowlang/frontend/source/FlowSourceFrontend.kt
-org/flowlang/intent/IntentDecisionAnalyzer.kt
+org/flowlang/intent/DefaultIntentDecisionAnalyzer.kt
 org/flowlang/intent/IntentYamlLoader.kt
 org/flowlang/intent/StandardCapabilityCompatibility.kt
 org/flowlang/io/BoundedIo.kt
+org/flowlang/io/FlowRepository.kt
 org/flowlang/io/InputLimits.kt
 org/flowlang/modules/CanonicalModuleLoader.kt
 org/flowlang/modules/ModuleRegistry.kt

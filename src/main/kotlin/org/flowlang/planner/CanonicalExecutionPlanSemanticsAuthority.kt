@@ -26,6 +26,7 @@ enum class CanonicalPlanNodeKind(val wireValue: String) {
     VALIDATE("validate"),
     AGGREGATE("aggregate"),
     FAIL("fail"),
+    RETHROW_CAUGHT_FAILURE("rethrow-caught-failure"),
     SKIP("skip"),
     SET("set"),
     EXPECT("expect")

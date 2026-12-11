@@ -129,7 +129,7 @@ fun intentConformanceTests() {
                   - id: deploy
                     capability: DEPLOY
                     params:
-                      namespace: demo
+                      namespace: dev
                       image: demo:1.0
         """.trimIndent())
         val rep = validateAst(ast)

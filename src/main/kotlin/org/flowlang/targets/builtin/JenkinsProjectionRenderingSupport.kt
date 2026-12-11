@@ -115,16 +115,18 @@ internal object JenkinsConditionValueScope {
     private data class ProducedValue(val producerId: String, val variable: String)
     internal data class Bindings(
         val producers: Map<String, String>,
-        val conditions: Map<String, Map<List<String>, String>>
+        val conditions: Map<String, Map<List<String>, String>>,
+        val data: JenkinsDataValueScope.Bindings = JenkinsDataValueScope.Bindings(emptyMap(), emptyMap())
     )
     private data class Analysis(val steps: List<TargetStep>, val bindings: Bindings, val problems: List<Problem>)
 
-    fun reconcile(steps: List<TargetStep>, inputs: Set<String>): List<TargetStep> = analyze(steps, inputs).steps
+    fun reconcile(steps: List<TargetStep>, inputs: Set<String>): List<TargetStep> =
+        analyze(JenkinsDataValueScope.reconcile(steps, inputs), inputs).steps
 
     fun requireBound(steps: List<TargetStep>, inputs: Set<String>): Bindings {
         val analysis = analyze(steps, inputs)
         require(analysis.problems.isEmpty()) { analysis.problems.joinToString { it.message } }
-        return analysis.bindings
+        return analysis.bindings.copy(data = JenkinsDataValueScope.requireBound(steps, inputs))
     }
 
     private fun analyze(steps: List<TargetStep>, inputs: Set<String>): Analysis {

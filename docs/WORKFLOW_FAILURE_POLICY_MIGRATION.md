@@ -78,7 +78,11 @@ is classified as detached handler semantics and cannot forge a workflow policy.
 Jenkins materialization creates a protected `try/catch` boundary from the typed
 policy, binds the configured error variable at handler entry, executes the
 handler, and rethrows the original failure for `PROPAGATE`. Nested `try/on error`
-continues to use `TryPlanNode` and remains a distinct construct.
+continues to use `TryPlanNode` and remains a distinct construct. In both
+cases a native Jenkins interruption bypasses the failure handler and is
+rethrown unchanged. Ordinary operation errors still enter the handler.
+A Jenkins interruption is not the same as an operation reporting a failed
+check or a transport timeout.
 
 Targets without an exact supported control contract remain blocked or
 review-only through the existing adapter materialization gates. Canonical

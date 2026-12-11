@@ -52,7 +52,7 @@ internal class RunTraceReviewer(private val graph: CanonicalExecutionGraph, val 
                     shape(node.errorHandlerNodeIds, depth + 1, true, handler = true)
                 }
                 is CanonicalControlOperationNode -> if (!handler || index != ids.lastIndex ||
-                    node.operation != CanonicalControlOperationKind.FAIL || node.detail != "error") unresolved("OUTCOME_UNSUPPORTED_RUN_SHAPE")
+                    node.operation != CanonicalControlOperationKind.RETHROW_CAUGHT_FAILURE) unresolved("OUTCOME_UNSUPPORTED_RUN_SHAPE")
                 else -> unresolved("OUTCOME_UNSUPPORTED_RUN_SHAPE")
             }
         }
@@ -131,6 +131,8 @@ internal class RunTraceReviewer(private val graph: CanonicalExecutionGraph, val 
         restore(entry)
         val start = cursor
         val failure = sequence(node.errorHandlerNodeIds, cause = original)
+        val propagates = (node.errorHandlerNodeIds.lastOrNull()?.let(nodes::get) as? CanonicalControlOperationNode)
+            ?.operation == CanonicalControlOperationKind.RETHROW_CAUGHT_FAILURE
         val path = when {
             failure == null -> RecoveryPath.RECOVERED
             failure.id == original.id -> RecoveryPath.PROPAGATED
@@ -138,6 +140,6 @@ internal class RunTraceReviewer(private val graph: CanonicalExecutionGraph, val 
         }
         recoveries[node.id.value] = ObservedRecovery(node.id.value, path, original.id, original.errorId,
             observation.invocations.subList(start, cursor).map { it.id })
-        return failure
+        return if (propagates) original else failure
     }
 }

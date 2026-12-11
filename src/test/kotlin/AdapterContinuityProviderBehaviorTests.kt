@@ -230,7 +230,7 @@ class AdapterContinuityProviderBehaviorTests {
     fun scopedSupportEvidenceIsRepositoryBackedAndTektonRemainsBlocked() {
         val report = ReferenceAdapterEvidence.scopedSupportIntegrity(root).analyze()
         assertEquals("PASS", report.status, report.findings.joinToString { "${it.code}:${it.message}" })
-        assertEquals(1, report.declarationCount)
+        assertEquals(2, report.declarationCount)
 
         val assessment = authority.assess(referencePlan(), "tekton")
         assertEquals(AdapterContinuityDecision.BLOCKED, assessment.decision)

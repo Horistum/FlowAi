@@ -12,24 +12,40 @@ internal object GitHubJobConditionAuthority {
     fun materialize(jobs: List<TargetJob>): List<TargetJob> {
         val byId = jobs.associateBy { it.id }
         require(byId.size == jobs.size) { "GitHub job identities must be unique." }
-        val cache = mutableMapOf<String, Set<String>>()
-        fun ancestors(job: TargetJob, visiting: Set<String>): Set<String> {
-            require(job.id !in visiting) { "GitHub job dependencies contain a cycle at '${job.id}'." }
-            cache[job.id]?.let { return it }
-            return job.dependsOn.flatMap { id ->
-                val dependency = requireNotNull(byId[id]) { "GitHub job '${job.id}' has missing dependency '$id'." }
-                listOf(id) + ancestors(dependency, visiting + job.id)
-            }.toSet().also { cache[job.id] = it }
+        val remaining = jobs.associate { it.id to it.dependsOn.distinct().size }.toMutableMap()
+        val dependents = mutableMapOf<String, MutableList<String>>()
+        for (job in jobs) for (dependency in job.dependsOn.distinct()) {
+            require(dependency in byId) { "GitHub job '${job.id}' has missing dependency '$dependency'." }
+            dependents.getOrPut(dependency) { mutableListOf() }.add(job.id)
         }
-        return jobs.map { job ->
-            val ancestors = ancestors(job, emptySet())
-            if (ancestors.none { byId.getValue(it).metadata["condition"] != null }) job
-            else {
-                val added = ancestors - job.dependsOn.toSet()
-                job.copy(dependsOn = job.dependsOn + added,
-                    metadata = job.metadata + if (added.isEmpty()) emptyMap() else mapOf(
-                        "githubConditionAncestorWaits" to added.joinToString(",")))
+        val queue = ArrayDeque(remaining.filterValues { it == 0 }.keys)
+        val explicit = mutableSetOf<String>()
+        var visited = 0
+        while (queue.isNotEmpty()) {
+            val id = queue.removeFirst()
+            val parent = byId.getValue(id)
+            visited++
+            for (child in dependents[id].orEmpty()) {
+                if (id in explicit || parent.metadata["condition"] != null || parent.metadata["providerApprovalPayload"] == "true") {
+                    explicit.add(child)
+                }
+                val unmatched = remaining.getValue(child) - 1
+                remaining[child] = unmatched
+                if (unmatched == 0) queue.addLast(child)
             }
+        }
+        require(visited == jobs.size) { "GitHub job dependencies contain a cycle." }
+        return jobs.map { job ->
+            if (job.id !in explicit) return@map job
+            val ancestors = linkedSetOf<String>()
+            val pending = ArrayDeque(job.dependsOn.asReversed())
+            while (pending.isNotEmpty()) {
+                val id = pending.removeLast()
+                if (ancestors.add(id)) pending.addAll(byId.getValue(id).dependsOn.asReversed())
+            }
+            val added = ancestors - job.dependsOn.toSet()
+            if (added.isEmpty()) job else job.copy(dependsOn = job.dependsOn + added,
+                metadata = job.metadata + ("githubConditionAncestorWaits" to added.joinToString(",")))
         }
     }
 
@@ -67,14 +83,12 @@ internal object GitHubJobConditionAuthority {
         }
         val needsExplicitScheduling = dependencyKinds.any { (_, isApproval, guard) -> isApproval || guard != null }
         val dependencyConditions = if (needsExplicitScheduling) {
-            dependencyKinds.map { (safeDependency, isApproval, guard) ->
+            dependencyKinds.map { (safeDependency, _, guard) ->
                 if (safeDependency in strictDependencies) {
                     "needs.$safeDependency.result == 'success'"
                 } else if (guard != null) {
                     val translated = GitHubActionsTargetExpressionTranslator.github(guard, manifest.inputs, manifest.compatibility.expressionSupport)
                     "(needs.$safeDependency.result == 'success' || (needs.$safeDependency.result == 'skipped' && !($translated)))"
-                } else if (isApproval) {
-                    "(needs.$safeDependency.result == 'success' || needs.$safeDependency.result == 'skipped')"
                 } else {
                     "needs.$safeDependency.result == 'success'"
                 }

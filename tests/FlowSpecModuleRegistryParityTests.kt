@@ -25,8 +25,11 @@ fun descriptorRegistryParityTests() {
             } else if (file in setOf("complex-devops-flow.flow", "deploy-with-approval.flow")) {
                 setOf("ACTION_RESULT_HANDLER_UNSUPPORTED", "GLOBAL_VARIABLE_INITIALIZER_UNSUPPORTED", "APPROVAL_PARAM_UNSUPPORTED")
             } else setOf("ACTION_RESULT_HANDLER_UNSUPPORTED")
+            val expectedEnvironmentCodes = if (file == "deploy-with-approval.flow") {
+                setOf("ENVIRONMENT_CLASSIFICATION_UNKNOWN")
+            } else emptySet()
             H.ok("mod-parity/$file/unsupported-payload", !report.valid &&
-                report.issues.filter { it.level == "error" }.map { it.code }.toSet() == expectedCodes)
+                report.issues.filter { it.level == "error" }.map { it.code }.toSet() == expectedCodes + expectedEnvironmentCodes)
             H.eq("mod-parity/$file/rejection-parity", report,
                 FrontendCompilerComposition.flowValidator().validate(document))
             val failure = runCatching { planner.plan(document) }.exceptionOrNull()

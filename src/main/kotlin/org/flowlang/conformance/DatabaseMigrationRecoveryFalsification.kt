@@ -1,6 +1,7 @@
 package org.flowlang.conformance
 
 import java.io.File
+import org.flowlang.io.FlowRepository
 import org.flowlang.effects.CanonicalIntentEffectAuthority
 import org.flowlang.effects.EffectDomain
 import org.flowlang.effects.EffectOperation
@@ -65,7 +66,7 @@ data class DatabaseMigrationRecoveryFalsificationReport(
  * whether those requirements can be preserved. A MODEL_GAP is therefore evidence, not
  * a conformance failure and never a reason to weaken the source contract.
  */
-class DatabaseMigrationRecoveryFalsification(private val rootDir: File = File(".")) {
+class DatabaseMigrationRecoveryFalsification(private val rootDir: File = FlowRepository.root()) {
     fun evaluate(): DatabaseMigrationRecoveryFalsificationReport {
         val corpus = ExternalCorpusLoader(rootDir).load()
         require(corpus.manifest.status == ExternalCorpusStatus.EVIDENCE_ACTIVE) {

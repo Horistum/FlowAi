@@ -32,6 +32,26 @@ class AvailabilityBudgetTests {
     private fun growth() = flow(List(20) { IfNode(condition = BooleanLiteralNode(value = true),
         then = listOf(SetNode(name = "value$it", value = NumberLiteralNode(value = it.toDouble())))) })
 
+    @Test fun continuityPlanningChargesTheSharedBudgetAtTheConsumer() {
+        val channel = ContinuityChannel(ContinuityKind.STATE, "session")
+        val module = FlowModule("store", "1.0", actions = mapOf("read" to ModuleActionContract(
+            "read", targetTypes = setOf("store"), continuity = ContinuityContract(requires = listOf(channel)))),
+            systemTypes = mapOf("store" to SystemTypeContract("store")))
+        val registry = ModuleCatalogIndex.fromModules(listOf(module))
+        val action = ActionNode(module = "store", action = "read", target = ReferenceNode(path = listOf("service")),
+            sourceLocation = SourceLocation(12, 4))
+        val ast = FlowDocument(flow = FlowNode(name = "budget", systems = listOf(SystemNode(name = "service", systemType = "store")),
+            steps = listOf(action)))
+        val analysis = FlowAvailabilityAnalyzer().analyze(ast)
+        val spent = FlowAvailabilityBudget().apply { work(FlowAvailabilityLimits.MAX_WORK_UNITS) }
+        val failure = assertFailsWith<FlowAvailabilityLimitException> {
+            FlowPlanner(registry).planWithProvenance(ast, analysis, continuityBudget = spent)
+        }
+        assertEquals("work-units", failure.dimension)
+        assertEquals(action.sourceLocation, failure.sourceLocation)
+        assertEquals(FlowStatementPath.flowStep(0), failure.path)
+    }
+
     @Test fun pathBoundaryIsInclusiveAndTheNextPathFailsBeforeAdmission() {
         val analyzer = FlowAvailabilityAnalyzer()
         val accepted = analyzer.analyze(branches(FlowAvailabilityLimits.MAX_PATHS))

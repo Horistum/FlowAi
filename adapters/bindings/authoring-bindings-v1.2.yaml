@@ -1,6 +1,34 @@
 # Additions to the v1.1 baseline. Existing implementations keep their evidence.
 version: "1.2"
 bindings:
+  - id: "jenkins.test#TEST"
+    class: CONCRETE_IMPLEMENTATION
+    capability: TEST
+    module: jenkins
+    action: test
+    systemTypes: [jenkins]
+    semanticParameters:
+      mapped: [suite, target]
+      unsupported: {}
+    bindingParameters: []
+    effectPolicy: PRESERVE_CANONICAL
+    evidenceReferences: ["modules/jenkins.yaml#actions.test"]
+    limitations: ["The named suite must be installed as a Jenkins job with an input text parameter. The action waits and propagates the job result."]
+  - id: "jenkins.notify#NOTIFY"
+    class: CONCRETE_IMPLEMENTATION
+    capability: NOTIFY
+    module: jenkins
+    action: notify
+    systemTypes: [jenkins]
+    semanticParameters:
+      mapped: [channel, subject, body]
+      unsupported:
+        to: "Select a configured notification channel job."
+        target: "The current Jenkins controller executes the channel job."
+    bindingParameters: []
+    effectPolicy: PRESERVE_CANONICAL
+    evidenceReferences: ["modules/jenkins.yaml#actions.notify"]
+    limitations: ["The named channel must be installed as a Jenkins job accepting subject and body text parameters."]
   - id: "helm.template#TRANSFORM"
     class: CONCRETE_IMPLEMENTATION
     capability: TRANSFORM

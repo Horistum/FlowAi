@@ -29,7 +29,7 @@ class JenkinsMatchProjectionScope(private val catalog: TargetNativeProjectionCat
         if (matches.isEmpty() || matches.size != bound.size ||
             bound.any { !JenkinsSequentialControlScope.supportsBody(listOf(it), inputs) }) return declared
         return declared.copy(features = declared.features + ("match.basic" to SupportLevel.SUPPORTED),
-            notes = declared.notes + "Match preserves exclusive literal selection across independently materialized tasks, conditions, fixed zero-delay retries, finite string loops and nested matches; string-literal sources and empty error branches only, with no implicit-result or branch-output continuity claim.")
+            notes = declared.notes + "Match preserves exclusive literal selection across independently materialized tasks, conditions, fixed whole-second or zero-delay retries, finite string loops and nested matches; string-literal sources and empty error branches only, with no implicit-result or branch-output continuity claim.")
     }
 
     companion object {

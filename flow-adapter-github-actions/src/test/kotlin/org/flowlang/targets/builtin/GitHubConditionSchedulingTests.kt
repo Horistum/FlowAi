@@ -52,10 +52,12 @@ class GitHubConditionSchedulingTests {
 
     @Test fun expectedSkipCannotHideFailureCancellationOrUnexpectedSkip() {
         // Independently specified truth table for the emitted status contract.
-        for (cancelled in listOf(false, true)) for (guard in listOf(false, true))
+        for (cancelled in listOf(false, true)) for (guard in listOf(null, false, true))
             for (root in listOf("success", "failure", "cancelled", "skipped"))
                 for (optional in listOf("success", "failure", "cancelled", "skipped")) {
-                    val m = manifest(listOf(job("root"), job("optional", "root", guard = guard.toString()), job("join", "optional")))
+                    val predecessor = job("optional", "root", guard = guard?.toString())
+                    val approval = predecessor.copy(metadata = predecessor.metadata + ("providerApprovalPayload" to "true"))
+                    val m = manifest(listOf(job("root"), approval, job("join", "optional")))
                     var expression = GitHubJobConditionAuthority.expression(m.jobs.last(), m)!!
                     expression = expression.replace("!cancelled()", (!cancelled).toString())
                         .replace("needs.root.result == 'success'", (root == "success").toString())
@@ -64,7 +66,7 @@ class GitHubConditionSchedulingTests {
                         .replace("&&", "and").replace("||", "or").replace("!", "not ")
                     val actual = evaluate(org.flowlang.parser.ExpressionParser.parseSource(expression))
                     val expected = !cancelled && root == "success" &&
-                        (optional == "success" || optional == "skipped" && !guard)
+                        (optional == "success" || optional == "skipped" && guard == false)
                     assertEquals(expected, actual, "$cancelled/$guard/$root/$optional")
                 }
     }

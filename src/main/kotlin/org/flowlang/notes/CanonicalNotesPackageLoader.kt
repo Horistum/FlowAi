@@ -1,6 +1,7 @@
 package org.flowlang.notes
 
 import java.io.File
+import org.flowlang.io.FlowRepository
 import org.flowlang.io.BoundedIo
 import org.flowlang.io.InputLimits
 import org.flowlang.io.IoBudget
@@ -11,7 +12,7 @@ import org.flowlang.serialization.FlowYamlException
 object CanonicalNotesPackageLoader {
     class ContractException(message: String, cause: Throwable? = null) : RuntimeException(message, cause)
 
-    fun load(rootDir: File = File(".")): List<NotesPackageContract> {
+    fun load(rootDir: File = FlowRepository.root()): List<NotesPackageContract> {
         val manifestFile = File(rootDir, "standard/notes/packages.yaml")
         if (!manifestFile.isFile) throw ContractException("Notes authority manifest is missing: ${manifestFile.path}")
         val manifest = readMap(manifestFile)

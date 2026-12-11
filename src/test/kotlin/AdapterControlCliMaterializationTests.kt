@@ -1,6 +1,7 @@
 import org.flowlang.adapters.testing.AdapterRuntimeTestFixtures
 import java.io.File
 import kotlin.test.Test
+import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
@@ -10,6 +11,7 @@ import org.flowlang.capabilities.ExecutionReadinessStatus
 import org.flowlang.capabilities.SupportLevel
 import org.flowlang.cli.honest.CliTargetEvidenceAuthority
 import org.flowlang.cli.honest.CliTargetEvidenceOutcome
+import org.flowlang.conformance.RetryCompositionFixture
 import org.flowlang.generators.manifest.TargetRenderMode
 import org.flowlang.materialization.TargetSelectionAuthority
 import org.flowlang.planner.ExecutionPlan
@@ -20,6 +22,23 @@ import org.flowlang.targets.builtin.BuiltInTargetProjections
 class AdapterControlCliMaterializationTests {
     private val rootDir = File(".")
     private val targets = TargetRegistryYamlLoader.loadDirectory(File(rootDir, "targets"))
+
+    @Test
+    fun onlyCompiledSourceCanAuthorizeTheSameFixedDelayPlan() {
+        val source = RetryCompositionFixture.source().replaceFirst("delay: \"0s\"", "delay: \"5s\"")
+        val compilation = RetryCompositionFixture.compile(rootDir, source)
+        val selection = AdapterRuntimeTestFixtures.fromTestFixture(
+            value = "jenkins", fixtureId = "compiled-fixed-delay", targets = targets
+        )
+        val evaluator = CliTargetEvidenceAuthority(targets, BuiltInTargetProjections.registry, rootDir)
+        val scoped = evaluator.evaluate(compilation, selection, strict = false, renderRequested = true)
+        assertEquals(CliTargetEvidenceOutcome.EXECUTABLE, scoped.outcome)
+        assertContains(requireNotNull(scoped.renderedArtifact).content, "sleep(time: 5, unit: 'SECONDS')")
+        val compatibility = evaluator.evaluate(compilation.executionPlan, selection, strict = false, renderRequested = true)
+        assertEquals(CliTargetEvidenceOutcome.REVIEW_ONLY, compatibility.outcome)
+        assertEquals(AdapterControlDecision.BLOCKED.name, compatibility.manifest.metadata["adapterControlDecision"])
+        assertEquals("flow-jenkins-review.yaml", requireNotNull(compatibility.renderedArtifact).fileName)
+    }
 
     @Test
     fun unsupportedJenkinsRetryProducesReviewEvidenceAndNoJenkinsfile() {

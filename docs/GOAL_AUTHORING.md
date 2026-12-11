@@ -33,6 +33,94 @@ IFS= read -r model && .venv-author/bin/python examples/goal-authoring/local_gguf
 
 The local setup writes `${XDG_CONFIG_HOME:-$HOME/.config}/horistum/authoring.json`. An existing configuration is preserved. To use a different provider configuration, pass its JSON file with `flow-author chat --config` or set `FLOW_AUTHOR_CONFIG`. [External provider configuration](BOUNDED_AUTHORING_HOST.md#configuration-and-one-run)
 
+### Compose a workflow across operations
+
+Use the composed profile for requests involving multiple resources, results from
+earlier operations, or separately handled failures. From the repository checkout:
+
+```sh
+.venv-author/bin/python examples/goal-authoring/local_gguf.py configure \
+  --download-example qwen3.5-9b --profile composed --out composed.json
+flow-author chat --config composed.json --out my-workflow
+```
+
+The composed configuration allows up to 1,500 seconds per provider call for CPU inference and source review. Set `budget.timeoutSeconds` in the generated configuration to match the host. A timeout terminates the provider and withholds its incomplete proposal.
+
+The example downloads a SHA-256-pinned 5.68 GB model. A local GGUF filename can
+also be supplied. The provider interprets the original text against the installed
+capability and module contracts. The model writes a declarative sketch using the installed operation signatures.
+The reader checks source literals and visible results, then expands finite lists
+of records into separate operations and failure regions. A separate model call
+checks the resulting Intent against the original request before submission to the
+compiler. The review records a verdict for each source clause and submitted answer.
+A correction carries the original clause back to the author. A repair can narrow
+the available signatures and control syntax using a separate interpretation of the
+request. The full catalog still governs the compiled proposal. An operation with
+one required input, one input in total, or one canonical input declared through
+its catalog aliases accepts a single positional operand for that input.
+Optional inputs undergo role review. A reference outside its producer's scope
+cannot supply data. If a candidate assigns one to an optional role, the review
+can omit an unspecified role or select a visible, type-compatible producer.
+A missing required input or an explicitly requested value without a suitable
+source requires a correction. A portable call that supplies
+a public endpoint can select a single compatible installed binding. Ambiguous
+bindings require further input from the author. Template
+substitutions require an exact source template and one supplied value for
+every named slot. If a clause supplies an HTTP method, path and service address,
+the model can call that route through a uniquely matching installed binding.
+An explicit total-attempt limit and interval in one clause can be reused as a
+retry policy around the operations the model selects. Declaring a route or
+retry bound by itself schedules no work. Only declared public system inputs
+can receive configuration.
+
+When portable steps compete for the same source value, the provider can bind
+each occurrence against its own source clause and the producers visible at
+that step. Repeated operations on a straight path require source evidence.
+Removing a duplicate preserves ordering and requires an explicit correction
+if a retained operation consumes the removed producer. When a registered
+service operation applies to every source record, its shared template fields
+must identify the same records across the selected routes. A compiler safety
+diagnostic can return a missing policy decision to the author using the
+installed catalog question.
+
+For a sequence of operations, the author can attach each occurrence to the
+clause that requests it. Several operations can share a clause. Each occurrence
+receives its installed input fields and the outputs visible on its execution
+path. Fixed inputs on this path must be copied from that clause. An omitted
+optional input stays absent. A returned value keeps its producer identity.
+The same input checks apply inside a protected sequence and a retry. The
+whole-request review checks the resulting operations and the selected control
+flow before handing the proposal to the compiler.
+
+For bounded retries, the author can assign the repeated operation and the
+exhaustion handler to separate original clauses. The source supplies each
+region's total attempt limit and interval. A shared procedure over explicit
+service records can bind each template column once per row and use the same
+row on the ordinary and failure paths. A single protected sequence can use an
+installed action's typed output as the input of a later portable operation.
+Each form passes through the same operand validation, clause review and compiler.
+
+
+To evaluate the generated workflows, use a fresh output directory:
+
+```sh
+python3 tools/evaluate_goal_scenarios.py --author "$(command -v flow-author)" \
+  --config composed.json --portfolio conformance/goal-scenarios/authoring-transfer.json \
+  --out composed-transfer
+```
+
+Apply the `live-authoring` label to a pull request, or dispatch the **Live goal
+authoring** workflow manually, to run the primary, transfer and generalization
+portfolios on GitHub Actions. Each shard retains its fresh sessions and review
+reports, including failed cases. Remove the label to opt out of future pushes.
+
+The reviewer reads expected properties after the authoring session. For an
+executable target, inspect the export and its runtime evidence. A portable
+operation such as running a named test suite still needs an implementation on
+the selected runner.
+
+### Smaller local model
+
 The quickstart selects the `operations` profile for goals about named resources and operations. Its grammar comes from the installed capability catalog. For a smaller 1.28 GB download, select Qwen3.5-2B. Using a new config path lets you try a different model alongside your existing configuration:
 
 ```sh
@@ -54,9 +142,24 @@ flow-author plan 'Back up ledger-live into cold-vault. After human approval, res
 flow-author status --run rehearsal-draft
 ```
 
-For each sentence, the staged provider asks the model for ordinary actions, actions to run on failure, and control decisions. A prohibition or background sentence can leave all three lists empty. Multiple actions in the same sentence must point to distinct source words across both execution paths. A malformed sentence selection can be corrected once within the same token budget. Other sentences retain their selections. If a sentence selects only repeated copies of one action on one path, a separate count checks how many invocations the sentence requests before arguments are bound. A count of one removes the surplus. An ordinary background sentence may contribute zero actions. A zero that would discard a handler or strand a control stops the plan. A matching plural count preserves the separate occurrences. A different plural count needs review because the intended subset is ambiguous. The layout preserves each selected retry, branch and failure handler, including which operations belong to each handler. For explicit clause-local totals such as “read north twice”, layout cannot move that retry to another operation or change the total. The same guard checks an explicit local interval in phrasing such as “at most three attempts with five seconds between attempts”. An unqualified follow-up “on failure” cannot protect a later operation. An unqualified “only on exhaustion” immediately after a clause with one explicit retry must protect that retry. These guards do not infer ownership for arbitrary phrasing; check protected resources, bounds and recipients on the compiled graph.
+For a multi-sentence request, the provider first identifies the requested controls and whether the user supplied approval or notification wording. It then asks for a complete workflow using the installed operation catalog. The decoder can represent ordered operations, named results, retry blocks and failure handlers. The provider reads this notation as data. Each literal must come from the request, its context or the supplied answers. A result must come from a compatible operation visible on that execution path. A concrete module is offered in this pass when the source mentions its module or system name.
 
-The provider binds one operation at a time. A signature with mandatory inputs accepts named arguments and can ask for a missing value by name. For a signature whose inputs are all optional, the model first selects a supplied value or visible operation output and then assigns its role. An empty list leaves all inputs absent. The reader rejects duplicate fields, incompatible output references and ungrounded values. Explicitly declared literal values, context pointers, earlier answers and output types retain their existing meanings. Each pass shares the same output-token budget. Configure a fresh staged profile after updating the checkout to record the current provider version.
+For an ordinary sequence, the provider first tries sentence-based planning and checks the result against the selected launch and text-field policy. A structured request starts with the whole workflow. Each path reserves capacity for the other when its first draft is incomplete or inadmissible. Both share one output-token budget and the same Intent construction and argument checks. A source review distinguishes extra error-handling work from a request to stop on ordinary failure. When a whole-workflow draft repeats an identical operation in a protected block and its error handler, the provider checks the distinct source occurrences through the sentence-based pass. A separate extraction checks optional display text and whole-workflow verification criteria without showing the model the proposed text. Sentence-based criteria retain the operand selected for their own occurrence. Compiler acceptance establishes that a plan is representable. Use independent request requirements to check that it implements the intended operations, resources and failure behavior.
+
+In the sentence-based pass, the provider asks the model for ordinary actions, actions to run on failure, and control decisions. A prohibition or background sentence can leave all three lists empty. Multiple actions in the same sentence must point to distinct source words across both execution paths. Each malformed sentence can receive one local correction. The correction maps original word positions to the operations and paths they introduce. The decoder keeps the decisions for the other sentences. A simple retry draft can instead put an unanchored operation on both paths. The provider then checks the execution path against each sentence that proposed work. This review can move a proposed action to the failure handler, resolve competing retry claims, or withdraw an unsupported manual launch. It preserves the selected operation names and policy-only sentences. A sentence that genuinely needs both paths goes through the ordinary anchored correction.
+
+Repeated operations are counted separately for each sentence, action and execution path. In a mixed sentence, a required prerequisite counts even when the user expresses it as a noun. If only one occurrence survives among other actions, the model must select its original indexed word. Other actions keep their order and operands. A matching plural count preserves the separate occurrences. An ambiguous plural subset or a zero that would discard a handler or strand a control stops the plan. All decisions share the original output-token budget.
+
+The layout preserves each selected retry, branch and failure handler, including which operations belong to each handler. For a single retried operation with an exhaustion handler, it records the total attempts, delay, handler timing and whether the workflow must remain failed or continue. Once a simple retry draft has been repaired, the model extracts the numeric bounds from the request, then reads the handler sentence for its timing and final outcome. For an unspecified handler decision it checks the whole request before asking a specific question. For explicit clause-local totals such as “read north twice”, layout cannot move that retry to another operation or change the total. The same guard checks an explicit local interval in phrasing such as “at most three attempts with five seconds between attempts”. An unqualified follow-up “on failure” cannot protect a later operation. An unqualified “only on exhaustion” immediately after a clause with one explicit retry must protect that retry. These guards do not infer ownership for arbitrary phrasing; check protected resources, bounds and recipients on the compiled graph.
+
+The sentence-based pass binds one operation at a time. For a single portable approval gate with no available producer or session data, it asks for the exact display wording. A null value or a copy of the entire request triggers a check for a required custom message. A bare approval has no message. If custom text was requested and is missing, the provider asks for it. A signature with mandatory inputs accepts named arguments and can ask for a missing value by name. For a signature whose inputs are all optional, the model first selects a supplied value or visible operation output and then assigns its role. An empty list leaves all inputs absent. The reader rejects duplicate fields, incompatible output references and ungrounded values. Explicitly declared literal values, context pointers, earlier answers and output types retain their existing meanings. Each pass shares the same output-token budget. Configure a fresh staged profile after updating the checkout to record the current provider version.
+
+To exercise different resources, Czech and English formulations, excluded work and output identity, run the supplemental portfolio with the installed author and a fresh output directory. The reviewer checks compiled properties and rejects unsolicited display text and unrelated parameters in the regression cases.
+
+```sh
+python3 tools/evaluate_goal_scenarios.py --author flow-cli/build/install/flow-core/bin/flow-author \
+  --config staged-2b.json --portfolio conformance/goal-scenarios/authoring-transfer.json --out transfer-results
+```
 
 The staged vocabulary supports a manual trigger, human approval, ordered operations, fixed retries, scoped failure handlers and branches based on a required Boolean output of a preceding bound action. A result from an attempt arm stays in that arm. An action's named outputs come from the installed module catalog. The bundled modules declare `ok` as optional. To branch on a Boolean value, select a module action whose output contract guarantees that value. For a step that should run only after the preceding operation succeeds, use an ordinary sequence. An attempt with a failure handler can report the failure or recover from it. General schedules and configured systems are available in the full profile. Independent review can check data flow, failure disposition and trigger kinds on the compiled graph. For the manual-only case, `{"kind":"trigger-kinds","kinds":["MANUAL"]}` checks each workflow's registered triggers. [Request fidelity checks](REQUEST_FIDELITY_REVIEW.md)
 
@@ -444,7 +547,7 @@ The provider receives the note, the original goal, answers and the preceding pro
 
 Each revision uses the remaining repair, call and cost allowance of the original session. The session retains both proposals and records the reviewer and the selected graph. If preparation was interrupted at `ready-to-revise`, repeat the command with the same note and reviewer. After dispatch, the reservation remains in the ledger and the host prevents replay. The scenario benchmark classifies a saved live session with a manual revision or answered decision as `reviewer-assisted`. Compiler acceptance covers its checked obligations. Runtime outcomes require separate evidence.
 
-The [scenario portfolio](../conformance/goal-scenarios/portfolio.json) contains 15 English and Czech formulations across nine families. Ten formulations cover checkout, backup, readiness and restore. Five additional tickets exercise actual backup identity, isolated recovery, independent PR validation, Helm regression against rendered manifests, or two readiness checks with different retry policies and failure recipients. The Helm ticket requests a Jenkins target. English and Czech backup paraphrases share the same criteria. The suite sends only the original goal to the configured author. After the session finishes, it evaluates the final compiled proposal. A missing plan, clarification, changed resource, wrong dependency, exhausted retry policy or withheld deliverable is visible in the report.
+The [scenario portfolio](../conformance/goal-scenarios/portfolio.json) contains 15 English and Czech formulations across nine families. Ten formulations cover checkout, backup, readiness and restore. Five additional tickets exercise actual backup identity, isolated recovery, independent PR validation, Helm regression against rendered manifests, or two readiness checks with different retry policies and failure recipients. The Helm ticket requests a Jenkins target. English and Czech backup paraphrases share the same criteria. The restore tickets request a bare approval, a specific recovery point and target, and verification of that target. Their independent checks reject an unsolicited approval message or other unrelated operation parameters. The suite sends the original goal and declared public integration context to the configured author; evaluation criteria remain private. After the session finishes, it evaluates the final compiled proposal. A missing plan, clarification, changed resource, wrong dependency, exhausted retry policy or withheld deliverable is visible in the report.
 
 To test a provider through the installed product, run the following from the checkout. The native checkout probe needs Git, Node.js, PyYAML and a local copy of the pinned upstream action. After setup, the probe uses temporary Git repositories. The GGUF provider also runs locally.
 
@@ -476,12 +579,29 @@ Set `FLOW_AUTHOR_CONFIG` to a configured provider JSON file. The default total c
 
 Add scenarios using `--portfolio FILE`. Each scenario lists equivalent goals, permitted capability counts, and named native requirement checks for arguments, order or failure regions. `declaredCounts` checks the number of compiled operation declarations across protected and recovery paths. The retry-region check separately constrains invocation attempts. Reviewer-declared `parameterAliases` can accept equivalent resource operands from the installed catalog. For example, `VERIFY` can address its resource with `resource`, `subject` or `target`. The scorecard fixes the expected resource before authoring. The compiled operation must select it unambiguously. The compiler checks the literal in the occupied field. Ambiguous or mixed spellings require review. `counts` uses the compiler's ordinary count checks on straight-line plans. A scenario can require a target and, for a single manual GitHub checkout, a local worlds file. This probe exercises the upstream action implementation. Hosted scheduling and the runtime of portable backup, restore and notification operations require separate evidence.
 
+For repeated service calls, the author checks shared path values against their source sentences or follow-up answers. When two path fields reuse an identifier in a batch, the author accepts a concrete path or a structured context record that supplies the values. A standalone field assignment such as `sensor = station` can declare that relationship for the entire batch. If the association is missing, the author asks which values to use before returning a plan.
+
+When an operation names a fixed input alongside a previous result, the author checks which operand its instruction requests. For an input accepting different types, the producer's declared output types can distinguish rendered text, a numeric result and a success flag. Changing the input preserves the existing execution order. An instruction that only stops on failure requires no additional handler work.
+
+If a candidate repeats one result or name in several inputs, the provider reviews each direct receiving role against the original instruction. It retains explicitly shared inputs and rejects loss of a required input. Descriptions of a returned identity or state bind to the producing operation; a separately named resource remains a literal. These source decisions are fallible and remain subject to the independent scenario checks.
+
+Per-record inputs distinguish constants, current-record columns and composed text before expanding the procedure. Composed text uses two to eight source operands, preserves their requested order, and resolves text for the actual success or failure path. Quoted phrases stay whole; unquoted words are separate operands. No private acceptance values are available during this binding.
+
+A negative scenario can specify an `expectedClarification` with a capability and a blocking diagnostic. The evaluator records `clarification-verified` only when the compiler withheld the proposal for that diagnostic, no executable plan was exposed, and the host asks the capability's registered design question. An unrelated blocker or an accepted proposal fails this check. The cleanup pair exercises both outcomes. The original goal omits the retention policy. Its companion supplies `P30D` and must produce a plan that preserves the resource, approval order and retention value.
+
 Use `allowedParameters` to close the set of authored inputs for a capability whose operand roles the ticket fully specifies. The archive scenario permits `subject`, `destination` and `retention` on `BACKUP`, and the reviewed resource spellings on `VERIFY`. The evaluator inspects each operation in the independently reproduced proposal, including failure handlers. A correct resource accompanied by an invented environment yields `properties-failed`. The report identifies the workflow, step and parameter in `unexpectedParameters`. The portfolio digest binds this policy. The provider never receives the field policy or the reviewer checks. Omit a capability from the policy when the scenario leaves its other inputs open.
+
+A structured Intent failure region with `disposition: propagate` compiles to a
+scoped `rethrow-caught-failure` transfer, not a generic `fail` expression.
+For a supported Jenkins workflow, an ordinary failure runs the handler and the
+original error remains the outcome even if the handler also fails. Jenkins
+interruptions bypass failure-only work or, if they arrive during the handler,
+abort it. Other targets require their own projection evidence for this control.
 
 The plan probes run the **compiled** operation arguments and failure regions against local service models. Readiness checks first-attempt success, transient failures and exhausted retries. The backup probe changes the produced identity between runs and injects backup failure. The recovery rehearsal declines an approval or fails each service operation independently. Its success cases verify the isolated restore using the state produced by that restore. The Czech Helm case checks checkout and values selection, the render result consumed by the regression suite, and the failure-only channel. The repository case challenges both repository orders during commissioning, and seven service states for each candidate. Validation failure, timeout and merge failure each preserve the affected branch while permitting the other repository to finish.
 
-A scenario with `allowedCapabilities` and `planProbe` can accept equivalent operation placement and counts. The simulator follows the compiled sequence, retry and error-handler structure. It resolves direct producer outputs and exercises service calls with changing resources. The independent readiness fixture fails each relay separately and both together, checking exact retry scope, delays, alert routing and continuation. The repository fixture models one bounded validation request per PR. The Helm fixture models a shared checkout and a render that returns manifest text. These simulations run in memory. A requested target still goes through the separate export check. A Jenkins export from the Helm case requires native evidence of workspace continuity and step behavior to count as a runtime pass. The harness records `runtime-unverified` if it obtains a file without this evidence. Commissioning uses controlled candidates and mutations. Live authoring results require the independent provider run above.
+A scenario with `allowedCapabilities` and `planProbe` can accept equivalent operation placement and counts. The simulator follows the compiled sequence, retry and error-handler structure. It resolves direct producer outputs and exercises service calls with changing resources. The independent readiness fixture fails each relay separately and both together, checking exact retry scope, delays, alert routing and continuation. The repository fixture models one bounded validation request per PR. The Helm fixture models a shared checkout and a render that returns manifest text. These simulations run in memory. A requested target still goes through the separate export check. The Helm case supplies public CI integration context for the installed Jenkins test and notification jobs. Its `nativeProbe` runs the unchanged export through five actual Jenkins worlds with Git and Helm, independently checking rendered bytes, selected revisions, downstream results, and failure-only notifications. It records `native-verified` only after these observations pass. See the [native regression example](../conformance/jenkins-regression/README.md) for prerequisites and the bounded text-transfer contract. Other target cases still record `runtime-unverified` when an exported file lacks a native probe. Commissioning uses controlled candidates and mutations. Live authoring results require the independent provider run above.
 
-A Jenkins export trial with three independently checked control plans exercised the target adapter. The original Helm and two-PR scorecards checked 27 and 29 excluded capabilities respectively. The recovery scorecard also checked required operations, parameters, ordering and data flow (43 checks in total). Local service simulations exercised the behavior of all three plans. All three exports returned `review_only`. Jenkins reported a missing `helm.template` projection for the Helm plan, semantic backup and restore actions in the rehearsal, and missing `rest.call` projections for the maintenance API. The maintenance fixture supplies the PR identifiers. Looking up an open PR and its latest commit from branch names remains an additional requirement of the original pipeline.
+A Jenkins export trial with three independently checked control plans exercised the target adapter. The original Helm and two-PR scorecards checked 27 and 29 excluded capabilities respectively. The recovery scorecard also checked required operations, parameters, ordering and data flow (43 checks in total). Local service simulations exercised the behavior of all three plans. In the original commissioning all three exports returned `review_only`. The Helm projection and its concrete test/notification integrations are now supplied by the native regression example above. Semantic backup and restore actions in the rehearsal and `rest.call` in the maintenance API still require their own native implementations; plan simulation does not certify them as Jenkins executables. The maintenance fixture supplies the PR identifiers. Looking up an open PR and its latest commit from branch names remains an additional requirement of the original pipeline.
 
 The maintenance scenario derives its ordering and isolation requirements from [pipeline3’s multi-repository validation and merge](https://github.com/milank78git/pipeline3/blob/71319c8c496a5b12b384b2636637ee93b00a5eda/vars/globalValuesUpdatePipeline.groovy#L198-L309). The recovery case uses the [data-recovery rehearsal](../examples/system-automation/data-recovery-rehearsal.proposal.json). The relative chart paths, test inputs and failure notification in the Helm case follow [pipeline3’s Helm regression pipeline](https://github.com/milank78git/pipeline3/blob/71319c8c496a5b12b384b2636637ee93b00a5eda/vars/helmRegressionTesting.groovy#L15-L85).

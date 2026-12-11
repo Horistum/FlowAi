@@ -667,6 +667,31 @@ def verify_independent_scenarios(root, cli, work, config, sequence):
     region["disposition"] = "recover"
     assess("readiness-swallowed", registered["readiness-2"], candidate, "properties-failed", ["failure", "retry"])
     recovery = loads(read(root / "examples/system-automation/data-recovery-rehearsal.proposal.json"))
+    restore_ticket = copy.deepcopy(recovery)
+    restore_workflow = restore_ticket["response"]["normalizedIntent"]["workflows"][0]
+    restore_workflow["steps"] = [
+        {"id": "gate", "capability": "APPROVE", "params": {}},
+        {"id": "restore", "capability": "RESTORE", "requires": ["gate"],
+         "params": {"subject": "isolated-lab", "recoveryPoint": "vault-17"}},
+        {"id": "check", "capability": "VERIFY", "requires": ["restore"], "params": {"target": "isolated-lab"}},
+    ]
+    assess("restore-bare-approval", registered["restore-1"], restore_ticket, "plan-verified")
+    generalization = loads(read(root / "conformance/goal-scenarios/authoring-generalization.json"))
+    guarded = next(case for case in scenario_trials(generalization, catalog) if case.name == "guarded-cleanup-inspection-1")
+    cleanup = copy.deepcopy(restore_ticket)
+    cleanup_steps = [{"id": "inspect", "capability": "VERIFY", "params": {"resource": "stale-queue"}},
+                     {"id": "approve", "capability": "APPROVE", "requires": ["inspect"], "params": {}},
+                     {"id": "cleanup", "capability": "CLEANUP", "requires": ["approve"],
+                      "params": {"resource": "stale-queue", "retention": "P30D"}}]
+    cleanup["response"]["normalizedIntent"]["workflows"][0]["steps"] = cleanup_steps
+    assess("guarded-cleanup", guarded, cleanup, "plan-verified")
+    cleanup_steps[-1]["params"]["retention"] = "P1D"
+    assess("wrong-cleanup-retention", guarded, cleanup, "properties-failed", ["retention"])
+
+    restore_workflow["steps"][0]["params"]["message"] = "After"
+    assess("restore-invented-approval-text", registered["restore-1"], restore_ticket, "properties-failed",
+           ["unexpected-parameter:APPROVE.message"])
+
     steps = recovery["response"]["normalizedIntent"]["workflows"][0]["steps"]
     del steps[4:]  # Rehearsal through verification, without a migration.
     assess("recovery-rehearsal", registered["recovery-rehearsal-1"], recovery, "plan-simulated")
@@ -777,7 +802,7 @@ def verify_independent_scenarios(root, cli, work, config, sequence):
         if change == "early-delete":
             operations[1], operations[2] = operations[2], operations[1]
         elif change == "cancel-second-repo":
-            block["errorHandler"].append({"id": "abort", "kind": "fail", "detail": "error", "dependencies": []})
+            block["errorHandler"].append({"id": "abort", "kind": "rethrow-caught-failure", "dependencies": []})
         elif change == "wrong-host":
             operations[1]["inputs"]["baseUrl"] = '"https://other.example.test"'
         else:

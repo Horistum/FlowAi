@@ -22,7 +22,7 @@ internal class IntegratedProductIntegrityChecks {
                 val file = File(out, "Jenkinsfile")
                 val bytes = file.readBytes()
                 file.appendText("changed")
-                require(runCatching { ArtifactPublicationVerifier().verify(out) }.isFailure)
+                require(rejects<IllegalArgumentException>("Publication bytes or validation differ") { ArtifactPublicationVerifier().verify(out) })
                 file.writeBytes(bytes)
                 require(ArtifactPublicationVerifier().verify(out).status == "PASS")
             }

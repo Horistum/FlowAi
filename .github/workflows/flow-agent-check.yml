@@ -31,6 +31,9 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
 
+      - name: Install Runtime Observation Parser
+        run: python3 -m pip install PyYAML==6.0.3
+
       - name: Test Flow Agent Tooling
         run: python3 -m unittest discover -s tools/tests -p 'test_*.py'
 
@@ -147,8 +150,9 @@ jobs:
     needs: [isolation-candidates, module-isolation]
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
     runs-on: ubuntu-latest
-    # Full tests and installed-host proofs share this bounded slower-runner margin.
-    timeout-minutes: 55
+    # A slower runner reached 55 minutes during the final installed-host proof.
+    # Reserve bounded time for the complete proof and its evidence uploads.
+    timeout-minutes: 75
 
     steps:
       - name: Require Successful Module Isolation
@@ -187,6 +191,9 @@ jobs:
         run: |
           chmod +x ./gradlew
           mkdir -p ci-logs
+
+      - name: Install Runtime Observation Parser
+        run: python3 -m pip install PyYAML==6.0.3
 
       - name: Test Flow Agent Tooling
         run: python3 -m unittest discover -s tools/tests -p 'test_*.py'
@@ -349,7 +356,7 @@ jobs:
     if: ${{ !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.draft == false }}
     runs-on: ubuntu-latest
     # Match the exact-head budget, including observed runner variance in the full proofs.
-    timeout-minutes: 55
+    timeout-minutes: 75
 
     steps:
       - name: Require Successful Module Isolation
@@ -387,6 +394,9 @@ jobs:
         run: |
           chmod +x ./gradlew
           mkdir -p ci-logs
+
+      - name: Install Runtime Observation Parser
+        run: python3 -m pip install PyYAML==6.0.3
 
       - name: Test Flow Agent Tooling
         run: python3 -m unittest discover -s tools/tests -p 'test_*.py'

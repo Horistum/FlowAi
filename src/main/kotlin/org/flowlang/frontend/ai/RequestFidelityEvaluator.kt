@@ -11,6 +11,28 @@ import org.flowlang.intent.IntentString
 import org.flowlang.intent.StandardCapability
 import org.flowlang.intent.operations
 import org.flowlang.parser.ExpressionParser
+import org.flowlang.planner.ExpressionRenderer
+
+internal enum class TextParameterMatch { MATCH, MISMATCH, ABSENT, NON_TEXT, DYNAMIC }
+
+/** Compare a reviewer literal to the value stored on the authorized graph. */
+internal fun CanonicalExecutionNode.matchTextParameter(name: String, expected: String): TextParameterMatch {
+    fun match(value: String) = if (value == expected) TextParameterMatch.MATCH else TextParameterMatch.MISMATCH
+    if (this is CanonicalApprovalNode && name == "message") {
+        val value = message ?: return TextParameterMatch.ABSENT
+        if (value.contains("\${")) {
+            val parsed = runCatching { ExpressionParser.parseSource("\"$value\"") }.getOrNull()
+            return if (parsed is StringLiteralNode) match(parsed.value) else TextParameterMatch.DYNAMIC
+        }
+        return match(ExpressionRenderer.approvalDisplayText(value))
+    }
+    val source = semantics.parameters[name] ?: return TextParameterMatch.ABSENT
+    return when (val value = runCatching { ExpressionParser.parseSource(source) }.getOrNull()) {
+        is StringLiteralNode -> match(value.value)
+        is NumberLiteralNode, is BooleanLiteralNode, is NullLiteralNode -> TextParameterMatch.NON_TEXT
+        else -> TextParameterMatch.DYNAMIC
+    }
+}
 
 /** Bounded checks over authorized meaning. This never infers requirements from candidate prose. */
 object RequestFidelityEvaluator {
@@ -41,11 +63,10 @@ object RequestFidelityEvaluator {
                 var dynamic = false
                 // A known mismatch rules a node out, even if another filter is dynamic.
                 for ((parameter, expected) in selector.parameters) {
-                    val source = node.semantics.parameters[parameter] ?: return@filter false
-                    when (val value = runCatching { ExpressionParser.parseSource(source) }.getOrNull()) {
-                        is StringLiteralNode -> if (value.value != expected) return@filter false
-                        is NumberLiteralNode, is BooleanLiteralNode, is NullLiteralNode -> return@filter false
-                        else -> dynamic = true
+                    when (node.matchTextParameter(parameter, expected)) {
+                        TextParameterMatch.MATCH -> Unit
+                        TextParameterMatch.DYNAMIC -> dynamic = true
+                        else -> return@filter false
                     }
                 }
                 if (dynamic) uncertain = true
@@ -140,13 +161,12 @@ object RequestFidelityEvaluator {
                 }
                 is LiteralParameter -> {
                     val nodes = select(check.selector)
-                    val values = nodes.map { it.semantics.parameters[check.parameter] }
-                    if (nodes.isEmpty() || values.any { it == null }) boolean(false)
-                    else {
-                        val literals = values.map { runCatching { ExpressionParser.parseSource(requireNotNull(it)) as? StringLiteralNode }.getOrNull() }
-                        if (literals.any { it == null } ||
-                            check.evaluationScope == ParameterEvaluationScope.EXECUTION && !flat(nodes)) review()
-                        else boolean(literals.all { it!!.value == check.expected })
+                    val values = nodes.map { it.matchTextParameter(check.parameter, check.expected) }
+                    when {
+                        nodes.isEmpty() || TextParameterMatch.ABSENT in values -> boolean(false)
+                        values.any { it == TextParameterMatch.DYNAMIC || it == TextParameterMatch.NON_TEXT } ||
+                            check.evaluationScope == ParameterEvaluationScope.EXECUTION && !flat(nodes) -> review()
+                        else -> boolean(values.all { it == TextParameterMatch.MATCH })
                     }
                 }
                 is RequiredOrdering -> {

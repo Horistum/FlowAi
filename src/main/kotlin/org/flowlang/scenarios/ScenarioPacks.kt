@@ -79,7 +79,11 @@ object ScenarioPackRegistry {
         require(text.isNotBlank()) { "Normalization input must not be blank." }
         val match = bestMatch(text, request.context)
         val pack = packs.firstOrNull { it.definition.id == match.packId } ?: CustomScenarioPack
-        val result = if (environmentPolicy == null) pack.normalize(request, match) else pack.normalize(request, match, environmentPolicy)
+        val policy = environmentPolicy ?: org.flowlang.safety.StandardEnvironmentSafetyPolicyNotes.policy()
+        val candidate = pack.normalize(request, match, policy)
+        val missing = IntentEnvironmentDecisions.assess(candidate.intent, policy).missing
+        val questions = missing.map { ClarificationQuestion(it.id, it.field, ClarificationSeverity.REQUIRED, it.question) }
+        val result = candidate.copy(openQuestions = (candidate.openQuestions + questions).distinctBy { it.id })
         val report = NormalizationReport(
             standardVersion = FlowStandardVersions.FLOW_STANDARD_VERSION,
             mode = request.mode,

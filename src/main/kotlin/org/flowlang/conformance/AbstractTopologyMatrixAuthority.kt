@@ -5,6 +5,7 @@ import org.flowlang.serialization.FlowJson
 import org.flowlang.frontend.FrontendCompilerComposition
 
 import java.io.File
+import org.flowlang.io.FlowRepository
 import org.flowlang.adapters.portfolio.AdapterExecutableReferencePromotionLoader
 import org.flowlang.adapters.yaml.IntentYamlLoader
 import org.flowlang.capabilities.TargetCapability
@@ -36,7 +37,7 @@ data class AbstractTopologyMatrixReport(
 }
 
 class AbstractTopologyMatrixAuthority(
-    private val rootDir: File = File("."),
+    private val rootDir: File = FlowRepository.root(),
     private val registry: ModuleRegistry = ModuleRegistry.fromDirectory(File(rootDir, "modules")),
     private val targets: Map<String, TargetCapability>
 ) {

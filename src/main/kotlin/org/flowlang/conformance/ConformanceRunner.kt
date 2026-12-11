@@ -1,11 +1,12 @@
 package org.flowlang.conformance
 
 import java.io.File
+import org.flowlang.io.FlowRepository
 import org.flowlang.adapters.yaml.TargetRegistryYamlLoader
 import org.flowlang.generators.manifest.TargetProjectionRegistry
 import org.flowlang.modules.ModuleRegistry
 import org.flowlang.release.ReleaseMetadataHonestyAuthority
-import org.flowlang.targets.builtin.BuiltInTargetProjections
+import org.flowlang.distribution.reference.ReferenceTargetProjections
 
 /**
  * CLI-facing conformance orchestrator.
@@ -24,14 +25,14 @@ import org.flowlang.targets.builtin.BuiltInTargetProjections
  * implementation output as Core meaning.
  */
 class ConformanceRunner(
-    private val rootDir: File = File("."),
+    private val rootDir: File = FlowRepository.root(),
     private val registry: ModuleRegistry =
-        if (File(rootDir, "modules").isDirectory) ModuleRegistry.fromDirectory(File(rootDir, "modules")) else ModuleRegistry(),
+        ModuleRegistry.fromDirectory(File(rootDir, "modules")),
     private val targets: Map<String, org.flowlang.capabilities.TargetCapability> =
         TargetRegistryYamlLoader.loadDirectory(File(rootDir, "targets")).also {
             require(it.isNotEmpty()) { "No target registry found under ${File(rootDir, "targets").path}." }
         },
-    private val projections: TargetProjectionRegistry = BuiltInTargetProjections.registry
+    private val projections: TargetProjectionRegistry = ReferenceTargetProjections.fromContracts(rootDir)
 ) {
     fun run(): ConformanceSummary {
         val preClosureChecks = buildPreClosureChecks()

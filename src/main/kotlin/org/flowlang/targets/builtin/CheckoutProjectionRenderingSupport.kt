@@ -6,13 +6,16 @@ import org.flowlang.generators.manifest.unquote
 /** Shared checkout value validation; repository-host syntax belongs to each adapter. */
 object CheckoutProjectionValues {
     fun gitUrl(payload: TargetRendererPayload, name: String, context: String): String =
-        text(payload, name, context).also {
-            require(it.isNotBlank()) { "$context binding '$name' must not be blank." }
-        }
+        singleLineText(payload, name, context)
 
     fun branch(payload: TargetRendererPayload, name: String, context: String): String =
-        text(payload, name, context).also {
-            require(it.isNotBlank()) { "$context binding '$name' must not be blank." }
+        singleLineText(payload, name, context)
+
+    private fun singleLineText(payload: TargetRendererPayload, name: String, context: String): String =
+        text(payload, name, context).also { value ->
+            require(value.isNotBlank() && value.none { it.isISOControl() || it == '\u2028' || it == '\u2029' }) {
+                "$context binding '$name' must be non-blank single-line text."
+            }
         }
 
     fun depth(payload: TargetRendererPayload, name: String, context: String): Int {

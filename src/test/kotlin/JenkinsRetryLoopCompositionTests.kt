@@ -71,7 +71,7 @@ class JenkinsRetryLoopCompositionTests {
 
     @Test fun everyNestedPolicyCollectionAndControlStillRequiresSupport() {
         val leaf = RetryCompositionFixture.checkout("leaf")
-        for (body in listOf(loop(retry(leaf).replace("0s", "1s")), retry(loop(leaf).replace("[\"first\", \"first\", \"last\"]", "[1, 2]")),
+        for (body in listOf(loop(retry(leaf).replace("0s", "1ms")), retry(loop(leaf).replace("[\"first\", \"first\", \"last\"]", "[1, 2]")),
             loop(retry(leaf).replace("backoff: fixed", "backoff: exponential")),
             retry(loop("approve manual { message: \"Decision\" }")))) {
             assertFails { provider.render(manifest(source(body))) }
@@ -110,7 +110,7 @@ class JenkinsRetryLoopCompositionTests {
             val forged = m.copy(jobs = listOf(job.copy(steps = listOf(changedOuter))))
             assertFails { provider.renderer.render(forged) }
         }
-        for (policy in listOf(retry.params - "delay", retry.params + ("delay" to "1s"), retry.params + ("max" to "0"))) {
+        for (policy in listOf(retry.params - "delay", retry.params + ("delay" to "1ms"), retry.params + ("max" to "0"))) {
             val changedOuter = outer.copy(children = listOf(retry.copy(params = policy)))
             val forged = m.copy(jobs = listOf(job.copy(steps = listOf(changedOuter))))
             assertFails { provider.renderer.render(forged) }

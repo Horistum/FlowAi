@@ -339,8 +339,8 @@ internal class ClosureBlockingIntegrityChecks(
             mixedManifest.jobs.last(),
             mixedManifest
         ).orEmpty()
-        require(mixedExpression.contains("needs.approve.result == 'skipped'")) {
-            "Provider-backed approval skip evidence was lost in a mixed dependency set."
+        require(!mixedExpression.contains("needs.approve.result == 'skipped'") && mixedExpression.contains("needs.approve.result == 'success'")) {
+            "An unconditional approval must succeed in a mixed dependency set."
         }
         require(mixedExpression.contains("needs.build.result == 'success'")) {
             "A mixed provider-approval condition bypasses the success gate of an ordinary dependency."

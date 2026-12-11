@@ -3,6 +3,7 @@ package org.flowlang.conformance
 import org.flowlang.modules.ModuleRegistry
 
 import java.io.File
+import org.flowlang.io.FlowRepository
 import org.flowlang.effects.EffectDomain
 import org.flowlang.effects.EffectOperation
 import org.flowlang.effects.SemanticEffect
@@ -69,7 +70,7 @@ data class InfrastructureLifecycleFalsificationReport(
  * A preserved string is insufficient when the canonical state transition contradicts the authored
  * lifecycle obligation; ordered steps are also insufficient when replacement identity is absent.
  */
-class InfrastructureLifecycleFalsification(private val rootDir: File = File(".")) {
+class InfrastructureLifecycleFalsification(private val rootDir: File = FlowRepository.root()) {
     fun evaluate(): InfrastructureLifecycleFalsificationReport {
         val corpus = ExternalCorpusLoader(rootDir).load()
         require(corpus.manifest.status == ExternalCorpusStatus.EVIDENCE_ACTIVE) {

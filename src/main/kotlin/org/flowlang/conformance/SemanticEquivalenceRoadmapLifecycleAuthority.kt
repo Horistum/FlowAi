@@ -1,6 +1,7 @@
 package org.flowlang.conformance
 
 import java.io.File
+import org.flowlang.io.FlowRepository
 import org.flowlang.serialization.FlowYaml
 
 enum class SemanticEquivalenceLifecyclePhase {
@@ -103,7 +104,7 @@ data class SemanticEquivalenceLifecycleReport(
 
 /** Owns the C0.3 lifecycle, its C0.4 handoff and retained downstream closure. */
 class SemanticEquivalenceRoadmapLifecycleAuthority(
-    private val rootDir: File = File(".")
+    private val rootDir: File = FlowRepository.root()
 ) {
     fun analyze(): SemanticEquivalenceLifecycleReport {
         val workPackage = requiredYaml(WORK_PACKAGE)

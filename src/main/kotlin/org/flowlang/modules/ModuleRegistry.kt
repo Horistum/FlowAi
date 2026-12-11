@@ -1,6 +1,7 @@
 package org.flowlang.modules
 
 import java.io.File
+import org.flowlang.io.FlowRepository
 
 class ModuleRegistry(
     modules: Map<String, FlowModule> = loadCanonical().associateBy { it.name }
@@ -34,7 +35,7 @@ class ModuleRegistry(
         fun fromDescriptors(yamlTexts: List<String>, includeDefaults: Boolean): ModuleRegistry =
             fromDescriptors(yamlTexts)
 
-        fun loadCanonical(rootDir: File = File(".")): List<FlowModule> =
+        fun loadCanonical(rootDir: File = FlowRepository.root()): List<FlowModule> =
             CanonicalModuleLoader.loadDirectory(File(rootDir, "modules"))
 
         @Deprecated("Use loadCanonical().", ReplaceWith("loadCanonical()"))

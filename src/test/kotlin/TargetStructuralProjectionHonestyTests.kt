@@ -264,7 +264,12 @@ class TargetStructuralProjectionHonestyTests {
         val rendered = JenkinsManifestRenderer().render(candidate)
 
         assertContains(rendered, "try {")
+        val interruption = "catch (org.jenkinsci.plugins.workflow.steps.FlowInterruptedException \$flowInterrupted)"
+        assertContains(rendered, interruption)
+        assertContains(rendered, "throw \$flowInterrupted")
         assertContains(rendered, "catch (flowError)")
+        assertTrue(rendered.indexOf(interruption) < rendered.indexOf("throw \$flowInterrupted"))
+        assertTrue(rendered.indexOf("throw \$flowInterrupted") < rendered.indexOf("catch (flowError)"))
         assertEquals(2, Regex("git branch:").findAll(rendered).count())
     }
 

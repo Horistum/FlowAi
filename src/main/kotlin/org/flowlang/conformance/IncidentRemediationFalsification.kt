@@ -3,6 +3,7 @@ package org.flowlang.conformance
 import org.flowlang.modules.ModuleRegistry
 
 import java.io.File
+import org.flowlang.io.FlowRepository
 import org.flowlang.effects.EffectDomain
 import org.flowlang.effects.EffectOperation
 import org.flowlang.effects.SemanticEffect
@@ -66,7 +67,7 @@ data class IncidentRemediationFalsificationReport(
  * canonical meaning boundary. Product names may survive as authored values, but they can never
  * create new Core vocabulary here. MODEL_GAP is evidence, not permission to weaken validation.
  */
-class IncidentRemediationFalsification(private val rootDir: File = File(".")) {
+class IncidentRemediationFalsification(private val rootDir: File = FlowRepository.root()) {
     fun evaluate(): IncidentRemediationFalsificationReport {
         val corpus = ExternalCorpusLoader(rootDir).load()
         require(corpus.manifest.status == ExternalCorpusStatus.EVIDENCE_ACTIVE) {

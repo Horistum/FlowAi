@@ -3,6 +3,7 @@ package org.flowlang.adapters.testing
 import org.flowlang.capabilities.CompatibilityReport
 import org.flowlang.capabilities.TargetCapability
 import org.flowlang.capabilities.TargetProjectionRule
+import org.flowlang.compiler.withAuthorizedTasks
 import org.flowlang.compiler.CompilationAuthorization
 import org.flowlang.generators.manifest.*
 import org.flowlang.materialization.*
@@ -76,7 +77,9 @@ object MaterializationResolverFixture {
         projectionRules: List<TargetProjectionRule> = emptyList(),
         nativeProjections: TargetNativeProjectionCatalog = TargetNativeProjectionCatalog.empty(targetName)
     ): MaterializationResolutionFixture {
-        val result = TargetMaterializationResolver.resolve(authorization, task, targetName, projectionRules, nativeProjections)
+        val result = authorization.withAuthorizedTasks { tasks ->
+            TargetMaterializationResolver.resolve(tasks, task, targetName, projectionRules, nativeProjections)
+        }
         return MaterializationResolutionFixture(
             result.obligationGraph, result.notesPackages, result.negotiation, result.projectionPlan,
             result.artifact, result.materialization, result.rendererPayload

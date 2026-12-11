@@ -1,6 +1,7 @@
 package org.flowlang.adapters.maturity
 
 import java.io.File
+import org.flowlang.io.FlowRepository
 import org.flowlang.adapters.portfolio.AdapterExecutableReferencePromotion
 import org.flowlang.adapters.portfolio.AdapterExecutableReferencePromotionLoader
 import org.flowlang.adapters.portfolio.AdapterPortfolioLoader
@@ -64,7 +65,7 @@ object AdapterTargetMaturityEvidenceLoader {
     const val KIND = "FlowAdapterTargetMaturityEvidence"
     const val VERSION = "1.0"
 
-    fun load(rootDir: File = File(".")): AdapterTargetMaturityEvidenceDocument {
+    fun load(rootDir: File = FlowRepository.root()): AdapterTargetMaturityEvidenceDocument {
         val file = File(rootDir, PATH)
         require(file.isFile) { "Target maturity evidence document is missing: ${file.path}" }
         val document = FlowYaml.readMap(file)

@@ -17,13 +17,22 @@
           "kind": "CUSTOM",
           "steps": [
             {
+              "id": "confirm-environment",
+              "capability": "APPROVE",
+              "params": {
+                "message": "Confirm the target environment for certificate renewal."
+              }
+            },
+            {
               "id": "renew",
               "capability": "CERTIFICATE_RENEW",
               "params": {
                 "certificate": "api.example.invalid",
                 "namespace": "edge"
               },
-              "requires": []
+              "requires": [
+                "confirm-environment"
+              ]
             },
             {
               "id": "verify",

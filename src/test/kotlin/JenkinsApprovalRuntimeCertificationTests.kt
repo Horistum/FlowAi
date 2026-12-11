@@ -46,7 +46,7 @@ class JenkinsApprovalRuntimeCertificationTests {
                     "marker" to if (checkout) "selected\n" else null,
                     "approval" to mapOf<String, Any?>("inputCount" to if (omitted) 0 else 1,
                         "inputErrors" to if (denied && !omitted) listOf(rejection) else emptyList(),
-                        "pending" to if (omitted) null else mapOf<String, Any?>("message" to "Allow the protected checkout?",
+                        "pending" to if (omitted) null else mapOf<String, Any?>("message" to "Review gate\rAllow the protected checkout?",
                             "activeInputs" to 1, "paused" to true, "checkoutCount" to if (late) 1 else 0,
                             "marker" to if (late) "selected\n" else null, "building" to true, "complete" to false),
                         "decision" to if (omitted) "none" else if (denied) "reject" else "approve",

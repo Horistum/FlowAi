@@ -2,6 +2,8 @@ package org.flowlang.generators.manifest
 
 import org.flowlang.capabilities.TargetProjectionRule
 import org.flowlang.compiler.AuthorizedWorkflowFailureProjection
+import org.flowlang.compiler.AuthorizedTaskIndex
+import org.flowlang.compiler.withAuthorizedTasks
 import org.flowlang.compiler.CompilationAuthorization
 import org.flowlang.planner.ApprovalNode
 import org.flowlang.planner.ConditionNode
@@ -23,17 +25,17 @@ object AdapterWorkflowProjectionLowering {
         targetName: String,
         projectionRules: List<TargetProjectionRule>,
         nativeProjections: TargetNativeProjectionCatalog
-    ): List<TargetStep> {
+    ): List<TargetStep> = authorization.withAuthorizedTasks { tasks ->
         TargetProjectionIdentityChecks.requireNodePreserving(projection)
-        val handler = projection.policy.handler ?: return projection.normalNodes.flatMap {
-            it.toTargetSteps(authorization, targetName, projectionRules, nativeProjections)
+        val handler = projection.policy.handler ?: return@withAuthorizedTasks projection.normalNodes.flatMap {
+            it.toTargetSteps(tasks, targetName, projectionRules, nativeProjections)
         }
         val bodyStep = TargetStep(
             id = sanitizeId("${handler.id}_body"),
             name = "${handler.id} body",
             type = "try-body",
             children = projection.normalNodes.flatMap {
-                it.toTargetSteps(authorization, targetName, projectionRules, nativeProjections)
+                it.toTargetSteps(tasks, targetName, projectionRules, nativeProjections)
             },
             metadata = mapOf("sourceNodeKind" to "WorkflowFailurePolicy", "tryRole" to "body")
         )
@@ -42,13 +44,13 @@ object AdapterWorkflowProjectionLowering {
             name = "${handler.id} error handler",
             type = "error-handler",
             children = projection.handlerNodes.flatMap {
-                it.toTargetSteps(authorization, targetName, projectionRules, nativeProjections)
+                it.toTargetSteps(tasks, targetName, projectionRules, nativeProjections)
             },
             metadata = mapOf("sourceNodeKind" to "WorkflowFailurePolicy", "tryRole" to "errorHandler")
         )
         val stepId = sanitizeId(handler.id)
         val structural = nativeProjections.resolveStructure(TargetStructuralProjectionKind.ERROR_BOUNDARY, stepId)
-        return listOf(TargetStep(
+        listOf(TargetStep(
             id = stepId,
             name = handler.id,
             type = TargetStructuralProjectionKind.ERROR_BOUNDARY.stepType,
@@ -73,17 +75,17 @@ object AdapterWorkflowProjectionLowering {
         targetName: String,
         projectionRules: List<TargetProjectionRule>,
         nativeProjections: TargetNativeProjectionCatalog
-    ): List<TargetJob> {
+    ): List<TargetJob> = authorization.withAuthorizedTasks { tasks ->
         TargetProjectionIdentityChecks.requireJobPerTask(projection)
         val out = mutableListOf<TargetJob>()
         projection.normalNodes.forEach { node ->
-            node.toTargetJobs(authorization, out, null, targetName, projectionRules, nativeProjections)
+            node.toTargetJobs(tasks, out, null, targetName, projectionRules, nativeProjections)
         }
-        val handler = projection.policy.handler ?: return out
+        val handler = projection.policy.handler ?: return@withAuthorizedTasks out
         val guardDependencies = out.map(TargetJob::id)
         val handlerJobs = mutableListOf<TargetJob>()
         projection.handlerNodes.forEach { node ->
-            node.toTargetJobs(authorization, handlerJobs, null, targetName, projectionRules, nativeProjections)
+            node.toTargetJobs(tasks, handlerJobs, null, targetName, projectionRules, nativeProjections)
         }
         out += handlerJobs.map { job ->
             job.copy(
@@ -97,11 +99,11 @@ object AdapterWorkflowProjectionLowering {
                 )
             )
         }
-        return out
+        out
     }
 
     private fun PlanNode.toTargetJobs(
-        authorization: CompilationAuthorization,
+        authorization: AuthorizedTaskIndex,
         out: MutableList<TargetJob>,
         condition: String?,
         targetName: String,

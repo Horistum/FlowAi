@@ -1,6 +1,7 @@
 package org.flowlang.conformance
 
 import java.io.File
+import org.flowlang.io.FlowRepository
 import org.flowlang.roadmap.WorkflowBoundaryEvidence
 import org.flowlang.serialization.FlowYaml
 
@@ -12,7 +13,7 @@ data class BoundedDomainCorpusLifecycleReport(
 
 /** Owns only the local C0.1 lifecycle; later conformance focus is validated elsewhere. */
 class BoundedDomainCorpusRoadmapLifecycleAuthority(
-    private val rootDir: File = File(".")
+    private val rootDir: File = FlowRepository.root()
 ) {
     fun analyze(): BoundedDomainCorpusLifecycleReport {
         val workPackage = requiredYaml(WORK_PACKAGE)

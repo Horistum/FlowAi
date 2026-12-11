@@ -3,6 +3,7 @@ package org.flowlang.conformance
 import org.flowlang.modules.ModuleRegistry
 
 import java.io.File
+import org.flowlang.io.FlowRepository
 import org.flowlang.effects.EffectDomain
 import org.flowlang.effects.EffectOperation
 import org.flowlang.effects.SemanticEffect
@@ -69,7 +70,7 @@ data class SecretRotationFalsificationReport(
  * Classification then crosses the public intent validator and canonical meaning boundary. Product
  * API shapes remain evidence only; a MODEL_GAP is never permission to weaken Core validation.
  */
-class SecretRotationFalsification(private val rootDir: File = File(".")) {
+class SecretRotationFalsification(private val rootDir: File = FlowRepository.root()) {
     fun evaluate(): SecretRotationFalsificationReport {
         val corpus = ExternalCorpusLoader(rootDir).load()
         require(corpus.manifest.status == ExternalCorpusStatus.EVIDENCE_ACTIVE) {

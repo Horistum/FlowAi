@@ -3,6 +3,7 @@ package org.flowlang.conformance
 import org.flowlang.serialization.FlowJson
 
 import java.io.File
+import org.flowlang.io.FlowRepository
 import org.flowlang.cli.Json
 
 /**
@@ -11,7 +12,7 @@ import org.flowlang.cli.Json
  * Case execution deliberately reuses the existing production-path evaluator,
  * while corpus identity, domain vocabulary and evidence namespace remain C1.0-owned.
  */
-class OperationalDomainCorpusLoader(private val rootDir: File = File(".")) {
+class OperationalDomainCorpusLoader(private val rootDir: File = FlowRepository.root()) {
     private val repositoryRoot = rootDir.canonicalFile
     private val corpusRoot = File(repositoryRoot, CORPUS_ROOT).canonicalFile
     private val manifestFile = File(corpusRoot, "manifest.yaml")

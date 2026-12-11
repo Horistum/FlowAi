@@ -1,13 +1,14 @@
 package org.flowlang.distribution.reference
 
 import java.io.File
+import org.flowlang.io.FlowRepository
 import org.flowlang.adapters.continuity.AdapterContinuityEvidenceDocument
 import org.flowlang.adapters.continuity.AdapterContinuityEvidenceIntegrityAuthority
 import org.flowlang.adapters.continuity.AdapterContinuityProjectionExecutionGate
 import org.flowlang.adapters.continuity.AdapterContinuitySatisfactionAuthority
 import org.flowlang.adapters.continuity.AdapterContinuityScopedSupport
 import org.flowlang.adapters.continuity.AdapterContinuityScopedSupportIntegrityAuthority
-import org.flowlang.adapters.continuity.BuiltInAdapterContinuityScopedSupport
+import org.flowlang.adapters.control.AdapterControlAssessment
 import org.flowlang.adapters.control.AdapterControlMaterializationAuthority
 import org.flowlang.adapters.control.AdapterControlMaterializationDocument
 import org.flowlang.adapters.portfolio.AdapterExecutableReferencePromotionAuthority
@@ -23,6 +24,7 @@ import org.flowlang.adapters.trigger.AdapterTriggerEvidenceDocument
 import org.flowlang.adapters.trigger.AdapterTriggerEvidenceIntegrityAuthority
 import org.flowlang.adapters.trigger.AdapterTriggerMaterializationAuthority
 import org.flowlang.capabilities.TargetCapability
+import org.flowlang.compiler.CompilationAuthorization
 import org.flowlang.adapters.contract.AdapterCatalog
 import org.flowlang.generators.manifest.TargetProjectionProvider
 import org.flowlang.targets.TargetRegistryYamlLoader
@@ -34,10 +36,10 @@ import org.flowlang.targets.TargetRegistryYamlLoader
  */
 object ReferenceAdapterEvidence {
     fun promotion(
-        rootDir: File = File("."),
+        rootDir: File = FlowRepository.root(),
         targets: Map<String, TargetCapability>,
         projections: AdapterCatalog<TargetProjectionProvider>,
-        scopedSupports: List<AdapterContinuityScopedSupport> = BuiltInAdapterContinuityScopedSupport.declarations
+        scopedSupports: List<AdapterContinuityScopedSupport> = ReferenceTargetProjections.scopedContinuity
     ): AdapterExecutableReferencePromotionAuthority = AdapterExecutableReferencePromotionAuthority(
         rootDir = rootDir,
         targets = targets,
@@ -46,10 +48,10 @@ object ReferenceAdapterEvidence {
     )
 
     fun portfolio(
-        rootDir: File = File("."),
+        rootDir: File = FlowRepository.root(),
         targets: Map<String, TargetCapability> =
             TargetRegistryYamlLoader.loadDirectory(File(rootDir, "targets")),
-        projections: AdapterCatalog<TargetProjectionProvider> = ReferenceTargetProjections.registry
+        projections: AdapterCatalog<TargetProjectionProvider> = ReferenceTargetProjections.fromContracts(rootDir)
     ): AdapterPortfolioAuthority = AdapterPortfolioAuthority(
         rootDir = rootDir,
         targets = targets,
@@ -60,8 +62,8 @@ object ReferenceAdapterEvidence {
     )
 
     fun authorizedRendering(
-        rootDir: File = File("."),
-        projections: AdapterCatalog<TargetProjectionProvider> = ReferenceTargetProjections.registry,
+        rootDir: File = FlowRepository.root(),
+        projections: AdapterCatalog<TargetProjectionProvider> = ReferenceTargetProjections.fromContracts(rootDir),
         delegate: AdapterArtifactRenderingAuthority =
             AdapterArtifactRenderingAuthority(rootDir, projections)
     ): AdapterTriggerAuthorizedRenderingAuthority = AdapterTriggerAuthorizedRenderingAuthority(
@@ -71,9 +73,9 @@ object ReferenceAdapterEvidence {
     )
 
     fun trigger(
-        rootDir: File = File("."),
+        rootDir: File = FlowRepository.root(),
         targets: Map<String, TargetCapability>,
-        projections: AdapterCatalog<TargetProjectionProvider> = ReferenceTargetProjections.registry,
+        projections: AdapterCatalog<TargetProjectionProvider> = ReferenceTargetProjections.fromContracts(rootDir),
         documentOverride: AdapterTriggerEvidenceDocument? = null
     ): AdapterTriggerMaterializationAuthority = AdapterTriggerMaterializationAuthority(
         rootDir = rootDir,
@@ -83,9 +85,9 @@ object ReferenceAdapterEvidence {
     )
 
     fun triggerIntegrity(
-        rootDir: File = File("."),
+        rootDir: File = FlowRepository.root(),
         targets: Map<String, TargetCapability>,
-        projections: AdapterCatalog<TargetProjectionProvider> = ReferenceTargetProjections.registry,
+        projections: AdapterCatalog<TargetProjectionProvider> = ReferenceTargetProjections.fromContracts(rootDir),
         portfolio: AdapterPortfolioDocument = AdapterPortfolioLoader.load(rootDir)
     ): AdapterTriggerEvidenceIntegrityAuthority = AdapterTriggerEvidenceIntegrityAuthority(
         rootDir = rootDir,
@@ -102,17 +104,17 @@ object ReferenceAdapterEvidence {
         rootDir = rootDir,
         targets = targets,
         projections = projections,
-        scopedSupports = BuiltInAdapterContinuityScopedSupport.declarations,
+        scopedSupports = ReferenceTargetProjections.scopedContinuity,
         capabilityResolver = ReferenceTargetProjections.capabilityResolver(projections)
     )
 
     fun continuity(
-        rootDir: File = File("."),
+        rootDir: File = FlowRepository.root(),
         targets: Map<String, TargetCapability>,
-        projections: AdapterCatalog<TargetProjectionProvider> = ReferenceTargetProjections.registry,
+        projections: AdapterCatalog<TargetProjectionProvider> = ReferenceTargetProjections.fromContracts(rootDir),
         documentOverride: AdapterContinuityEvidenceDocument? = null,
         scopedSupports: List<AdapterContinuityScopedSupport> =
-            BuiltInAdapterContinuityScopedSupport.declarations
+            ReferenceTargetProjections.scopedContinuity
     ): AdapterContinuitySatisfactionAuthority = AdapterContinuitySatisfactionAuthority(
         rootDir = rootDir,
         targets = targets,
@@ -122,9 +124,9 @@ object ReferenceAdapterEvidence {
     )
 
     fun continuityIntegrity(
-        rootDir: File = File("."),
+        rootDir: File = FlowRepository.root(),
         targets: Map<String, TargetCapability>,
-        projections: AdapterCatalog<TargetProjectionProvider> = ReferenceTargetProjections.registry,
+        projections: AdapterCatalog<TargetProjectionProvider> = ReferenceTargetProjections.fromContracts(rootDir),
         portfolio: AdapterPortfolioDocument = AdapterPortfolioLoader.load(rootDir)
     ): AdapterContinuityEvidenceIntegrityAuthority = AdapterContinuityEvidenceIntegrityAuthority(
         rootDir = rootDir,
@@ -134,26 +136,36 @@ object ReferenceAdapterEvidence {
     )
 
     fun scopedSupportIntegrity(
-        rootDir: File = File("."),
-        declarations: List<AdapterContinuityScopedSupport> = BuiltInAdapterContinuityScopedSupport.declarations
+        rootDir: File = FlowRepository.root(),
+        declarations: List<AdapterContinuityScopedSupport> = ReferenceTargetProjections.scopedContinuity
     ): AdapterContinuityScopedSupportIntegrityAuthority = AdapterContinuityScopedSupportIntegrityAuthority(
         rootDir = rootDir,
         declarations = declarations
     )
 
     fun control(
-        rootDir: File = File("."),
+        rootDir: File = FlowRepository.root(),
         targets: Map<String, TargetCapability>,
-        projections: AdapterCatalog<TargetProjectionProvider> = ReferenceTargetProjections.registry,
+        projections: AdapterCatalog<TargetProjectionProvider> = ReferenceTargetProjections.fromContracts(rootDir),
         documentOverride: AdapterControlMaterializationDocument? = null
     ): AdapterControlMaterializationAuthority =
         ReferenceTargetProjections.control(rootDir, targets, projections, documentOverride)
 
+    /** Evaluate scoped evidence and its exact authorization together; no reusable uplift escapes. */
+    fun assessControl(
+        rootDir: File,
+        targets: Map<String, TargetCapability>,
+        projections: AdapterCatalog<TargetProjectionProvider>,
+        authorization: CompilationAuthorization,
+        target: String
+    ): AdapterControlAssessment =
+        ReferenceTargetProjections.assessControl(rootDir, targets, projections, authorization, target)
+
     fun topology(
-        rootDir: File = File("."),
+        rootDir: File = FlowRepository.root(),
         targets: Map<String, TargetCapability> =
             TargetRegistryYamlLoader.loadDirectory(File(rootDir, "targets")),
-        projections: AdapterCatalog<TargetProjectionProvider> = ReferenceTargetProjections.registry,
+        projections: AdapterCatalog<TargetProjectionProvider> = ReferenceTargetProjections.fromContracts(rootDir),
         portfolio: AdapterPortfolioDocument = AdapterPortfolioLoader.load(rootDir)
     ): AdapterTopologyEvidenceAuthority = AdapterTopologyEvidenceAuthority(
         rootDir = rootDir,
@@ -163,8 +175,8 @@ object ReferenceAdapterEvidence {
     )
 
     fun renderingIntegrity(
-        rootDir: File = File("."),
-        projections: AdapterCatalog<TargetProjectionProvider> = ReferenceTargetProjections.registry,
+        rootDir: File = FlowRepository.root(),
+        projections: AdapterCatalog<TargetProjectionProvider> = ReferenceTargetProjections.fromContracts(rootDir),
         portfolio: AdapterPortfolioDocument = AdapterPortfolioLoader.load(rootDir)
     ): AdapterArtifactRenderingEvidenceIntegrityAuthority = AdapterArtifactRenderingEvidenceIntegrityAuthority(
         rootDir = rootDir,
@@ -173,8 +185,8 @@ object ReferenceAdapterEvidence {
     )
 
     fun rendering(
-        rootDir: File = File("."),
-        projections: AdapterCatalog<TargetProjectionProvider> = ReferenceTargetProjections.registry,
+        rootDir: File = FlowRepository.root(),
+        projections: AdapterCatalog<TargetProjectionProvider> = ReferenceTargetProjections.fromContracts(rootDir),
         documentOverride: AdapterArtifactRenderingDocument? = null
     ): AdapterArtifactRenderingAuthority = AdapterArtifactRenderingAuthority(
         rootDir = rootDir,

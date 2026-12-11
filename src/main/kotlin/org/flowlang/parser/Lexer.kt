@@ -133,6 +133,7 @@ class Lexer(private val src: String) {
         advance() // opening quote
         val sb = StringBuilder()
         val locationRuns = mutableListOf<Pair<Int, Int>>()
+        val escapedDollarOffsets = mutableSetOf<Int>()
         fun appendDecoded(text: String) {
             text.forEach { character ->
                 val shift = col - sb.length
@@ -151,7 +152,7 @@ class Lexer(private val src: String) {
                     'n' -> { appendDecoded("\n"); advance(2) }
                     't' -> { appendDecoded("\t"); advance(2) }
                     'r' -> { appendDecoded("\r"); advance(2) }
-                    '$' -> { appendDecoded("\\$"); advance(2) }   // escaped interpolation marker
+                    '$' -> { escapedDollarOffsets.add(sb.length); appendDecoded("\\$"); advance(2) }   // escaped interpolation marker
                     else -> { appendDecoded("\\"); advance() }
                 }
             } else if (ch == '\n') {
@@ -162,7 +163,7 @@ class Lexer(private val src: String) {
         }
         if (pos >= src.length) throw LexException("unterminated string literal", startLine, startCol)
         advance() // closing quote
-        val token = Token(TokenType.STRING, sb.toString(), startLine, startCol, rawValue = sb.toString())
+        val token = Token(TokenType.STRING, sb.toString(), startLine, startCol, rawValue = sb.toString(), escapedDollarOffsets = escapedDollarOffsets)
         appendToken(token)
         decodedStringLocations[token] = DecodedStringLocations(startLine, sb.length, locationRuns.toList())
     }

@@ -1,6 +1,7 @@
 package org.flowlang.architecture
 
 import java.io.File
+import org.flowlang.io.FlowRepository
 import org.flowlang.intent.StandardCapabilityCompatibility
 
 /**
@@ -68,7 +69,7 @@ data class CiCdBiasInventoryReport(
     val actionableEvidence: List<CiCdBiasEvidence> = emptyList()
 )
 
-class CiCdBiasInventoryAnalyzer(private val rootDir: File = File(".")) {
+class CiCdBiasInventoryAnalyzer(private val rootDir: File = FlowRepository.root()) {
     fun analyze(): CiCdBiasInventoryReport {
         val files = scanRoots().flatMap { root ->
             val file = File(rootDir, root)

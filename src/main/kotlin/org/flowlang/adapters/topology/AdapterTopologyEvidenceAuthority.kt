@@ -1,6 +1,7 @@
 package org.flowlang.adapters.topology
 
 import java.io.File
+import org.flowlang.io.FlowRepository
 import org.flowlang.adapters.portfolio.AdapterPortfolioDocument
 import org.flowlang.adapters.portfolio.AdapterPortfolioLoader
 import org.flowlang.adapters.portfolio.AdapterPortfolioRole
@@ -105,7 +106,7 @@ data class AdapterTopologyEvidenceReport(
 object AdapterTopologyEvidenceLoader {
     const val PATH = "adapters/topology/builtin-adapter-topology.yaml"
 
-    fun load(rootDir: File = File(".")): AdapterTopologyEvidenceDocument {
+    fun load(rootDir: File = FlowRepository.root()): AdapterTopologyEvidenceDocument {
         val file = File(rootDir, PATH)
         require(file.isFile) { "Adapter topology evidence is missing: ${file.path}" }
         val yaml = FlowYaml.readMap(file)
@@ -214,7 +215,7 @@ object AdapterTopologyClaimContract {
  * statement is accepted.
  */
 class AdapterTopologyEvidenceAuthority(
-    private val rootDir: File = File("."),
+    private val rootDir: File = FlowRepository.root(),
     private val targets: Map<String, TargetCapability>,
     private val projections: AdapterCatalog<TargetProjectionProvider>,
     private val portfolio: AdapterPortfolioDocument = AdapterPortfolioLoader.load(rootDir)

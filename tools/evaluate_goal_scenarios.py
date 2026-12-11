@@ -11,7 +11,7 @@ import subprocess
 import sys
 from typing import NamedTuple
 
-from authoring_host.contracts import HostError, canonical, digest, integer, keys, loads, read, require, validate_config
+from authoring_host.contracts import validate_goal_context, HostError, canonical, digest, integer, keys, loads, read, require, validate_config
 from authoring_host.presentation import workflow_operations
 from authoring_host.transport import read_capability_catalog
 from probe_scenario_plan import PROBES, UnsupportedPlan, probe as probe_plan
@@ -25,6 +25,8 @@ class ScenarioTrial(NamedTuple):
     declared: dict | None
     plan_probe: str | None
     allowed_parameters: dict
+    clarification: dict | None = None
+    native_probe: str | None = None
 
 
 def scenario_trials(portfolio, catalog):
@@ -45,13 +47,37 @@ def scenario_trials(portfolio, catalog):
         require(len(spellings) == len(set(spellings)), "Overlapping parameter alternatives")
     identifiers = set()
     for case in scenarios:
-        keys(case, ("id", "goals", "checks"), ("counts", "declaredCounts", "allowedCapabilities", "target", "checkoutWorlds", "planProbe", "allowedParameters"))
-        require(len(case.keys() & {"counts", "declaredCounts", "allowedCapabilities"}) == 1,
-                "Select runtime counts, declared counts or allowed capabilities")
+        keys(case, ("id", "goals"), ("expectedClarification", "checks", "counts", "declaredCounts",
+                                      "allowedCapabilities", "target", "checkoutWorlds", "planProbe", "allowedParameters",
+                                      "context", "nativeProbe"))
         name = case["id"]
         require(isinstance(name, str) and re.fullmatch(r"[a-z][a-z0-9-]{0,62}", name) and name not in identifiers,
                 "Invalid or duplicate scenario ID")
         identifiers.add(name)
+        goals = case["goals"]
+        context = case.get("context", {})
+        require(isinstance(context, dict), "Scenario public context must be an object")
+        native_probe = case.get("nativeProbe")
+        if native_probe is not None:
+            require(native_probe == "jenkins-helm-regression" and case.get("target") == "jenkins",
+                    "Unknown or incompatible native scenario probe")
+        require(isinstance(goals, list) and 1 <= len(goals) <= 16 and
+                all(isinstance(g, str) and g.strip() for g in goals) and len(set(goals)) == len(goals),
+                "Provide distinct, nonempty formulations")
+        if "expectedClarification" in case:
+            keys(case, ("id", "goals", "expectedClarification"))
+            decision = case["expectedClarification"]
+            keys(decision, ("capability", "diagnostic"))
+            require(isinstance(decision["capability"], str) and decision["capability"] in catalog and
+                    isinstance(decision["diagnostic"], str) and re.fullmatch(r"[A-Z][A-Z0-9_]+", decision["diagnostic"]),
+                    "Invalid clarification contract")
+            for index, goal in enumerate(goals, 1):
+                request = dict(userText=goal, context={}, mode="DRAFT")
+                yield ScenarioTrial(f"{name}-{index}", {"request": request}, None, None, None, None, {}, decision)
+            continue
+        require("checks" in case, "Missing scenario properties")
+        require(len(case.keys() & {"counts", "declaredCounts", "allowedCapabilities"}) == 1,
+                "Select runtime counts, declared counts or allowed capabilities")
         worlds = case.get("checkoutWorlds")
         plan_probe = case.get("planProbe")
         if "planProbe" in case:
@@ -61,10 +87,7 @@ def scenario_trials(portfolio, catalog):
                     re.fullmatch(r"[A-Za-z0-9_-]+\.json", worlds), "Invalid checkout worlds file")
         if "target" in case:
             require(isinstance(case["target"], str) and case["target"].strip(), "Invalid scenario target")
-        goals, counts, checks = case["goals"], case.get("counts", case.get("declaredCounts")), case["checks"]
-        require(isinstance(goals, list) and 1 <= len(goals) <= 16 and
-                all(isinstance(g, str) and g.strip() for g in goals) and len(set(goals)) == len(goals),
-                "Provide distinct, nonempty formulations")
+        counts, checks = case.get("counts", case.get("declaredCounts")), case["checks"]
         allowed = case.get("allowedCapabilities")
         if allowed is not None:
             require(plan_probe and isinstance(allowed, list) and allowed and all(isinstance(cap, str) for cap in allowed)
@@ -98,12 +121,12 @@ def scenario_trials(portfolio, catalog):
         if any(rule["kind"] == "trigger-kinds" or "producerPath" in rule for rule in rules.values()):
             version = 8
         for index, goal in enumerate(goals, 1):
-            request = dict(userText=goal, context={}, mode="DRAFT")
+            request = dict(userText=goal, context=context, mode="DRAFT")
             criteria = dict(formatVersion=version, request=request, origin="REVIEWER_AUTHORED", confirmation="CONFIRMED",
                             reviewerId="scenario-reviewer", requirements=[
                                 dict(id=key, sourceQuote=goal, check=value) for key, value in rules.items()])
             yield ScenarioTrial(f"{name}-{index}", criteria, case.get("target"), worlds, case.get("declaredCounts"),
-                                plan_probe, parameters)
+                                plan_probe, parameters, native_probe=native_probe)
 
 
 def cases(portfolio, catalog, *, include_probes=False):
@@ -185,12 +208,18 @@ def bind_parameter_names(criteria, aliases, operations):
 
 
 def trial(author, root, config, criteria, target, worlds=None, action_dir=None, declared=None, saved=None,
-          aliases=None, plan_probe=None, allowed_parameters=None):
+          aliases=None, plan_probe=None, allowed_parameters=None, clarification=None, native_probe=None):
     root.mkdir()
     session = saved if saved is not None else root / "session"
     state_file = session / "state.json"
     if saved is None:
-        process = call(author, "plan", criteria["request"]["userText"], "--config", config, "--out", session)
+        request = criteria["request"]
+        if request.get("context"):
+            request_file = root / "request.json"
+            request_file.write_bytes(canonical(request))
+            process = call(author, "plan", "--request", request_file, "--config", config, "--out", session)
+        else:
+            process = call(author, "plan", request["userText"], "--config", config, "--out", session)
         if process[0] not in (0, 3, 4):
             return dict(status="author-error", detail=process[2].strip(), exitCode=process[0])
     if not state_file.is_file():
@@ -208,14 +237,31 @@ def trial(author, root, config, criteria, target, worlds=None, action_dir=None, 
         if saved is not None:
             process = call(author, "status", "--run", session)
         result = _assess(author, root, session, process, criteria, target, worlds, action_dir, declared, saved,
-                         aliases, plan_probe, allowed_parameters, loads(captured))
+                         aliases, plan_probe, allowed_parameters, loads(captured), clarification, native_probe)
         if read(state_file) != captured:
             return dict(status="session-changed")
         return result
 
 
+def verified_clarification(proposed, ledger, catalog, expected):
+    """A negative trial needs the specific compiler block and the corresponding public decision."""
+    if proposed.get("status") != "awaiting-user" or proposed.get("planFile") or proposed.get("proposalFile"):
+        return False
+    questions = proposed.get("questions", [])
+    registered = {q for op in catalog if op["capability"] == expected["capability"]
+                  for q in op.get("requiredDesignQuestions", [])}
+    if len(questions) != 1 or questions[0].get("question") not in registered:
+        return False
+    reviews = [attempt["review"] for attempt in ledger["attempts"] if "review" in attempt]
+    return bool(reviews) and all(
+        review.get("semanticAcceptance") == "rejected" and review.get("renderAuthorized") is False and
+        review.get("targetDisposition") == "withheld" and
+        {d["code"] for d in review.get("diagnostics", []) if d.get("severity") == "ERROR"} == {expected["diagnostic"]}
+        for review in reviews)
+
+
 def _assess(author, root, session, process, criteria, target, worlds, action_dir, declared, saved, aliases, plan_probe,
-            allowed_parameters, ledger):
+            allowed_parameters, ledger, clarification, native_probe=None):
     code, stdout, stderr = process
     if code not in (0, 3, 4):
         return dict(status="author-error", detail=stderr.strip(), exitCode=code)
@@ -234,6 +280,11 @@ def _assess(author, root, session, process, criteria, target, worlds, action_dir
     for field in ("providerReturnCode", "failurePhase"):
         if field in proposed:
             row[field] = proposed[field]
+    if clarification is not None:
+        catalog = loads(read(session / "contracts.json"))["capabilityCatalog"]
+        verified = verified_clarification(proposed, ledger, catalog, clarification)
+        return dict(row, status="clarification-verified" if verified else "clarification-mismatch",
+                    sessionStatus=proposed["status"], expectedDiagnostic=clarification["diagnostic"])
     if not proposed.get("proposalFile"):
         return row
     proposal_bytes = read(proposed["proposalFile"])
@@ -310,10 +361,28 @@ def _assess(author, root, session, process, criteria, target, worlds, action_dir
             return dict(row, status="runtime-failed", reason=str(error))
         (root / "outcomes.json").write_bytes(canonical(observation))
         row.update(status="checkout-verified", worlds=observation["worlds"])
+    elif native_probe:
+        from probe_jenkins_output import probe
+        try:
+            observation = probe(content, root / "native-runtime")
+        except (HostError, OSError, ValueError, subprocess.SubprocessError) as error:
+            return dict(row, status="runtime-failed", reason=str(error))
+        (root / "outcomes.json").write_bytes(canonical(observation))
+        row.update(status="native-verified", worlds=observation["worlds"])
     elif plan_probe:
         return dict(row, status="runtime-unverified",
                     reason=f"Compiled-plan simulation passed. No native {target} probe verified this exported workflow.")
     return row
+
+
+def shard_trials(trials, shard):
+    if not shard:
+        return trials
+    match = re.fullmatch(r"([1-9][0-9]*)/([1-9][0-9]*)", shard)
+    require(match is not None, "Use a one-based trial shard such as 1/3")
+    index, count = map(int, match.groups())
+    require(1 <= index <= count <= len(trials), "Each selected trial shard must be nonempty")
+    return trials[index - 1::count]
 
 
 def select_trials(trials, requested):
@@ -334,7 +403,7 @@ def evaluate(args):
     portfolio_data = read(args.portfolio)
     portfolio = loads(portfolio_data)
     portfolio_trials = list(scenario_trials(portfolio, catalog.keys()))
-    trials = select_trials(portfolio_trials, args.trial)
+    trials = shard_trials(select_trials(portfolio_trials, args.trial), args.shard)
     for capability, fields in portfolio.get("parameterAliases", {}).items():
         for name, alternatives in fields.items():
             require({name, *alternatives} <= catalog[capability], "Unrecognized parameter in scenario alternatives")
@@ -344,16 +413,19 @@ def evaluate(args):
         require(config["provider"]["evidenceKind"] == "live" and not config.get("investigation"),
                 "This suite measures a configured live author without discovery or replay")
         require(config["compiler"]["argv"] == [compiler], "Select the same installed compiler as the provider configuration")
+        for case in trials:
+            validate_goal_context(case.criteria["request"], config["compiler"]["contracts"])
         require(len(trials) * config["budget"]["maxCostMicrousd"] <= args.max_cost_microusd,
                 "The suite exceeds the total provider cost allowance")
     worlds = {name: loads(read(args.portfolio.parent / name)) for name in {case.worlds for case in trials} if name}
     if worlds and args.action_dir:
         from probe_checkout_output import native_action
         native_action(args.action_dir)
+    if (worlds and args.action_dir) or any(case.native_probe for case in trials):
         try:
             import yaml  # Check the optional dependency before spending provider budget.
         except ImportError as error:
-            raise HostError("Install PyYAML to exercise the exported checkout") from error
+            raise HostError("Install PyYAML to exercise exported workflows") from error
     root = args.out.resolve()
     if args.sessions:
         require(args.sessions.is_dir() and not root.is_relative_to(args.sessions.resolve()), "Choose an output outside the saved trials")
@@ -364,14 +436,15 @@ def evaluate(args):
         name = case.name
         saved = args.sessions.resolve() / name / "session" if args.sessions else None
         row = trial(author, root / name, config_path, case.criteria, case.target, worlds.get(case.worlds), args.action_dir,
-                    case.declared, saved, portfolio.get("parameterAliases"), case.plan_probe, case.allowed_parameters)
+                    case.declared, saved, portfolio.get("parameterAliases"), case.plan_probe, case.allowed_parameters,
+                    case.clarification, case.native_probe)
         report["trials"].append(dict(id=name, **row))
         report["countsByStatus"] = dict(Counter(item["status"] for item in report["trials"]))
         pending = root / "report.tmp"
         pending.write_bytes(canonical(report))
         pending.replace(root / "report.json")
         print(f"{name}: {row['status']}", flush=True)
-    return 0 if all(row["status"] in ("plan-verified", "plan-simulated", "exported", "checkout-verified") for row in report["trials"]) else 4
+    return 0 if all(row["status"] in ("plan-verified", "plan-simulated", "exported", "checkout-verified", "native-verified", "clarification-verified") for row in report["trials"]) else 4
 
 
 if __name__ == "__main__":
@@ -382,6 +455,7 @@ if __name__ == "__main__":
     source.add_argument("--sessions", type=Path, help="Reassess saved live trial directories without contacting the provider")
     parser.add_argument("--portfolio", type=Path, default=Path(__file__).resolve().parents[1] / "conformance/goal-scenarios/portfolio.json")
     parser.add_argument("--trial", action="append", metavar="ID", help="Run one numbered formulation, e.g. archive-3. Repeat to select several.")
+    parser.add_argument("--shard", metavar="I/N", help="Run one disjoint, one-based partition of the selected formulations")
     parser.add_argument("--action-dir", type=Path, help="Local checkout action for scenarios that require runtime evidence")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--max-cost-microusd", type=int, default=0, help="Suite-wide cost allowance, zero for local inference")

@@ -13,7 +13,7 @@ import org.flowlang.capabilities.TargetCapability
 import org.flowlang.cli.Json
 import org.flowlang.generators.manifest.TargetProjectionRegistry
 import org.flowlang.serialization.FlowYaml
-import org.flowlang.targets.builtin.BuiltInTargetProjections
+import org.flowlang.distribution.reference.ReferenceTargetProjections
 
 class AdapterPortfolioConformanceChecks(
     private val rootDir: File,
@@ -182,7 +182,7 @@ data class AdapterConformanceInventory(val version: String, val checks: List<Str
 class AdapterConformanceRunner(
     private val rootDir: File,
     private val targets: Map<String, TargetCapability>,
-    private val projections: TargetProjectionRegistry = BuiltInTargetProjections.registry
+    private val projections: TargetProjectionRegistry = ReferenceTargetProjections.fromContracts(rootDir)
 ) {
     fun checks(): List<ConformanceCheck> {
         val produced = AdapterPortfolioConformanceChecks(rootDir, targets, projections).checks()

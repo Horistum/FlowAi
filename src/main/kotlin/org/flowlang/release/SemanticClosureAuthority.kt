@@ -1,6 +1,7 @@
 package org.flowlang.release
 
 import java.io.File
+import org.flowlang.io.FlowRepository
 import org.flowlang.conformance.ConformanceCheck
 import org.flowlang.conformance.ConformanceSuiteInventory
 import org.flowlang.serialization.FlowYaml
@@ -30,7 +31,7 @@ data class SemanticClosureReport(
  * relationships instead of pretending that one partial list represents all
  * three concerns.
  */
-class SemanticClosureAuthority(private val rootDir: File = File(".")) {
+class SemanticClosureAuthority(private val rootDir: File = FlowRepository.root()) {
     fun evaluate(completedConformance: List<ConformanceCheck>): SemanticClosureReport {
         val workPackage = requiredYaml(File(rootDir, WORK_PACKAGE))
         val roadmap = requiredYaml(File(rootDir, CORE_ROADMAP))

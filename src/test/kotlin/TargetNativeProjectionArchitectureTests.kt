@@ -3,6 +3,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import org.flowlang.capabilities.CompatibilityReport
 import org.flowlang.capabilities.SupportLevel
@@ -166,7 +167,13 @@ class TargetNativeProjectionArchitectureTests {
 
     @Test
     fun builtInDistributionDeclaresOnlyActuallyImplementedNativeCoverage() {
-        assertEquals(2, BuiltInNativeProjectionCatalogs.jenkins.definitions.size)
+        val jenkins = BuiltInNativeProjectionCatalogs.jenkins
+        assertEquals(5, jenkins.definitions.size)
+        assertEquals("rethrow-caught-failure", assertNotNull(jenkins.compileCaughtFailureRethrow()).reference)
+        assertNull(BuiltInNativeProjectionCatalogs.githubActions.compileCaughtFailureRethrow())
+        val actionTemplate = nativeRule().copy(payload = TargetRendererPayloadTemplate(
+            kind = "scoped-control", reference = "rethrow-caught-failure", bindings = emptyMap()))
+        assertFailsWith<IllegalArgumentException> { jenkins.requireCompatibleRules(listOf(actionTemplate)) }
         assertEquals(4, BuiltInNativeProjectionCatalogs.githubActions.definitions.size)
         assertEquals(
             setOf(

@@ -4,6 +4,7 @@ import org.flowlang.materialization.CompatibilityMaterializationBoundary
 import org.flowlang.frontend.FrontendCompilerComposition
 
 import java.io.File
+import org.flowlang.io.FlowRepository
 import java.util.ArrayDeque
 import org.flowlang.adapters.yaml.TargetRegistryYamlLoader
 import org.flowlang.capabilities.CompatibilityAnalyzer
@@ -31,17 +32,17 @@ import org.flowlang.planner.PlanDependencyRelation
 import org.flowlang.planner.PlanDependencyRelations
 import org.flowlang.planner.PlanNode
 import org.flowlang.planner.TaskNode
-import org.flowlang.targets.builtin.BuiltInTargetProjections
+import org.flowlang.distribution.reference.ReferenceTargetProjections
 
 class RealWorldCorpusRunner(
-    private val rootDir: File = File("."),
+    private val rootDir: File = FlowRepository.root(),
     private val registry: ModuleRegistry = ModuleRegistry.fromDirectory(File(rootDir, "modules")),
     private val targets: Map<String, TargetCapability> =
         TargetRegistryYamlLoader.loadDirectory(File(rootDir, "targets")),
-    private val projections: TargetProjectionRegistry = BuiltInTargetProjections.registry
+    private val projections: TargetProjectionRegistry = ReferenceTargetProjections.fromContracts(rootDir)
 ) {
     private val loader = RealWorldCorpusLoader(rootDir)
-    private val manifestPipeline = TargetManifestGenerationPipeline(targets, projections, modules = org.flowlang.modules.ModuleRegistry())
+    private val manifestPipeline = TargetManifestGenerationPipeline(targets, projections, modules = registry)
     private val intentFrontend = IntentYamlFrontend(FrontendCompilerComposition.compiler(registry))
 
     fun load(): LoadedRealWorldCorpus = loader.load()

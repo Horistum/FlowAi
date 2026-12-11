@@ -3,6 +3,7 @@ package org.flowlang.conformance
 import org.flowlang.serialization.FlowYaml
 import org.flowlang.standard.FlowStandardVersions
 import java.io.File
+import org.flowlang.io.FlowRepository
 
 data class ConformanceVectorIndexEntry(
     val path: String,
@@ -31,7 +32,7 @@ data class ConformanceVectorIndexReport(
  * The Kotlin runner remains the reference implementation, but the public vector
  * files become auditable inputs instead of passive documentation.
  */
-class ConformanceVectorIndexBuilder(private val rootDir: File = File(".")) {
+class ConformanceVectorIndexBuilder(private val rootDir: File = FlowRepository.root()) {
     fun build(
         runnerChecks: Collection<String> = emptyList(),
         releaseProfileChecks: Collection<String> = emptyList()

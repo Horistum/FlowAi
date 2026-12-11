@@ -4,6 +4,7 @@ import org.flowlang.serialization.FlowJson
 
 import com.fasterxml.jackson.databind.JsonNode
 import java.io.File
+import org.flowlang.io.FlowRepository
 import org.flowlang.adapters.portfolio.AdapterExecutableReferencePromotionLoader
 import org.flowlang.cli.Json
 import org.flowlang.modules.ModuleRegistry
@@ -111,7 +112,7 @@ internal fun semanticSnapshotPlanErrors(
 }
 
 class SemanticEquivalenceAuthority(
-    private val rootDir: File = File("."),
+    private val rootDir: File = FlowRepository.root(),
     private val registry: ModuleRegistry = ModuleRegistry.fromDirectory(File(rootDir, "modules"))
 ) {
     fun analyze(): SemanticEquivalenceReport {

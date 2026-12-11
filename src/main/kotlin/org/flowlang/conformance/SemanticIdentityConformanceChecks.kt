@@ -16,7 +16,7 @@ internal class SemanticIdentityConformanceChecks {
             val ids = names.map(SemanticId::of)
             ids.map { it.wire }.toSet().size == names.size &&
                 ids.all { SemanticId.fromWire(it.wire) == it } &&
-                listOf("a/b", "~", "~2").all { runCatching { SemanticId.fromWire(it) }.isFailure }
+                listOf("a/b", "~", "~2").all { rejects<IllegalArgumentException>("INVALID_IDENTITY_WIRE") { SemanticId.fromWire(it) } }
         },
         check(EARLY_REJECTION) {
             val registry = ModuleRegistry()
@@ -29,7 +29,7 @@ internal class SemanticIdentityConformanceChecks {
             val report = IntentCapabilityValidator(registry).validate(invalid)
             !report.valid && report.issues.any { it.code == "INTENT_SYMBOL_COLLISION" } && report.bindings.isEmpty() &&
                 report.meaning.workflows.single().steps.map { it.id } == listOf("audit-step", "audit_step") &&
-                runCatching { FrontendCompilerComposition.intentPlanner(registry).plan(invalid) }.isFailure &&
+                rejects<IllegalStateException>("INTENT_SYMBOL_COLLISION") { FrontendCompilerComposition.intentPlanner(registry).plan(invalid) } &&
                 FrontendCompilerComposition.intentPlanner(registry).plan(valid).flow.steps.size == 2
         },
         check(EXACT_REFERENCES) {

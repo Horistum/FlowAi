@@ -106,7 +106,7 @@ class CiCostPolicyTests(unittest.TestCase):
         self.assertIn("EXPECTED_SHA: ${{ github.sha }}", merge)
         self.assertNotIn("ref:", named_step(merge, "Checkout Merge Candidate"))
         for job in (exact, merge):
-            self.assertRegex(job, r"(?m)^    timeout-minutes: 55$")
+            self.assertRegex(job, r"(?m)^    timeout-minutes: 75$")
             self.assertIn('actual_sha="$(git rev-parse HEAD)"', job)
             self.assertIn('if [ "$actual_sha" != "$EXPECTED_SHA" ]; then', job)
 

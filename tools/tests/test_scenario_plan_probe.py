@@ -6,10 +6,51 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from authoring_host.contracts import HostError
-from probe_scenario_plan import OperationFailure, UnsupportedPlan, check_controls, run_plan
+from probe_scenario_plan import OperationFailure, UnsupportedPlan, check_controls, recovery, run_plan
 
 
 class PlanProbeTests(unittest.TestCase):
+    def test_recovery_probe_rejects_extra_inputs_even_when_the_result_reference_is_correct(self):
+        def operation(name, capability, inputs):
+            return self.task(name, module='standard', action='execute', semanticCapability=capability,
+                inputs={'capability': json.dumps(capability.lower()), 'operation': json.dumps(capability.lower()), **inputs})
+        plan = {'nodes': [
+            operation('copy', 'BACKUP', {key: json.dumps(value) for key, value in
+                {'subject': 'orders-production', 'destination': 'retained-vault', 'retention': 'P30D'}.items()}),
+            self.task('gate', kind='approval', inputs={'mode': 'manual'}),
+            operation('restore', 'RESTORE', {'subject': '"orders-rehearsal"', 'recoveryPoint': 'copy'}),
+            operation('verify', 'VERIFY', {'resource': '"orders-rehearsal"', 'criteria': 'restore'})]}
+        self.assertEqual(6, len(recovery(plan)))
+        for field, value in (('environment', '"After approval"'), ('selector', 'copy')):
+            plan['nodes'][-1]['inputs'][field] = value
+            with self.assertRaisesRegex(HostError, 'Verification did not inspect'):
+                recovery(plan)
+            del plan['nodes'][-1]['inputs'][field]
+
+    def test_native_jobs_consume_actual_rendered_output_and_report_only_a_failed_regression(self):
+        rendered = self.task('render', module='helm', action='template')
+        test = self.task('test', module='jenkins', action='test', semanticCapability='TEST',
+                         inputs={'suite': '"smoke"', 'target': 'render.text'})
+        notice = self.task('notice', module='jenkins', action='notify', semanticCapability='NOTIFY',
+                           inputs={'channel': '"maintainers"'})
+        transfer = {'kind': 'rethrow-caught-failure', 'id': 'transfer', 'dependencies': []}
+        plan = {'nodes': [{'kind': 'try', 'id': 'protected', 'dependencies': [],
+                           'body': [rendered, test], 'errorHandler': [notice, transfer]}]}
+        for failure in (False, True):
+            calls = []
+            def dispatch(node, inputs):
+                calls.append((node['id'], inputs))
+                if node['id'] == 'render':
+                    return {'text': 'actual manifest\n'}
+                if node['id'] == 'test' and failure:
+                    raise OperationFailure('regression failed')
+            status, _ = run_plan(plan, dispatch)
+            self.assertEqual('regression failed' if failure else 'success', status)
+            self.assertEqual(('test', {'suite': 'smoke', 'target': 'actual manifest\n'}), calls[1])
+            self.assertEqual(['render', 'test', 'notice'] if failure else ['render', 'test'], [c[0] for c in calls])
+        with self.assertRaises(UnsupportedPlan):
+            run_plan({'nodes': [dict(test, action='unknown-job')]}, lambda *_: self.fail('Unknown binding dispatched'))
+
     @staticmethod
     def task(name, **fields):
         return dict({"id": name, "kind": "task", "module": "rest", "action": "call", "resultName": name,
@@ -114,6 +155,28 @@ class PlanProbeTests(unittest.TestCase):
         conditional_handler = {"kind": "try", "body": [task], "errorHandler": [{"kind": "condition"}]}
         with self.assertRaises(UnsupportedPlan):
             check_controls([conditional_handler])
+
+    def test_caught_failure_transfer_keeps_original_even_if_handler_fails(self):
+        transfer = {"kind": "rethrow-caught-failure", "id": "transfer", "dependencies": []}
+        attempt = {"kind": "try", "id": "local", "dependencies": [], "body": [self.task("original")],
+                   "errorHandler": [self.task("handler"), transfer]}
+        for failed_handler in (False, True):
+            seen = []
+
+            def dispatch(node, _):
+                name = node["id"]
+                seen.append(name)
+                if name == "original" or failed_handler:
+                    raise OperationFailure(name)
+
+            self.assertEqual(("original", []), run_plan({"nodes": [attempt]}, dispatch))
+            self.assertEqual(["original", "handler"], seen)
+        with self.assertRaisesRegex(UnsupportedPlan, "end of its local handler"):
+            check_controls([self.task("prefix"), transfer])
+        with self.assertRaisesRegex(UnsupportedPlan, "end of its local handler"):
+            check_controls([dict(attempt, errorHandler=[transfer, self.task("handler")])])
+        with self.assertRaisesRegex(UnsupportedPlan, "Unsupported compiled node fail"):
+            check_controls([dict(attempt, errorHandler=[self.task("handler"), {"kind": "fail", "detail": "error"}])])
 
     def test_failed_attempt_keeps_calls_but_discards_completed_ids_and_values(self):
         def task(name, **fields):

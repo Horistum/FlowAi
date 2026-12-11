@@ -30,11 +30,17 @@ class GroundedArguments:
         self.context = {}
         self._index(inputs["request"]["context"], "")
         self.atoms = set()
+        self.templates = set()
+        self.quoted = set()
         self.spans = []
         for text in self.texts:
             starts, ends = set(), set()
             for match in re.finditer(r"\S+", text):
                 word = match.group()
+                if "{" in word:
+                    # Preserve URI query strings, separators and trailing template braces.
+                    self.templates.add(word.strip("()[]<>\"'`«»„“”‘’.,;!"))
+                    self.templates.add(word)
                 bare = word.lstrip("([{\"'`«‹„“‘‚「『").rstrip(".,:;!?)]}\"'`»›“”‘’」』")
                 if bare:
                     start = match.start() + word.index(bare)
@@ -46,7 +52,11 @@ class GroundedArguments:
                                      ("„", "“"), ("“", "”"), ("‚", "‘"), ("‘", "’"), ("「", "」"), ("『", "』")):
                 quoted = rf"(?<!\w){re.escape(opening)}([^{re.escape(closing)}\n]+){re.escape(closing)}(?!\w)"
                 for match in re.finditer(quoted, text):
-                    self.atoms.add(match.group(1))
+                    phrase = match.group(1)
+                    self.atoms.add(phrase)
+                    self.quoted.add(phrase)
+                    if "{" in phrase:
+                        self.templates.add(phrase)
         self.atoms.discard("")
 
     def _index(self, value, path):
@@ -90,7 +100,59 @@ class GroundedArguments:
         forms.append(missing)
         return {"oneOf": forms}
 
+    def formatted(self, template, bindings):
+        """Substitute only named slots of a literal template present in the original inputs."""
+        if not isinstance(template, str) or not 1 <= len(template) <= 4096:
+            raise ValueError("Invalid source template.")
+        if template not in self.templates and template not in self.context.values():
+            raise ValueError("The complete template must occur in the supplied text.")
+        pattern = r"\{([A-Za-z][A-Za-z0-9_]*)\}"
+        slots = set(re.findall(pattern, template))
+        remainder = re.sub(pattern, "", template)
+        if not slots or slots != bindings.keys() or "{" in remainder or "}" in remainder:
+            raise ValueError("Bind every template slot exactly once using simple names.")
+        values = {name: self.resolve(value) for name, value in bindings.items()}
+        if len(remainder) + sum(len(values[name]) for name in re.findall(pattern, template)) > 8192:
+            raise ValueError("Expanded source template exceeds the text limit.")
+        return literal_value(re.sub(pattern, lambda match: values[match[1]], template))
+
+    def interpolated(self, parts, cells):
+        """Match literal separators against a complete, explicitly supplied template."""
+        if (not isinstance(parts, list) or not isinstance(cells, list) or not 1 <= len(cells) <= 8
+                or len(parts) != len(cells) + 1 or not all(isinstance(part, str) for part in parts)
+                or not all(isinstance(cell, str) for cell in cells)):
+            raise ValueError("Invalid source interpolation.")
+        values = [self.resolve({"quote": cell}) for cell in cells]
+        slot = re.compile(r"\{([A-Za-z][A-Za-z0-9_]*)\}")
+        templates = self.templates | {v for v in self.context.values() if isinstance(v, str) and "{" in v}
+        matches = set()
+        for template in templates:
+            segments = slot.split(template)
+            if segments[::2] != parts:
+                continue
+            names = segments[1::2]
+            bindings = dict(zip(names, values))
+            if all(bindings[name] == value for name, value in zip(names, values)):
+                matches.add(self.formatted(template, {name: {"quote": value} for name, value in bindings.items()}))
+        if len(matches) != 1:
+            raise ValueError("Interpolation requires the literal separators of a complete supplied template.")
+        return matches.pop()
+
     def resolve(self, ref):
+        if isinstance(ref, dict) and ref.keys() == {"parts", "cells"}:
+            return self.interpolated(ref["parts"], ref["cells"])
+        if isinstance(ref, dict) and set(ref) == {"template", "bindings"}:
+            values = ref["bindings"]
+            if not isinstance(values, dict) or not all(isinstance(v, dict) and v.keys() == {"quote"}
+                                                      and isinstance(v["quote"], str) for v in values.values()):
+                raise ValueError("Template substitutions require supplied text literals.")
+            return self.formatted(ref["template"], values)
+        if isinstance(ref, dict) and set(ref) == {"words"}:
+            words = ref["words"]
+            if not isinstance(words, list) or not 2 <= len(words) <= 16 or not all(
+                    isinstance(word, dict) and word.keys() == {"quote"} for word in words):
+                raise ValueError("Expected two to sixteen supplied text spans.")
+            return literal_value(" ".join(self.resolve(word) for word in words))
         if isinstance(ref, str) and ref in self.atoms:
             return literal_value(ref)
         if isinstance(ref, dict) and set(ref) == {"quote"}:
@@ -314,12 +376,13 @@ class OperationDialogue:
 
     def conversation(self, instructions, *, goal=None):
         request = self.inputs["request"]
+        focused_goal = goal if self.inputs["userAnswers"] else None
         context = {"context": request["context"], "previousResponse": self.inputs["previousResponse"],
                    "compilerFeedback": self.inputs["compilerFeedback"]}
         if "infrastructureScope" in self.inputs:
             context["infrastructureScope"] = self.inputs["infrastructureScope"]
         background = {k: v for k, v in context.items() if v}
-        if goal is None:
+        if goal is None or focused_goal is not None:
             goal = request["userText"]
         if background:
             goal = "Session data: " + json.dumps(background, ensure_ascii=False) + "\n\n" + goal
@@ -328,6 +391,8 @@ class OperationDialogue:
         for answer in self.inputs["userAnswers"]:
             messages.extend([{"role": "assistant", "content": answer.get("question") or "Additional input for this goal?"},
                              {"role": "user", "content": answer["answer"]}])
+        if focused_goal is not None:
+            messages.append({"role": "user", "content": focused_goal})
         return messages
 
     @staticmethod

@@ -353,6 +353,87 @@ class WorkspaceCompositionTests(unittest.TestCase):
             self.assertEqual("github-workspace-composition", coverage.receipt("github-workspace-composition", files, CURRENT)["artifact"])
             self.assertEqual(workspace_files(), files)
 
+    def test_collector_rechecks_only_incomplete_same_attempt_producer_steps(self):
+        from unittest.mock import Mock
+        final = api_jobs()
+        model = oracle.bind(*fixture(), REVISION)
+        results = native_results()[1]
+        for status in ("queued", "in_progress", "completed"):
+            with self.subTest(status=status):
+                early = copy.deepcopy(final)
+                producer = next(j for j in early if j["name"] == oracle.JOB_PREFIX + "git_checkout_5")
+                producer["steps"][0].update(status=status, conclusion=None)
+                with self.assertRaisesRegex(ValueError, "evidence is incomplete"):
+                    self.authenticate(early)
+                fetch = Mock(side_effect=[early, final])
+                self.assertEqual(final, oracle.collect_jobs(fetch, results, CURRENT, model, attempts=2, delay_seconds=0))
+                self.assertEqual(2, fetch.call_count)
+                fetch = Mock(return_value=early)
+                with self.assertRaisesRegex(ValueError, "retry budget.*git_checkout_5"):
+                    oracle.collect_jobs(fetch, results, CURRENT, model, attempts=2, delay_seconds=0)
+                self.assertEqual(2, fetch.call_count)
+
+    def test_refresh_cannot_conceal_conflicting_identity_outcomes_or_order(self):
+        from unittest.mock import Mock
+        final = api_jobs()
+        model = oracle.bind(*fixture(), REVISION)
+        results = native_results()[1]
+        for fault in ("wrong-result", "missing", "duplicate", "order", "timing", "old-attempt", "old-run", "old-sha"):
+            with self.subTest(fault=fault):
+                rows = copy.deepcopy(final)
+                first = next(j for j in rows if j["name"] == oracle.JOB_PREFIX + "git_checkout_5")
+                first["steps"][0].update(status="in_progress", conclusion=None)
+                second = next(j for j in rows if j["name"] == oracle.JOB_PREFIX + "git_checkout_6")
+                if fault == "wrong-result": second["steps"][0]["conclusion"] = "failure"
+                elif fault == "missing": second["steps"].pop(0)
+                elif fault == "duplicate": second["steps"].append(dict(second["steps"][0]))
+                elif fault == "order": first["steps"].reverse()
+                elif fault == "timing": first["completed_at"] = "2026-10-25T00:00:05Z"
+                elif fault == "old-attempt": second["run_attempt"] += 1
+                elif fault == "old-run": second["run_id"] += 1
+                else: second["head_sha"] = "c" * 40
+                fetch = Mock(side_effect=[rows, final])
+                with self.assertRaises(ValueError):
+                    oracle.collect_jobs(fetch, results, CURRENT, model, attempts=2, delay_seconds=0)
+                self.assertEqual(1, fetch.call_count, "Contradictory evidence must not be retried")
+
+        early = copy.deepcopy(final)
+        pending = next(j for j in early if j["name"] == oracle.JOB_PREFIX + "git_checkout_5")
+        pending["steps"][0].update(status="completed", conclusion=None)
+        swapped = copy.deepcopy(final)
+        next(j for j in swapped if j["name"] == pending["name"])["id"] = 99999
+        fetch = Mock(side_effect=[early, swapped])
+        with self.assertRaisesRegex(ValueError, "identity changed"):
+            oracle.collect_jobs(fetch, results, CURRENT, model, attempts=2, delay_seconds=0)
+        self.assertEqual(2, fetch.call_count)
+
+    def test_collector_publishes_only_after_full_refreshed_snapshot(self):
+        import composition_coverage as coverage
+        final = api_jobs()
+        early = copy.deepcopy(final)
+        next(j for j in early if j["name"] == oracle.JOB_PREFIX + "git_checkout_5")["steps"][0].update(conclusion=None)
+        env = dict(EXPECTED_SHA=REVISION, WORKFLOW_REVISION=CURRENT["workflowRevision"], GITHUB_RUN_ID="123",
+                   GITHUB_RUN_ATTEMPT="1", GITHUB_REPOSITORY="Horistum/FlowAi", GH_TOKEN="test-token",
+                   FLOW_JOB_RESULTS=json.dumps(native_results()[1]))
+        for source, expected_calls in (([early, final], 2), ([early] * 13, 13)):
+            with self.subTest(expected_calls=expected_calls), tempfile.TemporaryDirectory() as temporary:
+                directory = pathlib.Path(temporary) / "evidence"
+                coverage.write_tree(directory, compiled_files())
+                with patch.dict(oracle.os.environ, env), patch.object(oracle.sys, "argv", ["oracle", "prepare", str(directory)]):
+                    oracle.main()
+                with patch.dict(oracle.os.environ, env), patch.object(oracle.sys, "argv", ["oracle", "verify", str(directory)]), \
+                     patch("cross_runtime_condition_composition.api_jobs", side_effect=source) as fetch, \
+                     patch("cross_runtime_condition_composition.time.sleep"):
+                    if expected_calls == 2:
+                        oracle.main()
+                        self.assertEqual(workspace_files(), coverage.snapshot(directory))
+                    else:
+                        with self.assertRaisesRegex(ValueError, "retry budget"):
+                            oracle.main()
+                        self.assertFalse((directory / "proof.json").exists())
+                        self.assertFalse((directory / "github-jobs.json").exists())
+                self.assertEqual(expected_calls, fetch.call_count)
+
     def test_consumer_cannot_escape_or_cross_its_conditional_producer_branch(self):
         for destination in ("outside", "sibling", "separate-condition"):
             source, graph, manifest = fixture()

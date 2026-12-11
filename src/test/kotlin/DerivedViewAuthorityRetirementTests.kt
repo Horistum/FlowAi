@@ -10,6 +10,7 @@ import org.flowlang.compiler.CanonicalExecutionGraphGate
 import org.flowlang.compiler.CanonicalExecutionGraphProjection
 import org.flowlang.compiler.FlowCompilationService
 import org.flowlang.compiler.requireAccepted
+import org.flowlang.compiler.withAuthorizedTasks
 import org.flowlang.compiler.requireAuthorizedTask
 import org.flowlang.frontend.intent.IntentYamlFrontend
 import org.flowlang.adapters.testing.MaterializationResolverFixture as TargetMaterializationResolver
@@ -23,6 +24,25 @@ import org.flowlang.targets.builtin.BuiltInNativeProjectionCatalogs
 class DerivedViewAuthorityRetirementTests {
     private val registry = ModuleRegistry.fromDirectory(File("modules"))
     private val compiler = FrontendCompilerComposition.compiler(registry)
+
+    @Test
+    fun scopedTaskLookupExpiresOnReturnAndOnFailure() {
+        val unit = referenceUnit()
+        val task = unit.executionPlan.nodes.filterIsInstance<TaskNode>().first()
+        val escaped = unit.authorization.withAuthorizedTasks { index ->
+            assertEquals(task, index.requireAuthorizedTask(task).compatibilityTask)
+            index
+        }
+        kotlin.test.assertFailsWith<IllegalStateException> { escaped.requireAuthorizedTask(task) }
+        lateinit var failed: org.flowlang.compiler.AuthorizedTaskIndex
+        kotlin.test.assertFailsWith<IllegalArgumentException> {
+            unit.authorization.withAuthorizedTasks { index ->
+                failed = index
+                throw IllegalArgumentException("projection failed")
+            }
+        }
+        kotlin.test.assertFailsWith<IllegalStateException> { failed.requireAuthorizedTask(task) }
+    }
 
     @Test
     fun canonicalCompatibilityViewIsProjectedDirectlyFromTheAuthorizedGraph() {

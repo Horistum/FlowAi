@@ -89,7 +89,7 @@ class SemanticIdentityProjectionTests {
                 TargetJob("approve"), TargetJob("deploy", dependsOn = listOf("approve"))))
         assertNull(GitHubActionsProjectionInspection.jobCondition(manifest.jobs.last(), manifest))
         val actual = manifest.copy(jobs = manifest.jobs.drop(1).map { if (it.id == "approve") it.copy(metadata = mapOf("providerApprovalPayload" to "true")) else it })
-        assertTrue(GitHubActionsProjectionInspection.jobCondition(actual.jobs.last(), actual).orEmpty().contains("'skipped'"))
+        assertEquals("!cancelled() && needs.approve.result == 'success'", GitHubActionsProjectionInspection.jobCondition(actual.jobs.last(), actual))
     }
     @Test fun environmentEvidenceUsesExactDependencyIdentity() {
         val plan = ExecutionPlan(flowName = "identity")

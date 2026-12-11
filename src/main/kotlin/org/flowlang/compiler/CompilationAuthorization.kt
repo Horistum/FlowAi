@@ -137,30 +137,51 @@ data class AuthorizedCanonicalTask internal constructor(
  * Materialization may inspect implementation binding only after this equality gate. Semantic
  * capability is read from [AuthorizedCanonicalTask.node], never reconstructed from module/action.
  */
-fun CompilationAuthorization.requireAuthorizedTask(task: TaskNode): AuthorizedCanonicalTask {
+fun CompilationAuthorization.requireAuthorizedTask(task: TaskNode): AuthorizedCanonicalTask =
+    withAuthorizedTasks { it.requireAuthorizedTask(task) }
+
+/** The integrity check brackets the complete projection, even for caller-owned mutable collections. */
+fun <T> CompilationAuthorization.withAuthorizedTasks(project: (AuthorizedTaskIndex) -> T): T {
     requireIntegrity()
-    val projectedTask = workflowPlanSet.workflows
-        .flatMap { workflow -> PlanDependencyRelations.flatten(workflow.executionPlan.nodes) }
-        .filterIsInstance<TaskNode>()
-        .singleOrNull { candidate -> candidate.id == task.id }
-        ?: error("Task '${task.id}' is not present in the graph-derived ExecutionPlan.")
-    require(projectedTask == task) {
-        "Task '${task.id}' differs from the graph-derived compatibility view."
+    val index = AuthorizedTaskIndex(this)
+    return try {
+        project(index).also { requireIntegrity() }
+    } finally {
+        index.close()
     }
-    val metadata = bindings.nodeMetadata.singleOrNull { projection -> projection.planNodeId == task.id }
-        ?: error("Task '${task.id}' has no canonical projection metadata.")
-    val node = graph.nodes.singleOrNull { candidate -> candidate.id == metadata.nodeId }
-        as? CanonicalTaskNode
-        ?: error("Task '${task.id}' does not resolve to one canonical task node.")
-    val binding = bindings.tasks.singleOrNull { candidate -> candidate.nodeId == node.id }
-        ?: error("Canonical task '${node.id}' has no implementation binding.")
-    require(binding.module == task.module && binding.action == task.action && binding.target == task.target) {
-        "Task '${task.id}' implementation binding differs from its authorized graph binding."
+}
+
+class AuthorizedTaskIndex internal constructor(authorization: CompilationAuthorization) {
+    private val owner = Thread.currentThread()
+    private var active = true
+    internal fun close() { active = false }
+
+    val graphDigest = authorization.graphDigest
+    private val tasks = authorization.workflowPlanSet.workflows
+        .flatMap { PlanDependencyRelations.flatten(it.executionPlan.nodes) }
+        .filterIsInstance<TaskNode>().groupBy { it.id }
+    private val metadata = authorization.bindings.nodeMetadata.groupBy { it.planNodeId }
+    private val nodes = authorization.graph.nodes.filterIsInstance<CanonicalTaskNode>().associateBy { it.id }
+    private val bindings = authorization.bindings.tasks.associateBy { it.nodeId }
+
+    fun requireAuthorizedTask(task: TaskNode): AuthorizedCanonicalTask {
+        check(Thread.currentThread() === owner && active) { "Task lookup is outside its validated projection." }
+        val projectedTask = tasks[task.id]?.singleOrNull()
+            ?: error("Task '${task.id}' is not uniquely present in the graph-derived ExecutionPlan.")
+        require(projectedTask == task) { "Task '${task.id}' differs from the graph-derived compatibility view." }
+        val nodeId = metadata[task.id]?.singleOrNull()?.nodeId
+            ?: error("Task '${task.id}' has no unique canonical projection metadata.")
+        val node = nodes.getValue(nodeId)
+        val binding = bindings.getValue(nodeId)
+        require(binding.module == task.module && binding.action == task.action && binding.target == task.target) {
+            "Task '${task.id}' implementation binding differs from its authorized graph binding."
+        }
+        return AuthorizedCanonicalTask(node, binding, projectedTask)
     }
-    return AuthorizedCanonicalTask(node, binding, projectedTask)
 }
 
 object CanonicalExecutionGraphGate {
+    @JvmSynthetic
     internal fun authorizeCompilation(
         source: CompilationSource,
         intentValidation: IntentValidationReport?,
@@ -192,6 +213,7 @@ object CanonicalExecutionGraphGate {
         )
     }
 
+    @JvmSynthetic
     internal fun authorizeCompilation(
         source: CompilationSource,
         intentValidation: IntentValidationReport?,
@@ -218,7 +240,8 @@ object CanonicalExecutionGraphGate {
         )
     }
 
-    fun authorizeCompilation(
+    @JvmSynthetic
+    internal fun authorizeCompilation(
         source: CompilationSource,
         intentValidation: IntentValidationReport?,
         proposalReview: IntentProposalReviewEvidence?,
@@ -269,10 +292,11 @@ object CanonicalExecutionGraphGate {
     }
 
     /**
-     * Source- and binary-compatible pre-AR-01C entrypoint for non-AI frontends.
+     * Compatibility entrypoint within the compiler for non-AI frontends.
      * Reviewed proposals must use the proposal-aware overload above.
      */
-    fun authorizeCompilation(
+    @JvmSynthetic
+    internal fun authorizeCompilation(
         source: CompilationSource,
         intentValidation: IntentValidationReport?,
         flowValidation: ValidationReport,

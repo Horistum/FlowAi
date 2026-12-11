@@ -272,7 +272,7 @@ fun stressTests() {
         Combo("helm", "helm", "helm.template s { chart: \"c\" }"),
         Combo("argocd", "argocd", "argocd.sync s { app: \"a\" }"),
         Combo("kubernetes", "kubernetes", "kubernetes.get s { resource: \"pods\" }"),
-        Combo("kubernetes", "kubernetes", "kubernetes.deploy s { namespace: \"n\" }"),
+        Combo("kubernetes", "kubernetes", "kubernetes.deploy s { namespace: \"dev\" }"),
         Combo("database", "database", "database.query s { sql: \"select 1\" }"),
         Combo("database", "database", "database.upsert s { table: \"t\"\nkey: \"k\"\nvalues: \"v\" }")
     )

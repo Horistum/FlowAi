@@ -1,6 +1,7 @@
 package org.flowlang.release
 
 import java.io.File
+import org.flowlang.io.FlowRepository
 import java.nio.file.Files
 import org.flowlang.artifacts.ArtifactEvidenceAnalyzer
 import org.flowlang.artifacts.FlowArtifactBundleAnalyzer
@@ -88,7 +89,7 @@ data class StandardReleaseAssembly(
  * PASS conformance manifest, and publication occurs only after the staged bundle
  * passes the same verifier exposed by the public standard-verify command.
  */
-class StandardReleaseAssemblyAuthority(private val rootDir: File = File(".")) {
+class StandardReleaseAssemblyAuthority(private val rootDir: File = FlowRepository.root()) {
     fun assemble(): StandardReleaseAssembly {
         val conformanceSummary = ConformanceRunner(rootDir).run()
         require(conformanceSummary.ok) {

@@ -1,6 +1,7 @@
 package org.flowlang.architecture
 
 import java.io.File
+import org.flowlang.io.FlowRepository
 import org.flowlang.serialization.FlowYaml
 
 data class ArchitectureGovernanceIntegrityIssue(
@@ -489,7 +490,7 @@ object ArchitectureGovernanceIntegrityAuthority {
 }
 
 /** Canonical governance boundary used by conformance and release validation. */
-class GovernedArchitectureAnalyzer(private val rootDir: File = File(".")) {
+class GovernedArchitectureAnalyzer(private val rootDir: File = FlowRepository.root()) {
     fun analyze(): ArchitectureGovernanceReport {
         val report = ArchitectureGovernanceAnalyzer(rootDir).analyze()
         return ArchitectureGovernanceIntegrityAuthority.requireValid(rootDir, report)

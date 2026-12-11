@@ -1,6 +1,7 @@
 package org.flowlang.adapters.trigger
 
 import java.io.File
+import org.flowlang.io.FlowRepository
 import org.flowlang.io.BoundedIo
 import org.flowlang.io.InputLimits
 import org.flowlang.serialization.FlowYaml
@@ -18,7 +19,7 @@ object AdapterTriggerEvidenceLoader {
     const val TARGET_DIRECTORY = "adapters/triggers/targets"
     const val SUPPORTED_VERSION = "1.0"
 
-    fun load(rootDir: File = File(".")): AdapterTriggerEvidenceDocument {
+    fun load(rootDir: File = FlowRepository.root()): AdapterTriggerEvidenceDocument {
         val repositoryRoot = rootDir.canonicalFile
         require(repositoryRoot.isDirectory) {
             "Adapter trigger evidence root is not a directory: ${repositoryRoot.path}"

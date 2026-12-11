@@ -1,6 +1,7 @@
 package org.flowlang.adapters.binding
 
 import java.io.File
+import org.flowlang.io.FlowRepository
 import org.flowlang.adapters.portfolio.AdapterRoadmapSequence
 import org.flowlang.adapters.portfolio.AdapterWorkflowEvidence
 import org.flowlang.serialization.FlowYaml
@@ -33,7 +34,7 @@ data class AdapterBindingLifecycleReport(
     val failedChecks: List<String>
 )
 
-class AdapterBindingRoadmapLifecycleAuthority(private val rootDir: File = File(".")) {
+class AdapterBindingRoadmapLifecycleAuthority(private val rootDir: File = FlowRepository.root()) {
     fun analyze(): AdapterBindingLifecycleReport {
         val workPackage = requiredYaml(WORK_PACKAGE)
         val adapterRoadmap = requiredYaml(ADAPTER_ROADMAP)

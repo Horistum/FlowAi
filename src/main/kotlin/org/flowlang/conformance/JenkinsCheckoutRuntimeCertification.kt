@@ -492,7 +492,7 @@ internal object JenkinsCheckoutRuntimeCertification {
 
     private fun approvalArtifacts(text: String, original: ByteArray, scenario: Scenario): Map<String, ByteArray> {
         val gate = text.lineSequence().single { it.trimStart().startsWith("input message:") }
-        require(gate.trim() == "input message: 'Allow the protected checkout?'")
+        require(gate.trim() == "input message: 'Review gate\\rAllow the protected checkout?'")
         val checkout = text.lineSequence().single { it.trimStart().startsWith("git branch:") }
         require(checkout.trim() == "git branch: 'selected', url: 'git://127.0.0.1:9418/repository.git'")
         val indent = gate.takeWhile(Char::isWhitespace)

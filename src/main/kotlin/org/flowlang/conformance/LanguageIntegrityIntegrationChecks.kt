@@ -242,7 +242,12 @@ internal class LanguageIntegrityIntegrationChecks {
         if (beforeAst) require(rejected.ast == null && rejected.flowValidation == null) {
             "Rejected meaning crossed the AST construction boundary."
         }
-        require(runCatching { result.requireAccepted() }.isFailure) { "Rejection exposed an accepted compilation unit." }
+        val typedRejection = when (stage) {
+            CompilationStage.PROPOSAL_REVIEW, CompilationStage.FLOW_VALIDATION ->
+                rejects<IllegalArgumentException>(code) { result.requireAccepted() }
+            else -> rejects<IllegalStateException>(code) { result.requireAccepted() }
+        }
+        require(typedRejection) { "Rejection exposed an accepted compilation unit." }
     }
 
     private fun withDirectory(probe: (File) -> Unit) {

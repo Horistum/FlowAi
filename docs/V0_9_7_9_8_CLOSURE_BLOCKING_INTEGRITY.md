@@ -132,7 +132,7 @@ Ordinary dependency jobs emit `needs` but no explicit `if`. GitHub retains its n
 Special cases are explicit:
 
 - error handler: `!cancelled() && failure()`;
-- provider-backed approval dependency: `!cancelled()` plus exact `success` or `skipped` result checks.
+- an unconditional approval dependency requires `success`. A skipped conditional predecessor is accepted only when its Boolean guard is false and all required predecessor checks pass.
 
 `always()` is not used as a general dependency wrapper.
 

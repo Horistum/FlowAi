@@ -12,7 +12,7 @@ from authoring_host.contracts import HostError, canonical, digest, require
 
 
 SIMULATED_BINDINGS = {("standard", "execute"), ("rest", "call"), ("git", "checkout"), ("helm", "template"),
-                      ("notify", "send"), ("notify", "email")}
+                      ("notify", "send"), ("notify", "email"), ("jenkins", "test"), ("jenkins", "notify")}
 # IntentToAstPlanner.semanticOperation uses distinct runtime names for these portable operations.
 STANDARD_OPERATION_NAMES = {"RUN_COMMAND": "manual-runtime-action", "SYNC": "data-sync", "TRANSFORM": "data-transform"}
 OUTPUT_REFERENCE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*")
@@ -111,7 +111,12 @@ def run_plan(plan, dispatch, *, source_workflow=None):
                 try:
                     protected(node["body"], failure)
                 except OperationFailure as original:
-                    execute(node["errorHandler"], original)
+                    try:
+                        execute(node["errorHandler"], original)
+                    except OperationFailure:
+                        if node["errorHandler"][-1]["kind"] == "rethrow-caught-failure":
+                            raise original
+                        raise
             elif kind == "retry":
                 maximum = node["max"]
                 require(type(maximum) is int and 1 <= maximum <= 32 and node["backoff"] == "fixed",
@@ -124,8 +129,8 @@ def run_plan(plan, dispatch, *, source_workflow=None):
                         if attempt + 1 == maximum:
                             raise
                         delayed.append(node["delay"])
-            elif kind == "fail":
-                require(failure is not None and node["detail"] == "error", "Expected propagation of the original failure")
+            elif kind == "rethrow-caught-failure":
+                require(failure is not None, "Caught-failure transfer requires the original failure")
                 raise failure
             elif kind == "approval":
                 require(node["inputs"].get("mode") == "manual", "Expected a manual approval")
@@ -262,12 +267,13 @@ def recovery(plan, run=run_plan):
                 require(inputs == {"subject": "orders-production", "destination": "retained-vault", "retention": "P30D"},
                         "Incorrect recovery backup")
             elif cap == "RESTORE":
-                require(inputs.get("subject") == "orders-rehearsal" and inputs.get("recoveryPoint") == identity,
+                require(inputs == {"subject": "orders-rehearsal", "recoveryPoint": identity},
                         "Restore targeted another database or a different backup")
             elif cap == "VERIFY":
                 targets = [inputs[k] for k in ("target", "resource", "subject") if k in inputs]
                 require(targets == ["orders-rehearsal"] and restored == ["orders-rehearsal"] and
-                        inputs.get("criteria") == "restored/" + identity,
+                        inputs.get("criteria") == "restored/" + identity and
+                        set(inputs) <= {"target", "resource", "subject", "criteria"},
                         "Verification did not inspect the restored database")
             else:
                 require(cap == "APPROVE", "Unexpected recovery operation")
@@ -398,13 +404,18 @@ def _check_arm_scope(node, visible, ids):
             raise UnsupportedPlan("Condition arm uses an unsupported or unavailable plan input") from None
 
 
-def check_controls(nodes, visible_outputs=(), visible_ids=(), *, in_arm=False, sources=None, templates=None):
+def check_controls(nodes, visible_outputs=(), visible_ids=(), *, in_arm=False, sources=None, templates=None,
+                   local_handler=False):
     regions = {"body", "errorHandler", "then", "otherwise", "branches", "cases", "errorCase", "defaultSteps"}
     visible, ids = set(visible_outputs), set(visible_ids)
-    for node in nodes:
+    for index, node in enumerate(nodes):
         kind = node["kind"]
-        if kind not in {"task", "notification", "approval", "try", "retry", "fail", "condition"}:
+        if kind not in {"task", "notification", "approval", "try", "retry", "rethrow-caught-failure", "condition"}:
             raise UnsupportedPlan("Unsupported compiled node " + kind)
+        if kind == "rethrow-caught-failure" and (
+                not local_handler or index != len(nodes) - 1 or index == 0 or node.get("detail") is not None
+                or any(node.get(key) for key in ("inputs", "outputs", "module", "action", "resultName"))):
+            raise UnsupportedPlan("Caught-failure transfer is valid only at the end of its local handler")
         if kind in {"task", "notification"} and (node.get("module"), node.get("action")) not in SIMULATED_BINDINGS:
             raise UnsupportedPlan("Unsupported compiled service binding")
         for field, expression in node.get("inputs", {}).items():
@@ -420,8 +431,6 @@ def check_controls(nodes, visible_outputs=(), visible_ids=(), *, in_arm=False, s
         if kind == "retry" and (type(node["max"]) is not int or not 1 <= node["max"] <= 32 or
                                 node["backoff"] != "fixed" or not re.fullmatch(r"[0-9]+s", node["delay"] or "")):
             raise UnsupportedPlan("Unsupported retry policy")
-        if kind == "fail" and node.get("detail") != "error":
-            raise UnsupportedPlan("Unsupported failure source")
         if kind == "try" and not node["body"]:
             # Graph projection appends this sentinel for workflow-wide failure handlers.
             # A sequential interpreter would skip its handler on both success and failure.
@@ -439,7 +448,8 @@ def check_controls(nodes, visible_outputs=(), visible_ids=(), *, in_arm=False, s
         if any(node.get(region) for region in regions.difference(children)) or (kind != "condition" and condition) or node.get("targetHints"):
             raise UnsupportedPlan("Unsupported control on compiled " + kind)
         for field in children:
-            check_controls(node[field], visible, ids, in_arm=in_arm or kind == "condition", sources=sources, templates=templates)
+            check_controls(node[field], visible, ids, in_arm=in_arm or kind == "condition", sources=sources,
+                           templates=templates, local_handler=kind == "try" and field == "errorHandler")
         if kind in ("task", "notification"):
             visible.update(node.get("outputs", []))
             if node.get("resultName"):

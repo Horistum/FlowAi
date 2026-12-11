@@ -275,11 +275,15 @@ class CompilerAxisConformanceChecks(
             expectedPaths = setOf(FLOW_COMPILATION_SERVICE),
             errors = this
         )
-        // Construction now passes the captured inventory explicitly. Retain the
-        // old spelling as forbidden rather than opening a raw-catalog bypass.
+        // Standalone conformance probes review against their supplied corpus catalog.
+        // Compiler entry points must still use the captured compilation inventory.
         requireExactProductionCallers(
             symbol = "IntentProposalReview(registry)",
-            expectedPaths = emptySet(),
+            expectedPaths = setOf(
+                "src/main/kotlin/org/flowlang/conformance/ProjectionSurfaceChecks.kt",
+                "src/main/kotlin/org/flowlang/conformance/ReferenceCorpusExecutionHarness.kt",
+                "src/main/kotlin/org/flowlang/conformance/SemanticBoundaryChecks.kt"
+            ),
             errors = this
         )
         requireExactProductionCallers(

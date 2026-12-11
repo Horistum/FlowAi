@@ -11,7 +11,7 @@ flow "jenkins-manual-approval-runtime" {
 
   steps {
     approve manual {
-      message: "Allow the protected checkout?"
+      message: "Review gate\rAllow the protected checkout?"
     } -> approval
 
     git.checkout source {

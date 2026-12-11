@@ -6,6 +6,7 @@ import java.io.File
 import kotlin.io.path.createTempDirectory
 import kotlin.test.*
 import org.flowlang.cli.Json
+import org.flowlang.compiler.CanonicalApprovalNode
 import org.flowlang.compiler.CompilationResult
 import org.flowlang.frontend.FrontendCompilerComposition
 import org.flowlang.modules.ModuleRegistry
@@ -20,9 +21,12 @@ class RequestFidelityTests {
         val root = createTempDirectory("request-fidelity-").toFile()
         try { action(root) } finally { root.deleteRecursively() }
     }
-    private fun unit(root: File, proposal: ObjectNode): org.flowlang.compiler.CompilationUnit {
+    private fun compile(root: File, proposal: ObjectNode): CompilationResult {
         val input = File(root, "proposal.json").apply { writeText(proposal.toString()) }
-        val result = ReviewedAiProposalFrontend(compiler).compile(ExternalAiProposalReader.read(input).proposal)
+        return ReviewedAiProposalFrontend(compiler).compile(ExternalAiProposalReader.read(input).proposal)
+    }
+    private fun unit(root: File, proposal: ObjectNode): org.flowlang.compiler.CompilationUnit {
+        val result = compile(root, proposal)
         return assertIs<CompilationResult.Accepted>(result, result.toString()).unit
     }
     private fun evaluate(root: File, proposal: ObjectNode, requirements: ObjectNode): RequestFidelityReview {
@@ -40,6 +44,31 @@ class RequestFidelityTests {
             assertEquals("unassessed", review.naturalLanguageCompleteness)
             assertNotNull(review.graphDigest)
         }
+    }
+
+    @Test fun approvalDisplayIsComparedAsTextOnTheCompiledGate() = workspace { root ->
+        val proposal = tree("deployment-specified")
+        val params = (steps(proposal)[0] as ObjectNode).putObject("params")
+        val message = "Review \"invoice\" before release"
+        params.put("message", message)
+        val packet = tree("deployment-specified", "requirements").put("formatVersion", 2)
+        val rules = packet.putArray("requirements")
+        val check = rules.addObject().put("id", "display").put("sourceQuote", "manual approval")
+            .putObject("check").put("kind", "literal-parameter").put("parameter", "message").put("expected", message)
+        check.putObject("selector").put("capability", "APPROVE")
+        val count = rules.addObject().put("id", "matching-gate").put("sourceQuote", "manual approval")
+            .putObject("check").put("kind", "capability-count").put("minimum", 1).put("maximum", 1)
+        count.putObject("selector").put("capability", "APPROVE").putObject("parameters").put("message", message)
+
+        fun states() = evaluate(root, proposal, packet).requirements.map { it.state }
+        assertEquals(List(2) { FidelityRequirementState.SATISFIED }, states())
+        val gate = unit(root, proposal).graph.nodes.filterIsInstance<CanonicalApprovalNode>().single()
+        assertEquals(TextParameterMatch.ABSENT, gate.copy(message = null).matchTextParameter("message", message))
+        assertEquals(TextParameterMatch.DYNAMIC, gate.copy(message = "Review \${id}").matchTextParameter("message", message))
+        assertEquals(TextParameterMatch.MATCH, gate.copy(message = "Review \\\${id}").matchTextParameter("message", "Review \${id}"))
+        assertEquals(TextParameterMatch.ABSENT, gate.matchTextParameter("mode", "manual"))
+        params.put("message", "Review another invoice")
+        assertEquals(List(2) { FidelityRequirementState.VIOLATED }, states())
     }
 
     @Test fun independentOracleDetectsChangedDigestRemovedStepAndBroadenedEnvironment() = workspace { root ->
@@ -96,6 +125,10 @@ class RequestFidelityTests {
         val sequence = steps(late)
         (sequence[1] as ObjectNode).putArray("requires")
         (sequence[0] as ObjectNode).putArray("requires").add("deploy")
+        val rejected = assertIs<CompilationResult.Rejected>(compile(root, late))
+        assertTrue(rejected.rejection.diagnostics.any { it.code == "ENVIRONMENT_CLASSIFICATION_UNKNOWN" }, rejected.toString())
+        // A non-sensitive target keeps the independent fidelity check reachable.
+        (sequence[1].path("params") as ObjectNode).put("environment", "test")
         assertEquals(FidelityRequirementState.VIOLATED, evaluate(root, late, expected).requirements.single { it.id == "approval-first" }.state)
         val unrelated = tree("deployment-specified")
         val original = steps(unrelated)
@@ -104,6 +137,8 @@ class RequestFidelityTests {
         val other = Json.mapper.createObjectNode().put("name", "unrelated").put("kind", "CUSTOM")
         other.putArray("steps").add(approval)
         (unrelated.path("response").path("normalizedIntent").path("workflows") as ArrayNode).add(other)
+        assertIs<CompilationResult.Rejected>(compile(root, unrelated))
+        (original[0].path("params") as ObjectNode).put("environment", "test")
         assertEquals(FidelityRequirementState.VIOLATED, evaluate(root, unrelated, expected).requirements.single { it.id == "approval-first" }.state)
     }
 

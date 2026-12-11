@@ -11,13 +11,44 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 try:
-    from authoring_host.contracts import HostError, canonical, digest
+    from authoring_host.contracts import HostError, canonical, digest, validate_goal_context
     from authoring_host.operation_expectations import expected_checks
     from authoring_host.operation_check import _show_findings
     from authoring_host.target_output import export_result
-    from evaluate_goal_scenarios import scenario_trials, select_trials, trial, unexpected_parameters
+    from evaluate_goal_scenarios import scenario_trials, select_trials, shard_trials, trial, unexpected_parameters, verified_clarification
 finally:
     sys.path.pop(0)
+
+
+class ClarificationScenarioTests(unittest.TestCase):
+    def test_only_the_declared_compiler_block_and_user_decision_satisfy_a_negative_trial(self):
+        catalog = [{"capability": "PRUNE", "requiredDesignQuestions": ["Which retention interval?"]}]
+        expected = {"capability": "PRUNE", "diagnostic": "RETENTION_MISSING"}
+        pending = {"status": "awaiting-user", "questions": [{"question": "Which retention interval?"}]}
+        review = {"semanticAcceptance": "rejected", "targetDisposition": "withheld", "renderAuthorized": False,
+                  "diagnostics": [{"code": "RETENTION_MISSING", "severity": "ERROR"}]}
+        def verifies(view, *reviews):
+            return verified_clarification(view, {"attempts": [{"review": r} for r in reviews]}, catalog, expected)
+
+        self.assertTrue(verifies(pending, review))
+        for view in (dict(pending, questions=[]), dict(pending, questions=[{"question": "Which resource?"}]),
+                     dict(pending, planFile="plan.json"), dict(pending, status="provider-error")):
+            self.assertFalse(verifies(view, review))
+        self.assertFalse(verifies(pending))
+        for change in ({"renderAuthorized": True}, {"semanticAcceptance": "accepted"}, {"targetDisposition": "ready"},
+                       {"diagnostics": [*review["diagnostics"], {"code": "UNRELATED", "severity": "ERROR"}]}):
+            self.assertFalse(verifies(pending, review, dict(review, **change)))
+
+    def test_a_negative_trial_cannot_skip_positive_checks_or_carry_a_target(self):
+        example = {"id": "missing-input", "goals": ["Prune the archive."],
+                   "expectedClarification": {"capability": "PRUNE", "diagnostic": "RETENTION_MISSING"}}
+        def parse(case):
+            return list(scenario_trials({"formatVersion": 1, "scenarios": [case]}, {"PRUNE"}))
+        case, = parse(example)
+        self.assertEqual({"request"}, set(case.criteria))
+        for field, value in (("checks", {}), ("target", "jenkins"), ("counts", {"PRUNE": 1})):
+            with self.assertRaises(HostError):
+                parse(dict(example, **{field: value}))
 
 
 class OperationCoverageTests(unittest.TestCase):
@@ -88,6 +119,39 @@ class OperationCoverageTests(unittest.TestCase):
         for invalid in (["backup"], ["backup-1", "backup-1"]):
             with self.subTest(invalid=invalid), self.assertRaises(HostError):
                 select_trials(cases, invalid)
+
+    def test_public_runtime_context_is_preserved_without_copying_private_acceptance_rules(self):
+        source = {"id": "runtime-context", "goals": ["Run the configured test."], "counts": {"VERIFY": 1},
+                  "checks": {"private-check": {"kind": "trigger-kinds", "kinds": ["MANUAL"]}},
+                  "context": {"knownSystems": {"ci": "A test integration is installed."}}, "target": "jenkins",
+                  "nativeProbe": "jenkins-helm-regression"}
+        case, = scenario_trials({"formatVersion": 1, "scenarios": [source]}, {"VERIFY"})
+        self.assertEqual(source["context"], case.criteria["request"]["context"])
+        validate_goal_context(case.criteria["request"], Path(__file__).resolve().parents[2])
+        self.assertNotIn("checks", case.criteria["request"])
+        self.assertEqual("jenkins-helm-regression", case.native_probe)
+        with TemporaryDirectory() as directory, patch("evaluate_goal_scenarios.call", return_value=(2, "", "stopped")) as call:
+            trial("flow-author", Path(directory) / "trial", "config", case.criteria, case.target)
+            self.assertEqual(("flow-author", "plan", "--request"), call.call_args.args[:3])
+            self.assertEqual(case.criteria["request"], json.loads(call.call_args.args[3].read_bytes()))
+
+    def test_committed_scenario_contexts_match_the_actual_public_request_contract(self):
+        root = Path(__file__).resolve().parents[2]
+        for path in (root / "conformance/goal-scenarios").glob("*.json"):
+            document = json.loads(path.read_bytes())
+            for case in document.get("scenarios", []) if isinstance(document, dict) else []:
+                for goal in case["goals"]:
+                    validate_goal_context(dict(userText=goal, mode="DRAFT", context=case.get("context", {})), root)
+        with self.assertRaises(HostError):
+            validate_goal_context(dict(userText="Test.", context={"runtime": "An unknown context field"}), root)
+
+    def test_shards_cover_every_formulation_exactly_once(self):
+        trials = list(range(7))
+        shards = [shard_trials(trials, f"{i}/3") for i in range(1, 4)]
+        self.assertEqual([[0, 3, 6], [1, 4], [2, 5]], shards)
+        for invalid in ("0/3", "4/3", "1/8", "one", "1/0"):
+            with self.assertRaises(HostError):
+                shard_trials(trials, invalid)
 
     def test_parameter_policy_applies_to_each_occurrence_and_honors_reviewer_aliases(self):
         def operation(name, **params):

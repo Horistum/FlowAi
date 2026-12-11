@@ -37,16 +37,17 @@ class GitHubJobConditionAuthorityTests {
     }
 
     @Test
-    fun providerApprovalSkipPathIsEvaluatedButNeverAfterCancellation() {
+    fun skippedUnconditionalApprovalAfterFailedBuildCannotReleasePublish() {
         val manifest = manifest(
-            TargetJob(id = "approve", metadata = mapOf("providerApprovalPayload" to "true")),
+            TargetJob(id = "build"),
+            TargetJob(id = "approve", dependsOn = listOf("build"), metadata = mapOf("providerApprovalPayload" to "true")),
             TargetJob(id = "deploy", dependsOn = listOf("approve"))
         )
 
         val expression = GitHubActionsProjectionInspection.jobCondition(manifest.jobs.last(), manifest).orEmpty()
 
-        assertTrue(expression.startsWith("!cancelled()"))
-        assertTrue(expression.contains("needs.approve.result == 'skipped'"))
+        assertEquals("!cancelled() && needs.approve.result == 'success'", expression)
+        assertFalse(expression.contains("needs.approve.result == 'skipped'"))
         assertFalse(expression.contains("always()"))
     }
 
@@ -62,7 +63,7 @@ class GitHubJobConditionAuthorityTests {
 
         assertTrue(expression.startsWith("!cancelled()"))
         assertTrue(expression.contains("needs.approve.result == 'success'"))
-        assertTrue(expression.contains("needs.approve.result == 'skipped'"))
+        assertFalse(expression.contains("needs.approve.result == 'skipped'"))
         assertTrue(expression.contains("needs.build.result == 'success'"))
         assertFalse(expression.contains("needs.build.result == 'skipped'"))
         assertFalse(expression.contains("always()"))
@@ -152,7 +153,7 @@ class GitHubJobConditionAuthorityTests {
         )
         assertEquals("!cancelled() && (true) && needs.snapshot.result == 'success' && " +
             "(needs.optional.result == 'success' || (needs.optional.result == 'skipped' && !(false))) && " +
-            "(needs.approval.result == 'success' || needs.approval.result == 'skipped') && " +
+            "needs.approval.result == 'success' && " +
             "needs.ordinary.result == 'success'",
             GitHubActionsProjectionInspection.jobCondition(m.jobs.last(), m))
     }

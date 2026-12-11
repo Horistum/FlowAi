@@ -108,7 +108,18 @@ def verify(root, cli, work, config, sequence, counter):
     step["params"].update(release="Glacier", namespace="Alpine-9")
     sequence([proposal])
     extra = command(4, "plan", "--from-scope", folder, "--config", cfg, "--out", work / "extra")
-    require(extra["status"] == "scope-mismatch" and "planFile" not in extra, "The cluster name became an implicit namespace")
+    codes = {item["code"] for item in extra["diagnostics"]}
+    require(extra["status"] == "unchanged-proposal" and not extra["renderAuthorized"] and "planFile" not in extra
+            and {"decision.environment.delivery.delivery", "gate.environment.delivery.delivery"} <= codes,
+            "An unclassified cluster name used as a namespace must fail compiler review before a plan exists")
+
+    # A classified namespace can reach the planner. The scope comparison must still reject the extra input.
+    step["params"]["namespace"] = "qa"
+    sequence([proposal])
+    extra_known = command(4, "plan", "--from-scope", folder, "--config", cfg, "--out", work / "extra-known")
+    require(extra_known["status"] == "scope-mismatch" and not extra_known["renderAuthorized"]
+            and "planFile" not in extra_known, "A classified namespace was added outside the approved scope")
+    del step["params"]["namespace"]
     verify_scoped_sequence(work, cfg, sequence, command, proposal)
     verify_scoped_branches(root, cli, work, cfg, sequence, command)
     verify_external_scope(cli, work, config, sequence, command, proposal)
@@ -207,7 +218,7 @@ def verify_scoped_sequence(work, config, sequence, command, template):
     branch = "release/audit-27"
     checkout = dict(id="source", uses="git.checkout", capability="CHECKOUT", params=dict(system="repo", url=url, branch=branch), requires=[])
     deploy = dict(id="deploy", uses="helm.upgrade", capability="DEPLOY",
-                  params=dict(system="installer", release="ledger", namespace="audit", chart="ref:source.path"), requires=["source"])
+                  params=dict(system="installer", release="ledger", namespace="qa", chart="ref:source.path"), requires=["source"])
     proposal = copy.deepcopy(template)
     intent = proposal["response"]["normalizedIntent"]
     intent["systems"] = [{"name": "repo", "type": "git", "config": {}}]
@@ -233,12 +244,12 @@ def verify_scoped_sequence(work, config, sequence, command, template):
     require(omitted["status"] == "scope-mismatch", "Missing branch was accepted")
     checkout["params"]["branch"] = branch
 
-    goal = "Fetch the chart repository and install its root chart into the audit namespace."
+    goal = "Fetch the chart repository and install its root chart into the qa namespace."
     folder = work / "ordered-scope"
     command(3, "plan", goal, "--subject", "Praha", "--using", "git", "--target", "jenkins", "--out", folder)
     answer(folder, "scope-cluster-role", "runner sequence")
     first = dict(uses="git.checkout", capability="CHECKOUT", inputs=dict(url=url, branch=branch))
-    second = dict(uses="helm.upgrade", capability="DEPLOY", inputs=dict(release="ledger", namespace="audit"),
+    second = dict(uses="helm.upgrade", capability="DEPLOY", inputs=dict(release="ledger", namespace="qa"),
                   valueFrom={"chart": {"step": 1, "output": "path"}})
     answer(folder, "scope-step-1", json.dumps(first))
     answer(folder, "scope-step-2", json.dumps(second))

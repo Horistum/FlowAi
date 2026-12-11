@@ -1,6 +1,7 @@
 package org.flowlang.conformance
 
 import java.io.File
+import org.flowlang.io.FlowRepository
 import org.flowlang.capabilities.TargetCapability
 import org.flowlang.generators.manifest.TargetProjectionRegistry
 import org.flowlang.modules.ModuleRegistry
@@ -72,7 +73,7 @@ data class AdapterProfileEvidenceConformanceInventory(
         const val VERSION = "1.0"
         private val KEYS = setOf("version", "checks")
 
-        fun load(rootDir: File = File(".")): AdapterProfileEvidenceConformanceInventory {
+        fun load(rootDir: File = FlowRepository.root()): AdapterProfileEvidenceConformanceInventory {
             val file = File(rootDir, PATH)
             require(file.isFile) { "C0.4 conformance inventory is missing: ${file.path}" }
             val yaml = FlowYaml.readMap(file)

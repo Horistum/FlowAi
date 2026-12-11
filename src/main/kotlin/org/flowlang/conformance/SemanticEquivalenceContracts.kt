@@ -1,6 +1,7 @@
 package org.flowlang.conformance
 
 import java.io.File
+import org.flowlang.io.FlowRepository
 import java.security.MessageDigest
 import org.flowlang.serialization.FlowYaml
 
@@ -275,7 +276,7 @@ object SemanticEquivalenceLoader {
     )
     private val TARGET_BACKING_KEYS = setOf("target", "kind")
 
-    fun load(rootDir: File = File(".")): SemanticEquivalenceDocument {
+    fun load(rootDir: File = FlowRepository.root()): SemanticEquivalenceDocument {
         val file = File(rootDir, PATH)
         require(file.isFile) { "Semantic equivalence rules are missing: ${file.path}" }
         val yaml = FlowYaml.readMap(file)

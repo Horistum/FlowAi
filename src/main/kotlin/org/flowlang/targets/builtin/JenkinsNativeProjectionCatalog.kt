@@ -28,6 +28,32 @@ object JenkinsNativeProjectionCatalog {
                 kind = JenkinsProjectionPayloadKinds.JENKINS_STEP,
                 reference = "docker-build",
                 bindings = imageBuildBindings()
+            ),
+            TargetNativeProjectionDefinition(
+                kind = JenkinsProjectionPayloadKinds.JENKINS_STEP,
+                reference = "helm-template",
+                bindings = mapOf(
+                    "chart" to TargetNativeProjectionBindingContract(setOf(ProjectionBindingKind.TASK_PARAMETER)),
+                    "values" to TargetNativeProjectionBindingContract(setOf(ProjectionBindingKind.TASK_PARAMETER)),
+                    "namespace" to TargetNativeProjectionBindingContract(setOf(ProjectionBindingKind.TASK_PARAMETER))
+                )
+            ),
+            TargetNativeProjectionDefinition(
+                kind = JenkinsProjectionPayloadKinds.JENKINS_STEP,
+                reference = "test-job",
+                bindings = mapOf(
+                    "suite" to TargetNativeProjectionBindingContract(setOf(ProjectionBindingKind.TASK_PARAMETER)),
+                    "target" to TargetNativeProjectionBindingContract(setOf(ProjectionBindingKind.TASK_PARAMETER))
+                )
+            ),
+            TargetNativeProjectionDefinition(
+                kind = JenkinsProjectionPayloadKinds.JENKINS_STEP,
+                reference = "notification-job",
+                bindings = mapOf(
+                    "channel" to TargetNativeProjectionBindingContract(setOf(ProjectionBindingKind.TASK_PARAMETER)),
+                    "subject" to TargetNativeProjectionBindingContract(setOf(ProjectionBindingKind.TASK_PARAMETER)),
+                    "body" to TargetNativeProjectionBindingContract(setOf(ProjectionBindingKind.TASK_PARAMETER))
+                )
             )
         ),
         approvalDefinitions = listOf(
@@ -90,7 +116,7 @@ object JenkinsNativeProjectionCatalog {
                 behavioralEvidenceReference = "src/test/kotlin/TargetStructuralProjectionHonestyTests.kt#jenkinsErrorBoundaryPreservesHandlerExecution"
             )
         )
-    )
+    ).withCaughtFailureRethrow()
 
     private fun imageBuildBindings(): Map<String, TargetNativeProjectionBindingContract> = mapOf(
         "image" to TargetNativeProjectionBindingContract(setOf(ProjectionBindingKind.TASK_PARAMETER)),

@@ -196,6 +196,61 @@ targets:
         mode: notes_projected
         reason: Standard semantic work is preserved for review until a concrete Jenkins integration payload is declared.
         evidenceReference: targets/builtin-targets.yaml#targets.jenkins.projectionRules.standard.execute
+      - module: helm
+        action: template
+        mode: native
+        reason: The Jenkins adapter invokes Helm with typed environment values and captures its rendered text.
+        evidenceReference: targets/builtin-targets.yaml#targets.jenkins.projectionRules.helm.template
+        payload:
+          kind: jenkins-step
+          reference: helm-template
+          bindings:
+            chart:
+              kind: TASK_PARAMETER
+              name: chart
+            values:
+              kind: TASK_PARAMETER
+              name: values
+              defaultValue: '""'
+            namespace:
+              kind: TASK_PARAMETER
+              name: namespace
+              defaultValue: '""'
+      - module: jenkins
+        action: test
+        mode: native
+        reason: The configured Jenkins test job receives the exact input text and its result is propagated.
+        evidenceReference: targets/builtin-targets.yaml#targets.jenkins.projectionRules.jenkins.test
+        payload:
+          kind: jenkins-step
+          reference: test-job
+          bindings:
+            suite:
+              kind: TASK_PARAMETER
+              name: suite
+            target:
+              kind: TASK_PARAMETER
+              name: target
+      - module: jenkins
+        action: notify
+        mode: native
+        reason: The configured Jenkins notification job receives the requested message fields.
+        evidenceReference: targets/builtin-targets.yaml#targets.jenkins.projectionRules.jenkins.notify
+        payload:
+          kind: jenkins-step
+          reference: notification-job
+          bindings:
+            channel:
+              kind: TASK_PARAMETER
+              name: channel
+            subject:
+              kind: TASK_PARAMETER
+              name: subject
+              defaultValue: '""'
+            body:
+              kind: TASK_PARAMETER
+              name: body
+              defaultValue: '""'
       - module: standard
         action: rollback
         mode: notes_projected

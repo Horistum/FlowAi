@@ -1,0 +1,270 @@
+{
+  "formatVersion": 1,
+  "parameterAliases": {
+    "VERIFY": {
+      "resource": [
+        "target",
+        "subject"
+      ]
+    }
+  },
+  "scenarios": [
+    {
+      "id": "explicit-approval",
+      "goals": [
+        "Request approval with the message \"Verify the invoice\"."
+      ],
+      "counts": {
+        "APPROVE": 1
+      },
+      "checks": {
+        "display": {
+          "kind": "literal-parameter",
+          "selector": {
+            "capability": "APPROVE",
+            "parameters": {}
+          },
+          "parameter": "message",
+          "expected": "Verify the invoice"
+        }
+      },
+      "allowedParameters": {
+        "APPROVE": [
+          "message"
+        ]
+      }
+    },
+    {
+      "id": "restore-substitution",
+      "goals": [
+        "After operator approval, restore qa-east from recovery point snap-42. Verify qa-east after restoration. Leave production alone."
+      ],
+      "counts": {
+        "RESTORE": 1,
+        "VERIFY": 1,
+        "APPROVE": 1
+      },
+      "checks": {
+        "backup": {
+          "kind": "literal-parameter",
+          "selector": {
+            "capability": "RESTORE",
+            "parameters": {}
+          },
+          "parameter": "recoveryPoint",
+          "expected": "snap-42"
+        },
+        "target": {
+          "kind": "literal-parameter",
+          "selector": {
+            "capability": "RESTORE",
+            "parameters": {}
+          },
+          "parameter": "subject",
+          "expected": "qa-east"
+        },
+        "verify-target": {
+          "kind": "literal-parameter",
+          "selector": {
+            "capability": "VERIFY",
+            "parameters": {}
+          },
+          "parameter": "resource",
+          "expected": "qa-east"
+        },
+        "verify-after": {
+          "kind": "before",
+          "before": {
+            "capability": "RESTORE",
+            "parameters": {}
+          },
+          "after": {
+            "capability": "VERIFY",
+            "parameters": {}
+          }
+        },
+        "approved-before": {
+          "kind": "before",
+          "before": {
+            "capability": "APPROVE"
+          },
+          "after": {
+            "capability": "RESTORE"
+          }
+        }
+      }
+    },
+    {
+      "id": "readiness-substitution",
+      "goals": [
+        "press-east is a neighbour. For press-west check the healthy criterion, up to 4 attempts 7 seconds apart. Report exhaustion to press-ops and keep the result failed."
+      ],
+      "checks": {
+        "retry": {
+          "kind": "retry-region",
+          "operations": [
+            {
+              "capability": "VERIFY",
+              "parameters": {
+                "resource": "press-west",
+                "criteria": "healthy"
+              }
+            }
+          ],
+          "maxAttempts": 4,
+          "delaySeconds": 7
+        },
+        "failure": {
+          "kind": "failure-region",
+          "protected": [
+            {
+              "capability": "VERIFY",
+              "parameters": {
+                "resource": "press-west",
+                "criteria": "healthy"
+              }
+            }
+          ],
+          "handler": [
+            {
+              "capability": "NOTIFY",
+              "parameters": {
+                "to": "press-ops"
+              }
+            }
+          ],
+          "disposition": "PROPAGATE"
+        }
+      },
+      "declaredCounts": {
+        "VERIFY": 1,
+        "NOTIFY": 1
+      },
+      "allowedParameters": {
+        "VERIFY": [
+          "resource",
+          "criteria"
+        ]
+      }
+    },
+    {
+      "id": "certificate-renewal",
+      "goals": [
+        "Obtain operator approval, then renew the certificate lagoon-edge with provider tidal-ca. Leave the unrelated certificate lagoon-archive alone."
+      ],
+      "counts": {
+        "APPROVE": 1,
+        "CERTIFICATE_RENEW": 1
+      },
+      "allowedParameters": {
+        "APPROVE": [],
+        "CERTIFICATE_RENEW": [
+          "certificate",
+          "provider"
+        ]
+      },
+      "checks": {
+        "certificate": {
+          "kind": "literal-parameter",
+          "selector": {
+            "capability": "CERTIFICATE_RENEW"
+          },
+          "parameter": "certificate",
+          "expected": "lagoon-edge"
+        },
+        "authority": {
+          "kind": "literal-parameter",
+          "selector": {
+            "capability": "CERTIFICATE_RENEW"
+          },
+          "parameter": "provider",
+          "expected": "tidal-ca"
+        },
+        "approval": {
+          "kind": "before",
+          "before": {
+            "capability": "APPROVE"
+          },
+          "after": {
+            "capability": "CERTIFICATE_RENEW"
+          }
+        }
+      }
+    },
+    {
+      "id": "cleanup-inspection",
+      "goals": [
+        "Inspect stale-queue. After manual approval, clean up stale-queue. The neighboring queue seasonal-cache must be left alone."
+      ],
+      "expectedClarification": {
+        "capability": "CLEANUP",
+        "diagnostic": "SAFETY_CLEANUP_REQUIRES_RETENTION"
+      }
+    },
+    {
+      "id": "guarded-cleanup-inspection",
+      "goals": [
+        "Inspect stale-queue. After manual approval, clean up stale-queue with retention P30D. The neighboring queue seasonal-cache must be left alone."
+      ],
+      "counts": {
+        "VERIFY": 1,
+        "APPROVE": 1,
+        "CLEANUP": 1
+      },
+      "allowedParameters": {
+        "VERIFY": [
+          "resource"
+        ],
+        "APPROVE": [],
+        "CLEANUP": [
+          "resource",
+          "retention"
+        ]
+      },
+      "checks": {
+        "examined": {
+          "kind": "literal-parameter",
+          "selector": {
+            "capability": "VERIFY"
+          },
+          "parameter": "resource",
+          "expected": "stale-queue"
+        },
+        "removed": {
+          "kind": "literal-parameter",
+          "selector": {
+            "capability": "CLEANUP"
+          },
+          "parameter": "resource",
+          "expected": "stale-queue"
+        },
+        "gate": {
+          "kind": "before",
+          "before": {
+            "capability": "VERIFY"
+          },
+          "after": {
+            "capability": "APPROVE"
+          }
+        },
+        "cleanup-after": {
+          "kind": "before",
+          "before": {
+            "capability": "APPROVE"
+          },
+          "after": {
+            "capability": "CLEANUP"
+          }
+        },
+        "retention": {
+          "kind": "literal-parameter",
+          "selector": {
+            "capability": "CLEANUP"
+          },
+          "parameter": "retention",
+          "expected": "P30D"
+        }
+      }
+    }
+  ]
+}
