@@ -4,6 +4,7 @@ import json
 import re
 
 from operations_profile import GroundedArguments, record
+from source_result_roles import review_literal_roles, review_result_roles
 
 
 def operand_instructions(plan, ask):
@@ -243,6 +244,8 @@ def bind_anchored_arguments(draft, plan, ask):
         if args and "criteria" in localizable and "criteria" not in args and any("quote" in v for v in args.values()):
             recover_condition(draft, slot, args, local, ask)
         bind_described_results(draft, plan, slot, args, local, ask, slot_key=key)
+        review_result_roles(draft.dialogue, plan, slot, args, ask)
+        review_literal_roles(draft.dialogue, slot, args, ask)
         fields[key] = args
     return plan.reply(fields)
 
@@ -344,28 +347,28 @@ def bind_described_results(draft, plan, slot, arguments, source, ask, *, slot_ke
             raise ValueError('A source input has no unambiguous binding.')
     changes = {}
     if accepted:
-        schema = record({field: record({"kind": {"enum": ["literal", "result"]},
-                                        "value": {"enum": [value, *outputs]}})
-                         for field, (value, outputs) in accepted.items()})
-        visible = {ref: plan.slots[ref.partition(".")[0]].choice.selector["capability"]
+        schema = record({field: {'enum': [*outputs, 'literal']}
+                         for field, (_, outputs) in accepted.items()})
+        visible = {ref: {'operation': plan.slots[ref.partition('.')[0]].choice.selector,
+                         'instruction': plan.slots[ref.partition('.')[0]].evidence}
                    for _, outputs in accepted.values() for ref in outputs}
         focus = {"operation": slot.choice.selector["capability"], "instruction": slot.evidence,
                  "requestedInputs": {field: value for field, (value, _) in accepted.items()},
                  "availableResults": visible}
-        prompt = ("Bind each requested data input. Use literal for a supplied name or constant. Use result "
-                  "for data actually produced by an earlier operation. A description of a value produced "
-                  "in this run designates its producer, not a string containing that description.")
+        prompt = ("For each input choose the producing result when its phrase designates data returned in "
+                  "this run. Use literal only when the source prescribes the phrase as a fixed name or "
+                  "constant. Descriptions of returned identities, contents or states designate their "
+                  "producing operation; they are not strings containing the description.")
         reply = ask(draft.dialogue.conversation(prompt, goal=json.dumps(focus, ensure_ascii=False)),
-                    schema, 32 + 38 * len(accepted), "described result bindings")
+                    schema, 32 + 20 * len(accepted), "described result bindings")
         if not isinstance(reply, dict) or reply.keys() != accepted.keys():
             raise ValueError("Incomplete source decisions about described results.")
         for field, decision in reply.items():
             value, outputs = accepted[field]
-            if decision == {"kind": "literal", "value": value}:
+            if decision == 'literal':
                 changes[field] = {"quote": value}
-            elif (isinstance(decision, dict) and decision.keys() == {"kind", "value"} and
-                  decision["kind"] == "result" and decision["value"] in outputs):
-                changes[field] = {"from": decision["value"]}
+            elif isinstance(decision, str) and decision in outputs:
+                changes[field] = {"from": decision}
             else:
                 raise ValueError("Invalid source decision about a described result.")
     # Apply the complete decision atomically; failed reviews never partially erase source inputs.

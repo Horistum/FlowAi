@@ -4,6 +4,7 @@ from textwrap import indent
 
 from operations_profile import record
 from source_http import UnresolvedRecordIdentity
+from record_arguments import portable_arguments
 from source_value_facts import bind_relationship_fields, review_relationships, source_value_facts
 
 
@@ -93,41 +94,6 @@ def source_rows(draft, routes, shared, ask, *, identity_check=None):
     return columns, rows
 
 
-def portable_arguments(draft, action, arm, columns, ask):
-    choice = draft.choices[action]
-    if not choice.fields:
-        return {}
-    part = {"oneOf": [record({"column": {"enum": columns}}), record({"quote": {"type": "string", "minLength": 1}})]}
-    binding = record({"field": {"enum": list(choice.fields)}, "parts": {"type": "array", "minItems": 1, "maxItems": 8, "items": part}})
-    schema = record({"arguments": {"type": "array", "maxItems": len(choice.fields), "items": binding}})
-    prompt = ("Which fields are requested for ONE occurrence of " + action + " on the " + arm + " path? "
-              "Use column for data that changes with the current record and quote for exact source words. To "
-              "compose a requested display field, list its parts in order; they are joined by spaces. The "
-              "ordinary path indicates success and the failure handler indicates failure. Supply destination or "
-              "channel as specified. Omit unspecified wording, subject and body. Fields: " + choice.row()
-              + "\nAvailable record columns: " + json.dumps(columns))
-    response = ask(draft.dialogue.conversation(prompt), schema, 200, "per-record operation inputs")
-    values = {}
-    if not isinstance(response, dict) or response.keys() != {"arguments"} or not isinstance(response["arguments"], list):
-        raise ValueError("Invalid record operation inputs.")
-    for row in response["arguments"]:
-        if not isinstance(row, dict) or row.keys() != {"field", "parts"}:
-            raise ValueError("Invalid record operation field.")
-        field, parts = row["field"], row["parts"]
-        if not isinstance(field, str) or field not in choice.fields or field in values or not isinstance(parts, list) or not 1 <= len(parts) <= 8:
-            raise ValueError("Invalid field or composition for a per-record operation.")
-        for item in parts:
-            if isinstance(item, dict) and item.keys() == {"column"} and item["column"] in columns:
-                continue
-            if not isinstance(item, dict) or item.keys() != {"quote"}:
-                raise ValueError("Expected a source column or a fixed source value.")
-            draft.dialogue.arguments.resolve(item)
-        values[field] = parts
-    if not set(choice.required) <= values.keys():
-        raise ValueError("The record operation is missing a required argument.")
-    return values
-
-
 def record_procedure(draft, selection, selected, ask):
     coverage = selection.route_coverage
     routes = {key: selection.routes[key] for key in coverage.selected}
@@ -166,12 +132,13 @@ def record_procedure(draft, selection, selected, ask):
         return None
     columns, rows = table
     roles = {}
+    input_evidence = {}
     for arm, actions in (("normal", body), ("failure", handler)):
         for name in actions:
             if name in portable:
                 if (arm, name) in roles:
                     return None  # Two distinct occurrences need their own source evidence.
-                roles[arm, name] = portable_arguments(draft, name, arm, columns, ask)
+                roles[arm, name] = portable_arguments(draft, name, arm, columns, ask, evidence_cache=input_evidence)
 
     def call(name, arm, row):
         if route := routes.get(name):

@@ -49,6 +49,12 @@ Thread.start('native-regression') {
         notifyJob.setDefinition(new CpsFlowDefinition("echo 'Recorded CI fixture notification'", true))
         definitions.each { world ->
             def remote = new File(fixture, world.id)
+            // Bind-mounted fixtures belong to the host user. The local Git transport's
+            // upload-pack process reads protected global configuration, not the caller's
+            // GIT_CONFIG_* overrides. Trust only these known read-only fixture paths.
+            [remote.absolutePath, new File(remote, '.git').absolutePath].each { path ->
+                command(['git', 'config', '--global', '--add', 'safe.directory', path], fixture)
+            }
             command(['git', 'config', '--global', '--replace-all',
                 "url.file://${remote.absolutePath}/.insteadOf", 'https://github.com/horistum-example/infra-charts.git'], fixture)
             def priorTests = testJob.getNextBuildNumber()

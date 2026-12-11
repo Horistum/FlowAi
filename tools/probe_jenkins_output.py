@@ -98,7 +98,6 @@ def probe(artifact, evidence):
             command('docker', 'run', '-d', '--name', name, '--network=none', '--memory=2g', '--cpus=2',
                     '--cap-drop=ALL', '--security-opt=no-new-privileges',
                     '-e', 'GIT_CONFIG_NOSYSTEM=1', '-e', 'GIT_ALLOW_PROTOCOL=file',
-                    '-e', 'GIT_CONFIG_COUNT=1', '-e', 'GIT_CONFIG_KEY_0=safe.directory', '-e', 'GIT_CONFIG_VALUE_0=*',
                     '-v', f'{root}:/fixture:ro', '-v', f'{evidence}:/evidence:rw',
                     '-v', f'{ROOT}/conformance/jenkins-regression/run.groovy:/usr/share/jenkins/ref/init.groovy.d/regression.groovy:ro',
                     'flow-jenkins-regression:local')

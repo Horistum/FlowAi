@@ -26,7 +26,7 @@ class DescribedResultTests(unittest.TestCase):
         draft, plan, slot, source = self.fixture('Send the result from this run to queue-7 with label "night shift".')
         args = {'destination': {'quote': 'queue-7'}, 'content': {'quote': 'the result from this run'},
                 'label': {'quote': 'night shift'}}
-        ask = Mock(side_effect=[{'role': 'data', 'consumers': ['s2']}, {'field': 'content'}, {'content': {'kind': 'result', 'value': 's1'}}])
+        ask = Mock(side_effect=[{'role': 'data', 'consumers': ['s2']}, {'field': 'content'}, {'content': 's1'}])
         bind_described_results(draft, plan, slot, args, source, ask, slot_key='s2')
         self.assertEqual({'from': 's1'}, args['content'])
         self.assertEqual({'quote': 'night shift'}, args['label'])
@@ -36,7 +36,7 @@ class DescribedResultTests(unittest.TestCase):
     def test_fixed_multiword_values_can_stay_literal_and_invalid_references_are_atomic(self):
         draft, plan, slot, source = self.fixture('Send fresh data to night shift.')
         original = {'destination': {'quote': 'night shift'}, 'content': {'quote': 'fresh data'}}
-        keep = {key: {'kind': 'literal', 'value': value['quote']} for key, value in original.items()}
+        keep = dict.fromkeys(original, 'literal')
         args = dict(original)
         bind_described_results(draft, plan, slot, args, source,
                                Mock(side_effect=[{'role': 'data', 'consumers': ['s2']}, {'field': 'destination'},
@@ -45,7 +45,7 @@ class DescribedResultTests(unittest.TestCase):
         for replies in ([{'role': 'control'}], [{'role': 'data', 'consumers': ['s2']}, {'field': 'unknown'}],
                         [{'role': 'data', 'consumers': ['s2']}, {'field': 'destination'},
                          {'role': 'data', 'consumers': ['s2']}, {'field': 'content'},
-                         {**keep, 'content': {'kind': 'result', 'value': 'future'}}],
+                         {**keep, 'content': 'future'}],
                         [{'role': 'data', 'consumers': ['s2']}, {'field': 'destination'},
                          {'role': 'data', 'consumers': ['s2']}, {'field': 'content'}, {'destination': keep['destination']}]):
             args = dict(original)
@@ -70,7 +70,7 @@ class DescribedResultTests(unittest.TestCase):
                     'environment': {'quote': 'After approval'}}
         args = dict(original)
         answers = [{'consumer': 'shared'}, {'consumers': ['s0', 's2']}, {'field': 'content'}, {'consumer': 'control'},
-                   {'content': {'kind': 'result', 'value': 's1'}}]
+                   {'content': 's1'}]
         bind_described_results(draft, plan, slot, args, source, Mock(side_effect=answers), slot_key='s2')
         self.assertEqual({'destination': {'quote': 'queue-7'}, 'content': {'from': 's1'}}, args)
         args = dict(original)

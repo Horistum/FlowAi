@@ -4,7 +4,8 @@ from unittest.mock import Mock
 
 from test_authoring_source_http import dialogue
 from catalog_author import RequestedOperations, catalog_draft
-from record_procedure import record_procedure
+from record_procedure import portable_arguments, record_procedure
+from record_arguments import field_expression
 from staged_profile import ClauseSelection, StagedDialogue
 
 
@@ -24,13 +25,14 @@ class RecordProcedureTests(unittest.TestCase):
         self.chosen = self.selection.read({"operations": ["route1", "route2", "DELIVER"]})
         self.selection.route_coverage.read({"route1": "for each record", "route2": "for each record"})
         self.layout = {"ordinary": ["route1", "route2", "DELIVER"], "onFailure": ["DELIVER"], "disposition": "recover"}
+        self.message_sources = {"destination": "c3", "heading": "c3"}
         self.rows = [{"station": "reef-9", "sensor": "43"}, {"station": "reef-3", "sensor": "77"}]
 
     def test_expanded_runs_preserve_each_tuple_and_use_the_correct_outcome(self):
         def message(state):
-            return {"arguments": [{"field": "destination", "parts": [{"quote": "field-office"}]},
-                                  {"field": "heading", "parts": [{"column": "station"}, {"quote": state}]}]}
-        model = Mock(side_effect=[self.layout, {"rows": self.rows}, {"table": "exact"}, message("success"), message("failure")])
+            return [self.message_sources, {'kind': 'constant'}, {'value': 'field-office'},
+                    {'kind': 'composition'}, {'columns': 1, 'literals': 1}, {'column': 'station', 'literal': state}, {'part1': 1, 'part2': 2}]
+        model = Mock(side_effect=[self.layout, {"rows": self.rows}, {"table": "exact"}, *message("success"), *message("failure")])
         proposal = record_procedure(self.draft, self.selection, self.chosen, model)
         self.selection.check(proposal["normalizedIntent"], self.chosen)
         records = proposal["normalizedIntent"]["workflows"][0]["body"]
@@ -49,15 +51,16 @@ class RecordProcedureTests(unittest.TestCase):
         clauses = ClauseSelection(self.draft.dialogue).clauses
         facts = {key: [] for key in clauses}
         facts["c1"] = [value for row in self.rows for value in row.values()]
-        notice = {"arguments": [{"field": "destination", "parts": [{"quote": "field-office"}]}]}
+        notice = {'value': 'field-office'}
+        sources = {"destination": "c3", "heading": "absent"}
         relation = {'source': '43', 'destination': '77', 'stated': False}
         columns = {key: [row[key] for row in self.rows] for key in self.rows[0]}
-        ask = Mock(side_effect=[self.layout, {"rows": bad}, facts, relation, columns, {"table": "exact"}, notice, notice])
+        ask = Mock(side_effect=[self.layout, {"rows": bad}, facts, relation, columns, {"table": "exact"}, sources, {'kind': 'constant'}, notice, sources, {'kind': 'constant'}, notice])
         proposal = record_procedure(self.draft, self.selection, self.chosen, ask)
         self.selection.check(proposal["normalizedIntent"], self.chosen)
         self.assertEqual(2, len(proposal["normalizedIntent"]["workflows"][0]["body"]))
         self.assertEqual("recover", proposal["normalizedIntent"]["workflows"][0]["body"][0]["disposition"])
-        self.assertEqual(8, ask.call_count)
+        self.assertEqual(12, ask.call_count)
 
         from source_http import UnresolvedRecordIdentity
         unchanged = Mock(side_effect=[self.layout, {"rows": bad}, facts, relation,
@@ -65,6 +68,104 @@ class RecordProcedureTests(unittest.TestCase):
         with self.assertRaises(UnresolvedRecordIdentity):
             record_procedure(self.draft, self.selection, self.chosen, unchanged)
         self.assertEqual(5, unchanged.call_count)
+
+    def test_record_input_fields_are_explicit_and_literals_remain_source_bound(self):
+        model = Mock(side_effect=[self.message_sources, {'kind': 'constant'}, {'value': 'field-office'},
+                                  {'kind': 'record field'}, {'column': 'station'}])
+        args = portable_arguments(self.draft, 'DELIVER', 'normal', ['station', 'sensor'], model)
+        self.assertEqual({'destination': [{'quote': 'field-office'}], 'heading': [{'column': 'station'}]}, args)
+        self.assertEqual({'destination', 'heading'}, model.call_args_list[0].args[1]['properties'].keys())
+        for bad in ({'value': 'invented-office'}, {'value': 'reef-9'}, {'value': []},
+                    {'value': 'field-office', 'unexpected': True}):
+            with self.subTest(packet=bad), self.assertRaises(ValueError):
+                portable_arguments(self.draft, 'DELIVER', 'normal', ['station', 'sensor'],
+                                   Mock(side_effect=[self.message_sources, {'kind': 'constant'}, bad]))
+        for anchors in ({'destination': 'absent', 'heading': 'absent'},
+                        {'destination': 'c3'}, {'destination': 'unknown', 'heading': 'absent'}):
+            with self.subTest(anchors=anchors), self.assertRaises(ValueError):
+                portable_arguments(self.draft, 'DELIVER', 'normal', ['station'], Mock(return_value=anchors))
+
+    def test_missing_required_source_input_is_rejected_before_any_value_is_generated(self):
+        for anchors in ({'destination': 'absent', 'heading': 'c3'},
+                        {'destination': 'unknown', 'heading': 'c3'},
+                        {'destination': [], 'heading': 'c3'}):
+            model = Mock(return_value=anchors)
+            with self.subTest(anchors=anchors), self.assertRaises(ValueError):
+                portable_arguments(self.draft, 'DELIVER', 'failure', ['station'], model)
+            self.assertEqual(1, model.call_count)
+
+    def test_optional_message_roles_are_checked_once_without_overriding_required_inputs(self):
+        initial = dialogue('Handle reef-one and reef-two. The service https://survey.example.test accepts '
+                           'GET /samples/{station}, send results to field-office.')
+        packet = initial.inputs.copy()
+        packet['capabilityCatalog'] = [*packet['capabilityCatalog'], {
+            'capability': 'ANNOUNCE', 'category': 'communication', 'description': 'Deliver a notification',
+            'requiredParams': ['to'], 'optionalParams': ['subject', 'body', 'channel', 'target'],
+            'bindingOnlyParams': [], 'requiredDesignQuestions': [], 'loweringStrategy': 'standard'}]
+        d = StagedDialogue({'input': packet, 'output_schema': {'oneOf': [{'properties': {'kind': {'const': 'clarify'}}}]}})
+        draft = catalog_draft(d)
+        self.assertTrue(draft.source_calls)
+        cache = {}
+        answers = [{'specified': False}] * 4
+        values = [{'to': 'c2'}, {'kind': 'constant'}, {'value': 'field-office'}]
+        model = Mock(side_effect=[*answers, *values, *values])
+        for arm in ('normal', 'failure'):
+            self.assertEqual({'to': [{'quote': 'field-office'}]},
+                             portable_arguments(draft, 'ANNOUNCE', arm, ['station'], model, evidence_cache=cache))
+        self.assertEqual({'ANNOUNCE': {'to'}}, cache)
+        self.assertEqual(10, model.call_count)
+        self.assertIn('send results to field-office', model.call_args_list[0].args[0][-1]['content'])
+        self.assertIn('/samples/{station}', model.call_args_list[0].args[0][-1]['content'])
+        self.assertEqual({'to'}, model.call_args_list[4].args[1]['properties'].keys())
+        invalid_cache = {}
+        with self.assertRaises(ValueError):
+            portable_arguments(draft, 'ANNOUNCE', 'normal', ['station'],
+                               Mock(side_effect=[{'specified': False}, {'specified': 'false'}]), evidence_cache=invalid_cache)
+        self.assertEqual({}, invalid_cache)
+
+    def test_record_expressions_preserve_source_order_and_reject_unknown_or_missing_parts(self):
+        from operations_profile import GroundedArguments
+        text = 'For failure use failure followed by the station name.'
+        source = GroundedArguments({'request': {'userText': text, 'context': {}}, 'userAnswers': []})
+        def bind(answers, arm='failure'):
+            return field_expression(self.draft.dialogue, 'heading', text, ['station', 'sensor'], source,
+                                    arm, Mock(side_effect=answers))
+        shape = [{'kind': 'composition'}, {'columns': 1, 'literals': 1}]
+        head = [*shape, {'column': 'station', 'literal': 'failure'}]
+        self.assertEqual([{'quote': 'failure'}, {'column': 'station'}], bind([*head, {'part1': 2, 'part2': 1}]))
+        for answers in ([{'kind': 'unresolved'}], [{'kind': 'record field'}, {'column': 'missing'}],
+                        [*shape, {'column': 'missing', 'literal': 'failure'}],
+                        [*shape, {'column': 'station', 'literal': 'invented'}],
+                        [*shape, {'column': 'station', 'literal': ['failure']}],
+                        [*shape, {'column': 'station'}],
+                        [*head, {'part1': 1, 'part2': 1}], [*head, {'part1': True, 'part2': 2}],
+                        [*head, {'part1': 1}]):
+            with self.subTest(answers=answers), self.assertRaises(ValueError):
+                bind(answers)
+        for counts in ({'columns': 0, 'literals': 0}, {'columns': 1, 'literals': 0},
+                       {'columns': 8, 'literals': 1}, {'columns': True, 'literals': 1},
+                       {'columns': -1, 'literals': 3}, {'columns': 1}, {'columns': 1, 'literals': '1'}):
+            with self.subTest(counts=counts), self.assertRaises(ValueError):
+                bind([{'kind': 'composition'}, counts])
+        self.assertEqual([{'column': 'station'}, {'quote': 'failure'}, {'column': 'sensor'}],
+                         bind([{'kind': 'composition'}, {'columns': 2, 'literals': 1},
+                               {'column1': 'station', 'column2': 'sensor', 'literal': 'failure'},
+                               {'part1': 1, 'part2': 3, 'part3': 2}]))
+        with self.assertRaises(ValueError):
+            bind([], arm='unknown')
+
+    def test_record_text_keeps_original_phrases_and_exposes_the_actual_execution_path(self):
+        from operations_profile import GroundedArguments
+        text = 'Use the station name followed by "completed with warnings".'
+        source = GroundedArguments({'request': {'userText': text, 'context': {}}, 'userAnswers': []})
+        for arm, state in [('normal', 'succeeded'), ('failure', 'failed')]:
+            model = Mock(side_effect=[{'kind': 'composition'}, {'columns': 1, 'literals': 1},
+                                      {'column': 'station', 'literal': 'completed with warnings'},
+                                      {'part1': 1, 'part2': 2}])
+            result = field_expression(self.draft.dialogue, 'heading', text, ['station'], source, arm, model)
+            self.assertEqual([{'column': 'station'}, {'quote': 'completed with warnings'}], result)
+            self.assertIn(state, model.call_args_list[2].args[0][-1]['content'])
+            self.assertIn('completed with warnings', model.call_args_list[2].args[1]['properties']['literal']['enum'])
 
     def test_directional_review_uses_only_its_original_clause_and_cannot_create_values(self):
         from source_value_facts import review_relationships
