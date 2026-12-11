@@ -12,6 +12,8 @@ Run the exported artifact with:
 python tools/probe_jenkins_output.py /path/to/export/Jenkinsfile --out /tmp/jenkins-evidence
 ```
 
+Choose a new or empty evidence directory for each invocation; a previous runtime record is never reused.
+
 The probe builds the pinned Jenkins runtime and Helm image, then runs a controller without network access, host ports, or credentials. A local Git fixture replaces only the repository transport through Git configuration; the exported Jenkinsfile is unchanged. Each world has its own pipeline job and workspace.
 
 The five worlds cover two different source revisions, a missing source branch, a Helm render error, and a failing regression job. The probe compares downstream input bytes with an independent Helm render, validates the resulting ConfigMap and selected revision, counts test invocations and notification jobs, and checks the final build result. Success requires no notification; each operation failure requires one notification and a failed pipeline. A changed artifact, missing world, cached manifest, unexpected test call, or suppressed failure fails verification.

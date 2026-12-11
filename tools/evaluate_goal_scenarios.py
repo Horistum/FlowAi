@@ -11,7 +11,7 @@ import subprocess
 import sys
 from typing import NamedTuple
 
-from authoring_host.contracts import HostError, canonical, digest, integer, keys, loads, read, require, validate_config
+from authoring_host.contracts import validate_goal_context, HostError, canonical, digest, integer, keys, loads, read, require, validate_config
 from authoring_host.presentation import workflow_operations
 from authoring_host.transport import read_capability_catalog
 from probe_scenario_plan import PROBES, UnsupportedPlan, probe as probe_plan
@@ -413,6 +413,8 @@ def evaluate(args):
         require(config["provider"]["evidenceKind"] == "live" and not config.get("investigation"),
                 "This suite measures a configured live author without discovery or replay")
         require(config["compiler"]["argv"] == [compiler], "Select the same installed compiler as the provider configuration")
+        for case in trials:
+            validate_goal_context(case.criteria["request"], config["compiler"]["contracts"])
         require(len(trials) * config["budget"]["maxCostMicrousd"] <= args.max_cost_microusd,
                 "The suite exceeds the total provider cost allowance")
     worlds = {name: loads(read(args.portfolio.parent / name)) for name in {case.worlds for case in trials} if name}

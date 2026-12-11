@@ -4,7 +4,7 @@ from textwrap import indent
 
 from operations_profile import record
 from source_http import UnresolvedRecordIdentity
-from source_value_facts import source_value_facts
+from source_value_facts import review_relationships, source_value_facts
 
 
 def source_rows(draft, routes, shared, ask, *, identity_check=None):
@@ -25,9 +25,16 @@ def source_rows(draft, routes, shared, ask, *, identity_check=None):
     if shared:
         prompt += "\nThe source already fixes these inputs across all rows: " + json.dumps(shared, ensure_ascii=False)
     messages = draft.dialogue.conversation(prompt)
+    repair_columns = False
     for attempt in range(2):
         packet = ask(messages, schema, 64 + 28 * len(columns) * 4, "service record table")
-        rows = packet.get("rows") if isinstance(packet, dict) and packet.keys() == {"rows"} else None
+        if repair_columns:
+            if (not isinstance(packet, dict) or packet.keys() != set(variable) or
+                    any(not isinstance(values, list) or len(values) != record_count for values in packet.values())):
+                return None
+            rows = [dict(zip(variable, values)) for values in zip(*(packet[key] for key in variable), strict=True)]
+        else:
+            rows = packet.get("rows") if isinstance(packet, dict) and packet.keys() == {"rows"} else None
         if not isinstance(rows, list) or not 2 <= len(rows) <= 16:
             return None
         if any(not isinstance(row, dict) or row.keys() != set(variable) for row in rows):
@@ -51,15 +58,18 @@ def source_rows(draft, routes, shared, ask, *, identity_check=None):
             if attempt:
                 raise
             facts = source_value_facts(draft.dialogue, ask)
+            facts = review_relationships(draft.dialogue, facts, {value for row in rows for value in row.values()}, ask)
             candidates = sorted({value for row in rows for value in row.values()} |
                                 {item["value"] for values in facts.values() for item in values
                                  if item["value"] in draft.dialogue.arguments.atoms})
             # Constrain the bounded repair to copied data; role descriptions never introduce new values.
-            schema = record({"rows": {"type": "array", "maxItems": 16,
-                                      "items": record({key: {"enum": candidates} for key in variable})}})
+            record_count = len(rows)
+            repair_columns = True
+            schema = record({key: {"type": "array", "minItems": record_count, "maxItems": record_count,
+                                   "items": {"enum": candidates}} for key in variable})
             messages = [*draft.dialogue.conversation(prompt),
                         {"role": "assistant", "content": "Copied source values with fallible role descriptions: " + json.dumps(facts, ensure_ascii=False)},
-                        {"role": "user", "content": "Re-extract the record table from the original source. "
+                        {"role": "user", "content": "Re-extract the table COLUMN BY COLUMN, in the same record order, from the original source. "
                          "The rejected assignment confused distinct path fields: " + str(error) +
                          " Check each role against the original clauses; do not infer new names or copy a destination into a source field. "
                          "Available copied values: " + json.dumps(candidates, ensure_ascii=False)}]

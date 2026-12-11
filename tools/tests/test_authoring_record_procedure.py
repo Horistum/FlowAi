@@ -50,18 +50,37 @@ class RecordProcedureTests(unittest.TestCase):
         facts = {key: [] for key in clauses}
         facts["c1"] = [{"value": value, "role": field} for row in self.rows for field, value in row.items()]
         notice = {"arguments": [{"field": "destination", "parts": [{"quote": "field-office"}]}]}
-        ask = Mock(side_effect=[self.layout, {"rows": bad}, facts, {"rows": self.rows}, {"table": "exact"}, notice, notice])
+        relation = {'source': '43', 'destination': '77', 'stated': False}
+        columns = {key: [row[key] for row in self.rows] for key in self.rows[0]}
+        ask = Mock(side_effect=[self.layout, {"rows": bad}, facts, relation, columns, {"table": "exact"}, notice, notice])
         proposal = record_procedure(self.draft, self.selection, self.chosen, ask)
         self.selection.check(proposal["normalizedIntent"], self.chosen)
         self.assertEqual(2, len(proposal["normalizedIntent"]["workflows"][0]["body"]))
         self.assertEqual("recover", proposal["normalizedIntent"]["workflows"][0]["body"][0]["disposition"])
-        self.assertEqual(7, ask.call_count)
+        self.assertEqual(8, ask.call_count)
 
         from source_http import UnresolvedRecordIdentity
-        unchanged = Mock(side_effect=[self.layout, {"rows": bad}, facts, {"rows": bad}])
+        unchanged = Mock(side_effect=[self.layout, {"rows": bad}, facts, relation,
+                                      {key: [row[key] for row in bad] for key in bad[0]}])
         with self.assertRaises(UnresolvedRecordIdentity):
             record_procedure(self.draft, self.selection, self.chosen, unchanged)
-        self.assertEqual(4, unchanged.call_count)
+        self.assertEqual(5, unchanged.call_count)
+
+    def test_directional_review_uses_only_its_original_clause_and_cannot_create_values(self):
+        from source_value_facts import review_relationships
+        d = dialogue('Move pool-copper into pool-silver. Keep node-8 unchanged.')
+        facts = {'c1': [{'value': 'pool-copper', 'role': 'operand'}, {'value': 'pool-silver', 'role': 'operand'}],
+                 'c2': [{'value': 'node-8', 'role': 'record'}]}
+        response = {'source': 'pool-copper', 'destination': 'pool-silver', 'stated': True}
+        ask = Mock(return_value=response)
+        result = review_relationships(d, facts, {'node-8'}, ask)
+        self.assertEqual('Move pool-copper into pool-silver.', ask.call_args.args[0][-1]['content'])
+        self.assertTrue(result['c1'][0]['role'].startswith('source '))
+        self.assertTrue(result['c1'][1]['role'].startswith('destination '))
+        self.assertEqual('operand', facts['c1'][0]['role'])
+        for invalid in (dict(response, destination='node-8'), dict(response, source='invented'), dict(response, stated=1)):
+            with self.assertRaises(ValueError):
+                review_relationships(d, facts, {'node-8'}, Mock(return_value=invalid))
 
     def test_role_descriptions_never_authorize_fabricated_values_or_wrong_source_clauses(self):
         from source_value_facts import source_value_facts

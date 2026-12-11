@@ -249,47 +249,56 @@ def bind_anchored_arguments(draft, plan, ask):
 def bind_described_results(draft, plan, slot, arguments, source, ask):
     """Resolve descriptions of runtime values without replacing explicit names or quoted text."""
     candidates = {}
+    entry = draft.dialogue.capabilities[slot.choice.selector["capability"]]
+    identities = {*slot.choice.required, *entry.get("authoringAliases", {})}
     for field, argument in arguments.items():
         value = argument.get("quote")
         outputs = plan.sources(slot, field)
-        if (outputs and isinstance(value, str) and len(value.split()) > 1
+        if (outputs and isinstance(value, str) and (len(value.split()) > 1 or field not in identities)
                 and value not in source.quoted and value not in draft.dialogue.arguments.context.values()
                 and not re.search(r"[0-9_./:@-]", value)):
             candidates[field] = (value, outputs)
     if not candidates:
         return
-    schema = record({field: record({
-        "kind": {"enum": ["literal", "result", "absent"]},
-        "value": {"enum": [value, *outputs, ""]}
-    }) for field, (value, outputs) in candidates.items()})
-    visible = {ref: plan.slots[ref.partition(".")[0]].choice.selector["capability"]
-               for _, outputs in candidates.values() for ref in outputs}
-    focus = {"operation": slot.choice.selector["capability"],
-             "proposedWords": {field: value for field, (value, _) in candidates.items()},
-             "instruction": slot.evidence, "availableResults": visible}
-    prompt = ("Bind the requested inputs for just one operation. First decide how each input obtains its value. "
-              "Use literal for a name or constant already supplied, result for data produced by an earlier "
-              "operation, and absent for wording that is not an input of this operation. Timing and other "
-              "operations have no input binding. A description such as a record just read designates its "
-              "producing operation, not a string containing that description.")
+    phrases = list(dict.fromkeys(value for value, _ in candidates.values()))
+    references = list(dict.fromkeys(ref for _, outputs in candidates.values() for ref in outputs))
+    binding = record({"phrase": {"enum": phrases}, "field": {"enum": list(candidates)},
+                      "kind": {"enum": ["literal", "result"]},
+                      "value": {"enum": [*phrases, *references]}})
+    schema = record({"bindings": {"type": "array", "maxItems": len(candidates), "items": binding}})
+    visible = {ref: plan.slots[ref.partition(".")[0]].choice.selector["capability"] for ref in references}
+    focus = {"operation": slot.choice.selector["capability"], "instruction": slot.evidence,
+             "existingInputs": {key: value for key, value in arguments.items() if key not in candidates},
+             "candidatePhrases": phrases, "availableFields": list(candidates), "availableResults": visible}
+    prompt = ("Extract only the additional data arguments explicitly requested for ONE operation. "
+              "For each candidate phrase that supplies an input, choose its field and value. Use literal "
+              "for a fixed name or constant; use result for data actually produced by an earlier operation. "
+              "Omit phrases describing timing, approval prerequisites, another operation, or an input already "
+              "present in existingInputs. Do not repeat a description in multiple roles. The presence of "
+              "an available field does not mean it is requested. Return an empty bindings array when none "
+              "of these phrases supplies an additional argument.")
     reply = ask(draft.dialogue.conversation(prompt, goal=json.dumps(focus, ensure_ascii=False)),
-                schema, 32 + 38 * len(candidates), "described result bindings")
-    if not isinstance(reply, dict) or reply.keys() != candidates.keys():
+                schema, 32 + 50 * len(candidates), "described result bindings")
+    if (not isinstance(reply, dict) or reply.keys() != {"bindings"} or
+            not isinstance(reply["bindings"], list) or len(reply["bindings"]) > len(candidates)):
         raise ValueError("Incomplete source decisions about described results.")
     changes = {}
-    for field, decision in reply.items():
-        value, outputs = candidates[field]
-        if decision == {"kind": "literal", "value": value}:
-            continue
-        if decision == {"kind": "absent", "value": ""} and field not in slot.choice.required:
-            changes[field] = None
-        elif isinstance(decision, dict) and decision.keys() == {"kind", "value"} and (
-                decision["kind"] == "result" and decision["value"] in outputs):
-            changes[field] = {"from": decision["value"]}
+    for decision in reply["bindings"]:
+        if not isinstance(decision, dict) or decision.keys() != {"phrase", "field", "kind", "value"}:
+            raise ValueError("Invalid source decision about a described result.")
+        phrase, field, kind, value = (decision[key] for key in ("phrase", "field", "kind", "value"))
+        if (not all(isinstance(part, str) for part in (phrase, field, kind, value)) or
+                phrase not in phrases or field not in candidates or field in changes):
+            raise ValueError("Invalid source role for a described result.")
+        if kind == "literal" and value == phrase:
+            changes[field] = {"quote": value}
+        elif kind == "result" and value in candidates[field][1]:
+            changes[field] = {"from": value}
         else:
             raise ValueError("Invalid source decision about a described result.")
-    for field, value in changes.items():
-        if value is None:
-            del arguments[field]
-        else:
-            arguments[field] = value
+    if any(field in slot.choice.required and field not in changes for field in candidates):
+        raise ValueError("A required source input has no binding.")
+    # Apply the complete decision atomically. Omitted optional roles have no source argument.
+    for field in candidates:
+        arguments.pop(field)
+    arguments.update(changes)

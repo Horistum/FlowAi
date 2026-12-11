@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 try:
-    from authoring_host.contracts import HostError, canonical, digest
+    from authoring_host.contracts import HostError, canonical, digest, validate_goal_context
     from authoring_host.operation_expectations import expected_checks
     from authoring_host.operation_check import _show_findings
     from authoring_host.target_output import export_result
@@ -123,16 +123,27 @@ class OperationCoverageTests(unittest.TestCase):
     def test_public_runtime_context_is_preserved_without_copying_private_acceptance_rules(self):
         source = {"id": "runtime-context", "goals": ["Run the configured test."], "counts": {"VERIFY": 1},
                   "checks": {"private-check": {"kind": "trigger-kinds", "kinds": ["MANUAL"]}},
-                  "context": {"runtime": "A test integration is installed."}, "target": "jenkins",
+                  "context": {"knownSystems": {"ci": "A test integration is installed."}}, "target": "jenkins",
                   "nativeProbe": "jenkins-helm-regression"}
         case, = scenario_trials({"formatVersion": 1, "scenarios": [source]}, {"VERIFY"})
         self.assertEqual(source["context"], case.criteria["request"]["context"])
+        validate_goal_context(case.criteria["request"], Path(__file__).resolve().parents[2])
         self.assertNotIn("checks", case.criteria["request"])
         self.assertEqual("jenkins-helm-regression", case.native_probe)
         with TemporaryDirectory() as directory, patch("evaluate_goal_scenarios.call", return_value=(2, "", "stopped")) as call:
             trial("flow-author", Path(directory) / "trial", "config", case.criteria, case.target)
             self.assertEqual(("flow-author", "plan", "--request"), call.call_args.args[:3])
             self.assertEqual(case.criteria["request"], json.loads(call.call_args.args[3].read_bytes()))
+
+    def test_committed_scenario_contexts_match_the_actual_public_request_contract(self):
+        root = Path(__file__).resolve().parents[2]
+        for path in (root / "conformance/goal-scenarios").glob("*.json"):
+            document = json.loads(path.read_bytes())
+            for case in document.get("scenarios", []) if isinstance(document, dict) else []:
+                for goal in case["goals"]:
+                    validate_goal_context(dict(userText=goal, mode="DRAFT", context=case.get("context", {})), root)
+        with self.assertRaises(HostError):
+            validate_goal_context(dict(userText="Test.", context={"runtime": "An unknown context field"}), root)
 
     def test_shards_cover_every_formulation_exactly_once(self):
         trials = list(range(7))

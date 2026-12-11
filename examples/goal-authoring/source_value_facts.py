@@ -31,3 +31,32 @@ def source_value_facts(dialogue, ask):
                 raise ValueError('Invalid source value description.')
             source.resolve({'quote': value['value']})
     return reply
+
+
+def review_relationships(dialogue, facts, record_values, ask):
+    """Resolve directional roles in isolated clauses before retrying a confused record table."""
+    clauses = {**ClauseSelection(dialogue).clauses,
+               **{f'answer{i}': row['answer'] for i, row in enumerate(dialogue.inputs['userAnswers'], 1)}}
+    reviewed = {key: [dict(item) for item in values] for key, values in facts.items()}
+    for key, values in reviewed.items():
+        candidates = sorted({item['value'] for item in values} - set(record_values))
+        if len(candidates) < 2:
+            continue
+        endpoint = {'enum': candidates}
+        schema = record({'source': endpoint, 'destination': endpoint, 'stated': {'type': 'boolean'}})
+        prompt = ('Identify the direction of the relationship stated in this sentence. Copy the exact source '
+                  'and destination identifiers. Then state whether the sentence actually asserts this '
+                  'direction. Do not infer any additional entity.')
+        reply = ask(dialogue.conversation(prompt, goal=clauses[key]), schema, 72, 'source relationship')
+        if (not isinstance(reply, dict) or reply.keys() != {'source', 'destination', 'stated'} or
+                type(reply['stated']) is not bool or
+                any(not isinstance(reply[field], str) or reply[field] not in candidates
+                    for field in ('source', 'destination'))):
+            raise ValueError('Invalid source relationship evidence.')
+        if not reply['stated'] or reply['source'] == reply['destination']:
+            continue
+        for item in values:
+            for role in ('source', 'destination'):
+                if item['value'] == reply[role]:
+                    item['role'] = role + ' of the relationship explicitly stated in this clause'
+    return reviewed

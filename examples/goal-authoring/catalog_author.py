@@ -632,9 +632,7 @@ def catalog_completion(llm, payload, output_tokens):
                     compact = source_sequence(draft, selection, selected, review.clauses,
                                               "on-demand workflow start" in controls, structured, protected=True)
                 elif draft.source_retries and not selection.routes and not selection.bindings:
-                    supported = {"bounded retry", "failure-only work"}
-                    if len(draft.source_retries) > 1:
-                        supported.add(ControlSelection.iteration)
+                    supported = {"bounded retry", "failure-only work", ControlSelection.iteration}
                     if "bounded retry" in controls and controls <= supported:
                         compact, operations = retry_procedure(draft, selected, review.clauses, structured) or (None, selected)
             elif scope is not None and not selection.routes and controls <= {"on-demand workflow start"}:

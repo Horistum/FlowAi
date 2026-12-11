@@ -2,10 +2,12 @@
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import patch
+import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from authoring_host.contracts import HostError, digest
-from probe_jenkins_output import WORLDS, assess
+from probe_jenkins_output import WORLDS, assess, probe
 
 
 class JenkinsRegressionProbeTests(unittest.TestCase):
@@ -51,3 +53,12 @@ class JenkinsRegressionProbeTests(unittest.TestCase):
                 assess(b'pipeline', observed)
         observed = self.observation(); del observed['worlds'][0]['inputs']
         with self.assertRaises(HostError): assess(b'pipeline', observed)
+
+    def test_a_previous_runtime_record_cannot_short_circuit_a_new_execution(self):
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / 'runtime.json').write_text('{}')
+            with patch('probe_jenkins_output.shutil.which', return_value='/usr/bin/docker'), \
+                    patch('probe_jenkins_output.command') as command, \
+                    self.assertRaisesRegex(HostError, 'empty evidence directory'):
+                probe(b'pipeline', directory)
+            command.assert_not_called()

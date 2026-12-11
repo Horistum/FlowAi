@@ -606,7 +606,9 @@
       "planProbe": "helm-regression",
       "nativeProbe": "jenkins-helm-regression",
       "context": {
-        "runtime": "This CI example has Jenkins jobs gateway-smoke and helm-maintainers installed on the current controller. Use jenkins.test for the regression suite; its target text is passed to the job parameter input. Use jenkins.notify for the notification channel; its optional subject and body are passed to the notification job. Both jobs wait for completion and propagate failure. The Jenkins agent is POSIX-based and has Git and Helm installed."
+        "knownSystems": {
+          "jenkins": "This CI example has Jenkins jobs gateway-smoke and helm-maintainers installed on the current controller. Use jenkins.test for the regression suite; its target text is passed to the job parameter input. Use jenkins.notify for the notification channel; its optional subject and body are passed to the notification job. Both jobs wait for completion and propagate failure. The Jenkins agent is POSIX-based and has Git and Helm installed."
+        }
       }
     }
   ],

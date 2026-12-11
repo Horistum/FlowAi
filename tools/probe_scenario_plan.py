@@ -12,7 +12,7 @@ from authoring_host.contracts import HostError, canonical, digest, require
 
 
 SIMULATED_BINDINGS = {("standard", "execute"), ("rest", "call"), ("git", "checkout"), ("helm", "template"),
-                      ("notify", "send"), ("notify", "email")}
+                      ("notify", "send"), ("notify", "email"), ("jenkins", "test"), ("jenkins", "notify")}
 # IntentToAstPlanner.semanticOperation uses distinct runtime names for these portable operations.
 STANDARD_OPERATION_NAMES = {"RUN_COMMAND": "manual-runtime-action", "SYNC": "data-sync", "TRANSFORM": "data-transform"}
 OUTPUT_REFERENCE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*")
@@ -267,12 +267,13 @@ def recovery(plan, run=run_plan):
                 require(inputs == {"subject": "orders-production", "destination": "retained-vault", "retention": "P30D"},
                         "Incorrect recovery backup")
             elif cap == "RESTORE":
-                require(inputs.get("subject") == "orders-rehearsal" and inputs.get("recoveryPoint") == identity,
+                require(inputs == {"subject": "orders-rehearsal", "recoveryPoint": identity},
                         "Restore targeted another database or a different backup")
             elif cap == "VERIFY":
                 targets = [inputs[k] for k in ("target", "resource", "subject") if k in inputs]
                 require(targets == ["orders-rehearsal"] and restored == ["orders-rehearsal"] and
-                        inputs.get("criteria") == "restored/" + identity,
+                        inputs.get("criteria") == "restored/" + identity and
+                        set(inputs) <= {"target", "resource", "subject", "criteria"},
                         "Verification did not inspect the restored database")
             else:
                 require(cap == "APPROVE", "Unexpected recovery operation")

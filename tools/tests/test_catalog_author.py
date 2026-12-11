@@ -51,6 +51,25 @@ class Model:
 
 
 class CatalogAuthorTests(unittest.TestCase):
+    def test_single_explicit_retry_uses_its_own_region_despite_a_record_scope_hint(self):
+        data = inputs()
+        data['input']['request']['userText'] = ('node-red is nearby. Sample node-blue up to 3 attempts 5 seconds apart. '
+                                              'After exhaustion deliver to observer and keep the result failed.')
+        scope = dict(SCOPE, **{'bounded retry': 'c2', 'failure-only work': 'c3', ControlSelection.iteration: 'c1'})
+        region = {'retry_c2': {'work': 'SAMPLE', 'workClause': 'c2', 'onExhaustion': 'DELIVER',
+                               'exhaustionClause': 'c3', 'afterHandling': 'propagate'}}
+        replies = [scope, region, {'requested': True}, {'resource': 'node-blue'},
+                   {'destination': 'observer', 'content': None},
+                   {'c1': 'satisfied', 'c2': 'satisfied', 'c3': 'satisfied'}]
+        model = Model(list(map(json.dumps, replies)), selected=('SAMPLE',))
+        response, _, _ = self.complete(model, payload=data)
+        protected, = response['normalizedIntent']['workflows'][0]['body']
+        repeated, = protected['body']
+        sampled, = repeated['body']
+        self.assertEqual({'resource': 'node-blue'}, sampled['params'])
+        self.assertEqual((3, 5, 'propagate'), (repeated['maxAttempts'], repeated['delaySeconds'], protected['disposition']))
+        self.assertEqual('DELIVER', protected['onFailure'][0]['capability'])
+
     def test_source_review_observations_cannot_become_grounding_or_repair_instructions(self):
         from catalog_author import SourceReview
         review = SourceReview(StagedDialogue(inputs()))

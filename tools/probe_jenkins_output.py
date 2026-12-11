@@ -80,6 +80,7 @@ def assess(artifact, observed):
 def probe(artifact, evidence):
     require(shutil.which('docker'), 'Native Jenkins verification requires Docker')
     evidence = Path(evidence).resolve(); evidence.mkdir(parents=True, exist_ok=True)
+    require(not any(evidence.iterdir()), 'Choose an empty evidence directory for a fresh Jenkins execution')
     # Images and plugins are installed before the runtime is isolated from all networks.
     command('docker', 'build', '-t', 'flow-jenkins-runtime:local',
             ROOT / 'flow-adapter-jenkins/src/runtimeTest', timeout=900)
