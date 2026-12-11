@@ -44,6 +44,8 @@ earlier operations, or separately handled failures. From the repository checkout
 flow-author chat --config composed.json --out my-workflow
 ```
 
+The composed configuration allows up to 1,500 seconds per provider call for CPU inference and source review. Set `budget.timeoutSeconds` in the generated configuration to match the host. A timeout terminates the provider and withholds its incomplete proposal.
+
 The example downloads a SHA-256-pinned 5.68 GB model. A local GGUF filename can
 also be supplied. The provider interprets the original text against the installed
 capability and module contracts. The model writes a declarative sketch using the installed operation signatures.

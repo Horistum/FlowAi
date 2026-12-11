@@ -91,6 +91,27 @@ def field_expression(dialogue, field, instruction, columns, source, arm, ask):
     return [items[key] for key in sorted(items, key=order.__getitem__)]
 
 
+def retain_common_sources(dialogue, clauses, anchors, previous, ask):
+    """Recover an omitted common input only after checking its source's outcome scope."""
+    recovered = dict(anchors)
+    for field, clause in anchors.items():
+        if clause != 'absent' or field not in previous:
+            continue
+        prior_clause = previous[field]
+        if prior_clause not in clauses:
+            raise ValueError('A previous input source is no longer available.')
+        focus = ('Instruction: ' + clauses[prior_clause] + '\nQuestion: Does this instruction supply the ' +
+                 field + ' input on BOTH successful and failed outcomes? A text value indicating an outcome '
+                 'does not itself restrict when the input is supplied.')
+        reply = ask(dialogue.conversation('Answer the question using only the supplied instruction.', goal=focus),
+                    record({'shared': {'type': 'boolean'}}), 24, 'common record input scope')
+        if not isinstance(reply, dict) or reply.keys() != {'shared'} or type(reply['shared']) is not bool:
+            raise ValueError('Invalid source decision about shared input scope.')
+        if reply['shared']:
+            recovered[field] = prior_clause
+    return recovered
+
+
 def portable_arguments(draft, action, arm, columns, ask, *, evidence_cache=None):
     choice = draft.choices[action]
     if not choice.fields:
@@ -126,8 +147,9 @@ def portable_arguments(draft, action, arm, columns, ask, *, evidence_cache=None)
                 raise ValueError('Invalid source decision about a record input.')
             if not reply['specified']:
                 fields.remove(field)
-        cache[action] = fields
-    fields = [field for field in choice.fields if field in cache[action]]
+        cache[action] = {'fields': fields, 'clauses': {}}
+    evidence = cache[action]
+    fields = [field for field in choice.fields if field in evidence['fields']]
     if not fields:
         return {}
     prompt = ("Identify the exact clause that supplies EACH input of this operation on its " +
@@ -141,6 +163,7 @@ def portable_arguments(draft, action, arm, columns, ask, *, evidence_cache=None)
     if (not isinstance(anchors, dict) or anchors.keys() != set(fields) or
             any(not isinstance(value, str) or value not in {*clauses, 'absent'} for value in anchors.values())):
         raise ValueError('Invalid source evidence for record operation inputs.')
+    anchors = retain_common_sources(draft.dialogue, clauses, anchors, evidence['clauses'], ask)
     if any(anchors[field] == 'absent' for field in choice.required):
         raise ValueError('The record operation is missing source evidence for a required input.')
     values = {}
@@ -152,4 +175,5 @@ def portable_arguments(draft, action, arm, columns, ask, *, evidence_cache=None)
         values[field] = field_expression(draft.dialogue, field, clauses[clause], columns, source, arm, ask)
     if not set(choice.required) <= values.keys():
         raise ValueError("The record operation is missing a required argument.")
+    evidence['clauses'].update({field: clause for field, clause in anchors.items() if clause != 'absent'})
     return values

@@ -120,7 +120,7 @@ def configure(args):
               "budget": {"maxInputTokensPerCall": 150000, "maxOutputTokensPerCall": 4096 if profile == "composed" else 2048,
                          "maxCalls": 3, "maxRepairs": 1, "maxTotalTokens": 462288 if profile == "composed" else 456144,
                          "inputMicrousdPerMillionTokens": 0, "outputMicrousdPerMillionTokens": 0,
-                         "maxCostMicrousd": 0, "timeoutSeconds": 900}}
+                         "maxCostMicrousd": 0, "timeoutSeconds": 1500 if profile == "composed" else 900}}
     if profile in ("full", "bindings", "bindings-v3", "staged", "composed"):
         config["provider"]["includeModuleBindings"] = True
     payload = json.dumps(config, indent=2) + "\n"

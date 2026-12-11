@@ -80,6 +80,8 @@ class LocalProviderSetupTests(unittest.TestCase):
                     PROVIDER.configure(args)
                     original = args.out.read_bytes()
                     provider = json.loads(original)["provider"]
+                    self.assertEqual(1500 if profile == "composed" else 900,
+                                     json.loads(original)["budget"]["timeoutSeconds"])
                     self.assertEqual(operations, provider["argv"][-2:] == ["--profile", "operations"])
                     binding = profile in ("bindings", "bindings-v3")
                     self.assertEqual(binding or profile in ("full", "staged", "composed") or (profile is None and not preset),

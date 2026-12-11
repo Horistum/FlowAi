@@ -5,7 +5,7 @@ from unittest.mock import Mock
 from test_authoring_source_http import dialogue
 from catalog_author import RequestedOperations, catalog_draft
 from record_procedure import portable_arguments, record_procedure
-from record_arguments import field_expression
+from record_arguments import field_expression, retain_common_sources
 from staged_profile import ClauseSelection, StagedDialogue
 
 
@@ -30,7 +30,9 @@ class RecordProcedureTests(unittest.TestCase):
 
     def test_expanded_runs_preserve_each_tuple_and_use_the_correct_outcome(self):
         def message(state):
-            return [self.message_sources, {'kind': 'constant'}, {'value': 'field-office'},
+            sources = [self.message_sources] if state == 'success' else [
+                {'destination': 'absent', 'heading': 'absent'}, {'shared': True}, {'shared': True}]
+            return [*sources, {'kind': 'constant'}, {'value': 'field-office'},
                     {'kind': 'composition'}, {'columns': 1, 'literals': 1}, {'column': 'station', 'literal': state}, {'part1': 1, 'part2': 2}]
         model = Mock(side_effect=[self.layout, {"rows": self.rows}, {"table": "exact"}, *message("success"), *message("failure")])
         proposal = record_procedure(self.draft, self.selection, self.chosen, model)
@@ -112,7 +114,7 @@ class RecordProcedureTests(unittest.TestCase):
         for arm in ('normal', 'failure'):
             self.assertEqual({'to': [{'quote': 'field-office'}]},
                              portable_arguments(draft, 'ANNOUNCE', arm, ['station'], model, evidence_cache=cache))
-        self.assertEqual({'ANNOUNCE': {'to'}}, cache)
+        self.assertEqual({'ANNOUNCE': {'fields': {'to'}, 'clauses': {'to': 'c2'}}}, cache)
         self.assertEqual(10, model.call_count)
         self.assertIn('send results to field-office', model.call_args_list[0].args[0][-1]['content'])
         self.assertIn('/samples/{station}', model.call_args_list[0].args[0][-1]['content'])
@@ -122,6 +124,24 @@ class RecordProcedureTests(unittest.TestCase):
             portable_arguments(draft, 'ANNOUNCE', 'normal', ['station'],
                                Mock(side_effect=[{'specified': False}, {'specified': 'false'}]), evidence_cache=invalid_cache)
         self.assertEqual({}, invalid_cache)
+
+    def test_common_input_recovery_uses_source_scope_and_preserves_explicit_path_overrides(self):
+        clauses = {'common': 'Send every outcome to observer.', 'specific': 'On failure use incident-room.'}
+        anchors = {'destination': 'absent', 'heading': 'specific'}
+        previous = {'destination': 'common', 'heading': 'common'}
+        for shared in (False, True):
+            ask = Mock(return_value={'shared': shared})
+            self.assertEqual({'destination': 'common' if shared else 'absent', 'heading': 'specific'},
+                             retain_common_sources(self.draft.dialogue, clauses, anchors, previous, ask))
+            self.assertEqual(1, ask.call_count)
+            self.assertIn(clauses['common'], ask.call_args.args[0][-1]['content'])
+        self.assertEqual({'destination': 'absent', 'heading': 'specific'}, anchors)
+        self.assertEqual({'destination': 'common', 'heading': 'common'}, previous)
+        for reply in ({'shared': 'true'}, {'shared': None}, {'shared': True, 'extra': False}):
+            with self.subTest(reply=reply), self.assertRaises(ValueError):
+                retain_common_sources(self.draft.dialogue, clauses, anchors, previous, Mock(return_value=reply))
+        with self.assertRaises(ValueError):
+            retain_common_sources(self.draft.dialogue, clauses, anchors, {'destination': 'missing'}, Mock())
 
     def test_record_expressions_preserve_source_order_and_reject_unknown_or_missing_parts(self):
         from operations_profile import GroundedArguments
