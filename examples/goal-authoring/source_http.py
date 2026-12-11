@@ -91,6 +91,7 @@ def explicit_field_equivalence(statement, left, right):
 
 class UnresolvedRecordIdentity(ValueError):
     def __init__(self, route, left, right):
+        self.fields = (left, right)
         super().__init__(f"The {left} and {right} path fields copy the same varying identifier "
                          "without an explicit source association.")
         self.question = (f"Which values should '{left}' and '{right}' receive for each record in "

@@ -169,6 +169,7 @@ def bind_anchored_arguments(draft, plan, ask):
             continue
         capability = choice.selector["capability"]
         outputs = {ref: {"operation": plan.slots[ref.partition(".")[0]].choice.selector,
+                         "instruction": plan.slots[ref.partition(".")[0]].evidence,
                          "type": kind} for ref, kind in slot.sources.items()}
         localizable = (set() if choice.selector.get("uses") else
                        draft.dialogue.capabilities[capability].get("localizableParams", ()))
@@ -241,12 +242,66 @@ def bind_anchored_arguments(draft, plan, ask):
         args = args or recover_empty_inputs(draft, slot, local, localizable, ask)
         if args and "criteria" in localizable and "criteria" not in args and any("quote" in v for v in args.values()):
             recover_condition(draft, slot, args, local, ask)
-        bind_described_results(draft, plan, slot, args, local, ask)
+        bind_described_results(draft, plan, slot, args, local, ask, slot_key=key)
         fields[key] = args
     return plan.reply(fields)
 
 
-def bind_described_results(draft, plan, slot, arguments, source, ask):
+def described_consumers(dialogue, instruction, peers, value, ask):
+    """Separate direct data consumers from controls and indirect dependencies."""
+    if len(peers) == 1:
+        prompt = ('Classify the quoted phrase in the instruction. Timing, ordering, approval and failure '
+                  'conditions are control. An instruction to perform work is an action. Only for a data '
+                  'value, list the operations that consume it as an input; list every consumer of shared '
+                  'data. A producer is not necessarily the consumer. Return JSON.')
+        focus = ('Instruction: ' + instruction + '\nOperations: ' +
+                 ', '.join(key + '=' + cap for key, cap in peers.items()) + '\nPhrase: ' + value)
+        schema = {'oneOf': [record({'role': {'enum': ['control', 'action']}}),
+                            record({'role': {'const': 'data'}, 'consumers': {'type': 'array', 'minItems': 1,
+                                'maxItems': len(peers), 'items': {'enum': list(peers)}}})]}
+        answer = ask(dialogue.conversation(prompt, goal=focus), schema,
+                     32 + 8 * len(peers), 'source input ownership')
+        if answer in ({'role': 'control'}, {'role': 'action'}):
+            consumers = []
+        elif (isinstance(answer, dict) and answer.keys() == {'role', 'consumers'} and answer['role'] == 'data' and
+                isinstance(answer['consumers'], list) and 1 <= len(answer['consumers']) <= len(peers) and
+                all(isinstance(owner, str) and owner in peers for owner in answer['consumers']) and
+                len(set(answer['consumers'])) == len(answer['consumers'])):
+            consumers = answer['consumers']
+        else:
+            raise ValueError('Invalid source consumer for a described input.')
+    else:
+        prompt = ('Which operation directly consumes the quoted phrase as a data input? Read the instruction. '
+                  'Choose control for timing or approval conditions, action for an instruction to perform '
+                  'work, and none for unrelated text. A producer is not necessarily the consumer. Choose '
+                  'shared only when the source explicitly passes this same data value to multiple operations.')
+        focus = ('Instruction: ' + instruction + '\nOperations: ' +
+                 ', '.join(key + '=' + cap for key, cap in peers.items()) + '\nPhrase: ' + value)
+        options = [*peers, 'control', 'action', 'none', 'shared']
+        answer = ask(dialogue.conversation(prompt, goal=focus),
+                     record({'consumer': {'enum': options}}), 32, 'source input owner')
+        if (not isinstance(answer, dict) or answer.keys() != {'consumer'} or
+                not isinstance(answer['consumer'], str) or answer['consumer'] not in options):
+            raise ValueError('Invalid source consumer for a described input.')
+        owner = answer['consumer']
+        consumers = [owner] if owner in peers else []
+        if owner == 'shared':
+            prompt = ('List the operations explicitly receiving this same data input. Include direct '
+                      'consumers only, not operations affected indirectly by a later result.')
+            schema = record({'consumers': {'type': 'array', 'minItems': 2, 'maxItems': len(peers),
+                                           'items': {'enum': list(peers)}}})
+            answer = ask(dialogue.conversation(prompt, goal=focus), schema,
+                         32 + 8 * len(peers), 'shared source input owners')
+            if (not isinstance(answer, dict) or answer.keys() != {'consumers'} or
+                    not isinstance(answer['consumers'], list) or not 2 <= len(answer['consumers']) <= len(peers) or
+                    any(not isinstance(key, str) or key not in peers for key in answer['consumers']) or
+                    len(set(answer['consumers'])) != len(answer['consumers'])):
+                raise ValueError('Invalid shared source consumers.')
+            consumers = answer['consumers']
+    return consumers
+
+
+def bind_described_results(draft, plan, slot, arguments, source, ask, *, slot_key):
     """Resolve descriptions of runtime values without replacing explicit names or quoted text."""
     candidates = {}
     entry = draft.dialogue.capabilities[slot.choice.selector["capability"]]
@@ -260,45 +315,60 @@ def bind_described_results(draft, plan, slot, arguments, source, ask):
             candidates[field] = (value, outputs)
     if not candidates:
         return
-    phrases = list(dict.fromkeys(value for value, _ in candidates.values()))
-    references = list(dict.fromkeys(ref for _, outputs in candidates.values() for ref in outputs))
-    binding = record({"phrase": {"enum": phrases}, "field": {"enum": list(candidates)},
-                      "kind": {"enum": ["literal", "result"]},
-                      "value": {"enum": [*phrases, *references]}})
-    schema = record({"bindings": {"type": "array", "maxItems": len(candidates), "items": binding}})
-    visible = {ref: plan.slots[ref.partition(".")[0]].choice.selector["capability"] for ref in references}
-    focus = {"operation": slot.choice.selector["capability"], "instruction": slot.evidence,
-             "existingInputs": {key: value for key, value in arguments.items() if key not in candidates},
-             "candidatePhrases": phrases, "availableFields": list(candidates), "availableResults": visible}
-    prompt = ("Extract only the additional data arguments explicitly requested for ONE operation. "
-              "For each candidate phrase that supplies an input, choose its field and value. Use literal "
-              "for a fixed name or constant; use result for data actually produced by an earlier operation. "
-              "Omit phrases describing timing, approval prerequisites, another operation, or an input already "
-              "present in existingInputs. Do not repeat a description in multiple roles. The presence of "
-              "an available field does not mean it is requested. Return an empty bindings array when none "
-              "of these phrases supplies an additional argument.")
-    reply = ask(draft.dialogue.conversation(prompt, goal=json.dumps(focus, ensure_ascii=False)),
-                schema, 32 + 50 * len(candidates), "described result bindings")
-    if (not isinstance(reply, dict) or reply.keys() != {"bindings"} or
-            not isinstance(reply["bindings"], list) or len(reply["bindings"]) > len(candidates)):
-        raise ValueError("Incomplete source decisions about described results.")
+    accepted = {}
+    peers = {key: other.choice.selector['capability'] for key, other in plan.slots.items()
+             if other.evidence == plan.slots[slot_key].evidence}
+    for field, (value, outputs) in candidates.items():
+        consumers = described_consumers(draft.dialogue, slot.evidence, peers, value, ask)
+        if slot_key not in consumers:
+            if field in slot.choice.required:
+                raise ValueError('A required source input belongs to another operation or control.')
+            continue
+        prompt = ('Identify what the quoted phrase means in the instruction. Choose the field that receives '
+                  'this value for the requested operation. Choose absent if it is a control condition, refers '
+                  'to another operation, or duplicates an already assigned input. Return JSON.')
+        others = {key: argument for key, argument in arguments.items() if key != field}
+        producers = {ref: plan.slots[ref.partition('.')[0]].choice.selector['capability'] for ref in slot.sources}
+        focus = ('Instruction: ' + slot.evidence + '\nOperation: ' + slot.choice.selector['capability'] +
+                 ' — ' + entry.get('description', '') + '\nAlready assigned: ' + json.dumps(others, ensure_ascii=False) +
+                 '\nVisible results: ' + json.dumps(producers, ensure_ascii=False) +
+                 '\nPhrase: ' + value + '\nFields: ' + ', '.join(slot.choice.fields))
+        answer = ask(draft.dialogue.conversation(prompt, goal=focus),
+                     record({'field': {'enum': [*slot.choice.fields, 'absent']}}), 32, 'source input role')
+        if (not isinstance(answer, dict) or answer.keys() != {'field'} or
+                not isinstance(answer['field'], str) or answer['field'] not in [*slot.choice.fields, 'absent']):
+            raise ValueError('Invalid source role for a described input.')
+        if answer['field'] == field:
+            accepted[field] = (value, outputs)
+        elif field in slot.choice.required or answer['field'] not in ['absent', *others]:
+            raise ValueError('A source input has no unambiguous binding.')
     changes = {}
-    for decision in reply["bindings"]:
-        if not isinstance(decision, dict) or decision.keys() != {"phrase", "field", "kind", "value"}:
-            raise ValueError("Invalid source decision about a described result.")
-        phrase, field, kind, value = (decision[key] for key in ("phrase", "field", "kind", "value"))
-        if (not all(isinstance(part, str) for part in (phrase, field, kind, value)) or
-                phrase not in phrases or field not in candidates or field in changes):
-            raise ValueError("Invalid source role for a described result.")
-        if kind == "literal" and value == phrase:
-            changes[field] = {"quote": value}
-        elif kind == "result" and value in candidates[field][1]:
-            changes[field] = {"from": value}
-        else:
-            raise ValueError("Invalid source decision about a described result.")
-    if any(field in slot.choice.required and field not in changes for field in candidates):
-        raise ValueError("A required source input has no binding.")
-    # Apply the complete decision atomically. Omitted optional roles have no source argument.
+    if accepted:
+        schema = record({field: record({"kind": {"enum": ["literal", "result"]},
+                                        "value": {"enum": [value, *outputs]}})
+                         for field, (value, outputs) in accepted.items()})
+        visible = {ref: plan.slots[ref.partition(".")[0]].choice.selector["capability"]
+                   for _, outputs in accepted.values() for ref in outputs}
+        focus = {"operation": slot.choice.selector["capability"], "instruction": slot.evidence,
+                 "requestedInputs": {field: value for field, (value, _) in accepted.items()},
+                 "availableResults": visible}
+        prompt = ("Bind each requested data input. Use literal for a supplied name or constant. Use result "
+                  "for data actually produced by an earlier operation. A description of a value produced "
+                  "in this run designates its producer, not a string containing that description.")
+        reply = ask(draft.dialogue.conversation(prompt, goal=json.dumps(focus, ensure_ascii=False)),
+                    schema, 32 + 38 * len(accepted), "described result bindings")
+        if not isinstance(reply, dict) or reply.keys() != accepted.keys():
+            raise ValueError("Incomplete source decisions about described results.")
+        for field, decision in reply.items():
+            value, outputs = accepted[field]
+            if decision == {"kind": "literal", "value": value}:
+                changes[field] = {"quote": value}
+            elif (isinstance(decision, dict) and decision.keys() == {"kind", "value"} and
+                  decision["kind"] == "result" and decision["value"] in outputs):
+                changes[field] = {"from": decision["value"]}
+            else:
+                raise ValueError("Invalid source decision about a described result.")
+    # Apply the complete decision atomically; failed reviews never partially erase source inputs.
     for field in candidates:
         arguments.pop(field)
     arguments.update(changes)

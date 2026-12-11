@@ -5,6 +5,7 @@ from dataclasses import replace
 
 from operations_profile import record
 from source_sequence import source_sequence
+from source_actions import failure_action_phrase
 from record_procedure import record_procedure
 from retry_procedure import retry_procedure
 from source_control_review import review_control_policy
@@ -289,11 +290,11 @@ class ControlSelection:
         failure = "failure-only work"
         if failure in scope["controls"] and not {cls.iteration, "bounded retry"}.intersection(scope["controls"]):
             clause = clauses[packet[failure]]
-            prompt = ("What extra action or recovery does this sentence direct AFTER an operation fails? "
-                      "Copy its exact wording. A mere instruction to stop, propagate the failure, or skip later tasks "
-                      "needs no handler; return null in that case. The failed operation already ran.")
-            if cls.source_phrase(dialogue, clause, prompt, "handler", "failure-only action evidence", ask) is None:
-                scope["controls"].remove(failure)
+            phrase = failure_action_phrase(dialogue, clause, ask)
+            if phrase is None:
+                scope['controls'].remove(failure)
+            else:
+                scope['failureAction'] = phrase
         launch = "on-demand workflow start"
         if launch in scope["controls"] and packet[launch] in gate_clauses:
             clause = clauses[packet[launch]]
@@ -303,7 +304,7 @@ class ControlSelection:
             if cls.source_phrase(dialogue, clause, prompt, "launchMechanism", "workflow launch evidence", ask) is None:
                 scope["controls"].remove(launch)
         control = "returned boolean branch"
-        if control not in scope["controls"] or any(dialogue.predicates.get(name) for name in selection.bindings):
+        if control not in scope["controls"]:
             return scope
         roles = ["previous operation succeeded", "value returned by an operation", "unclear"]
         prompt = ("What determines whether the next operation executes? Completion of a preceding operation "
@@ -596,12 +597,18 @@ def catalog_completion(llm, payload, output_tokens):
                 selected.add(route.capability)
                 selection.bindings.add(route.binding)
         scope = None
+        failure_clause = None
         def read_scope():
+            nonlocal failure_clause
             schema, prompts = ControlSelection.evidence(dialogue, review.clauses)
             grammar = LlamaGrammar.from_json_schema(json.dumps(schema), verbose=False)
             packet = json.loads(ask(prompts, 180, phase="control selection", grammar=grammar))
-            return ControlSelection.resolve_controls(packet, review.clauses, dialogue, selection, structured,
-                                                     confirmed_gates.values())
+            resolved = ControlSelection.resolve_controls(packet, review.clauses, dialogue, selection, structured,
+                                                         confirmed_gates.values())
+            failure_clause = None
+            if 'failure-only work' in resolved['controls']:
+                failure_clause = review.clauses[packet['failure-only work']]
+            return resolved
 
         review_grammar = LlamaGrammar.from_json_schema(json.dumps(review.schema()), verbose=False)
         def checked(proposal, operations):
@@ -629,15 +636,16 @@ def catalog_completion(llm, payload, output_tokens):
                 if selection.routes and controls <= {ControlSelection.iteration, "failure-only work"}:
                     compact = record_procedure(draft, selection, selected, structured)
                 elif not selection.routes and controls <= {"failure-only work", "on-demand workflow start"}:
-                    compact = source_sequence(draft, selection, selected, review.clauses,
-                                              "on-demand workflow start" in controls, structured, protected=True)
+                    compact, operations = source_sequence(draft, selection, selected, review.clauses,
+                        "on-demand workflow start" in controls, structured, protected=True, failure_clause=failure_clause,
+                        failure_action=scope.get('failureAction')) or (None, selected)
                 elif draft.source_retries and not selection.routes and not selection.bindings:
                     supported = {"bounded retry", "failure-only work", ControlSelection.iteration}
                     if "bounded retry" in controls and controls <= supported:
                         compact, operations = retry_procedure(draft, selected, review.clauses, structured) or (None, selected)
             elif scope is not None and not selection.routes and controls <= {"on-demand workflow start"}:
-                compact = source_sequence(draft, selection, selected, review.clauses,
-                                          "on-demand workflow start" in controls, structured, protected=False)
+                compact, operations = source_sequence(draft, selection, selected, review.clauses,
+                    "on-demand workflow start" in controls, structured, protected=False) or (None, selected)
             if compact is not None:
                 # This outline already bound its regions to the source before choosing any inputs.
                 # Preserve them for the independent whole-request review.

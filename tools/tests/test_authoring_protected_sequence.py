@@ -27,11 +27,47 @@ def example():
 
 
 class ProtectedSequenceTests(unittest.TestCase):
+    def test_failure_inventory_is_grounded_before_the_compact_sequence_and_remains_failure_only(self):
+        draft, authority, selected, clauses, outline = example()
+        selected.remove('NOTICE')
+        model = Mock(side_effect=[{'handler': clauses['c3']}, {'action': 'NOTICE'}, outline,
+                                  {'item': 'catalog-east'}, {'source': {'from': 's1.record'}},
+                                  {'recipient': 'duty-team'}])
+        proposal, observed = source_sequence(draft, authority, selected, clauses, True, model,
+                                             protected=True, failure_clause=clauses['c3'])
+        self.assertEqual(selected | {'NOTICE'}, observed)
+        authority.check(proposal['normalizedIntent'], observed)
+        call = model.call_args_list[2]
+        structure = call.args[1]['properties']
+        self.assertNotIn('NOTICE', structure['ordinary']['items']['properties']['operation']['enum'])
+        self.assertIn('NOTICE', structure['onFailure']['items']['properties']['operation']['enum'])
+        self.assertIn('manual launch is already provided', call.args[0][0]['content'])
+        self.assertIsNone(source_sequence(draft, authority, selected, clauses, True,
+            Mock(side_effect=[{'handler': None}, outline]), protected=True, failure_clause=clauses['c3']))
+        with self.assertRaises(ValueError):
+            source_sequence(draft, authority, selected, clauses, True, Mock(), protected=True,
+                            failure_clause='Invent a different failure action.')
+
+    def test_omitted_failure_action_requires_separate_source_confirmation(self):
+        draft, authority, selected, clauses, outline = example()
+        selected.remove('NOTICE')
+        model = Mock(side_effect=[outline, {'handler': clauses['c3']}, {'action': 'NOTICE'}, {'item': 'catalog-east'},
+                                  {'source': {'from': 's1.record'}}, {'recipient': 'duty-team'}])
+        proposal, observed = source_sequence(draft, authority, selected, clauses, True, model, protected=True)
+        self.assertEqual(selected | {'NOTICE'}, observed)
+        authority.check(proposal['normalizedIntent'], observed)
+        self.assertTrue(model.call_args_list[1].args[0][-1]['content'] == clauses['c3'])
+        self.assertIsNone(source_sequence(draft, authority, selected, clauses, True,
+                                         Mock(side_effect=[outline, {'handler': None}]), protected=True))
+        extra = {**outline, 'ordinary': [*outline['ordinary'], *outline['onFailure']]}
+        self.assertIsNone(source_sequence(draft, authority, selected, clauses, True, Mock(return_value=extra), protected=True))
+
     def test_native_data_output_survives_the_scope_and_the_handler_cannot_read_it(self):
         draft, authority, selected, clauses, outline = example()
         model = Mock(side_effect=[outline, {"item": "catalog-east"}, {"source": {"from": "s1.record"}},
                                   {"recipient": "duty-team"}])
-        proposal = source_sequence(draft, authority, selected, clauses, True, model, protected=True)
+        proposal, observed = source_sequence(draft, authority, selected, clauses, True, model, protected=True)
+        self.assertEqual(selected, observed)
         intent = proposal["normalizedIntent"]
         authority.check(intent, selected)
         region, = intent["workflows"][0]["body"]
@@ -39,6 +75,9 @@ class ProtectedSequenceTests(unittest.TestCase):
         self.assertEqual("catalog.read", reader["uses"])
         self.assertEqual("ref:" + reader["id"] + ".record", inspect["params"]["source"])
         self.assertEqual({"recipient": "duty-team"}, region["onFailure"][0]["params"])
+        import json
+        focus = json.loads(model.call_args_list[2].args[0][-1]['content'])
+        self.assertEqual(clauses['c1'], focus['visibleResults']['s1.record']['instruction'])
         self.assertEqual("MANUAL", intent["triggers"][0]["type"])
 
     def test_source_literals_and_producer_scope_cannot_cross_the_failure_boundary(self):
@@ -52,6 +91,8 @@ class ProtectedSequenceTests(unittest.TestCase):
     def test_dropping_the_required_binding_or_action_declines_the_candidate(self):
         draft, authority, selected, clauses, outline = example()
         for change in ({"ordinary": outline["ordinary"][1:]}, {"onFailure": []},
+                       {"ordinary": [{"operation": "unresolved", "clause": "c1"}]},
+                       {"ordinary": [{"operation": "catalog.read@catalog", "clause": "unresolved"}]},
                        {"ordinary": [{**outline["ordinary"][0], "operation": "READ"}, outline["ordinary"][1]]}):
             self.assertIsNone(source_sequence(draft, authority, selected, clauses, False,
                                                  Mock(return_value={**outline, **change}), protected=True))
@@ -66,7 +107,7 @@ class ProtectedSequenceTests(unittest.TestCase):
         outline["ordinary"].extend([{"operation": "INSPECT", "clause": "c4"}] * 2)
         model = Mock(side_effect=[outline, {"role": "exclusion or background"}, {"item": "catalog-east"},
                                   {"source": {"from": "s1.record"}}, {"recipient": "duty-team"}])
-        proposal = source_sequence(draft, authority, selected, clauses, True, model, protected=True)
+        proposal, _ = source_sequence(draft, authority, selected, clauses, True, model, protected=True)
         self.assertEqual(2, len(proposal["normalizedIntent"]["workflows"][0]["body"][0]["body"]))
         self.assertIsNone(source_sequence(draft, authority, selected, clauses, True,
                                          Mock(side_effect=[outline, {"role": "requests work"}]), protected=True))

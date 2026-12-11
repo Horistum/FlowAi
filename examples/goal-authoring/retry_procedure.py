@@ -5,6 +5,7 @@ from anchored_arguments import bind_anchored_arguments
 from operations_profile import record
 from staged_profile import OperationFields
 from source_retry import only_retry_policy
+from source_actions import requested_actions
 
 
 def retry_procedure(draft, selected, clauses, ask):
@@ -59,12 +60,8 @@ def retry_procedure(draft, selected, clauses, ask):
             continue
         if draft.dialogue.capabilities[cap].get("loweringStrategy") == "approval-gate":
             return None
-        prompt = ("Does this source instruction actually request the following operation after exhaustion? "
-                  "A failure or timeout alone does not request another operation. "
-                  "Operation: " + cap + ". " + caps[cap])
-        verdict = ask(draft.dialogue.conversation(prompt, goal=clauses[clause]),
-                      record({"requested": {"type": "boolean"}}), 32, "exhaustion work")
-        if verdict != {"requested": True}:
+        evidence = requested_actions(draft.dialogue, clauses[clause], ask)
+        if cap not in evidence or not evidence <= observed:
             return None
     plan = OperationFields(draft.dialogue, {"manual": False, "body": body})
     proposal = bind_anchored_arguments(draft, plan, ask)

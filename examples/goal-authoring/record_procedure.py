@@ -4,7 +4,7 @@ from textwrap import indent
 
 from operations_profile import record
 from source_http import UnresolvedRecordIdentity
-from source_value_facts import review_relationships, source_value_facts
+from source_value_facts import bind_relationship_fields, review_relationships, source_value_facts
 
 
 def source_rows(draft, routes, shared, ask, *, identity_check=None):
@@ -26,6 +26,7 @@ def source_rows(draft, routes, shared, ask, *, identity_check=None):
         prompt += "\nThe source already fixes these inputs across all rows: " + json.dumps(shared, ensure_ascii=False)
     messages = draft.dialogue.conversation(prompt)
     repair_columns = False
+    inferred = {}
     for attempt in range(2):
         packet = ask(messages, schema, 64 + 28 * len(columns) * 4, "service record table")
         if repair_columns:
@@ -39,7 +40,7 @@ def source_rows(draft, routes, shared, ask, *, identity_check=None):
             return None
         if any(not isinstance(row, dict) or row.keys() != set(variable) for row in rows):
             return None
-        rows = [dict(row, **shared) for row in rows]
+        rows = [dict(row, **shared, **inferred) for row in rows]
         for row in rows:
             for value in row.values():
                 if not isinstance(value, str) or len(value) > 256 or value not in draft.dialogue.arguments.atoms:
@@ -58,28 +59,38 @@ def source_rows(draft, routes, shared, ask, *, identity_check=None):
             if attempt:
                 raise
             facts = source_value_facts(draft.dialogue, ask)
-            facts = review_relationships(draft.dialogue, facts, {value for row in rows for value in row.values()}, ask)
+            relationships = review_relationships(draft.dialogue, facts, {value for row in rows for value in row.values()}, ask)
+            inferred = bind_relationship_fields(draft.dialogue, routes,
+                [field for field in error.fields if field in variable], relationships, ask, records=rows)
+            variable = [field for field in variable if field not in inferred]
+            if not variable:
+                return None
             candidates = sorted({value for row in rows for value in row.values()} |
-                                {item["value"] for values in facts.values() for item in values
-                                 if item["value"] in draft.dialogue.arguments.atoms})
+                                {value for values in facts.values() for value in values
+                                 if value in draft.dialogue.arguments.atoms})
             # Constrain the bounded repair to copied data; role descriptions never introduce new values.
             record_count = len(rows)
             repair_columns = True
             schema = record({key: {"type": "array", "minItems": record_count, "maxItems": record_count,
                                    "items": {"enum": candidates}} for key in variable})
             messages = [*draft.dialogue.conversation(prompt),
-                        {"role": "assistant", "content": "Copied source values with fallible role descriptions: " + json.dumps(facts, ensure_ascii=False)},
+                        {"role": "assistant", "content": "Copied source values and reviewed relationships: " +
+                         json.dumps({'values': facts, 'relationships': relationships}, ensure_ascii=False)},
                         {"role": "user", "content": "Re-extract the table COLUMN BY COLUMN, in the same record order, from the original source. "
                          "The rejected assignment confused distinct path fields: " + str(error) +
                          " Check each role against the original clauses; do not infer new names or copy a destination into a source field. "
-                         "Available copied values: " + json.dumps(candidates, ensure_ascii=False)}]
+                         "Fixed inputs resolved through source roles: " + json.dumps({**shared, **inferred}, ensure_ascii=False) +
+                         ". Available copied values: " + json.dumps(candidates, ensure_ascii=False)}]
     judgments = ["exact", "wrong or missing data"]
     prompt = ("Independently verify that the table contains every requested record exactly once, with its "
               "own identifiers. Check shared settings and the role of each path parameter against the original "
               "request. Reject swapped records and a destination substituted for a source. "
               "Routes:\n" + descriptions + "\nCandidate table: " + json.dumps(rows, ensure_ascii=False))
     result = ask(draft.dialogue.conversation(prompt), record({"table": {"enum": judgments}}), 24, "record association review")
-    return (columns, rows) if result == {"table": "exact"} else None
+    if result != {"table": "exact"}:
+        return None
+    shared.update(inferred)
+    return columns, rows
 
 
 def portable_arguments(draft, action, arm, columns, ask):

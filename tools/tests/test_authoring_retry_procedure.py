@@ -24,7 +24,8 @@ class RetryProcedureTests(unittest.TestCase):
                          "afterHandling": "recover"}}
 
     def test_handler_missing_from_first_inventory_requires_its_own_source_evidence(self):
-        model = Mock(side_effect=[self.regions, {"requested": True}, {"requested": True},
+        model = Mock(side_effect=[self.regions, {"handler": self.clauses["c2"]}, {"action": "DELIVER"},
+                                  {"handler": self.clauses["c4"]}, {"action": "DELIVER"},
                                   {"resource": "north-8"}, {"destination": "amber", "content": None},
                                   {"resource": "south-3"}, {"destination": "violet", "content": None}])
         proposal, selected = retry_procedure(self.draft, {"SAMPLE"}, self.clauses, model)
@@ -39,10 +40,10 @@ class RetryProcedureTests(unittest.TestCase):
                              delivered["params"]["destination"], region["disposition"]))
         self.assertEqual([("north-8", 5, 6, "amber", "propagate"), ("south-3", 2, 9, "violet", "recover")], observed)
         self.assertEqual([self.clauses["c2"], self.clauses["c4"]],
-                         [call.args[0][-1]["content"] for call in model.call_args_list[1:3]])
+                         [call.args[0][-1]["content"] for call in model.call_args_list[1:5:2]])
 
     def test_overlapping_evidence_other_controls_or_unrequested_handler_decline_the_form(self):
-        for replies in ([{"differentProcedure": True}], [self.regions, {"requested": False}],
+        for replies in ([{"differentProcedure": True}], [self.regions, {"handler": None}],
                         [{**self.regions, "retry_c1": {**self.regions["retry_c1"], "workClause": "unresolved"}}],
                         [{**self.regions, "retry_c3": {**self.regions["retry_c3"], "workClause": "c1"}}],
                         [{**self.regions, "retry_c1": {**self.regions["retry_c1"], "onExhaustion": "MISSING"}}]):

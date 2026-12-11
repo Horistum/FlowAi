@@ -48,7 +48,7 @@ class RecordProcedureTests(unittest.TestCase):
         bad = [{"station": row["station"], "sensor": row["station"]} for row in self.rows]
         clauses = ClauseSelection(self.draft.dialogue).clauses
         facts = {key: [] for key in clauses}
-        facts["c1"] = [{"value": value, "role": field} for row in self.rows for field, value in row.items()]
+        facts["c1"] = [value for row in self.rows for value in row.values()]
         notice = {"arguments": [{"field": "destination", "parts": [{"quote": "field-office"}]}]}
         relation = {'source': '43', 'destination': '77', 'stated': False}
         columns = {key: [row[key] for row in self.rows] for key in self.rows[0]}
@@ -69,15 +69,13 @@ class RecordProcedureTests(unittest.TestCase):
     def test_directional_review_uses_only_its_original_clause_and_cannot_create_values(self):
         from source_value_facts import review_relationships
         d = dialogue('Move pool-copper into pool-silver. Keep node-8 unchanged.')
-        facts = {'c1': [{'value': 'pool-copper', 'role': 'operand'}, {'value': 'pool-silver', 'role': 'operand'}],
-                 'c2': [{'value': 'node-8', 'role': 'record'}]}
+        facts = {'c1': ['pool-copper', 'pool-silver'], 'c2': ['node-8']}
         response = {'source': 'pool-copper', 'destination': 'pool-silver', 'stated': True}
         ask = Mock(return_value=response)
         result = review_relationships(d, facts, {'node-8'}, ask)
         self.assertEqual('Move pool-copper into pool-silver.', ask.call_args.args[0][-1]['content'])
-        self.assertTrue(result['c1'][0]['role'].startswith('source '))
-        self.assertTrue(result['c1'][1]['role'].startswith('destination '))
-        self.assertEqual('operand', facts['c1'][0]['role'])
+        self.assertEqual({'c1': {'source': 'pool-copper', 'destination': 'pool-silver'}}, result)
+        self.assertEqual(['pool-copper', 'pool-silver'], facts['c1'])
         for invalid in (dict(response, destination='node-8'), dict(response, source='invented'), dict(response, stated=1)):
             with self.assertRaises(ValueError):
                 review_relationships(d, facts, {'node-8'}, Mock(return_value=invalid))
@@ -88,8 +86,49 @@ class RecordProcedureTests(unittest.TestCase):
         facts = {key: [] for key in clauses}
         for clause, value in (("c1", "sensor-invented"), ("c2", "reef-9")):
             with self.subTest(clause=clause, value=value), self.assertRaisesRegex(ValueError, "supplied literal"):
-                source_value_facts(self.draft.dialogue, Mock(return_value={**facts, clause: [
-                    {"value": value, "role": "authoritative common input"}]}))
+                source_value_facts(self.draft.dialogue, Mock(return_value={**facts, clause: [value]}))
+
+    def test_shared_operand_dereferences_the_selected_role_without_reselecting_its_literal(self):
+        from source_value_facts import bind_relationship_fields
+        from types import SimpleNamespace
+        d = dialogue('Move pool-copper into pool-silver. Inspect the original pool for each reading. '
+                     'The service https://survey.example.test accepts GET /readings/{reading}/pools/{pool}.')
+        route = SimpleNamespace(method='GET', path='/readings/{reading}/pools/{pool}', slots=['reading', 'pool'])
+        relationships = {'c1': {'source': 'pool-copper', 'destination': 'pool-silver'}}
+        asks = Mock(side_effect=[{'records': ['record1', 'record2']}, {'role': 'source'}])
+        self.assertEqual({'pool': 'pool-copper'}, bind_relationship_fields(d, {'route': route}, ['pool'], relationships, asks, records=[{'reading': 'one'}, {'reading': 'two'}]))
+        self.assertNotIn('The service', asks.call_args_list[1].args[0][-1]['content'])
+        invalid = Mock(side_effect=[{'records': ['record1', 'record2']}, {'role': 'invented'}])
+        with self.assertRaises(ValueError):
+            bind_relationship_fields(d, {'route': route}, ['pool'], relationships, invalid, records=[{'reading': 'one'}, {'reading': 'two'}])
+        self.assertEqual({}, bind_relationship_fields(d, {'route': route}, ['pool'], relationships,
+                                                       Mock(return_value={'records': ['record1']}), records=[{'reading': 'one'}, {'reading': 'two'}]))
+
+    def test_repaired_shared_role_is_fixed_during_table_generation_and_committed_only_after_review(self):
+        from record_procedure import source_rows
+        d = dialogue('Handle rack-one and rack-two independently. Both transfer queue-red into queue-blue. '
+                     'Inspect the original queue after success. '
+                     'The service https://survey.example.test accepts GET /racks/{rack}/queues/{queue}.')
+        draft, selection = catalog_draft(d), RequestedOperations(d)
+        selection.route_coverage.read({'route1': 'for each record'})
+        route = selection.routes['route1']
+        bad = {'rows': [{'rack': name, 'queue': name} for name in ('rack-one', 'rack-two')]}
+        facts = {'c1': ['rack-one', 'rack-two'], 'c2': ['queue-red', 'queue-blue'], 'c3': [], 'c4': []}
+        replies = [bad, facts, {'source': 'queue-red', 'destination': 'queue-blue', 'stated': True}, {'records': ['record1', 'record2']},
+                   {'role': 'source'},
+                   {'rack': ['rack-one', 'rack-two']}]
+        for verdict in ('exact', 'wrong or missing data'):
+            shared = {}
+            ask = Mock(side_effect=[*replies, {'table': verdict}])
+            result = source_rows(draft, selection.routes, shared, ask, identity_check=lambda rows:
+                                 selection.route_coverage.check_distinct_fields(route, rows, d))
+            self.assertEqual({'rack'}, ask.call_args_list[-2].args[1]['properties'].keys())
+            if verdict == 'exact':
+                self.assertEqual({'queue': 'queue-red'}, shared)
+                self.assertEqual([{'rack': name, 'queue': 'queue-red'} for name in ('rack-one', 'rack-two')], result[1])
+            else:
+                self.assertIsNone(result)
+                self.assertEqual({}, shared)
 
     def test_missing_route_swapped_records_or_fabricated_cells_cannot_be_authorized(self):
         for replies in ([{**self.layout, "ordinary": ["route2", "DELIVER"]}],

@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import uuid
@@ -93,14 +94,14 @@ def probe(artifact, evidence):
         # Test repositories contain no secrets; the Jenkins image runs as its unprivileged user.
         for path in root.rglob('*'):
             path.chmod(0o755 if path.is_dir() else 0o644)
-        command('docker', 'run', '-d', '--name', name, '--network=none', '--memory=2g', '--cpus=2',
-                '--cap-drop=ALL', '--security-opt=no-new-privileges',
-                '-e', 'GIT_CONFIG_NOSYSTEM=1', '-e', 'GIT_ALLOW_PROTOCOL=file',
-                '-e', 'GIT_CONFIG_COUNT=1', '-e', 'GIT_CONFIG_KEY_0=safe.directory', '-e', 'GIT_CONFIG_VALUE_0=*',
-                '-v', f'{root}:/fixture:ro', '-v', f'{evidence}:/evidence:rw',
-                '-v', f'{ROOT}/conformance/jenkins-regression/run.groovy:/usr/share/jenkins/ref/init.groovy.d/regression.groovy:ro',
-                'flow-jenkins-regression:local')
         try:
+            command('docker', 'run', '-d', '--name', name, '--network=none', '--memory=2g', '--cpus=2',
+                    '--cap-drop=ALL', '--security-opt=no-new-privileges',
+                    '-e', 'GIT_CONFIG_NOSYSTEM=1', '-e', 'GIT_ALLOW_PROTOCOL=file',
+                    '-e', 'GIT_CONFIG_COUNT=1', '-e', 'GIT_CONFIG_KEY_0=safe.directory', '-e', 'GIT_CONFIG_VALUE_0=*',
+                    '-v', f'{root}:/fixture:ro', '-v', f'{evidence}:/evidence:rw',
+                    '-v', f'{ROOT}/conformance/jenkins-regression/run.groovy:/usr/share/jenkins/ref/init.groovy.d/regression.groovy:ro',
+                    'flow-jenkins-regression:local')
             deadline = time.monotonic() + 1200
             while not (evidence / 'runtime.json').exists():
                 require(time.monotonic() < deadline, 'Jenkins runtime timed out')
@@ -109,10 +110,21 @@ def probe(artifact, evidence):
             observed = json.loads((evidence / 'runtime.json').read_bytes())
             return assess(artifact, observed)
         finally:
+            active_error = sys.exception()
+            cleanup_errors = []
             try:
                 (evidence / 'controller.log').write_bytes(command('docker', 'logs', name))
-            finally:
+            except (OSError, subprocess.SubprocessError) as error:
+                cleanup_errors.append(error)
+            try:
                 command('docker', 'rm', '-f', name)
+            except (OSError, subprocess.SubprocessError) as error:
+                cleanup_errors.append(error)
+            if active_error is not None:
+                for error in cleanup_errors:
+                    active_error.add_note('Jenkins probe cleanup: ' + str(error))
+            elif cleanup_errors:
+                raise cleanup_errors[-1]
 
 
 if __name__ == '__main__':

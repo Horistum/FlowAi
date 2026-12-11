@@ -4,6 +4,7 @@ import sys
 import unittest
 from unittest.mock import patch
 import tempfile
+import subprocess
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from authoring_host.contracts import HostError, digest
@@ -62,3 +63,23 @@ class JenkinsRegressionProbeTests(unittest.TestCase):
                     self.assertRaisesRegex(HostError, 'empty evidence directory'):
                 probe(b'pipeline', directory)
             command.assert_not_called()
+
+    def test_a_launch_timeout_still_retires_the_container_and_preserves_the_original_error(self):
+        for cleanup_fails in (False, True):
+            with self.subTest(cleanup_fails=cleanup_fails), tempfile.TemporaryDirectory() as directory:
+                failure = subprocess.TimeoutExpired(['docker', 'run'], 60)
+                def execute(*args, **kwargs):
+                    if args[:2] == ('docker', 'run'):
+                        raise failure
+                    if cleanup_fails and args[:2] in (('docker', 'logs'), ('docker', 'rm')):
+                        raise subprocess.CalledProcessError(1, args)
+                    return b''
+                with patch('probe_jenkins_output.shutil.which', return_value='/usr/bin/docker'), \
+                        patch('probe_jenkins_output.prepare'), \
+                        patch('probe_jenkins_output.command', side_effect=execute) as command, \
+                        self.assertRaises(subprocess.TimeoutExpired) as observed:
+                    probe(b'pipeline', directory)
+                self.assertIs(failure, observed.exception)
+                self.assertEqual(1, sum(call.args[:2] == ('docker', 'rm') for call in command.call_args_list))
+                if cleanup_fails:
+                    self.assertEqual(2, len(observed.exception.__notes__))

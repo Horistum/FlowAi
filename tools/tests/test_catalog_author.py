@@ -58,7 +58,8 @@ class CatalogAuthorTests(unittest.TestCase):
         scope = dict(SCOPE, **{'bounded retry': 'c2', 'failure-only work': 'c3', ControlSelection.iteration: 'c1'})
         region = {'retry_c2': {'work': 'SAMPLE', 'workClause': 'c2', 'onExhaustion': 'DELIVER',
                                'exhaustionClause': 'c3', 'afterHandling': 'propagate'}}
-        replies = [scope, region, {'requested': True}, {'resource': 'node-blue'},
+        replies = [scope, region, {'handler': 'After exhaustion deliver to observer and keep the result failed.'},
+                   {'action': 'DELIVER'}, {'resource': 'node-blue'},
                    {'destination': 'observer', 'content': None},
                    {'c1': 'satisfied', 'c2': 'satisfied', 'c3': 'satisfied'}]
         model = Model(list(map(json.dumps, replies)), selected=('SAMPLE',))
@@ -389,7 +390,10 @@ class CatalogAuthorTests(unittest.TestCase):
             self.assertEqual(expected, ControlSelection.resolve_controls(packet, clauses, dialogue, selection, decide)["controls"])
         dialogue.predicates["native.measure"] = ["valid"]
         selection.bindings = {"native.measure"}
-        self.assertEqual([key], ControlSelection.resolve_controls(packet, clauses, dialogue, selection, None)["controls"])
+        # A Boolean output's availability does not turn success sequencing into a data condition.
+        for meaning, expected in (("previous operation succeeded", []), ("value returned by an operation", [key])):
+            self.assertEqual(expected, ControlSelection.resolve_controls(packet, clauses, dialogue, selection,
+                             lambda *_: {"condition": meaning})["controls"])
 
     def test_approval_alone_does_not_require_manually_launching_the_entire_workflow(self):
         dialogue = StagedDialogue(inputs())
