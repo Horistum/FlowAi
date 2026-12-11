@@ -125,7 +125,7 @@ validation is the preferred place for iterative failures before publication.
 
 ## Budgets and evidence
 
-Full-validation jobs have a 55-minute ceiling each. The combined JVM regression,
+Full-validation jobs have a 75-minute ceiling each. The combined JVM regression,
 conformance and installed-host/local-runtime proofs exceeded the former 25-minute
 ceiling on a slower runner after all JVM tests and conformance checks had passed.
 Installed-host output is unbuffered so each completed proof remains visible.
@@ -144,9 +144,18 @@ the exact head finished in 44 minutes and the merge candidate reached the 45-min
 limit during the installed-host proofs. The worker and planning step took under
 seven minutes on both runners, compared with five to six and a half minutes in
 [PR #277](https://github.com/Horistum/FlowAi/actions/runs/44524790008).
-Both full jobs now allow ten more minutes for runner variation. The cost policy
-regression pins their common ceiling. The individual compiler and worker process
-limits still apply.
+That change added ten minutes for runner variation.
+
+In [PR #287's validation run](https://github.com/Horistum/FlowAi/actions/runs/48816964219),
+the merge candidate completed in about 40 minutes, while the exact-head job reached
+the 55-minute ceiling during the final installed-host precondition proof. Completed
+checks passed and the slower runner continued producing successful observations
+until cancellation. The same 36-run host corpus took 10.6 and 15.4 minutes on the
+two runners. Both full jobs therefore allow 75 minutes, including the complete
+installed-host proofs and evidence uploads. This changes the overall job budget;
+test commands, behavioral assertions, exact-revision guards and the individual compiler and
+worker process limits are retained. The cost policy regression pins the common
+ceiling.
 These are separate bounded responsibilities, not a longer limit for one
 repeated-build job. Failure logs and all module JUnit reports are uploaded by
 the original full-validation jobs; `flow-isolation-<label>` artifacts own the
