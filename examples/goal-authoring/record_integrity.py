@@ -3,8 +3,6 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 import re
 
-from operation_graph import Call, Region, substitute
-
 
 @dataclass(frozen=True)
 class Occurrence:
@@ -112,47 +110,3 @@ def reconcile_records(matches, arguments, expected, layout=None):
             raise ValueError("The workflow changed source record membership or field associations.")
 
     return actual
-
-
-def check_record_program(program, workflows, rows, dialogue):
-    """Match the independently bound record expressions in actual execution order.
-
-    Route association and membership have already been checked. Use the resulting
-    row order for portable steps too, without relying on generated operation IDs.
-    """
-    if not program:
-        return
-
-    def check_group(expected, actual, row):
-        if len(expected) != len(actual):
-            raise ValueError("Changed the number of operations in a record.")
-        for item, node in zip(expected, actual, strict=True):
-            if isinstance(item, Region):
-                if item.failure:
-                    if node["kind"] != "attempt" or node["disposition"] != item.disposition:
-                        raise ValueError("Changed the outcome of a record.")
-                    check_group(item.failure, node["onFailure"], row)
-                    check_group(item.body, node["body"], row)
-                else:
-                    if node["kind"] != "retry" or (node["maxAttempts"], node["delaySeconds"]) != item.retry:
-                        raise ValueError("Changed the retry boundary of a record.")
-                    check_group(item.body, node["body"], row)
-                continue
-            if not isinstance(item, Call) or node["kind"] != "operation":
-                raise ValueError("Unexpected record operation.")
-            choice = dialogue.choices[item.label]
-            if (node.get("uses") != choice.selector.get("uses") or
-                    node["capability"] != choice.selector["capability"]):
-                raise ValueError("Changed the selected operation for a record.")
-            if item.system is None:
-                expected_inputs = {field: dialogue.argument_value(choice, field, substitute(value, row))
-                                   for field, value in item.arguments.items()}
-                if node["params"] != expected_inputs:
-                    raise ValueError("The operation must use its own record's input values.")
-
-    if len(workflows) != 1 or len(workflows[0]["body"]) != len(rows) * len(program):
-        raise ValueError("Expected one complete procedure per source record.")
-    body = workflows[0]["body"]
-    for index, row in enumerate(rows):
-        offset = index * len(program)
-        check_group(program, body[offset:offset + len(program)], row)

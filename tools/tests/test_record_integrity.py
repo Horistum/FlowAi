@@ -101,6 +101,7 @@ class RecordIntegrityTests(unittest.TestCase):
         blocks = [Region((call("route1", name),), (call("route2", name),), "recover", (3, 5))
                   for name in ("ax", "bx")]
         intent = compile_operations(draft, blocks, manual=True)["normalizedIntent"]
+        selection.pin_program(tuple(blocks[:1]), selected)
         selection.check(intent, selected)
         self.assertIn("triggers", intent)
         first, second = intent["workflows"][0]["body"]

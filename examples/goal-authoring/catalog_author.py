@@ -4,7 +4,7 @@ import re
 from dataclasses import replace
 
 from operations_profile import record
-from operation_graph import compile_operations
+from operation_graph import check_program, compile_operations
 from source_sequence import check_instruction_order, instruction_order, source_sequence
 from source_actions import failure_action_phrase
 from record_inputs import prepare_records
@@ -146,6 +146,8 @@ class RequestedOperations:
         self.dialogue = dialogue
         self.routes = source_requests(dialogue, ClauseSelection(dialogue).clauses.values())
         self.route_coverage = RouteCoverage(self.routes)
+        self.expected_program = None
+        self.confirmed_operations = set()
         self.labels = {name: name for name in self.catalog}
         words = set(re.findall(r"[^\W_]+", "\n".join(dialogue.arguments.texts).casefold()))
         semantic_names = {name.casefold() for name in self.catalog}
@@ -224,11 +226,19 @@ class RequestedOperations:
             "approval. Classify just the supplied sentence.", goal=sentence)
         return schema, messages
 
-    def check(self, intent, selected):
+    def pin_program(self, program, operations):
+        if self.expected_program is not None and self.expected_program != program:
+            raise ValueError("A repair cannot replace the original source outline.")
+        self.expected_program = program
+        self.confirmed_operations = set(operations)
+
+    def check(self, intent, selected, *, final=True):
         calls = list(occurrences(intent))
         nodes = [call.node for call in calls]
         systems = {row["name"]: row.get("config", {}) for row in intent.get("systems", [])}
-        self.route_coverage.check(calls, systems, self.dialogue, intent["workflows"])
+        rows = self.route_coverage.check(calls, systems, self.dialogue)
+        if final:
+            check_program(self.expected_program, intent["workflows"], rows, self.dialogue)
         seen = {node["capability"] for node in nodes}
         wanted = {self.dialogue.choices[name].selector["uses"] for name in self.bindings}
         missing = wanted - {node.get("uses") for node in nodes}
@@ -338,9 +348,15 @@ class ControlSelection:
 
     @classmethod
     def project(cls, draft, roles, packet):
-        if (not isinstance(packet, dict) or packet.keys() != {"controls"} or not isinstance(packet["controls"], list)
+        if (not isinstance(packet, dict) or not {"controls"} <= packet.keys() <= {"controls", "failureAction"}
+                or not isinstance(packet["controls"], list)
                 or any(name not in (*cls.controls, cls.iteration) for name in packet["controls"])):
             raise ValueError("Invalid source control selection.")
+        if "failureAction" in packet:
+            action = packet["failureAction"]
+            if ("failure-only work" not in packet["controls"] or not isinstance(action, str)
+                    or not action.strip() or action not in draft.dialogue.inputs["request"]["userText"]):
+                raise ValueError("Invalid source action evidence.")
         narrowed = catalog_draft(draft.dialogue)
         narrowed.choices = dict(draft.choices)
         if roles:
@@ -608,13 +624,14 @@ def catalog_completion(llm, payload, output_tokens):
 
         review_grammar = LlamaGrammar.from_json_schema(json.dumps(review.schema()), verbose=False)
         def checked(proposal, operations):
-            selection.check(proposal["normalizedIntent"], operations)
             ControlSelection.check(proposal["normalizedIntent"], scope)
             review_source_operands(dialogue, proposal["normalizedIntent"], review.clauses, structured)
             review_literal_assignments(dialogue, proposal["normalizedIntent"])
             review_expected_states(draft, review.clauses, proposal, structured)
             check_instruction_order(draft, proposal["normalizedIntent"], commands, structured,
                                     clauses=review.clauses, confirmed=confirmed_gates)
+            # Operand and policy reviews can modify the plan. Validate the final materialized values.
+            selection.check(proposal["normalizedIntent"], operations)
             verdict = ask(review.messages(proposal["normalizedIntent"]), 32 + 70 * len(review.clauses), phase="source review", grammar=review_grammar)
             issues = review.corrections(json.loads(verdict))
             if issues:
@@ -655,6 +672,8 @@ def catalog_completion(llm, payload, output_tokens):
             return dialogue.clarification([error.question]), usage, request_id
         except ValueError as error:
             compact_error = str(error)
+        if selection.confirmed_operations:
+            selected = selection.confirmed_operations
         if "for each record" in selection.route_coverage.selected.values():
             try:
                 if coverage.expected_rows is None and prepare_records(draft, coverage, structured) is None:
@@ -701,7 +720,7 @@ def catalog_completion(llm, payload, output_tokens):
                     if decision not in ({"decision": "essential information missing"}, {"decision": "unsupported operation"}):
                         raise ValueError("Invalid source decision about the missing information.")
                     return proposal, usage, request_id
-                selection.check(proposal["normalizedIntent"], selected)
+                selection.check(proposal["normalizedIntent"], selected, final=False)
                 scoped = None
                 if len(review.clauses) > 1 and needs_source_binding(layout["plan"], layout["fields"], optional):
                     scoped = bind_source_slots(draft, layout["plan"], review.clauses, structured, known_clauses=confirmed_gates)

@@ -120,11 +120,19 @@ retain its bounds. A failure handler runs outside that retry. The same decoder c
 steps, retry groups, failure handling and per-record work. The previous dedicated retry and record
 procedure generators have been removed. The HTTP reader still interprets service declarations and the
 quantity reader recognizes explicit retry totals. Both supply evidence to the shared decoder.
+The decoder can request just the missing facts, such as the order of row operations or the clauses
+attached to a known retry policy. These answers pass through the same block validation and lowering.
+An accepted retry or record outline stays fixed through argument repairs. An additional operation
+outside the reviewed region, a moved handler or a changed continuation policy invalidates the plan.
 
 A general sketch can express additional structures, including Boolean branches. Both paths use the
 same control and input checks before independent source review. Approval wording does not implicitly
 consume an earlier result. A confirmed single-command instruction with a direct identifier can supply
 the catalog's canonical input even when the first proposal omitted it. Conflicting bindings require repair.
+For compound instructions with a shared named object and multiple descriptions of returned values,
+the provider can request field and producer pairs from the visible output inventory. Only compatible
+earlier results are eligible. Separate approval steps remain ordering prerequisites. If the source
+does not establish the shared form, ordinary argument binding and whole-request review still apply.
 
 ## Record membership and ownership
 

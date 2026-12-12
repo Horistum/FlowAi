@@ -4,6 +4,7 @@ import json
 import re
 
 from operations_profile import GroundedArguments, record
+from source_slots import shared_result_inputs
 from source_result_roles import review_literal_roles, review_result_roles
 
 
@@ -156,9 +157,13 @@ def bind_anchored_arguments(draft, plan, ask):
     inputs = draft.dialogue.inputs
     context = draft.dialogue.arguments.context
     focused = operand_instructions(plan, ask)
+    for slot in plan.slots.values():
+        slot.choice = choices[tuple(sorted(slot.choice.selector.items()))]
+    fields.update(shared_result_inputs(plan, ask))
     for key, slot in plan.slots.items():
-        choice = choices[tuple(sorted(slot.choice.selector.items()))]
-        slot.choice = choice
+        if key in fields:
+            continue
+        choice = slot.choice
         if key in focused:
             slot = replace(slot, evidence=focused[key])
         # The schema for this occurrence contains its own literals and visible results only.

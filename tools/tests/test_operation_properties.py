@@ -172,9 +172,88 @@ class OperationProperties(unittest.TestCase):
             sketch = ('v = REBUILD(item="node-77", target="node-77", snapshot="seed-99")\n'
                       f'ASSESS(asset="node-77", zone="node-77", predicate={predicate})')
             intent = catalog_draft(d).read(sketch)["normalizedIntent"]
-            ask = Mock(return_value={"phrase": None})
+            ask = Mock(return_value={"clause": None})
             review_source_operands(d, intent, {"c1": text}, ask)
             first, second = intent["workflows"][0]["body"]
             self.assertEqual({"item": "node-77", "snapshot": "seed-99"}, first["params"])
             self.assertEqual({"asset": "node-77"}, second["params"])
             self.assertEqual([first["id"]], second["requires"])
+
+    def test_several_returned_values_are_bound_by_role_and_visible_occurrence(self):
+        from operation_graph import Call, compile_operations, operation_plan
+        from source_slots import bind_source_slots
+
+        data = inputs()
+        data["input"]["capabilityCatalog"] = [
+            capability("MILL", ["stock"]), capability("ALLOW", [], lowering="approval-gate"),
+            dict(capability("SHAPE", ["piece"]), optionalParams=["pattern", "target"]),
+            dict(capability("WEIGH", []), optionalParams=["asset", "thing", "baseline", "area"],
+                 authoringAliases={"asset": ["thing"]})]
+        first = "Mill sample-731."
+        second = ("With clearance, shape tile-47 with the pattern generated earlier "
+                  "and weigh the piece against the mass returned by shaping.")
+        data["input"]["request"]["userText"] = first + " " + second
+        d = StagedDialogue(data)
+        draft = catalog_draft(d)
+        calls = [Call("MILL", first), Call("ALLOW", second), Call("SHAPE", second), Call("WEIGH", second)]
+        links = {"s3": "pattern from s1", "s4": "baseline from s3"}
+        bound = compile_operations(draft, calls, ask=Mock(side_effect=[links, {"stock": "sample-731"}]))
+        plan, _, _ = operation_plan(draft, calls)
+        rebound = bind_source_slots(draft, plan, {"c1": first, "c2": second},
+                                   Mock(side_effect=[links, {"s1": {"stock": "sample-731"}}, {"s2": {}}]))
+        self.assertEqual(bound, rebound)
+        materialized = bound["normalizedIntent"]["workflows"][0]["body"]
+        self.assertEqual({"piece": "tile-47", "pattern": "ref:s1"}, materialized[2]["params"])
+        self.assertEqual(["s2", "s1"], materialized[2]["requires"])
+        self.assertEqual({"asset": "tile-47", "baseline": "ref:s3"}, materialized[3]["params"])
+        for bad in ("pattern from s2", "pattern from s4", "piece from s1", "stock from s1"):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "visible"):
+                compile_operations(draft, calls, ask=Mock(return_value=dict(links, s3=bad)))
+
+    def test_duration_must_be_unquoted_unambiguous_and_not_an_explicit_target(self):
+        for phrase, target in (("for PT7H", False), ("for P3W", False), ('for "P3W"', True),
+                               ("for target P3W", True), ("for PT", True), ("for P0D2", True)):
+            data = inputs()
+            data["input"]["capabilityCatalog"] = [
+                dict(capability("BUFFER", ["item"]), optionalParams=["target", "duration"])]
+            text = "Buffer unit-18 " + phrase + "."
+            data["input"]["request"]["userText"] = text
+            d = StagedDialogue(data)
+            value = phrase.split()[-1].strip('"')
+            intent = catalog_draft(d).read(f'BUFFER(item="unit-18", target="{value}")')["normalizedIntent"]
+            review_source_operands(d, intent, {"c1": text}, Mock())
+            expected = {"item": "unit-18", ("target" if target else "duration"): value}
+            self.assertEqual(expected, intent["workflows"][0]["body"][0]["params"])
+
+    def test_action_evidence_survives_projection_without_becoming_a_control(self):
+        from catalog_author import ControlSelection
+        data = inputs()
+        text = "On failure deliver to observer."
+        data["input"]["request"]["userText"] += " " + text
+        draft = catalog_draft(StagedDialogue(data))
+        scope = {"controls": ["failure-only work"], "failureAction": "deliver to observer"}
+        projected = ControlSelection.project(draft, {}, scope)
+        self.assertEqual({"failureHandler"}, projected.controls)
+        for mutation in (dict(scope, failureAction="invented text"), dict(scope, controls=[]),
+                         dict(scope, unknownAction=text)):
+            with self.assertRaises(ValueError):
+                ControlSelection.project(draft, {}, mutation)
+
+    def test_misplaced_recipient_is_not_treated_as_a_message(self):
+        from source_sequence import check_instruction_order
+        data = inputs()
+        data["input"]["capabilityCatalog"] = [
+            dict(capability("PAGE", []), optionalParams=["subject", "to", "channel"], category="communication"),
+            dict(capability("SORT", []), optionalParams=["bin", "item"], authoringAliases={"bin": ["item"]}),
+            capability("CLEAR", [], lowering="approval-gate")]
+        clauses = {"c1": "Sort bin-834.", "c2": "Page support-67.", "c3": "Request permission."}
+        data["input"]["request"]["userText"] = " ".join(clauses.values())
+        draft = catalog_draft(StagedDialogue(data))
+        intent = draft.read('SORT()\nPAGE(subject="support-67")\nCLEAR()')["normalizedIntent"]
+        roles = Mock(side_effect=[{"operation": "SORT"}, {"operation": "PAGE"}])
+        check_instruction_order(draft, intent, (), roles, clauses=clauses, confirmed={"CLEAR": "c3"})
+        self.assertEqual([{"bin": "bin-834"}, {"to": "support-67"}, {}],
+                         [step["params"] for step in intent["workflows"][0]["body"]])
+        repeated = Mock(return_value={"operation": "PAGE"})
+        with self.assertRaisesRegex(ValueError, "remaining source"):
+            check_instruction_order(draft, intent, (), repeated, clauses=clauses, confirmed={"CLEAR": "c3"})

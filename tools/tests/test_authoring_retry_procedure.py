@@ -23,8 +23,15 @@ class RetryProcedureTests(unittest.TestCase):
             for work, failure, outcome in (("c1", "c2", "propagate"), ("c3", "c4", "recover"))]}
 
     def compile(self, selected, ask):
+        # Mark the narrow policy question unresolved to exercise the general multi-step decoder.
+        def full(messages, schema, limit, phase):
+            if phase == "policy anchors":
+                return {name: {"work": "SAMPLE", "workClause": "unresolved", "onExhaustion": "DELIVER",
+                               "exhaustionClause": "unresolved", "afterHandling": "propagate"}
+                        for name in self.draft.source_retries}
+            return ask(messages, schema, limit, phase)
         return source_sequence(self.draft, RequestedOperations(self.draft.dialogue), selected, self.clauses,
-                               False, ask, protected=True, policies=self.draft.source_retries)
+                               False, full, protected=True, policies=self.draft.source_retries)
 
     def test_handler_missing_from_first_inventory_requires_its_own_source_evidence(self):
         model = Mock(side_effect=[self.regions, {"handler": self.clauses["c2"]}, {"action": "DELIVER"},
@@ -62,3 +69,48 @@ class RetryProcedureTests(unittest.TestCase):
         model = Mock(side_effect=[self.regions, {"resource": "south-3"}])
         with self.assertRaises(ValueError):
             self.compile({"SAMPLE", "DELIVER"}, model)
+
+    def test_partial_retry_and_exhaustion_share_one_graph_and_survive_repair(self):
+        data = inputs()
+        data["input"]["request"]["userText"] = (
+            "Sample north-8. Try at most 5 times, 6 seconds apart. After exhaustion deliver to amber.")
+        draft = catalog_draft(StagedDialogue(data))
+        clauses = ClauseSelection(draft.dialogue).clauses
+        selection = RequestedOperations(draft.dialogue)
+        selected = selection.read({"operations": ["SAMPLE", "DELIVER"]})
+        anchors = {"retry_c2": {"work": "SAMPLE", "workClause": "c1", "onExhaustion": "DELIVER",
+                                "exhaustionClause": "c3", "afterHandling": "propagate"}}
+        model = Mock(side_effect=[anchors, {"resource": "north-8"}, {"destination": "amber", "content": None}])
+        proposal, observed = source_sequence(draft, selection, selected, clauses, False, model,
+                                             protected=True, policies=draft.source_retries)
+        schema = model.call_args_list[0].args[1]["properties"]["retry_c2"]["properties"]
+        self.assertNotIn("c2", schema["workClause"]["enum"])
+        selection.check(proposal["normalizedIntent"], observed)
+        valid = ('try:\n    with retry(attempts=5, delay=6):\n        SAMPLE("north-8")\n'
+                 'except Failure:\n    DELIVER("amber")\n    raise')
+        selection.check(draft.read(valid)["normalizedIntent"], selected)
+        for mutation in ('SAMPLE("north-8")\n' + valid, valid.replace("delay=6", "delay=3"),
+                         valid.removesuffix("\n    raise"), valid.replace("        SAMPLE", '        SAMPLE("north-8")\n        SAMPLE')):
+            with self.subTest(mutation=mutation), self.assertRaises(ValueError):
+                selection.check(draft.read(mutation)["normalizedIntent"], selected)
+
+    def test_one_policy_can_repeat_multiple_operations_but_not_the_following_action(self):
+        data = inputs()
+        data["input"]["request"]["userText"] = (
+            "Sample first-2. Sample second-3. Try at most 3 times, 9 seconds apart. Deliver to blue-2.")
+        draft = catalog_draft(StagedDialogue(data))
+        selection = RequestedOperations(draft.dialogue)
+        selected = selection.read({"operations": ["SAMPLE", "DELIVER"]})
+        outline = {"ordinary": [{"operation": operation, "clause": clause, "policy": policy}
+                                for operation, clause, policy in (("SAMPLE", "c1", "retry_c3"),
+                                                                ("SAMPLE", "c2", "retry_c3"),
+                                                                ("DELIVER", "c4", "once"))]}
+        model = Mock(side_effect=[outline, {"resource": "first-2"}, {"resource": "second-3"},
+                                  {"destination": "blue-2", "content": None}])
+        proposal, observed = source_sequence(draft, selection, selected, ClauseSelection(draft.dialogue).clauses,
+                                             False, model, protected=False, policies=draft.source_retries)
+        selection.check(proposal["normalizedIntent"], observed)
+        retry, after = proposal["normalizedIntent"]["workflows"][0]["body"]
+        self.assertEqual(["first-2", "second-3"], [node["params"]["resource"] for node in retry["body"]])
+        self.assertEqual({"destination": "blue-2"}, after["params"])
+        self.assertEqual((3, 9), (retry["maxAttempts"], retry["delaySeconds"]))

@@ -136,3 +136,50 @@ def supported_handlers(draft, handlers, selected, observed, ask, *, reviewed=Non
         if capability not in evidence or not evidence <= observed:
             return False
     return True
+
+
+def check_program(program, workflows, rows, dialogue):
+    """Keep control regions and row expressions intact across sketch repairs.
+
+    Route association and membership have already been checked. Use the resulting
+    row order for portable steps too, without relying on generated operation IDs.
+    """
+    if not program:
+        return
+    if rows is None:
+        rows = (None,)  # A non-iterated source outline is executed once.
+
+    def check_group(expected, actual, row):
+        if len(expected) != len(actual):
+            raise ValueError("Changed the number of source operations.")
+        for item, node in zip(expected, actual, strict=True):
+            if isinstance(item, Region):
+                if item.failure:
+                    if node["kind"] != "attempt" or node["disposition"] != item.disposition:
+                        raise ValueError("Changed the source failure boundary or disposition.")
+                    check_group(item.failure, node["onFailure"], row)
+                    body = (Region(item.body, retry=item.retry),) if item.retry else item.body
+                    check_group(body, node["body"], row)
+                else:
+                    if node["kind"] != "retry" or (node["maxAttempts"], node["delaySeconds"]) != item.retry:
+                        raise ValueError("Changed the source retry boundary or policy.")
+                    check_group(item.body, node["body"], row)
+                continue
+            if not isinstance(item, Call) or node["kind"] != "operation":
+                raise ValueError("Unexpected operation in the source outline.")
+            choice = dialogue.choices[item.label]
+            if (node.get("uses") != choice.selector.get("uses") or
+                    node["capability"] != choice.selector["capability"]):
+                raise ValueError("Changed the selected source operation.")
+            if item.arguments is not None and item.system is None:
+                expected_inputs = {field: dialogue.argument_value(choice, field, substitute(value, row))
+                                   for field, value in item.arguments.items()}
+                if node["params"] != expected_inputs:
+                    raise ValueError("The operation must use its own record's input values.")
+
+    if len(workflows) != 1 or len(workflows[0]["body"]) != len(rows) * len(program):
+        raise ValueError("The workflow must preserve the complete source procedure.")
+    body = workflows[0]["body"]
+    for index, row in enumerate(rows):
+        offset = index * len(program)
+        check_group(program, body[offset:offset + len(program)], row)

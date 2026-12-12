@@ -6,7 +6,7 @@ import json
 import re
 from urllib.parse import urlsplit
 
-from record_integrity import check_record_program, reconcile_records
+from record_integrity import reconcile_records
 
 
 @dataclass(frozen=True)
@@ -111,7 +111,6 @@ class RouteCoverage:
         self.shared_values = {}
         self.expected_rows = None
         self.expected_layout = None
-        self.expected_program = None
 
     def schema(self):
         from operations_profile import record
@@ -132,7 +131,6 @@ class RouteCoverage:
         self.shared_values.clear()
         self.expected_rows = None
         self.expected_layout = None
-        self.expected_program = None
         self.reviewed = dict(answer)
         self.selected = {key: mode for key, mode in answer.items() if mode != "available only"}
 
@@ -195,7 +193,7 @@ class RouteCoverage:
                         all(entry.get(k) == row[k] for k in route.slots) for entry in public_rows):
                     raise UnresolvedRecordIdentity(route, left, right)
 
-    def check(self, occurrences, systems, dialogue, workflows):
+    def check(self, occurrences, systems, dialogue):
         records = {}
         methods = {}
         recognized = set()
@@ -249,10 +247,10 @@ class RouteCoverage:
                for call in occurrences):
             raise ValueError("An installed service call does not match a reviewed route.")
         rows = reconcile_records(records, dialogue.arguments, self.expected_rows, self.expected_layout)
-        check_record_program(self.expected_program, workflows, rows, dialogue)
         # Normalize only catalog calls matched to a declared verb, service and path.
         for params, method in methods.values():
             params["method"] = method
+        return rows
 
 
 def grounded_request_path(routes, binding, method, config, value, arguments):

@@ -25,9 +25,7 @@ class RecordProcedureTests(unittest.TestCase):
         self.selection = RequestedOperations(session)
         self.chosen = self.selection.read({"operations": ["route1", "route2", "DELIVER"]})
         self.selection.route_coverage.read({"route1": "for each record", "route2": "for each record"})
-        self.layout = {"ordinary": [{"operation": name, "clause": "c2"} for name in ("route1", "route2")] +
-                                   [{"operation": "DELIVER", "clause": "c3"}],
-                       "onFailure": [{"operation": "DELIVER", "clause": "c3"}], "afterHandling": "recover"}
+        self.layout = {"ordinary": ["route1", "route2", "DELIVER"], "onFailure": ["DELIVER"], "disposition": "recover"}
         self.message_sources = {"destination": "c3", "heading": "c3"}
         self.rows = [{"station": "reef-9", "sensor": "43"}, {"station": "reef-3", "sensor": "77"}]
 
