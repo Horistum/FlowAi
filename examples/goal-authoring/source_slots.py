@@ -5,6 +5,7 @@ import json
 import re
 
 from operations_profile import GroundedArguments, record
+from source_control_review import walk
 from staged_profile import SlotArguments
 
 
@@ -12,11 +13,139 @@ def named_values(arguments):
     return arguments.quoted | {atom for atom in arguments.atoms if re.search(r"[0-9_./:@-]", atom)}
 
 
+# These words only trigger review. They never select an operation or a producer.
+RESULT_MENTION = re.compile(
+    r"\b(?:returned|created|produced|generated|emitted|vrácen\w*|vytvořen\w*|vygenerovan\w*|"
+    r"erzeugt\w*|zurückgegeben\w*|devuelt[oa]s?|generad[oa]s?)\b", re.I)
+
+
+def shared_result_inputs(plan, ask):
+    """Resolve competing result descriptions in a clause with one named object.
+
+    Each candidate is a pair of an installed field and a visible producer. Each
+    decision is checked before any field is committed. A richer sentence stays
+    with the ordinary argument binder.
+    """
+    dialogue = plan.dialogue
+    if dialogue.arguments.context or dialogue.inputs["userAnswers"]:
+        return {}
+    groups = {}
+    for key, slot in plan.slots.items():
+        name = slot.choice.selector["capability"]
+        if dialogue.capabilities[name].get("loweringStrategy") != "approval-gate":
+            groups.setdefault(slot.evidence, {})[key] = slot
+    bindings = {}
+    for sentence, slots in groups.items():
+        if not 2 <= len(slots) <= 8 or len(RESULT_MENTION.findall(sentence)) < 2:
+            continue
+        words = GroundedArguments({"request": {"userText": sentence, "context": {}}, "userAnswers": []})
+        identifiers = named_values(words)
+        if len(identifiers) != 1 or words.quoted:
+            continue
+        identifier, = identifiers
+        options, focus, primary = {}, {}, {}
+        for key, slot in slots.items():
+            choice = slot.choice
+            entry = dialogue.capabilities[choice.selector["capability"]]
+            aliases = entry.get("authoringAliases", {})
+            roles = set(choice.required) | set(aliases)
+            if choice.selector.get("uses") or len(roles) != 1 or not roles <= choice.fields.keys():
+                break
+            primary[key], = roles
+            extra = choice.fields.keys() - roles - {alias for names in aliases.values() for alias in names}
+            options[key] = {field + " from " + ref: (field, ref)
+                            for field in sorted(extra) for ref in plan.sources(slot, field)}
+            if not options[key]:
+                break
+            focus[key] = {"operation": choice.selector["capability"], "definition": entry["description"],
+                          "objectField": primary[key], "choices": [*options[key], "unresolved"],
+                          "availableResults": {
+                              ref: plan.slots[ref.partition(".")[0]].choice.selector for ref in slot.sources}}
+        else:
+            prompt = ("Which earlier value is consumed in addition to the named object in each operation? "
+                      "Choose the specific receiving field and producer. A result description is not a literal. "
+                      "Use unresolved unless each operation acts on the same supplied object and takes exactly "
+                      "one additional result. Select unresolved for any further supplied inputs.")
+            packet = {"instruction": sentence, "object": identifier, "consumers": focus,
+                      "output": "Map each consumer ID to one exact choice from that consumer's list."}
+            schema = record({k: {"enum": [*choices, "unresolved"]} for k, choices in options.items()})
+            decisions = ask(dialogue.conversation(prompt, goal=json.dumps(packet, ensure_ascii=False)),
+                            schema, 32 + 24 * len(slots), "shared result inputs")
+            if not isinstance(decisions, dict) or decisions.keys() != options.keys():
+                raise ValueError("Incomplete compound result decisions.")
+            if any(not isinstance(value, str) or value not in {*options[k], "unresolved"}
+                   for k, value in decisions.items()):
+                raise ValueError("An input needs a compatible visible source result.")
+            if "unresolved" in decisions.values():
+                continue
+            for key, decision in decisions.items():
+                field, ref = options[key][decision]
+                bindings[key] = {primary[key]: {"quote": identifier}, field: {"from": ref}}
+    return bindings
+
+
+def review_result_descriptions(layout, proposal, clauses, ask):
+    """Catch source descriptions that survived literal or localization review.
+
+    Use a shared object as an independent anchor when the sketch has no clause
+    annotations. Only replace the affected calls. Preserve unrelated reviews,
+    bindings and the original visibility graph.
+    """
+    original = layout["plan"]
+    dialogue = original.dialogue
+    sentences = [s for s in clauses.values() if len(RESULT_MENTION.findall(s)) >= 2]
+    if (not sentences or dialogue.arguments.context or dialogue.inputs["userAnswers"]
+            or any(slot.choice.selector.get("uses") for slot in original.slots.values())):
+        return
+    nodes = {node["id"]: node for flow in proposal["normalizedIntent"]["workflows"]
+             for node in walk(flow["body"]) if node["kind"] == "operation"}
+    if nodes.keys() != original.slots.keys():
+        raise ValueError("Result review requires the original operation occurrences.")
+    plan = copy(original)
+    plan.slots = {key: replace(slot, evidence="") for key, slot in original.slots.items()}
+    for sentence in sentences:
+        words = GroundedArguments({"request": {"userText": sentence, "context": {}}, "userAnswers": []})
+        identifiers = named_values(words)
+        if len(identifiers) != 1 or words.quoted:
+            continue
+        identifier, = identifiers
+        consumers, descriptions = [], []
+        for key, slot in plan.slots.items():
+            entry = dialogue.capabilities[slot.choice.selector["capability"]]
+            primary = set(slot.choice.required) | set(entry.get("authoringAliases", {}))
+            params = nodes[key]["params"]
+            if not any(params.get(role) == identifier for role in primary):
+                continue
+            consumers.append(key)
+            descriptions.extend(value for field, value in params.items()
+                                if field not in primary and isinstance(value, str) and " " in value
+                                and value in sentence and RESULT_MENTION.search(value))
+        if len(consumers) < 2 or not descriptions:
+            continue
+        for key in consumers:
+            if plan.slots[key].evidence:
+                raise ValueError("Ambiguous instruction for a returned value.")
+            plan.slots[key].evidence = sentence
+    expected = {key for key, slot in plan.slots.items() if slot.evidence}
+    if not expected:
+        return
+    reviewed = shared_result_inputs(plan, ask)
+    if reviewed.keys() != expected:
+        raise ValueError("Resolve the returned values as references to their visible producers, not copied phrases.")
+    rebuilt = plan.reply(layout["fields"] | reviewed)["normalizedIntent"]
+    checked = {node["id"]: node for flow in rebuilt["workflows"]
+               for node in walk(flow["body"]) if node["kind"] == "operation" and node["id"] in reviewed}
+    for key in reviewed:
+        nodes[key].update(checked[key])
+
+
 def needs_source_binding(plan, fields, optional):
     if not 2 <= len(plan.slots) <= 8 or any(slot.choice.selector.get("uses") for slot in plan.slots.values()):
         return False
     if any("sourceTerm" in value or "context" in value for args in fields.values() for value in args.values()):
         return False
+    if len(RESULT_MENTION.findall(plan.dialogue.inputs["request"]["userText"])) >= 2:
+        return True
     roles = {}
     for args in fields.values():
         for field, value in args.items():
@@ -42,7 +171,8 @@ def result_inputs(plan, key, ask):
     if not options:
         raise ValueError(f"{key} requests a result but has no compatible visible producer.")
     schema = record({ref: {"enum": [*fields, "unused"]} for ref, fields in options.items()})
-    producers = {ref: plan.slots[ref.partition(".")[0]].choice.selector["capability"] for ref in options}
+    producers = {ref: {"operation": plan.slots[ref.partition(".")[0]].choice.selector["capability"],
+                       "instruction": plan.slots[ref.partition(".")[0]].evidence} for ref in options}
     prompt = ("Which visible producer supplies the requested data? For each producer choose the receiving input "
               "or unused. Distinguish the object being operated on from an expected state or condition. "
               "A step that merely precedes another does not supply data. "
@@ -126,8 +256,17 @@ def bind_source_slots(draft, layout, clauses, ask, *, known_clauses=None):
     choices = {tuple(sorted(choice.selector.items())): choice for choice in draft.choices.values()}
     plan.slots = {key: replace(slot, choice=choices[tuple(sorted(slot.choice.selector.items()))], evidence=evidence[key])
                   for key, slot in layout.slots.items()}
+    shared = shared_result_inputs(plan, ask)
     result_roles, result_only, literal_evidence = {}, set(), {}
     for key, slot in plan.slots.items():
+        if key in shared:
+            continue
+        name = slot.choice.selector["capability"]
+        entry = plan.dialogue.capabilities[name]
+        # An approval's optional prompt is display text. A neighbouring consumer in the
+        # same sentence cannot turn the gate into a consumer of a runtime value.
+        if entry.get("loweringStrategy") == "approval-gate" and slot.choice.fields.keys() <= {"message"}:
+            slot.sources = {}
         if not slot.sources:
             continue
         kinds = ["supplied operands", "runtime result", "both kinds of data"]
@@ -136,7 +275,8 @@ def bind_source_slots(draft, layout, clauses, ask, *, known_clauses=None):
             "as a resource, destination or object supplied directly is fixed data. After, then, on success and "
             "prerequisites express ordering only. An instruction to use the produced identity, contents or "
             "returned state requires runtime data. Choose the respective kind for this specific source instruction, "
-            "independently of other workflow operations.", goal=slot.evidence)
+            "independently of other workflow operations in this sentence. Decide only for "
+            + name + " (" + entry["description"] + ").", goal=slot.evidence)
         answer = ask(message, record({"source": {"enum": kinds}}), 32, "result source alignment")
         if not isinstance(answer, dict) or answer.keys() != {"source"} or answer["source"] not in kinds:
             raise ValueError("Invalid source decision for a workflow result.")
@@ -163,6 +303,11 @@ def bind_source_slots(draft, layout, clauses, ask, *, known_clauses=None):
     while binder.key is not None:
         key = binder.key
         slot = plan.slots[key]
+        if key in shared:
+            response = binder.store(shared[key])
+            if response is not None:
+                return response
+            continue
         if key in result_only:
             packet = {key: {"bindings": []} if slot.optional_only else {}}
         else:

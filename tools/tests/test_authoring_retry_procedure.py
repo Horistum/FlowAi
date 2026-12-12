@@ -3,8 +3,8 @@ import unittest
 from unittest.mock import Mock
 
 from test_catalog_author import inputs
-from catalog_author import catalog_draft
-from retry_procedure import retry_procedure
+from catalog_author import catalog_draft, RequestedOperations
+from source_sequence import source_sequence
 from staged_profile import ClauseSelection, StagedDialogue
 
 
@@ -17,18 +17,28 @@ class RetryProcedureTests(unittest.TestCase):
         dialogue = StagedDialogue(data)
         self.draft = catalog_draft(dialogue)
         self.clauses = ClauseSelection(dialogue).clauses
-        self.regions = {
-            "retry_c1": {"work": "SAMPLE", "workClause": "c1", "onExhaustion": "DELIVER", "exhaustionClause": "c2",
-                         "afterHandling": "propagate"},
-            "retry_c3": {"work": "SAMPLE", "workClause": "c3", "onExhaustion": "DELIVER", "exhaustionClause": "c4",
-                         "afterHandling": "recover"}}
+        self.regions = {"blocks": [
+            {"ordinary": [{"operation": "SAMPLE", "clause": work, "policy": "retry_" + work}],
+             "onFailure": [{"operation": "DELIVER", "clause": failure}], "afterHandling": outcome}
+            for work, failure, outcome in (("c1", "c2", "propagate"), ("c3", "c4", "recover"))]}
+
+    def compile(self, selected, ask):
+        # Mark the narrow policy question unresolved to exercise the general multi-step decoder.
+        def full(messages, schema, limit, phase):
+            if phase == "policy anchors":
+                return {name: {"work": "SAMPLE", "workClause": "unresolved", "onExhaustion": "DELIVER",
+                               "exhaustionClause": "unresolved", "afterHandling": "propagate"}
+                        for name in self.draft.source_retries}
+            return ask(messages, schema, limit, phase)
+        return source_sequence(self.draft, RequestedOperations(self.draft.dialogue), selected, self.clauses,
+                               False, full, protected=True, policies=self.draft.source_retries)
 
     def test_handler_missing_from_first_inventory_requires_its_own_source_evidence(self):
         model = Mock(side_effect=[self.regions, {"handler": self.clauses["c2"]}, {"action": "DELIVER"},
                                   {"handler": self.clauses["c4"]}, {"action": "DELIVER"},
                                   {"resource": "north-8"}, {"destination": "amber", "content": None},
                                   {"resource": "south-3"}, {"destination": "violet", "content": None}])
-        proposal, selected = retry_procedure(self.draft, {"SAMPLE"}, self.clauses, model)
+        proposal, selected = self.compile({"SAMPLE"}, model)
         self.assertEqual({"SAMPLE", "DELIVER"}, selected)
         regions = proposal["normalizedIntent"]["workflows"][0]["body"]
         observed = []
@@ -43,14 +53,64 @@ class RetryProcedureTests(unittest.TestCase):
                          [call.args[0][-1]["content"] for call in model.call_args_list[1:5:2]])
 
     def test_overlapping_evidence_other_controls_or_unrequested_handler_decline_the_form(self):
-        for replies in ([{"differentProcedure": True}], [self.regions, {"handler": None}],
-                        [{**self.regions, "retry_c1": {**self.regions["retry_c1"], "workClause": "unresolved"}}],
-                        [{**self.regions, "retry_c3": {**self.regions["retry_c3"], "workClause": "c1"}}],
-                        [{**self.regions, "retry_c1": {**self.regions["retry_c1"], "onExhaustion": "MISSING"}}]):
+        from copy import deepcopy
+        mutations = [[{"differentProcedure": True}], [self.regions, {"handler": None}]]
+        for index, arm, key, value in ((0, "ordinary", "clause", "unresolved"), (1, "ordinary", "clause", "c1"),
+                                       (0, "onFailure", "operation", "MISSING"), (1, "ordinary", "policy", "retry_c1"),
+                                       (0, "ordinary", "policy", "once")):
+            changed = deepcopy(self.regions)
+            changed["blocks"][index][arm][0][key] = value
+            mutations.append([changed])
+        for replies in mutations:
             with self.subTest(replies=replies):
-                self.assertIsNone(retry_procedure(self.draft, {"SAMPLE"}, self.clauses, Mock(side_effect=replies)))
+                self.assertIsNone(self.compile({"SAMPLE"}, Mock(side_effect=replies)))
 
     def test_out_of_source_resource_does_not_bind(self):
         model = Mock(side_effect=[self.regions, {"resource": "south-3"}])
         with self.assertRaises(ValueError):
-            retry_procedure(self.draft, {"SAMPLE", "DELIVER"}, self.clauses, model)
+            self.compile({"SAMPLE", "DELIVER"}, model)
+
+    def test_partial_retry_and_exhaustion_share_one_graph_and_survive_repair(self):
+        data = inputs()
+        data["input"]["request"]["userText"] = (
+            "Sample north-8. Try at most 5 times, 6 seconds apart. After exhaustion deliver to amber.")
+        draft = catalog_draft(StagedDialogue(data))
+        clauses = ClauseSelection(draft.dialogue).clauses
+        selection = RequestedOperations(draft.dialogue)
+        selected = selection.read({"operations": ["SAMPLE", "DELIVER"]})
+        anchors = {"retry_c2": {"work": "SAMPLE", "workClause": "c1", "onExhaustion": "DELIVER",
+                                "exhaustionClause": "c3", "afterHandling": "propagate"}}
+        model = Mock(side_effect=[anchors, {"resource": "north-8"}, {"destination": "amber", "content": None}])
+        proposal, observed = source_sequence(draft, selection, selected, clauses, False, model,
+                                             protected=True, policies=draft.source_retries)
+        schema = model.call_args_list[0].args[1]["properties"]["retry_c2"]["properties"]
+        self.assertNotIn("c2", schema["workClause"]["enum"])
+        selection.check(proposal["normalizedIntent"], observed)
+        valid = ('try:\n    with retry(attempts=5, delay=6):\n        SAMPLE("north-8")\n'
+                 'except Failure:\n    DELIVER("amber")\n    raise')
+        selection.check(draft.read(valid)["normalizedIntent"], selected)
+        for mutation in ('SAMPLE("north-8")\n' + valid, valid.replace("delay=6", "delay=3"),
+                         valid.removesuffix("\n    raise"), valid.replace("        SAMPLE", '        SAMPLE("north-8")\n        SAMPLE')):
+            with self.subTest(mutation=mutation), self.assertRaises(ValueError):
+                selection.check(draft.read(mutation)["normalizedIntent"], selected)
+
+    def test_one_policy_can_repeat_multiple_operations_but_not_the_following_action(self):
+        data = inputs()
+        data["input"]["request"]["userText"] = (
+            "Sample first-2. Sample second-3. Try at most 3 times, 9 seconds apart. Deliver to blue-2.")
+        draft = catalog_draft(StagedDialogue(data))
+        selection = RequestedOperations(draft.dialogue)
+        selected = selection.read({"operations": ["SAMPLE", "DELIVER"]})
+        outline = {"ordinary": [{"operation": operation, "clause": clause, "policy": policy}
+                                for operation, clause, policy in (("SAMPLE", "c1", "retry_c3"),
+                                                                ("SAMPLE", "c2", "retry_c3"),
+                                                                ("DELIVER", "c4", "once"))]}
+        model = Mock(side_effect=[outline, {"resource": "first-2"}, {"resource": "second-3"},
+                                  {"destination": "blue-2", "content": None}])
+        proposal, observed = source_sequence(draft, selection, selected, ClauseSelection(draft.dialogue).clauses,
+                                             False, model, protected=False, policies=draft.source_retries)
+        selection.check(proposal["normalizedIntent"], observed)
+        retry, after = proposal["normalizedIntent"]["workflows"][0]["body"]
+        self.assertEqual(["first-2", "second-3"], [node["params"]["resource"] for node in retry["body"]])
+        self.assertEqual({"destination": "blue-2"}, after["params"])
+        self.assertEqual((3, 9), (retry["maxAttempts"], retry["delaySeconds"]))

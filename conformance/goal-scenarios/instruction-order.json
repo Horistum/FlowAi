@@ -1,0 +1,95 @@
+{
+  "formatVersion": 1,
+  "parameterAliases": {
+    "VERIFY": {
+      "resource": [
+        "subject",
+        "target"
+      ]
+    }
+  },
+  "scenarios": [
+    {
+      "id": "heldout-order-0",
+      "goals": [
+        "Verify gantry-65635. Request approval from a human operator.",
+        "Ověř gantry-65635. Vyžádej si schválení operátora."
+      ],
+      "counts": {
+        "VERIFY": 1,
+        "APPROVE": 1
+      },
+      "allowedParameters": {
+        "VERIFY": [
+          "resource"
+        ],
+        "APPROVE": []
+      },
+      "checks": {
+        "ordering": {
+          "kind": "before",
+          "before": {
+            "capability": "VERIFY"
+          },
+          "after": {
+            "capability": "APPROVE"
+          }
+        },
+        "operand": {
+          "kind": "literal-parameter",
+          "selector": {
+            "capability": "VERIFY",
+            "parameters": {}
+          },
+          "parameter": "resource",
+          "expected": "gantry-65635"
+        },
+        "launch": {
+          "kind": "trigger-kinds",
+          "kinds": []
+        }
+      }
+    },
+    {
+      "id": "heldout-order-1",
+      "goals": [
+        "Request approval from a human operator. Verify silo-68309.",
+        "Vyžádej si schválení operátora. Ověř silo-68309."
+      ],
+      "counts": {
+        "APPROVE": 1,
+        "VERIFY": 1
+      },
+      "allowedParameters": {
+        "VERIFY": [
+          "resource"
+        ],
+        "APPROVE": []
+      },
+      "checks": {
+        "ordering": {
+          "kind": "before",
+          "before": {
+            "capability": "APPROVE"
+          },
+          "after": {
+            "capability": "VERIFY"
+          }
+        },
+        "operand": {
+          "kind": "literal-parameter",
+          "selector": {
+            "capability": "VERIFY",
+            "parameters": {}
+          },
+          "parameter": "resource",
+          "expected": "silo-68309"
+        },
+        "launch": {
+          "kind": "trigger-kinds",
+          "kinds": []
+        }
+      }
+    }
+  ]
+}

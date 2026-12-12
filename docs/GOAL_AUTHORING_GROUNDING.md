@@ -105,3 +105,78 @@ interpretation of the original request. Independent request review is still
 needed before export.
 
 Fresh Qwen3.5-2B sessions at `cc94ce5a` completed none of four requests under independent review. The Czech Helm draft contained seven API calls and seven rollbacks. The recovery request exhausted the completion-token budget, the two-repository request asked for a Docker push setting, and the Italian policy request stopped on an ungrounded argument. A separate Qwen2.5-7B recovery run labeled two sentences both context and action. The provider declined to produce a plan. The staged decoding grammar now restricts `@context` to a decision by itself and permits repeated actions for distinct requested resources.
+
+## Composing operations
+
+The composed provider uses the same operation tree for source-aligned sequences and declarative sketches.
+A call carries clause evidence or typed arguments. A region can repeat a group and protect its failure
+boundary. A Boolean branch references a visible, guaranteed result. A finite source table supplies cells
+to a procedure through typed column references. The compiler allocates IDs, checks visibility, validates
+public system settings and materializes prerequisite edges in one traversal of the ordered outline.
+
+The source decoder asks for ordered occurrences and their supporting clauses. Consecutive operations
+with the same policy form one retry group. Each explicit policy must cover one contiguous group and
+retain its bounds. A failure handler runs outside that retry. The same decoder can combine ordinary
+steps, retry groups, failure handling and per-record work. The previous dedicated retry and record
+procedure generators have been removed. The HTTP reader still interprets service declarations and the
+quantity reader recognizes explicit retry totals. Both supply evidence to the shared decoder.
+The decoder can request just the missing facts, such as the order of row operations or the clauses
+attached to a known retry policy. These answers pass through the same block validation and lowering.
+An accepted retry or record outline stays fixed through argument repairs. An additional operation
+outside the reviewed region, a moved handler or a changed continuation policy invalidates the plan.
+
+A general sketch can express additional structures, including Boolean branches. Both paths use the
+same control and input checks before independent source review. Approval wording does not implicitly
+consume an earlier result. A confirmed single-command instruction with a direct identifier can supply
+the catalog's canonical input even when the first proposal omitted it. Conflicting bindings require repair.
+For compound instructions with a shared named object and multiple descriptions of returned values,
+the provider can request field and producer pairs from the visible output inventory. Only compatible
+earlier results are eligible. Separate approval steps remain ordering prerequisites. If the source
+does not establish the shared form, ordinary argument binding and whole-request review still apply.
+A repaired sketch that leaves result descriptions as literal inputs to several consumers of one
+named object must resolve those descriptions before acceptance. The provider also counts complete
+identifier mentions before reusing a name in an extra optional role. A field named in the source,
+submitted answers or context may supply independent evidence.
+
+## Record membership and ownership
+
+A unique complete context table is authoritative. Otherwise the provider extracts and reviews the
+table from the original text. The table and the selected route order are fixed before accepting a
+proposal or repair. The validator joins by structural attempt position and checks consecutive groups
+in flat procedures. Each group must cover every selected route once, in order, within the intended
+control scope. It compares all columns together, retaining multiplicity. Whole records may move together.
+A projected field may repeat across otherwise distinct records. Typed portable expressions are checked
+against the same row, including failure recipients and message content.
+
+The compact record form supports one batch of two to sixteen distinct tuples, one invocation per selected
+route per row and at most one occurrence of each portable operation per arm. Explicit retry policies
+support up to eight policies per outline. Unsupported shapes go through the checked sketch path or require
+clarification. An ambiguous context table cannot establish membership. Enumerated opaque identifiers
+provide an extra omission check for a single column. Free prose can still be misunderstood by both the
+extractor and the reviewer. Structural agreement alone cannot establish natural-language accuracy.
+
+## Development tests and live evaluation
+
+Run the deterministic checks from the repository root.
+
+```sh
+PYTHONPATH=tools/tests python3 -m unittest test_operation_properties test_record_integrity test_heldout_separation
+```
+
+The development suite generates 100 batches and ten mutations per batch, including exchanges of failure
+handlers, changes to retry bounds and reversed operation order. It also exercises all six permutations
+of three dynamically named operations in four languages. For each permutation, the suite changes each
+object and moves each operation in turn, adding 144 negative checks. These tests inject model decisions and evaluate
+the resulting plans. They measure compilation and validation. The live workflow measures model decisions.
+
+The public instruction-order suite preserves four earlier failures as permanent regressions. The independent
+heldout job generates six fresh requests after checkout using a random seed. It uses two opposite orders
+of three commands and a bounded retry with failure-only work, each in English and Czech. It checks for
+collisions with public portfolios. The provider receives only the public request. The evaluator supplies
+counts, forbidden extra fields, order, trigger, retry and outcome assertions to the compiler separately.
+
+The live-heldout-1 artifact contains heldout.json, provider-tree.txt, report.json and the sessions. Use the
+saved portfolio with the evaluator's --sessions option to replay a run. Keep concrete holdout requests out
+of prompts, decoder development and regression fixtures. Use independent development examples for diagnosis
+and generate a new holdout for every changed revision. The evaluation families are visible in the repository.
+The actual inputs are fresh, and this finite sample cannot establish accuracy on arbitrary unseen tasks.

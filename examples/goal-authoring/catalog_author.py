@@ -4,16 +4,17 @@ import re
 from dataclasses import replace
 
 from operations_profile import record
-from source_sequence import source_sequence
+from operation_graph import check_program, compile_operations
+from source_sequence import check_instruction_order, instruction_order, source_sequence
 from source_actions import failure_action_phrase
-from record_procedure import record_procedure
-from retry_procedure import retry_procedure
+from record_inputs import prepare_records
+from record_integrity import occurrences
 from source_control_review import review_control_policy
 from source_http import RouteCoverage, UnresolvedRecordIdentity, source_requests
 from source_occurrences import reconcile_occurrences
 from source_retry import source_retries
 from source_operands import review_source_operands
-from source_slots import bind_source_slots, needs_source_binding
+from source_slots import bind_source_slots, needs_source_binding, review_result_descriptions
 from staged_profile import ClauseSelection, StagedDialogue
 from workflow_draft import ConflictingUnaryOperand, WorkflowDraft
 from workflow_source_review import review_expected_states, review_literal_assignments
@@ -145,6 +146,8 @@ class RequestedOperations:
         self.dialogue = dialogue
         self.routes = source_requests(dialogue, ClauseSelection(dialogue).clauses.values())
         self.route_coverage = RouteCoverage(self.routes)
+        self.expected_program = None
+        self.confirmed_operations = set()
         self.labels = {name: name for name in self.catalog}
         words = set(re.findall(r"[^\W_]+", "\n".join(dialogue.arguments.texts).casefold()))
         semantic_names = {name.casefold() for name in self.catalog}
@@ -223,16 +226,19 @@ class RequestedOperations:
             "approval. Classify just the supplied sentence.", goal=sentence)
         return schema, messages
 
-    def check(self, intent, selected):
-        def walk(group):
-            for node in group:
-                if node["kind"] == "operation":
-                    yield node
-                for key in ("body", "then", "otherwise", "onFailure"):
-                    yield from walk(node.get(key, ()))
-        nodes = [node for flow in intent["workflows"] for node in walk(flow["body"])]
+    def pin_program(self, program, operations):
+        if self.expected_program is not None and self.expected_program != program:
+            raise ValueError("A repair cannot replace the original source outline.")
+        self.expected_program = program
+        self.confirmed_operations = set(operations)
+
+    def check(self, intent, selected, *, final=True):
+        calls = list(occurrences(intent))
+        nodes = [call.node for call in calls]
         systems = {row["name"]: row.get("config", {}) for row in intent.get("systems", [])}
-        self.route_coverage.check(nodes, systems, self.dialogue)
+        rows = self.route_coverage.check(calls, systems, self.dialogue)
+        if final:
+            check_program(self.expected_program, intent["workflows"], rows, self.dialogue)
         seen = {node["capability"] for node in nodes}
         wanted = {self.dialogue.choices[name].selector["uses"] for name in self.bindings}
         missing = wanted - {node.get("uses") for node in nodes}
@@ -342,9 +348,15 @@ class ControlSelection:
 
     @classmethod
     def project(cls, draft, roles, packet):
-        if (not isinstance(packet, dict) or packet.keys() != {"controls"} or not isinstance(packet["controls"], list)
+        if (not isinstance(packet, dict) or not {"controls"} <= packet.keys() <= {"controls", "failureAction"}
+                or not isinstance(packet["controls"], list)
                 or any(name not in (*cls.controls, cls.iteration) for name in packet["controls"])):
             raise ValueError("Invalid source control selection.")
+        if "failureAction" in packet:
+            action = packet["failureAction"]
+            if ("failure-only work" not in packet["controls"] or not isinstance(action, str)
+                    or not action.strip() or action not in draft.dialogue.inputs["request"]["userText"]):
+                raise ValueError("Invalid source action evidence.")
         narrowed = catalog_draft(draft.dialogue)
         narrowed.choices = dict(draft.choices)
         if roles:
@@ -612,11 +624,14 @@ def catalog_completion(llm, payload, output_tokens):
 
         review_grammar = LlamaGrammar.from_json_schema(json.dumps(review.schema()), verbose=False)
         def checked(proposal, operations):
-            selection.check(proposal["normalizedIntent"], operations)
             ControlSelection.check(proposal["normalizedIntent"], scope)
             review_source_operands(dialogue, proposal["normalizedIntent"], review.clauses, structured)
             review_literal_assignments(dialogue, proposal["normalizedIntent"])
             review_expected_states(draft, review.clauses, proposal, structured)
+            check_instruction_order(draft, proposal["normalizedIntent"], commands, structured,
+                                    clauses=review.clauses, confirmed=confirmed_gates)
+            # Operand and policy reviews can modify the plan. Validate the final materialized values.
+            selection.check(proposal["normalizedIntent"], operations)
             verdict = ask(review.messages(proposal["normalizedIntent"]), 32 + 70 * len(review.clauses), phase="source review", grammar=review_grammar)
             issues = review.corrections(json.loads(verdict))
             if issues:
@@ -630,22 +645,25 @@ def catalog_completion(llm, payload, output_tokens):
             scope = read_scope()
         controls = set(scope["controls"]) if scope else set()
         compact, operations = None, selected
+        commands = None
         compact_error = ""
         try:
-            if "failure-only work" in controls:
-                if selection.routes and controls <= {ControlSelection.iteration, "failure-only work"}:
-                    compact = record_procedure(draft, selection, selected, structured)
-                elif not selection.routes and controls <= {"failure-only work", "on-demand workflow start"}:
-                    compact, operations = source_sequence(draft, selection, selected, review.clauses,
-                        "on-demand workflow start" in controls, structured, protected=True, failure_clause=failure_clause,
-                        failure_action=scope.get('failureAction')) or (None, selected)
-                elif draft.source_retries and not selection.routes and not selection.bindings:
-                    supported = {"bounded retry", "failure-only work", ControlSelection.iteration}
-                    if "bounded retry" in controls and controls <= supported:
-                        compact, operations = retry_procedure(draft, selected, review.clauses, structured) or (None, selected)
-            elif scope is not None and not selection.routes and controls <= {"on-demand workflow start"}:
-                compact, operations = source_sequence(draft, selection, selected, review.clauses,
-                    "on-demand workflow start" in controls, structured, protected=False) or (None, selected)
+            protected = "failure-only work" in controls
+            manual = "on-demand workflow start" in controls
+            retry = "bounded retry" in controls
+            repeated = "for each record" in selection.route_coverage.selected.values()
+            if (scope is not None and "returned boolean branch" not in controls
+                    and (not retry or draft.source_retries)
+                    and (ControlSelection.iteration not in controls or repeated or retry)):
+                if not protected and not retry and not selection.bindings:
+                    commands = instruction_order(draft, selected, review.clauses, confirmed_gates, structured)
+                if commands:
+                    compact = compile_operations(draft, commands, manual=manual, ask=structured)
+                elif commands is None:
+                    compact, operations = source_sequence(
+                        draft, selection, selected, review.clauses, manual, structured, protected=protected,
+                        failure_clause=None if retry else failure_clause, failure_action=scope.get("failureAction"),
+                        policies=draft.source_retries if retry else None) or (None, selected)
             if compact is not None:
                 # This outline already bound its regions to the source before choosing any inputs.
                 # Preserve them for the independent whole-request review.
@@ -654,6 +672,14 @@ def catalog_completion(llm, payload, output_tokens):
             return dialogue.clarification([error.question]), usage, request_id
         except ValueError as error:
             compact_error = str(error)
+        if selection.confirmed_operations:
+            selected = selection.confirmed_operations
+        if "for each record" in selection.route_coverage.selected.values():
+            try:
+                if coverage.expected_rows is None and prepare_records(draft, coverage, structured) is None:
+                    return dialogue.clarification(["Which exact records and field values should be processed?"]), usage, request_id
+            except UnresolvedRecordIdentity as error:
+                return dialogue.clarification([error.question]), usage, request_id
         draft.choices = {name: choice for name, choice in draft.choices.items()
                          if name in selection.labels and choice.selector["capability"] in selected}
         initial = draft
@@ -694,7 +720,7 @@ def catalog_completion(llm, payload, output_tokens):
                     if decision not in ({"decision": "essential information missing"}, {"decision": "unsupported operation"}):
                         raise ValueError("Invalid source decision about the missing information.")
                     return proposal, usage, request_id
-                selection.check(proposal["normalizedIntent"], selected)
+                selection.check(proposal["normalizedIntent"], selected, final=False)
                 scoped = None
                 if len(review.clauses) > 1 and needs_source_binding(layout["plan"], layout["fields"], optional):
                     scoped = bind_source_slots(draft, layout["plan"], review.clauses, structured, known_clauses=confirmed_gates)
@@ -707,6 +733,7 @@ def catalog_completion(llm, payload, output_tokens):
                     bindings = fields.decide(json.loads(replies))
                     if bindings:
                         proposal = draft.read(program, reviewed_literals=bindings)
+                review_result_descriptions(layout, proposal, review.clauses, structured)
                 proposal = reconcile_occurrences(proposal, dialogue, structured)
                 review_control_policy(proposal, draft, review.clauses, structured)
                 return checked(proposal, selected)
