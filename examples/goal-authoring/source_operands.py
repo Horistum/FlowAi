@@ -1,4 +1,5 @@
 """Disambiguate competing input sources against a uniquely identified operation instruction."""
+import json
 import re
 
 from operations_profile import GroundedArguments, record
@@ -109,6 +110,53 @@ def review_fixed_operands(dialogue, node, source, words, ask):
             del params[field]
 
 
+def review_additional_inputs(dialogue, node, evidence, nodes, ask):
+    """Check optional duplicate names and references competing with a named object."""
+    name, params = node["capability"], node["params"]
+    entry = dialogue.capabilities[name]
+    primary = set(entry.get("requiredParams", ())) | set(entry.get("authoringAliases", {}))
+    fixed = {params[key] for key in primary if isinstance(params.get(key), str)
+             and not params[key].startswith("ref:")}
+    if not fixed:
+        return
+    for field in list(params):
+        value = params[field]
+        if field in primary or not isinstance(value, str):
+            continue
+        reused = value in fixed or any(
+            value in nodes[parent]["params"].values() for parent in node.get("requires", ()) if parent in nodes)
+        if reused and not value.startswith("ref:"):
+            # A name reused from another role needs separate evidence.
+            if re.search(r"(?<!\w)" + re.escape(field) + r"(?!\w)", evidence, re.I):
+                continue
+            prompt = ("A source name is already assigned to another role. Copy the exact words assigning "
+                      "that value to this additional role in the receiving operation. A name from an earlier "
+                      "operation alone is insufficient. Return null when the user has not requested both roles. ")
+            focus = {"operation": name, "additionalRole": field, "object": value}
+        elif (value.startswith("ref:") and entry.get("authoringAliases") and
+              field not in entry.get("localizableParams", ())):
+            producer = nodes.get(value[4:].partition(".")[0])
+            if not producer or producer.get("uses"):
+                continue
+            prompt = ("Copy the exact phrase requesting the earlier result as this additional input. A temporal "
+                      "dependency or a reference to the same object is not a request for returned data. Return "
+                      "null when the earlier operation only needs to finish first. ")
+            focus = {"operation": name, "additionalRole": field, "producer": producer["capability"]}
+        else:
+            continue
+        if dialogue.arguments.context or dialogue.inputs["userAnswers"]:
+            continue  # These sources may supply another value independently of the prose.
+        schema = record({"phrase": {"oneOf": [{"type": "null"}, {"type": "string", "minLength": 1}]}})
+        answer = ask(dialogue.conversation(prompt + json.dumps(focus)), schema, 80, "additional input evidence")
+        if not isinstance(answer, dict) or answer.keys() != {"phrase"}:
+            raise ValueError("Invalid source evidence for an additional input.")
+        phrase = answer["phrase"]
+        if phrase is None:
+            del params[field]
+        elif not isinstance(phrase, str) or not phrase.strip() or phrase not in evidence:
+            raise ValueError("Additional input evidence must occur in the request.")
+
+
 def review_source_operands(dialogue, intent, sentences, ask):
     evidence = [(s, GroundedArguments({"request": {"userText": s, "context": {}}, "userAnswers": []}))
                 for s in [*sentences.values(), *(t["answer"] for t in dialogue.inputs["userAnswers"])]]
@@ -116,6 +164,8 @@ def review_source_operands(dialogue, intent, sentences, ask):
         nodes = {node["id"]: node for node in walk(workflow["body"]) if node["kind"] == "operation"}
         for node in nodes.values():
             params = node.get("params", {})
+            if params and "uses" not in node:
+                review_additional_inputs(dialogue, node, " ".join(sentences.values()), nodes, ask)
             references = {key: value[4:] for key, value in params.items() if isinstance(value, str) and value.startswith("ref:")}
             name = node["capability"]
             channel = ("uses" not in node and dialogue.capabilities[name].get("category") == "communication"

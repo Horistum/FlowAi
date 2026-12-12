@@ -42,7 +42,8 @@ def result_inputs(plan, key, ask):
     if not options:
         raise ValueError(f"{key} requests a result but has no compatible visible producer.")
     schema = record({ref: {"enum": [*fields, "unused"]} for ref, fields in options.items()})
-    producers = {ref: plan.slots[ref.partition(".")[0]].choice.selector["capability"] for ref in options}
+    producers = {ref: {"operation": plan.slots[ref.partition(".")[0]].choice.selector["capability"],
+                       "instruction": plan.slots[ref.partition(".")[0]].evidence} for ref in options}
     prompt = ("Which visible producer supplies the requested data? For each producer choose the receiving input "
               "or unused. Distinguish the object being operated on from an expected state or condition. "
               "A step that merely precedes another does not supply data. "
@@ -128,6 +129,12 @@ def bind_source_slots(draft, layout, clauses, ask, *, known_clauses=None):
                   for key, slot in layout.slots.items()}
     result_roles, result_only, literal_evidence = {}, set(), {}
     for key, slot in plan.slots.items():
+        name = slot.choice.selector["capability"]
+        entry = plan.dialogue.capabilities[name]
+        # An approval's optional prompt is display text. A neighbouring consumer in the
+        # same sentence cannot turn the gate into a consumer of a runtime value.
+        if entry.get("loweringStrategy") == "approval-gate" and slot.choice.fields.keys() <= {"message"}:
+            slot.sources = {}
         if not slot.sources:
             continue
         kinds = ["supplied operands", "runtime result", "both kinds of data"]
@@ -136,7 +143,8 @@ def bind_source_slots(draft, layout, clauses, ask, *, known_clauses=None):
             "as a resource, destination or object supplied directly is fixed data. After, then, on success and "
             "prerequisites express ordering only. An instruction to use the produced identity, contents or "
             "returned state requires runtime data. Choose the respective kind for this specific source instruction, "
-            "independently of other workflow operations.", goal=slot.evidence)
+            "independently of other workflow operations in this sentence. Decide only for "
+            + name + " (" + entry["description"] + ").", goal=slot.evidence)
         answer = ask(message, record({"source": {"enum": kinds}}), 32, "result source alignment")
         if not isinstance(answer, dict) or answer.keys() != {"source"} or answer["source"] not in kinds:
             raise ValueError("Invalid source decision for a workflow result.")

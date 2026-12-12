@@ -1,6 +1,9 @@
 """Reconcile expanded operation occurrences with independent source records."""
 from collections import Counter, defaultdict
 from dataclasses import dataclass
+import re
+
+from operation_graph import Call, Region, substitute
 
 
 @dataclass(frozen=True)
@@ -9,22 +12,24 @@ class Occurrence:
     workflow: int
     # Structural positions survive duplicate or missing model-assigned labels.
     attempts: tuple
-    arm: str
+    path: tuple
+    scope: tuple
 
 
 def occurrences(intent):
-    def visit(group, workflow, path, attempts, arm):
+    def visit(group, workflow, path, attempts, scope):
         for index, node in enumerate(group):
             position = (*path, index)
-            if node["kind"] == "operation":
-                yield Occurrence(node, workflow, attempts, arm)
+            kind = node["kind"]
+            if kind == "operation":
+                yield Occurrence(node, workflow, attempts, position, scope)
                 continue
-            nested = (*attempts, position) if node["kind"] == "attempt" else attempts
+            nested = (*attempts, position) if kind == "attempt" else attempts
             for key in ("body", "then", "otherwise", "onFailure"):
-                yield from visit(node.get(key, ()), workflow, (*position, key), nested,
-                                 key if node["kind"] == "attempt" else arm)
+                control = (kind, key, node.get("disposition"), node.get("maxAttempts"), node.get("delaySeconds"))
+                yield from visit(node.get(key, ()), workflow, (*position, key), nested, (*scope, control))
     for index, workflow in enumerate(intent["workflows"]):
-        yield from visit(workflow["body"], index, (), (), "body")
+        yield from visit(workflow["body"], index, (), (), ())
 
 
 def context_records(arguments, columns):
@@ -41,7 +46,23 @@ def identities(rows, columns):
     return Counter(tuple(row[k] for k in columns) for row in rows)
 
 
-def reconcile_records(matches, arguments, expected):
+def check_enumeration(arguments, values):
+    """Reject partial projections of one explicit list of opaque identifiers.
+
+    Require at least two matching members. An isolated identifier or a different
+    list in surrounding documentation is insufficient evidence of membership.
+    """
+    token = r"[\w]+(?:[-.:@][\w]+)+"
+    separator = r"(?:,\s+(?:(?:and|a|und|y)\s+)?|\s+(?:and|a|und|y)\s+)"
+    listing = re.compile(r"(?<![\w/.-])" + token + "(?:" + separator + token + r"){2,}(?![\w/-])")
+    for text in arguments.texts:
+        for match in listing.finditer(text):
+            names = set(re.findall(token, match[0]))
+            if len(names & values) >= 2 and not names <= values:
+                raise ValueError("Incomplete source record enumeration.")
+
+
+def reconcile_records(matches, arguments, expected, layout=None):
     """Compare complete tuples, retaining multiplicity and local failure ownership."""
     if not matches:
         return
@@ -49,30 +70,33 @@ def reconcile_records(matches, arguments, expected):
     if not columns:
         raise ValueError("A repeated procedure needs a source record identity.")
     groups = defaultdict(list)
-    arms = {}
     seen = set()
     for label, calls in matches.items():
         for occurrence, row in calls:
-            if id(occurrence.node) in seen:
+            position = (occurrence.workflow, occurrence.path)
+            if position in seen:
                 raise ValueError("A call cannot satisfy multiple record routes.")
-            seen.add(id(occurrence.node))
-            if arms.setdefault(label, occurrence.arm) != occurrence.arm:
-                raise ValueError("A record operation changed its failure boundary.")
-            owner = occurrence.attempts
-            groups[occurrence.workflow, owner].append((label, occurrence, row))
+            seen.add(position)
+            groups[occurrence.workflow, occurrence.attempts].append((label, occurrence, row))
+    # Preserve the sequence, including branch ownership and the actual retry interval.
+    # Grouping by route first would turn A1 A2 B1 B2 into two valid-looking records.
     actual = []
+    width = len(matches)
     for (_, owner), entries in groups.items():
-        # A protected procedure owns one record. Flat procedures retain the
-        # occurrence order of each operation, including repeated projected keys.
-        by_route = defaultdict(list)
-        for label, occurrence, row in entries:
-            by_route[label].append(row)
-        counts = {len(by_route[label]) for label in matches}
-        if len(counts) != 1 or (owner and counts != {1}):
+        entries.sort(key=lambda entry: entry[1].path)
+        if len(entries) % width or (owner and len(entries) != width):
             raise ValueError("Incomplete or repeated service calls for a source record.")
-        for parts in zip(*by_route.values(), strict=True):
+        for start in range(0, len(entries), width):
+            chunk = entries[start:start + width]
+            if {key for key, _, _ in chunk} != matches.keys():
+                raise ValueError("Interleaved or incomplete record operations.")
+            shape = tuple((key, occurrence.scope) for key, occurrence, _ in chunk)
+            if layout is None:
+                layout = shape
+            if shape != layout:
+                raise ValueError("A record operation changed order, outcome or control boundary.")
             record = {}
-            for part in parts:
+            for _, _, part in chunk:
                 for key, value in part.items():
                     if record.setdefault(key, value) != value:
                         raise ValueError(f"The shared source record fields must agree on {key}.")
@@ -81,6 +105,54 @@ def reconcile_records(matches, arguments, expected):
     if len(actual) < 2 or len(actual) != len(observed):
         raise ValueError("Expected distinct source records exactly once.")
     supplied = context_records(arguments, columns)
+    if supplied is None and len(columns) == 1:
+        check_enumeration(arguments, {row[columns[0]] for row in actual})
     for table in (supplied, expected):
         if table is not None and identities(table, columns) != observed:
             raise ValueError("The workflow changed source record membership or field associations.")
+
+    return actual
+
+
+def check_record_program(program, workflows, rows, dialogue):
+    """Match the independently bound record expressions in actual execution order.
+
+    Route association and membership have already been checked. Use the resulting
+    row order for portable steps too, without relying on generated operation IDs.
+    """
+    if not program:
+        return
+
+    def check_group(expected, actual, row):
+        if len(expected) != len(actual):
+            raise ValueError("Changed the number of operations in a record.")
+        for item, node in zip(expected, actual, strict=True):
+            if isinstance(item, Region):
+                if item.failure:
+                    if node["kind"] != "attempt" or node["disposition"] != item.disposition:
+                        raise ValueError("Changed the outcome of a record.")
+                    check_group(item.failure, node["onFailure"], row)
+                    check_group(item.body, node["body"], row)
+                else:
+                    if node["kind"] != "retry" or (node["maxAttempts"], node["delaySeconds"]) != item.retry:
+                        raise ValueError("Changed the retry boundary of a record.")
+                    check_group(item.body, node["body"], row)
+                continue
+            if not isinstance(item, Call) or node["kind"] != "operation":
+                raise ValueError("Unexpected record operation.")
+            choice = dialogue.choices[item.label]
+            if (node.get("uses") != choice.selector.get("uses") or
+                    node["capability"] != choice.selector["capability"]):
+                raise ValueError("Changed the selected operation for a record.")
+            if item.system is None:
+                expected_inputs = {field: dialogue.argument_value(choice, field, substitute(value, row))
+                                   for field, value in item.arguments.items()}
+                if node["params"] != expected_inputs:
+                    raise ValueError("The operation must use its own record's input values.")
+
+    if len(workflows) != 1 or len(workflows[0]["body"]) != len(rows) * len(program):
+        raise ValueError("Expected one complete procedure per source record.")
+    body = workflows[0]["body"]
+    for index, row in enumerate(rows):
+        offset = index * len(program)
+        check_group(program, body[offset:offset + len(program)], row)

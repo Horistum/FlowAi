@@ -7,9 +7,8 @@ from operations_profile import record
 from operation_graph import compile_operations
 from source_sequence import check_instruction_order, instruction_order, source_sequence
 from source_actions import failure_action_phrase
-from record_procedure import record_procedure, prepare_records
+from record_inputs import prepare_records
 from record_integrity import occurrences
-from retry_procedure import retry_procedure
 from source_control_review import review_control_policy
 from source_http import RouteCoverage, UnresolvedRecordIdentity, source_requests
 from source_occurrences import reconcile_occurrences
@@ -229,7 +228,7 @@ class RequestedOperations:
         calls = list(occurrences(intent))
         nodes = [call.node for call in calls]
         systems = {row["name"]: row.get("config", {}) for row in intent.get("systems", [])}
-        self.route_coverage.check(calls, systems, self.dialogue)
+        self.route_coverage.check(calls, systems, self.dialogue, intent["workflows"])
         seen = {node["capability"] for node in nodes}
         wanted = {self.dialogue.choices[name].selector["uses"] for name in self.bindings}
         missing = wanted - {node.get("uses") for node in nodes}
@@ -614,7 +613,8 @@ def catalog_completion(llm, payload, output_tokens):
             review_source_operands(dialogue, proposal["normalizedIntent"], review.clauses, structured)
             review_literal_assignments(dialogue, proposal["normalizedIntent"])
             review_expected_states(draft, review.clauses, proposal, structured)
-            check_instruction_order(draft, proposal["normalizedIntent"], commands, structured)
+            check_instruction_order(draft, proposal["normalizedIntent"], commands, structured,
+                                    clauses=review.clauses, confirmed=confirmed_gates)
             verdict = ask(review.messages(proposal["normalizedIntent"]), 32 + 70 * len(review.clauses), phase="source review", grammar=review_grammar)
             issues = review.corrections(json.loads(verdict))
             if issues:
@@ -633,22 +633,20 @@ def catalog_completion(llm, payload, output_tokens):
         try:
             protected = "failure-only work" in controls
             manual = "on-demand workflow start" in controls
-            if selection.route_coverage.selected:
-                if protected and controls <= {ControlSelection.iteration, "failure-only work", "on-demand workflow start"}:
-                    compact = record_procedure(draft, selection, selected, structured, manual=manual)
-            elif scope is not None and controls <= {"failure-only work", "on-demand workflow start"}:
-                if not protected and not selection.bindings:
+            retry = "bounded retry" in controls
+            repeated = "for each record" in selection.route_coverage.selected.values()
+            if (scope is not None and "returned boolean branch" not in controls
+                    and (not retry or draft.source_retries)
+                    and (ControlSelection.iteration not in controls or repeated or retry)):
+                if not protected and not retry and not selection.bindings:
                     commands = instruction_order(draft, selected, review.clauses, confirmed_gates, structured)
                 if commands:
                     compact = compile_operations(draft, commands, manual=manual, ask=structured)
                 elif commands is None:
                     compact, operations = source_sequence(
                         draft, selection, selected, review.clauses, manual, structured, protected=protected,
-                        failure_clause=failure_clause, failure_action=scope.get("failureAction")) or (None, selected)
-            elif protected and "bounded retry" in controls and not selection.bindings and draft.source_retries:
-                if controls <= {"bounded retry", "failure-only work", ControlSelection.iteration, "on-demand workflow start"}:
-                    compact, operations = retry_procedure(
-                        draft, selected, review.clauses, structured, manual=manual) or (None, selected)
+                        failure_clause=None if retry else failure_clause, failure_action=scope.get("failureAction"),
+                        policies=draft.source_retries if retry else None) or (None, selected)
             if compact is not None:
                 # This outline already bound its regions to the source before choosing any inputs.
                 # Preserve them for the independent whole-request review.

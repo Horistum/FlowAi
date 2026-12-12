@@ -42,6 +42,8 @@ class RecordIntegrityTests(unittest.TestCase):
         names = ["kiln-7", "kiln-8", "kiln-9"]
         check = fixture(names, context={"units": [{"unit": name} for name in names]})
         pairs = list(zip(names, names))
+        with self.assertRaisesRegex(ValueError, "enumeration"):
+            fixture(names)(pairs[:-1])
         check(pairs)
         for mutation in (pairs[:1], pairs[:-1], pairs + pairs[:1], pairs[:2] + pairs[:1]):
             with self.subTest(mutation=mutation), self.assertRaises(ValueError):
@@ -59,7 +61,7 @@ class RecordIntegrityTests(unittest.TestCase):
 
     def test_pinned_pairs_survive_repairs_with_disjoint_columns(self):
         from unittest.mock import Mock
-        from record_procedure import prepare_records
+        from record_inputs import prepare_records
         source = ("Use https://ledger.example.test with GET /items/{item} and POST /queues/{queue}. "
                   "Handle cup-7 with red, cup-4 with blue and pan-2 with yellow.")
         d = dialogue(source)
@@ -131,7 +133,7 @@ class RecordIntegrityTests(unittest.TestCase):
         inputs = staged.payload["input"]
         inputs["capabilityCatalog"].append(dict(examples.capability("WEIGH", []),
             optionalParams=["object", "item"], authoringAliases={"object": ["item"]}))
-        clauses = {"c1": "Read shelf-17.", "c2": "Zvaž box-202."}
+        clauses = {"c1": "Read shelf-17.", "c2": "Zvaž položku box-202."}
         inputs["request"]["userText"] = " ".join(clauses.values())
         draft = catalog_draft(StagedDialogue(staged.payload))
         selected = {"READ", "WEIGH"}

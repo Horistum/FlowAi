@@ -6,7 +6,7 @@ import json
 import re
 from urllib.parse import urlsplit
 
-from record_integrity import reconcile_records
+from record_integrity import check_record_program, reconcile_records
 
 
 @dataclass(frozen=True)
@@ -110,6 +110,8 @@ class RouteCoverage:
         self.reviewed = {}
         self.shared_values = {}
         self.expected_rows = None
+        self.expected_layout = None
+        self.expected_program = None
 
     def schema(self):
         from operations_profile import record
@@ -129,6 +131,8 @@ class RouteCoverage:
             raise ValueError("Invalid source service route selection.")
         self.shared_values.clear()
         self.expected_rows = None
+        self.expected_layout = None
+        self.expected_program = None
         self.reviewed = dict(answer)
         self.selected = {key: mode for key, mode in answer.items() if mode != "available only"}
 
@@ -191,12 +195,16 @@ class RouteCoverage:
                         all(entry.get(k) == row[k] for k in route.slots) for entry in public_rows):
                     raise UnresolvedRecordIdentity(route, left, right)
 
-    def check(self, occurrences, systems, dialogue):
+    def check(self, occurrences, systems, dialogue, workflows):
         records = {}
         methods = {}
+        recognized = set()
+        reviewed_uses = set()
+        repeated_single = False
         for key, mode in self.reviewed.items():
             route = self.routes[key]
             uses = dialogue.choices[route.binding].selector["uses"]
+            reviewed_uses.add(uses)
             rows = []
             calls = []
             for occurrence in occurrences:
@@ -215,7 +223,11 @@ class RouteCoverage:
                     rows.append({name: ref["quote"] for name, ref in matched["bindings"].items()})
                 else:
                     continue
-                methods[id(node)] = (params, route.method.upper())
+                position = (occurrence.workflow, occurrence.path)
+                if position in recognized:
+                    raise ValueError("Ambiguous service route assignment.")
+                recognized.add(position)
+                methods[position] = (params, route.method.upper())
                 calls.append((occurrence, rows[-1]))
             if mode == "available only":
                 if rows:
@@ -229,7 +241,15 @@ class RouteCoverage:
                         raise ValueError(f"Every {key} call must preserve the shared source value for {name}.")
                 records[key] = calls
             self.check_distinct_fields(route, rows, dialogue)
-        reconcile_records(records, dialogue.arguments, self.expected_rows)
+            if mode == "requested" and len(rows) != 1:
+                repeated_single = True
+        if repeated_single:
+            raise ValueError("A single requested service route cannot be repeated.")
+        if any(call.node.get("uses") in reviewed_uses and (call.workflow, call.path) not in recognized
+               for call in occurrences):
+            raise ValueError("An installed service call does not match a reviewed route.")
+        rows = reconcile_records(records, dialogue.arguments, self.expected_rows, self.expected_layout)
+        check_record_program(self.expected_program, workflows, rows, dialogue)
         # Normalize only catalog calls matched to a declared verb, service and path.
         for params, method in methods.values():
             params["method"] = method

@@ -4,7 +4,8 @@ from unittest.mock import Mock
 
 from test_authoring_source_http import dialogue
 from catalog_author import RequestedOperations, catalog_draft
-from record_procedure import portable_arguments, record_procedure
+from record_arguments import portable_arguments
+from source_sequence import source_sequence
 from record_arguments import field_expression, retain_common_sources
 from staged_profile import ClauseSelection, StagedDialogue
 
@@ -24,9 +25,16 @@ class RecordProcedureTests(unittest.TestCase):
         self.selection = RequestedOperations(session)
         self.chosen = self.selection.read({"operations": ["route1", "route2", "DELIVER"]})
         self.selection.route_coverage.read({"route1": "for each record", "route2": "for each record"})
-        self.layout = {"ordinary": ["route1", "route2", "DELIVER"], "onFailure": ["DELIVER"], "disposition": "recover"}
+        self.layout = {"ordinary": [{"operation": name, "clause": "c2"} for name in ("route1", "route2")] +
+                                   [{"operation": "DELIVER", "clause": "c3"}],
+                       "onFailure": [{"operation": "DELIVER", "clause": "c3"}], "afterHandling": "recover"}
         self.message_sources = {"destination": "c3", "heading": "c3"}
         self.rows = [{"station": "reef-9", "sensor": "43"}, {"station": "reef-3", "sensor": "77"}]
+
+    def compile(self, ask):
+        result = source_sequence(self.draft, self.selection, self.chosen, ClauseSelection(self.draft.dialogue).clauses,
+                                 False, ask, protected=True)
+        return result[0] if result else None
 
     def test_expanded_runs_preserve_each_tuple_and_use_the_correct_outcome(self):
         def message(state):
@@ -35,7 +43,7 @@ class RecordProcedureTests(unittest.TestCase):
             return [*sources, {'kind': 'constant'}, {'value': 'field-office'},
                     {'kind': 'composition'}, {'columns': 1, 'literals': 1}, {'column': 'station', 'literal': state}, {'part1': 1, 'part2': 2}]
         model = Mock(side_effect=[self.layout, {"rows": self.rows}, {"table": "exact"}, *message("success"), *message("failure")])
-        proposal = record_procedure(self.draft, self.selection, self.chosen, model)
+        proposal = self.compile(model)
         self.selection.check(proposal["normalizedIntent"], self.chosen)
         records = proposal["normalizedIntent"]["workflows"][0]["body"]
         for region, row in zip(records, self.rows, strict=True):
@@ -47,6 +55,11 @@ class RecordProcedureTests(unittest.TestCase):
             self.assertEqual([read["id"]], commit["requires"])
             self.assertEqual(row["station"] + " success", delivered["params"]["heading"])
             self.assertEqual(row["station"] + " failure", failed["params"]["heading"])
+        # Swapping just the portable notifications leaves all route tuples intact.
+        first, second = records
+        first["onFailure"], second["onFailure"] = second["onFailure"], first["onFailure"]
+        with self.assertRaisesRegex(ValueError, "own record"):
+            self.selection.check(proposal["normalizedIntent"], self.chosen)
 
     def test_confused_record_fields_repair_only_the_table_from_grounded_source_values(self):
         bad = [{"station": row["station"], "sensor": row["station"]} for row in self.rows]
@@ -58,7 +71,7 @@ class RecordProcedureTests(unittest.TestCase):
         relation = {'source': '43', 'destination': '77', 'stated': False}
         columns = {key: [row[key] for row in self.rows] for key in self.rows[0]}
         ask = Mock(side_effect=[self.layout, {"rows": bad}, facts, relation, columns, {"table": "exact"}, sources, {'kind': 'constant'}, notice, sources, {'kind': 'constant'}, notice])
-        proposal = record_procedure(self.draft, self.selection, self.chosen, ask)
+        proposal = self.compile(ask)
         self.selection.check(proposal["normalizedIntent"], self.chosen)
         self.assertEqual(2, len(proposal["normalizedIntent"]["workflows"][0]["body"]))
         self.assertEqual("recover", proposal["normalizedIntent"]["workflows"][0]["body"][0]["disposition"])
@@ -68,7 +81,7 @@ class RecordProcedureTests(unittest.TestCase):
         unchanged = Mock(side_effect=[self.layout, {"rows": bad}, facts, relation,
                                       {key: [row[key] for row in bad] for key in bad[0]}])
         with self.assertRaises(UnresolvedRecordIdentity):
-            record_procedure(self.draft, self.selection, self.chosen, unchanged)
+            self.compile(unchanged)
         self.assertEqual(5, unchanged.call_count)
 
     def test_record_input_fields_are_explicit_and_literals_remain_source_bound(self):
@@ -226,7 +239,7 @@ class RecordProcedureTests(unittest.TestCase):
                                                        Mock(return_value={'records': ['record1']}), records=[{'reading': 'one'}, {'reading': 'two'}]))
 
     def test_repaired_shared_role_is_fixed_during_table_generation_and_committed_only_after_review(self):
-        from record_procedure import source_rows
+        from record_inputs import source_rows
         d = dialogue('Handle rack-one and rack-two independently. Both transfer queue-red into queue-blue. '
                      'Inspect the original queue after success. '
                      'The service https://survey.example.test accepts GET /racks/{rack}/queues/{queue}.')
@@ -252,12 +265,12 @@ class RecordProcedureTests(unittest.TestCase):
                 self.assertEqual({}, shared)
 
     def test_missing_route_swapped_records_or_fabricated_cells_cannot_be_authorized(self):
-        for replies in ([{**self.layout, "ordinary": ["route2", "DELIVER"]}],
+        for replies in ([{**self.layout, "ordinary": self.layout["ordinary"][1:]}],
                         [self.layout, {"rows": self.rows}, {"table": "wrong or missing data"}],
                         [self.layout, {"rows": [self.rows[0], self.rows[0]]}],
                         [self.layout, {"rows": [self.rows[0], {"station": "reef-7", "sensor": "77"}]}]):
             with self.subTest(replies=replies):
-                self.assertIsNone(record_procedure(self.draft, self.selection, self.chosen, Mock(side_effect=replies)))
+                self.assertIsNone(self.compile(Mock(side_effect=replies)))
 
     def test_an_explicit_common_path_input_survives_table_expansion_and_sketch_fallback(self):
         text = ("Inspect tile-one and tile-two. Use probe-3 for both. "
@@ -271,7 +284,7 @@ class RecordProcedureTests(unittest.TestCase):
         clauses = ClauseSelection(d).clauses
         coverage.bind_shared_values(d, clauses, Mock(return_value={"probe": {"clause": "c2", "value": "probe-3"},
                                                                   "tile": None}))
-        from record_procedure import source_rows
+        from record_inputs import source_rows
         table = source_rows(draft, coverage.routes, coverage.shared_values, Mock(side_effect=[
             {"rows": [{"tile": "tile-one"}, {"tile": "tile-two"}]}, {"table": "exact"}]))
         self.assertEqual([{"tile": "tile-one", "probe": "probe-3"}, {"tile": "tile-two", "probe": "probe-3"}], table[1])

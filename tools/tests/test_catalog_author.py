@@ -57,8 +57,8 @@ class CatalogAuthorTests(unittest.TestCase):
         data['input']['request']['userText'] = ('node-red is nearby. Sample node-blue up to 3 attempts 5 seconds apart. '
                                               'After exhaustion deliver to observer and keep the result failed.')
         scope = dict(SCOPE, **{'bounded retry': 'c2', 'failure-only work': 'c3', ControlSelection.iteration: 'c1'})
-        region = {'retry_c2': {'work': 'SAMPLE', 'workClause': 'c2', 'onExhaustion': 'DELIVER',
-                               'exhaustionClause': 'c3', 'afterHandling': 'propagate'}}
+        region = {'ordinary': [{'operation': 'SAMPLE', 'clause': 'c2', 'policy': 'retry_c2'}],
+                  'onFailure': [{'operation': 'DELIVER', 'clause': 'c3'}], 'afterHandling': 'propagate'}
         replies = [scope, region, {'handler': 'After exhaustion deliver to observer and keep the result failed.'},
                    {'action': 'DELIVER'}, {'resource': 'node-blue'},
                    {'destination': 'observer', 'content': None},
@@ -325,6 +325,7 @@ class CatalogAuthorTests(unittest.TestCase):
                        '{"s1":"c1","s2":"c2"}', '{"source":"runtime result"}', '{"s1":"expected"}',
                        '{"s1":{"resource":"site-blue"}}',
                        '{"s2":{"bindings":[{"field":"object","value":{"quote":"site-blue"}}]}}',
+                       '{"phrase":"against the value returned from sampling"}',
                        '{"c1":"satisfied","c2":"satisfied"}'], selected=("SAMPLE", "INSPECT"))
         response, _, _ = self.complete(model, payload=payload)
         observed = response["normalizedIntent"]["workflows"][0]["body"]
