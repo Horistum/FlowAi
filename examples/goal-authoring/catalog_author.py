@@ -5,7 +5,7 @@ from dataclasses import replace
 
 from operations_profile import record
 from operation_graph import check_program, compile_operations
-from source_sequence import check_instruction_order, instruction_order, source_sequence
+from source_sequence import atomic_inventory, check_instruction_order, instruction_order, source_sequence
 from source_actions import failure_action_phrase
 from record_inputs import prepare_records
 from record_integrity import occurrences
@@ -302,12 +302,15 @@ class ControlSelection:
             else:
                 scope['failureAction'] = phrase
         launch = "on-demand workflow start"
-        if launch in scope["controls"] and packet[launch] in gate_clauses:
+        if launch in scope["controls"]:
             clause = clauses[packet[launch]]
             prompt = ("Extract the exact words specifying how the entire workflow is launched. "
                       "A request for approval of a step gives no launch mechanism. If the sentence gives "
                       "no explicit launch mechanism, return null. Preserve the source language.")
-            if cls.source_phrase(dialogue, clause, prompt, "launchMechanism", "workflow launch evidence", ask) is None:
+            if packet[launch] in gate_clauses:
+                prompt += " This clause requests a gate. Check separately for an explicit start mechanism."
+            phrase = cls.source_phrase(dialogue, clause, prompt, "launchMechanism", "workflow launch evidence", ask)
+            if phrase is None:
                 scope["controls"].remove(launch)
         control = "returned boolean branch"
         if control not in scope["controls"]:
@@ -641,6 +644,8 @@ def catalog_completion(llm, payload, output_tokens):
                 "its source meaning. The provider validated its operands and result scope. Confidence is unmeasured."]
             return response, usage, request_id
 
+        if not selection.bindings and not draft.source_calls and not draft.source_retries:
+            selected = atomic_inventory(draft, selected, review.clauses, confirmed_gates, structured)
         if draft.source_calls or draft.source_retries or (len(selected) >= 2 and len(review.clauses) >= 2):
             scope = read_scope()
         controls = set(scope["controls"]) if scope else set()

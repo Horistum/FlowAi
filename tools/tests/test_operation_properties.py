@@ -297,3 +297,44 @@ class OperationProperties(unittest.TestCase):
         repeated = Mock(return_value={"operation": "PAGE"})
         with self.assertRaisesRegex(ValueError, "remaining source"):
             check_instruction_order(draft, intent, (), repeated, clauses=clauses, confirmed={"CLEAR": "c3"})
+
+    def test_incomplete_inventory_is_checked_against_unknown_actions_before_narrowing(self):
+        from source_sequence import atomic_inventory
+        data = inputs()
+        data["input"]["capabilityCatalog"] = [
+            dict(capability(name, ["unit"]), optionalParams=["caption", "extra"])
+            for name in ("DRY", "FOLD", "PACK")]
+        clauses = {"c1": "Seca tela-14.", "c2": "Dobla tela-29.", "c3": "Embala tela-38."}
+        data["input"]["request"]["userText"] = " ".join(clauses.values())
+        actions = dict(zip(clauses, ("DRY", "FOLD", "PACK")))
+        scope = dict(SCOPE, **{"on-demand workflow start": "c1"})
+        replies = [*({"action": name} for name in actions.values()), scope, {"launchMechanism": None},
+                   {"actions": actions, "sequence": "listed order"}]
+        # The input binder sees the same term twice and asks which role it actually supplies.
+        for obj in ("tela-14", "tela-29", "tela-38"):
+            replies.extend(({"unit": obj, "caption": obj, "extra": None}, {"input": "unit"}))
+        replies.append(dict.fromkeys(clauses, "satisfied"))
+        model = Model(list(map(json.dumps, replies)), selected=("FOLD",))
+        with patch.dict(sys.modules, {"llama_cpp": types.SimpleNamespace(LlamaGrammar=grammar_stub())}):
+            response, _, _ = catalog_completion(model, data, 4096)
+        intent = response["normalizedIntent"]
+        self.assertNotIn("triggers", intent)
+        body = intent["workflows"][0]["body"]
+        self.assertEqual(list(actions.values()), [node["capability"] for node in body])
+        self.assertEqual([{"unit": obj} for obj in ("tela-14", "tela-29", "tela-38")],
+                         [node["params"] for node in body])
+        draft = catalog_draft(StagedDialogue(data))
+        for response in ("compound", "none", "DRY"):
+            model = Mock(side_effect=[{"action": "DRY"}, {"action": response}])
+            self.assertEqual({"FOLD"}, atomic_inventory(draft, {"FOLD"}, clauses, {}, model))
+
+    def test_a_manual_launch_needs_its_own_clause_evidence_even_without_a_gate(self):
+        from catalog_author import ControlSelection
+        d = StagedDialogue(inputs())
+        key = "on-demand workflow start"
+        for text, quote in (("Třiď box-43.", None), ("Spusť tuto úlohu ručně.", "Spusť tuto úlohu ručně")):
+            answer = Mock(return_value={"launchMechanism": quote})
+            scope = ControlSelection.resolve_controls(dict(SCOPE, **{key: "c1"}), {"c1": text},
+                                                      d, RequestedOperations(d), answer)
+            self.assertEqual(bool(quote), key in scope["controls"])
+            self.assertEqual(text, answer.call_args.args[0][-1]["content"])

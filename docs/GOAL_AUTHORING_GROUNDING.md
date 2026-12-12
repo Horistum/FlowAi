@@ -129,6 +129,10 @@ A general sketch can express additional structures, including Boolean branches. 
 same control and input checks before independent source review. Approval wording does not implicitly
 consume an earlier result. A confirmed single-command instruction with a direct identifier can supply
 the catalog's canonical input even when the first proposal omitted it. Conflicting bindings require repair.
+Before narrowing the catalog, an incomplete inventory of short, independent commands can be checked
+one clause at a time. Every clause must identify a distinct installed operation and all original
+selections must survive. Ambiguous clauses leave the ordinary outline path in charge. A manual start
+requires evidence about launching the workflow, including when no approval gate was requested.
 For compound instructions with a shared named object and multiple descriptions of returned values,
 the provider can request field and producer pairs from the visible output inventory. Only compatible
 earlier results are eligible. Separate approval steps remain ordering prerequisites. If the source

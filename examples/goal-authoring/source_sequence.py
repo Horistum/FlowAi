@@ -190,6 +190,39 @@ def source_sequence(draft, selection, selected, clauses, manual, ask, *, protect
     return compile_operations(draft, program, manual=manual, ask=ask), observed
 
 
+def bare_identifier(instruction):
+    parts = instruction.strip().rstrip(".!?;").split()
+    if len(parts) != 2 or not parts[0].isalpha():
+        return None
+    identifier = parts[1].strip('"‘’„“”«»' + "'" + chr(96))
+    return identifier if re.fullmatch(r"[\w]+(?:[-_./:@][\w]+)+", identifier) else None
+
+
+def atomic_inventory(draft, selected, clauses, confirmed, ask):
+    """Check a short inventory against independent, single-action source clauses.
+
+    Never introduce a name from the text into the catalog. Recover omitted
+    operations only with a one-to-one assignment that preserves every original
+    selection. Compound or repeated work still needs the general outline.
+    """
+    if (not 2 <= len(clauses) <= 8 or len(selected) >= len(clauses)
+            or draft.dialogue.inputs["userAnswers"] or draft.dialogue.arguments.context):
+        return selected
+    remaining = [text for key, text in clauses.items() if key not in confirmed.values()]
+    if not remaining or not all(bare_identifier(text) for text in remaining):
+        return selected
+    inventory = set(confirmed)
+    for text in remaining:
+        found = requested_actions(draft.dialogue, text, ask, evidence=text)
+        if not found or found & inventory:
+            return selected
+        name, = found
+        if not direct_operand(draft, name, text):
+            return selected
+        inventory.add(name)
+    return inventory if selected <= inventory and len(inventory) == len(clauses) else selected
+
+
 def instruction_order(draft, selected, clauses, confirmed, ask):
     """Resolve one command per sentence before drafting.
 
@@ -223,8 +256,11 @@ def object_roles(draft, name):
     """Use a catalog alias or a communication recipient for a bare named object."""
     entry = draft.dialogue.capabilities[name]
     roles = entry.get("authoringAliases", {})
-    if not roles and entry.get("category") == "communication" and "to" in draft.choices[name].fields:
+    choice = draft.choices[name]
+    if not roles and entry.get("category") == "communication" and "to" in choice.fields:
         return {"to": []}
+    if not roles and len(choice.required) == 1 and entry.get("loweringStrategy") != "approval-gate":
+        return {choice.required[0]: []}
     return roles
 
 
@@ -239,11 +275,8 @@ def direct_operand(draft, name, instruction):
     field, = primary
     if field not in choice.fields:
         return None
-    parts = instruction.strip().rstrip(".!?;").split()
-    if len(parts) != 2 or not parts[0].isalpha():
-        return None
-    identifier = parts[1].strip('"‘’„“”«»' + "'" + chr(96))
-    if not re.fullmatch(r"[\w]+(?:[-_./:@][\w]+)+", identifier) or identifier not in draft.dialogue.arguments.atoms:
+    identifier = bare_identifier(instruction)
+    if not identifier or identifier not in draft.dialogue.arguments.atoms:
         return None
     return field, identifier
 
@@ -254,8 +287,9 @@ def check_instruction_order(draft, intent, commands, ask, *, clauses=None, confi
     nodes = workflows[0]["body"] if len(workflows) == 1 else []
     if not commands:
         # Recover local evidence without assuming that written order is execution order.
-        if not clauses or not confirmed or len(nodes) != len(clauses):
+        if not clauses or len(nodes) != len(clauses) or not 2 <= len(nodes) <= 8:
             return
+        confirmed = confirmed or {}
         remaining = [text for key, text in clauses.items() if key not in confirmed.values()]
         unbound = [node for node in nodes if node.get("capability") not in confirmed]
         if (not remaining or len(remaining) != len(unbound) or
@@ -298,11 +332,14 @@ def check_instruction_order(draft, intent, commands, ask, *, clauses=None, confi
         value, = identifiers
         params = node["params"]
         direct = direct_operand(draft, cmd.label, cmd.evidence)
-        if direct and entry.get("category") == "communication" and field == "to":
-            # A bare recipient carries no custom message or channel designation.
-            for other in list(params):
-                if other != field and params[other] == value and other not in choice.required:
-                    del params[other]
+        if (direct and not draft.dialogue.arguments.context and not draft.dialogue.inputs["userAnswers"]
+                and set(choice.required) <= {field}):
+            # One bare argument supplies one role. Inherited results and copied
+            # display text need independent evidence outside this closed form.
+            if field in params and params[field] != value:
+                raise ValueError(f"Resolve the source identifier for {cmd.label}.{field} against {cmd.evidence!r}.")
+            node["params"] = {field: draft.dialogue.argument_value(choice, field, {"quote": value})}
+            continue
         if params.get(field) == value:
             continue
         if not direct:
