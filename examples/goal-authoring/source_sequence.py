@@ -139,10 +139,14 @@ def source_sequence(draft, selection, selected, clauses, manual, ask, *, protect
 
 
 def instruction_order(draft, selected, clauses, confirmed, ask):
-    """Establish a bijection before drafting when the source lists one command per sentence."""
+    """Resolve one command per sentence before drafting.
+
+    None means this decoder is inapplicable. An empty tuple means the evidence
+    was inconclusive and the general sketch must resolve the dependencies.
+    """
     if (not 2 <= len(selected) == len(clauses) <= 8 or not selected <= draft.choices.keys()
             or draft.dialogue.inputs["userAnswers"]):
-        return ()
+        return None
     names = sorted(selected)
     options = [*names, "other or compound"]
     prompt = ("Identify the single action commanded in each sentence. Choose other or compound for "

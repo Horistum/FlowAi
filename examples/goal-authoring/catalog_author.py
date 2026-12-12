@@ -628,7 +628,7 @@ def catalog_completion(llm, payload, output_tokens):
             scope = read_scope()
         controls = set(scope["controls"]) if scope else set()
         compact, operations = None, selected
-        commands = ()
+        commands = None
         compact_error = ""
         try:
             protected = "failure-only work" in controls
@@ -641,7 +641,7 @@ def catalog_completion(llm, payload, output_tokens):
                     commands = instruction_order(draft, selected, review.clauses, confirmed_gates, structured)
                 if commands:
                     compact = compile_operations(draft, commands, manual=manual, ask=structured)
-                else:
+                elif commands is None:
                     compact, operations = source_sequence(
                         draft, selection, selected, review.clauses, manual, structured, protected=protected,
                         failure_clause=failure_clause, failure_action=scope.get("failureAction")) or (None, selected)

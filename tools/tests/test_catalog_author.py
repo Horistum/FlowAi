@@ -25,7 +25,8 @@ def inputs():
 SCOPE = {key: "absent" for key in (*ControlSelection.controls, ControlSelection.iteration)}
 
 
-SKETCH_FALLBACK = [json.dumps(SCOPE), '{"differentProcedure":true}']
+SKETCH_FALLBACK = [json.dumps(SCOPE), json.dumps({
+    "actions": {"c1": "other or compound", "c2": "other or compound"}, "sequence": "uncertain"})]
 
 
 def grammar_stub():
@@ -92,8 +93,7 @@ class CatalogAuthorTests(unittest.TestCase):
             with self.subTest(first=first, last=last):
                 data = inputs()
                 data["input"]["request"]["userText"] = f"Sample {first}. Deliver its returned value to {last}."
-                packets = [SCOPE, {"SAMPLE": {"clause": "c1", "position": 1},
-                                   "DELIVER": {"clause": "c2", "position": 2}},
+                packets = [SCOPE, {"actions": {"c1": "SAMPLE", "c2": "DELIVER"}, "sequence": "listed order"},
                            {"resource": first}, {"destination": last, "content": {"from": "s1"}},
                            {"c1": "satisfied", "c2": "satisfied"}]
                 response, _, _ = self.complete(Model(list(map(json.dumps, packets))), payload=data)
