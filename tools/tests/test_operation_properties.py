@@ -15,7 +15,7 @@ from test_catalog_author import Model, SCOPE, grammar_stub, inputs
 from catalog_author import RequestedOperations, catalog_completion, catalog_draft
 from source_operands import review_source_operands
 from operation_graph import Call, compile_operations, operation_plan
-from source_sequence import check_instruction_order, source_sequence
+from source_sequence import check_instruction_order, instruction_order, source_sequence
 from staged_profile import ClauseSelection, StagedDialogue
 
 
@@ -148,7 +148,12 @@ class OperationProperties(unittest.TestCase):
                 for prior, current in zip(body, body[1:]):
                     self.assertEqual([prior["id"]], current["requires"])
                 draft = catalog_draft(StagedDialogue(data))
-                commands = tuple(Call(names[i], f"{language[i]} {objects[i]}.") for i in order)
+                expected = tuple(Call(names[i], f"{language[i]} {objects[i]}.") for i in order)
+                # With no usable ordering answer, recover each command from its own source clause.
+                fallback = Mock(side_effect=[{"sequence": "uncertain"},
+                                             *({"operation": names[i]} for i in order)])
+                commands = instruction_order(draft, set(names), ClauseSelection(draft.dialogue).clauses, {}, fallback)
+                self.assertEqual(expected, commands)
                 for index in range(3):
                     wrong_object = deepcopy(response["normalizedIntent"])
                     steps = wrong_object["workflows"][0]["body"]
@@ -290,13 +295,23 @@ class OperationProperties(unittest.TestCase):
         data["input"]["request"]["userText"] = " ".join(clauses.values())
         draft = catalog_draft(StagedDialogue(data))
         intent = draft.read('SORT()\nPAGE(subject="support-67")\nCLEAR()')["normalizedIntent"]
-        roles = Mock(side_effect=[{"operation": "SORT"}, {"operation": "PAGE"}])
-        check_instruction_order(draft, intent, (), roles, clauses=clauses, confirmed={"CLEAR": "c3"})
+        selected = {"PAGE", "SORT", "CLEAR"}
+        def evidence(*replies):
+            model = Mock(side_effect=[{"sequence": "uncertain"}, *replies])
+            return instruction_order(draft, selected, clauses, {"CLEAR": "c3"}, model)
+        commands = evidence({"role": "standalone"}, {"operation": "SORT"}, {"operation": "PAGE"})
+        self.assertEqual(["SORT", "PAGE", "CLEAR"], [cmd.label for cmd in commands])
+        check_instruction_order(draft, intent, commands, Mock())
         self.assertEqual([{"bin": "bin-834"}, {"to": "support-67"}, {}],
                          [step["params"] for step in intent["workflows"][0]["body"]])
-        repeated = Mock(return_value={"operation": "PAGE"})
-        with self.assertRaisesRegex(ValueError, "remaining source"):
-            check_instruction_order(draft, intent, (), repeated, clauses=clauses, confirmed={"CLEAR": "c3"})
+        self.assertFalse(evidence({"role": "standalone"}, {"operation": "PAGE"}, {"operation": "PAGE"}))
+        for order in permutations(intent["workflows"][0]["body"]):
+            if list(order) == intent["workflows"][0]["body"]:
+                continue
+            with self.assertRaisesRegex(ValueError, "order"):
+                check_instruction_order(draft, {"workflows": [{"body": list(order)}]}, commands, Mock())
+        clauses["c3"] = "Request permission before contacting anyone."
+        self.assertFalse(evidence({"role": "qualified"}))
 
     def test_incomplete_inventory_is_checked_against_unknown_actions_before_narrowing(self):
         from source_sequence import atomic_inventory
@@ -324,6 +339,13 @@ class OperationProperties(unittest.TestCase):
         self.assertEqual([{"unit": obj} for obj in ("tela-14", "tela-29", "tela-38")],
                          [node["params"] for node in body])
         draft = catalog_draft(StagedDialogue(data))
+        recovery = Mock(side_effect=[{"sequence": "uncertain"}, *({"operation": n} for n in actions.values())])
+        expected = instruction_order(draft, set(actions.values()), clauses, {}, recovery)
+        self.assertEqual(list(actions.values()), [cmd.label for cmd in expected])
+        reordered = deepcopy(intent)
+        reordered["workflows"][0]["body"].reverse()
+        with self.assertRaisesRegex(ValueError, "order"):
+            check_instruction_order(draft, reordered, expected, Mock())
         for response in ("compound", "none", "DRY"):
             model = Mock(side_effect=[{"action": "DRY"}, {"action": response}])
             self.assertEqual({"FOLD"}, atomic_inventory(draft, {"FOLD"}, clauses, {}, model))

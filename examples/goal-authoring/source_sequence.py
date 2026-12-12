@@ -242,14 +242,45 @@ def instruction_order(draft, selected, clauses, confirmed, ask):
     schema = record({"actions": record(dict.fromkeys(clauses, {"enum": options})), "sequence": {"enum": modes}})
     answer = ask(draft.dialogue.conversation(prompt, goal=json.dumps(focus, ensure_ascii=False)),
                  schema, 56 + 18 * len(names), "source instruction order")
-    if not isinstance(answer, dict) or answer.get("sequence") != modes[0]:
+    actions = answer.get("actions") if isinstance(answer, dict) else None
+    if (isinstance(actions, dict) and actions.keys() == clauses.keys() and answer.get("sequence") == modes[0]
+            and all(isinstance(name, str) for name in actions.values()) and set(actions.values()) == selected
+            and all(actions.get(key) == name for name, key in confirmed.items())):
+        return tuple(Call(actions[key], clause) for key, clause in clauses.items())
+    return independent_commands(draft, selected, clauses, confirmed, ask)
+
+
+def independent_commands(draft, selected, clauses, confirmed, ask):
+    """Recover a closed list before drafting, without consulting any proposed order."""
+    anchored = {key: name for name, key in confirmed.items()}
+    if len(anchored) != len(confirmed) or not anchored.keys() <= clauses.keys() or not confirmed.keys() <= selected:
         return ()
-    actions = answer.get("actions")
-    if (not isinstance(actions, dict) or actions.keys() != clauses.keys()
-            or not all(isinstance(name, str) for name in actions.values()) or set(actions.values()) != selected
-            or any(actions.get(key) != name for name, key in confirmed.items())):
+    remaining = {key: text for key, text in clauses.items() if key not in anchored}
+    names = sorted(selected - confirmed.keys())
+    if (not remaining or len(remaining) != len(names) or not all(
+            any(direct_operand(draft, name, text) for name in names) for text in remaining.values())):
         return ()
-    return tuple(Call(actions[key], clause) for key, clause in clauses.items())
+    # A gate can be a prerequisite even when stated last. Never move it solely
+    # because the other clauses each have a direct object.
+    for key in anchored:
+        prompt = ("Is this a standalone instruction at this position in a list? Choose qualified for relative "
+                  "timing, conditions, references to another operation or a compound instruction.")
+        answer = ask(draft.dialogue.conversation(prompt, goal=clauses[key]),
+                     record({"role": {"enum": ["standalone", "qualified", "unclear"]}}), 24, "instruction independence")
+        if answer != {"role": "standalone"}:
+            return ()
+    definitions = {name: draft.dialogue.capabilities[name]["description"] for name in names}
+    prompt = ("Which single operation is directly commanded here? Choose none for prohibitions, background, "
+              "and conditions. Candidate definitions: " + json.dumps(definitions))
+    for key, text in remaining.items():
+        answer = ask(draft.dialogue.conversation(prompt, goal=text),
+                     record({"operation": {"enum": [*names, "none"]}}), 32, "remaining command evidence")
+        name = answer.get("operation") if isinstance(answer, dict) else None
+        if (not isinstance(name, str) or name not in definitions or name in anchored.values()
+                or not direct_operand(draft, name, text)):
+            return ()
+        anchored[key] = name
+    return tuple(Call(anchored[key], text) for key, text in clauses.items())
 
 
 def object_roles(draft, name):
@@ -281,37 +312,12 @@ def direct_operand(draft, name, instruction):
     return field, identifier
 
 
-def check_instruction_order(draft, intent, commands, ask, *, clauses=None, confirmed=None):
-    """Validate order when known and recover direct operands across all decoding paths."""
+def check_instruction_order(draft, intent, commands, ask):
+    """Compare every proposal and repair against the same source-only decision."""
+    if not commands:
+        return
     workflows = intent["workflows"]
     nodes = workflows[0]["body"] if len(workflows) == 1 else []
-    if not commands:
-        # Recover local evidence without assuming that written order is execution order.
-        if not clauses or len(nodes) != len(clauses) or not 2 <= len(nodes) <= 8:
-            return
-        confirmed = confirmed or {}
-        remaining = [text for key, text in clauses.items() if key not in confirmed.values()]
-        unbound = [node for node in nodes if node.get("capability") not in confirmed]
-        if (not remaining or len(remaining) != len(unbound) or
-                any(node.get("kind") != "operation" or node.get("uses") for node in unbound)):
-            return
-        definitions = {node["capability"]: draft.dialogue.capabilities[node["capability"]]["description"]
-                       for node in unbound}
-        if len(definitions) != len(unbound) or not all(
-                any(direct_operand(draft, name, text) for name in definitions) for text in remaining):
-            return
-        prompt = ("Which single operation is directly commanded here? Choose none for prohibitions, background, "
-                  "and conditions. Candidate definitions: " + json.dumps(definitions))
-        aligned = {}
-        for text in remaining:
-            answer = ask(draft.dialogue.conversation(prompt, goal=text),
-                         record({"operation": {"enum": [*definitions, "none"]}}), 32, "remaining command evidence")
-            name = answer.get("operation") if isinstance(answer, dict) else None
-            if (not isinstance(name, str) or name not in definitions or name in aligned or
-                    not direct_operand(draft, name, text)):
-                raise ValueError("The remaining source instruction does not establish this operation.")
-            aligned[name] = Call(name, text)
-        nodes, commands = unbound, [aligned[node["capability"]] for node in unbound]
     if [node.get("capability") for node in nodes] != [cmd.label for cmd in commands]:
         raise ValueError(f"Preserve the source instruction order {[cmd.label for cmd in commands]}.")
     for node, cmd in zip(nodes, commands, strict=True):

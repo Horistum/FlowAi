@@ -1,7 +1,31 @@
 """Align existing retry and failure regions with the original requested policy."""
 import json
+import re
 
 from operations_profile import record
+
+
+# A launch mechanism can be an adjective on the whole workflow, with no
+# standalone command to extract. These phrases only corroborate a control
+# already selected by the source reader. They never add a trigger on their own.
+MANUAL_FORM = re.compile(
+    r"\b(?:manual(?:ly)? (?:launch\w*|start\w*|trigger\w*|workflow|pipeline|run)|"
+    r"on[- ]demand (?:workflow|pipeline|execution)|"
+    r"(?:ručně|manuálně) (?:spoušt\w*|spušt\w*|startov\w*)|(?:ruční|manuální)\w* spuštění|"
+    r"manuell\w* (?:gestartet\w*|ausgelöst\w*|start)|(?:ejecución|inicio|lanzamiento) manual)\b", re.I)
+RUN_OBJECT = re.compile(r"\b(?:workflow\w*|pipeline\w*|job\w*|run|task|úloh\w*|běh\w*|tarea)\b", re.I)
+QUALIFIER = re.compile(
+    r"\b(?:not|no|never|without|avoid|except|unless|if|instead|disable\w*|"
+    r"ne|nikdy|bez|nechci|nepouží\w*|nepovol\w*|zakáz\w*|zakaž\w*|pokud|místo|"
+    r"nicht|kein\w*|ohne|statt|sin|nunca)\b", re.I)
+
+
+def explicit_launch(sentence):
+    if not RUN_OBJECT.search(sentence) or QUALIFIER.search(sentence):
+        return False
+    if any(char in sentence for char in '"“”„«»‘’' + "'" + chr(96)):
+        return False
+    return bool(MANUAL_FORM.search(sentence))
 
 
 def walk(groups):

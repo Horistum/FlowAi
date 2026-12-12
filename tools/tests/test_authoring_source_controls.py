@@ -41,3 +41,25 @@ class ControlReviewTests(unittest.TestCase):
                                   lambda *args: {"retry_c1": "missing or wrong region", "retry_c2": "available only"})
         review_control_policy(plan, self.draft, self.clauses, lambda *args: {"retry_c1": "available only", "retry_c2": "available only"})
         self.assertEqual("operation", plan["normalizedIntent"]["workflows"][0]["body"][0]["kind"])
+
+    def test_explicit_workflow_modifiers_support_a_launch_but_cannot_create_one(self):
+        from catalog_author import ControlSelection, RequestedOperations
+        d = self.draft.dialogue
+        key = "on-demand workflow start"
+        control = {field: "absent" for field in [*ControlSelection.controls, ControlSelection.iteration]}
+        examples = (
+            ("We need a manually triggered quality job.", True),
+            ("Vytvoř ručně spouštěnou úlohu pro sklady.", True),
+            ("Ein manuell gestarteter Workflow für Messwerte.", True),
+            ("Una tarea de ejecución manual.", True),
+            ("Do not use a manually started workflow.", False),
+            ("Nechci ručně spouštěnou úlohu.", False),
+            ("The job requires manual approval before it continues.", False),
+            ('Print the words "manually triggered workflow".', False))
+        for text, requested in examples:
+            for selected in (True, False):
+                packet = {**control, key: "c1" if selected else "absent"}
+                with self.subTest(text=text, selected=selected):
+                    result = ControlSelection.resolve_controls(packet, {"c1": text}, d, RequestedOperations(d),
+                                                               lambda *_: {"launchMechanism": None})
+                    self.assertEqual(selected and requested, key in result["controls"])

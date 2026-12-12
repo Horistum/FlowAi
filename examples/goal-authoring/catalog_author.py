@@ -9,7 +9,7 @@ from source_sequence import atomic_inventory, check_instruction_order, instructi
 from source_actions import failure_action_phrase
 from record_inputs import prepare_records
 from record_integrity import occurrences
-from source_control_review import review_control_policy
+from source_control_review import explicit_launch, review_control_policy
 from source_http import RouteCoverage, UnresolvedRecordIdentity, source_requests
 from source_occurrences import reconcile_occurrences
 from source_retry import source_retries
@@ -310,7 +310,7 @@ class ControlSelection:
             if packet[launch] in gate_clauses:
                 prompt += " This clause requests a gate. Check separately for an explicit start mechanism."
             phrase = cls.source_phrase(dialogue, clause, prompt, "launchMechanism", "workflow launch evidence", ask)
-            if phrase is None:
+            if phrase is None and not any(explicit_launch(text) for text in clauses.values()):
                 scope["controls"].remove(launch)
         control = "returned boolean branch"
         if control not in scope["controls"]:
@@ -631,8 +631,7 @@ def catalog_completion(llm, payload, output_tokens):
             review_source_operands(dialogue, proposal["normalizedIntent"], review.clauses, structured)
             review_literal_assignments(dialogue, proposal["normalizedIntent"])
             review_expected_states(draft, review.clauses, proposal, structured)
-            check_instruction_order(draft, proposal["normalizedIntent"], commands, structured,
-                                    clauses=review.clauses, confirmed=confirmed_gates)
+            check_instruction_order(draft, proposal["normalizedIntent"], commands, structured)
             # Operand and policy reviews can modify the plan. Validate the final materialized values.
             selection.check(proposal["normalizedIntent"], operations)
             verdict = ask(review.messages(proposal["normalizedIntent"]), 32 + 70 * len(review.clauses), phase="source review", grammar=review_grammar)
