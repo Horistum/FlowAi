@@ -14,7 +14,7 @@ from source_http import RouteCoverage, UnresolvedRecordIdentity, source_requests
 from source_occurrences import reconcile_occurrences
 from source_retry import source_retries
 from source_operands import review_source_operands
-from source_slots import bind_source_slots, needs_source_binding
+from source_slots import bind_source_slots, needs_source_binding, review_result_descriptions
 from staged_profile import ClauseSelection, StagedDialogue
 from workflow_draft import ConflictingUnaryOperand, WorkflowDraft
 from workflow_source_review import review_expected_states, review_literal_assignments
@@ -733,6 +733,7 @@ def catalog_completion(llm, payload, output_tokens):
                     bindings = fields.decide(json.loads(replies))
                     if bindings:
                         proposal = draft.read(program, reviewed_literals=bindings)
+                review_result_descriptions(layout, proposal, review.clauses, structured)
                 proposal = reconcile_occurrences(proposal, dialogue, structured)
                 review_control_policy(proposal, draft, review.clauses, structured)
                 return checked(proposal, selected)

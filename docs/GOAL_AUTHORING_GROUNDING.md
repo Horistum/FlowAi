@@ -133,6 +133,10 @@ For compound instructions with a shared named object and multiple descriptions o
 the provider can request field and producer pairs from the visible output inventory. Only compatible
 earlier results are eligible. Separate approval steps remain ordering prerequisites. If the source
 does not establish the shared form, ordinary argument binding and whole-request review still apply.
+A repaired sketch that leaves result descriptions as literal inputs to several consumers of one
+named object must resolve those descriptions before acceptance. The provider also counts complete
+identifier mentions before reusing a name in an extra optional role. A field named in the source,
+submitted answers or context may supply independent evidence.
 
 ## Record membership and ownership
 
@@ -161,7 +165,8 @@ PYTHONPATH=tools/tests python3 -m unittest test_operation_properties test_record
 
 The development suite generates 100 batches and ten mutations per batch, including exchanges of failure
 handlers, changes to retry bounds and reversed operation order. It also exercises all six permutations
-of three dynamically named operations in four languages. These checks inject model decisions and evaluate
+of three dynamically named operations in four languages. For each permutation, the suite changes each
+object and moves each operation in turn, adding 144 negative checks. These tests inject model decisions and evaluate
 the resulting plans. They measure compilation and validation. The live workflow measures model decisions.
 
 The public instruction-order suite preserves four earlier failures as permanent regressions. The independent

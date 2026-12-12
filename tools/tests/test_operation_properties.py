@@ -14,7 +14,8 @@ from test_authoring_staged import capability
 from test_catalog_author import Model, SCOPE, grammar_stub, inputs
 from catalog_author import RequestedOperations, catalog_completion, catalog_draft
 from source_operands import review_source_operands
-from source_sequence import source_sequence
+from operation_graph import Call, compile_operations, operation_plan
+from source_sequence import check_instruction_order, source_sequence
 from staged_profile import ClauseSelection, StagedDialogue
 
 
@@ -146,6 +147,19 @@ class OperationProperties(unittest.TestCase):
                                  [(node["capability"], node["params"]["object"]) for node in body])
                 for prior, current in zip(body, body[1:]):
                     self.assertEqual([prior["id"]], current["requires"])
+                draft = catalog_draft(StagedDialogue(data))
+                commands = tuple(Call(names[i], f"{language[i]} {objects[i]}.") for i in order)
+                for index in range(3):
+                    wrong_object = deepcopy(response["normalizedIntent"])
+                    steps = wrong_object["workflows"][0]["body"]
+                    steps[index]["params"]["object"] = objects[order[(index + 1) % 3]]
+                    with self.assertRaisesRegex(ValueError, "identifier"):
+                        check_instruction_order(draft, wrong_object, commands, Mock())
+                    reordered = deepcopy(response["normalizedIntent"])
+                    steps = reordered["workflows"][0]["body"]
+                    steps.insert((index + 1) % 3, steps.pop(index))
+                    with self.assertRaisesRegex(ValueError, "order"):
+                        check_instruction_order(draft, reordered, commands, Mock())
 
     def test_interleaving_in_a_flat_procedure_is_not_a_whole_record_permutation(self):
         d = dialogue("At https://a.example.test use GET /a/{x} and POST /b/{x} on m-1 and s-2.")
@@ -178,9 +192,20 @@ class OperationProperties(unittest.TestCase):
             self.assertEqual({"item": "node-77", "snapshot": "seed-99"}, first["params"])
             self.assertEqual({"asset": "node-77"}, second["params"])
             self.assertEqual([first["id"]], second["requires"])
+            self.assertEqual(0 if predicate.startswith('"') else 1, ask.call_count)
+
+        # A spurious affirmative answer cannot reuse the same source occurrence.
+        sketch = ('REBUILD(item="node-77", target="node-77", snapshot="seed-99")\n'
+                  'ASSESS(asset="node-77", zone="node-77", predicate="seed-99")')
+        intent = catalog_draft(d).read(sketch)["normalizedIntent"]
+        review_source_operands(d, intent, {"c1": text + " Exclude seed-99-alt."},
+                               Mock(side_effect=AssertionError("no independent mention")))
+        self.assertEqual({"asset": "node-77"}, intent["workflows"][0]["body"][1]["params"])
+        intent = catalog_draft(d).read(sketch)["normalizedIntent"]
+        review_source_operands(d, intent, {"c1": text, "c2": "Use the same value for zone."}, Mock())
+        self.assertEqual({"asset": "node-77", "zone": "node-77"}, intent["workflows"][0]["body"][1]["params"])
 
     def test_several_returned_values_are_bound_by_role_and_visible_occurrence(self):
-        from operation_graph import Call, compile_operations, operation_plan
         from source_slots import bind_source_slots
 
         data = inputs()
@@ -206,6 +231,22 @@ class OperationProperties(unittest.TestCase):
         self.assertEqual({"piece": "tile-47", "pattern": "ref:s1"}, materialized[2]["params"])
         self.assertEqual(["s2", "s1"], materialized[2]["requires"])
         self.assertEqual({"asset": "tile-47", "baseline": "ref:s3"}, materialized[3]["params"])
+        # A sketch may contain plausible copied prose instead of live result references.
+        # It has no occurrence annotations and may already have passed the optional literal review.
+        from source_slots import review_result_descriptions
+        layout = {}
+        prose = ('MILL(stock="sample-731")\nALLOW()\n'
+                 'SHAPE(piece="tile-47", pattern="the pattern generated earlier", target="tile-47")\n'
+                 'WEIGH(asset="tile-47", area="the pattern generated earlier", baseline="the mass returned by shaping")')
+        copied = draft.read(prose, capture_layout=layout)
+        clauses = {"c1": first, "c2": second}
+        before = deepcopy(copied)
+        with self.assertRaisesRegex(ValueError, "visible producers"):
+            review_result_descriptions(layout, copied, clauses, Mock(return_value=dict(links, s4="unresolved")))
+        self.assertEqual(before, copied)
+        review_result_descriptions(layout, copied, clauses, Mock(return_value=links))
+        self.assertEqual(bound, copied)
+        review_result_descriptions(layout, copied, clauses, Mock(side_effect=AssertionError("redundant review")))
         for bad in ("pattern from s2", "pattern from s4", "piece from s1", "stock from s1"):
             with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "visible"):
                 compile_operations(draft, calls, ask=Mock(return_value=dict(links, s3=bad)))
@@ -240,7 +281,6 @@ class OperationProperties(unittest.TestCase):
                 ControlSelection.project(draft, {}, mutation)
 
     def test_misplaced_recipient_is_not_treated_as_a_message(self):
-        from source_sequence import check_instruction_order
         data = inputs()
         data["input"]["capabilityCatalog"] = [
             dict(capability("PAGE", []), optionalParams=["subject", "to", "channel"], category="communication"),

@@ -110,14 +110,39 @@ def review_fixed_operands(dialogue, node, source, words, ask):
             del params[field]
 
 
+def object_fields(entry):
+    fields = set(entry.get("requiredParams", ())) | set(entry.get("authoringAliases", {}))
+    if entry.get("category") == "communication":
+        fields.update(("to", "channel"))
+    return fields
+
+
+def remaining_mentions(dialogue, node, value, nodes, evidence):
+    """Count complete source tokens after independent object assignments.
+
+    Each primary use and each predecessor supplying the name already explains
+    one occurrence. Repeated appearances inside a longer identifier do not fund
+    another input. An explicitly labelled role is handled before this check.
+    """
+    token = re.compile(r"(?<![\w-])" + re.escape(value) + r"(?![\w-])")
+    count = sum(len(token.findall(text)) for text in evidence.values())
+    for other in nodes.values():
+        params = other.get("params", {})
+        primary = object_fields(dialogue.capabilities[other["capability"]])
+        if (any(params.get(field) == value for field in primary) or
+                other["id"] in node.get("requires", ()) and value in params.values()):
+            count -= 1
+    return count
+
+
 def review_additional_inputs(dialogue, node, evidence, nodes, ask):
     """Check optional duplicate names and references competing with a named object."""
     name, params = node["capability"], node["params"]
     entry = dialogue.capabilities[name]
-    primary = set(entry.get("requiredParams", ())) | set(entry.get("authoringAliases", {}))
+    primary = object_fields(entry)
     fixed = {params[key] for key in primary if isinstance(params.get(key), str)
              and not params[key].startswith("ref:")}
-    if not fixed:
+    if not fixed or dialogue.arguments.context or dialogue.inputs["userAnswers"]:
         return
     for field in list(params):
         value = params[field]
@@ -128,6 +153,9 @@ def review_additional_inputs(dialogue, node, evidence, nodes, ask):
         if reused and not value.startswith("ref:"):
             # A name reused from another role needs separate evidence.
             if re.search(r"(?<!\w)" + re.escape(field) + r"(?!\w)", " ".join(evidence.values()), re.I):
+                continue
+            if remaining_mentions(dialogue, node, value, nodes, evidence) <= 0:
+                del params[field]
                 continue
             prompt = ("Identify the sentence explicitly assigning this name to the additional role in the "
                       "receiving operation. A name used for a different input or an earlier operation is "
@@ -148,8 +176,6 @@ def review_additional_inputs(dialogue, node, evidence, nodes, ask):
             focus = {"operation": name, "additionalRole": field, "producer": producer["capability"]}
         else:
             continue
-        if dialogue.arguments.context or dialogue.inputs["userAnswers"]:
-            continue  # These sources may supply another value independently of the prose.
         # Select a real clause ID. Do not have the model reproduce or translate a substring.
         candidates = {key: text for key, text in evidence.items()
                       if value.startswith("ref:") or re.search(r"(?<![\w-])" + re.escape(value) + r"(?![\w-])", text)}
