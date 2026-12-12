@@ -21,6 +21,7 @@ jobs:
       max-parallel: 4
       matrix:
         include:
+          - {suite: heldout, shard: 1/1, index: 1}
           - {suite: portfolio, shard: 1/4, index: 1}
           - {suite: portfolio, shard: 2/4, index: 2}
           - {suite: portfolio, shard: 3/4, index: 3}
@@ -59,8 +60,14 @@ jobs:
           SHARD: ${{ matrix.shard }}
           OPENBLAS_NUM_THREADS: 1
         run: |
+          portfolio="conformance/goal-scenarios/$SUITE.json"
+          if [[ "$SUITE" == heldout ]]; then
+            portfolio="$RUNNER_TEMP/heldout.json"
+            python tools/heldout_authoring.py > "$portfolio"
+            trap 'mkdir -p "$RUNNER_TEMP/live-results" && cp "$portfolio" "$RUNNER_TEMP/live-results/"' EXIT
+          fi
           python -u tools/evaluate_goal_scenarios.py --author flow-cli/build/install/flow-core/bin/flow-author \
-            --config "$RUNNER_TEMP/author.json" --portfolio "conformance/goal-scenarios/$SUITE.json" \
+            --config "$RUNNER_TEMP/author.json" --portfolio "$portfolio" \
             --shard "$SHARD" --action-dir native-checkout --out "$RUNNER_TEMP/live-results"
       - uses: actions/upload-artifact@v4
         if: always()

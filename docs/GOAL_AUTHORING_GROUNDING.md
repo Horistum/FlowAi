@@ -105,3 +105,29 @@ interpretation of the original request. Independent request review is still
 needed before export.
 
 Fresh Qwen3.5-2B sessions at `cc94ce5a` completed none of four requests under independent review. The Czech Helm draft contained seven API calls and seven rollbacks. The recovery request exhausted the completion-token budget, the two-repository request asked for a Docker push setting, and the Italian policy request stopped on an ungrounded argument. A separate Qwen2.5-7B recovery run labeled two sentences both context and action. The provider declined to produce a plan. The staged decoding grammar now restricts `@context` to a decision by itself and permits repeated actions for distinct requested resources.
+
+## Occurrences and source records
+
+The composed provider decodes ordered clauses, retry policies and record tables into calls and nested regions.
+All three use the same operation compiler for sequencing, retry scope, recovery and manual launch.
+A binding is either grounded by clause or supplied as typed field references for the whole outline.
+Public system fields pass through the same validation as the general sketch. A procedure that does not
+fit the compact decoder still uses the sketch, including Boolean branches and runtime references.
+
+A reviewed table pins the expected tuples for the current route selection before accepting a draft or repair.
+A unique, matching context table supplies an additional membership check. Protected calls join by workflow
+and enclosing attempt, flat calls by occurrence index within each route. Complete records can move together.
+Missing, repeated or reassociated tuples fail validation. A varying column can repeat within distinct tuples.
+This assumes a single batch with one occurrence per selected route per row. Ambiguous tables require clarification.
+For prose alone, extraction and review still depend on the model. The comparison cannot detect an omission
+made consistently by both of those passes.
+
+## Live holdout
+
+The separate heldout matrix entry generates a new portfolio on the runner after checkout.
+It pairs two operation orders with two languages and fresh identifiers. The evaluator checks the resulting
+operation counts, input, ordering and launch semantics. No response text is prescribed. Only the request
+goes to the provider. The live-heldout-1 artifact retains heldout.json alongside report.json and sessions.
+Use that portfolio with the evaluator's --sessions option to recheck the same inputs.
+The task families are public. This measures transfer within those families, not arbitrary unseen workflows.
+Keep failed inputs for diagnosis as regression cases and use fresh data for subsequent evaluation.

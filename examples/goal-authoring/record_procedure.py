@@ -1,7 +1,8 @@
 """Author a single protected service procedure and expand it over the source's record table."""
 import json
-from textwrap import indent
 
+from operation_graph import Call, Region, compile_operations
+from record_integrity import identities
 from operations_profile import record
 from source_http import UnresolvedRecordIdentity
 from record_arguments import portable_arguments
@@ -94,7 +95,7 @@ def source_rows(draft, routes, shared, ask, *, identity_check=None):
     return columns, rows
 
 
-def record_procedure(draft, selection, selected, ask):
+def record_procedure(draft, selection, selected, ask, *, manual=False):
     coverage = selection.route_coverage
     routes = {key: selection.routes[key] for key in coverage.selected}
     if not routes or set(coverage.selected.values()) != {"for each record"}:
@@ -124,10 +125,7 @@ def record_procedure(draft, selection, selected, ask):
     ordered = body + handler
     if set(ordered) != set(names) or any(ordered.count(key) != 1 for key in routes):
         return None
-    def check_identity(rows):
-        for route in routes.values():
-            coverage.check_distinct_fields(route, rows, draft.dialogue)
-    table = source_rows(draft, routes, coverage.shared_values, ask, identity_check=check_identity)
+    table = prepare_records(draft, coverage, ask)
     if table is None:
         return None
     columns, rows = table
@@ -142,20 +140,37 @@ def record_procedure(draft, selection, selected, ask):
 
     def call(name, arm, row):
         if route := routes.get(name):
-            args = [json.dumps(row[column], ensure_ascii=False) for column in route.slots]
-        else:
-            args = []
-            for field, parts in roles[arm, name].items():
-                copied = [json.dumps(row[p["column"]] if "column" in p else p["quote"], ensure_ascii=False) for p in parts]
-                value = copied[0] if len(copied) == 1 else "words(" + ", ".join(copied) + ")"
-                args.append(field + "=" + value)
-        return name + "(" + ", ".join(args) + ")"
+            bindings = {key: {"quote": row[key]} for key in route.slots}
+            path = ({"template": route.path, "bindings": bindings} if bindings else {"quote": route.path})
+            return Call(route.binding, arguments={"method": {"quote": route.method}, "path": path},
+                        system={route.endpoint_field: {"quote": route.address}})
+        arguments = {}
+        for field, parts in roles[arm, name].items():
+            values = [{"quote": row[p["column"]]} if "column" in p else p for p in parts]
+            arguments[field] = values[0] if len(values) == 1 else {"words": values}
+        return Call(name, arguments=arguments)
 
-    groups = []
-    for row in rows:
-        ordinary = "\n".join(call(name, "normal", row) for name in body)
-        caught = [call(name, "failure", row) for name in handler]
-        if outcome == "propagate":
-            caught.append("raise")
-        groups.append("try:\n" + indent(ordinary, "    ") + "\nexcept Failure:\n" + indent("\n".join(caught), "    "))
-    return draft.read("\n".join(groups))
+    regions = [Region(tuple(call(name, "normal", row) for name in body),
+                      tuple(call(name, "failure", row) for name in handler), outcome) for row in rows]
+    return compile_operations(draft, regions, manual=manual)
+
+
+def prepare_records(draft, coverage, ask):
+    """Pin one independently reviewed source table for all candidate and repair paths."""
+    routes = {k: coverage.routes[k] for k, mode in coverage.selected.items() if mode == "for each record"}
+    if not routes:
+        return None
+
+    def check_identity(rows):
+        for route in routes.values():
+            coverage.check_distinct_fields(route, rows, draft.dialogue)
+
+    shared = coverage.shared_values.copy()
+    table = source_rows(draft, routes, shared, ask, identity_check=check_identity)
+    if table:
+        rows = tuple(dict(row) for row in table[1])
+        if coverage.expected_rows is not None and identities(rows, table[0]) != identities(coverage.expected_rows, table[0]):
+            raise ValueError("A repair cannot replace the original source records.")
+        coverage.shared_values.update(shared)
+        coverage.expected_rows = rows
+    return table

@@ -6,7 +6,8 @@ from dataclasses import replace
 from operations_profile import record
 from source_sequence import source_sequence
 from source_actions import failure_action_phrase
-from record_procedure import record_procedure
+from record_procedure import record_procedure, prepare_records
+from record_integrity import occurrences
 from retry_procedure import retry_procedure
 from source_control_review import review_control_policy
 from source_http import RouteCoverage, UnresolvedRecordIdentity, source_requests
@@ -224,15 +225,10 @@ class RequestedOperations:
         return schema, messages
 
     def check(self, intent, selected):
-        def walk(group):
-            for node in group:
-                if node["kind"] == "operation":
-                    yield node
-                for key in ("body", "then", "otherwise", "onFailure"):
-                    yield from walk(node.get(key, ()))
-        nodes = [node for flow in intent["workflows"] for node in walk(flow["body"])]
+        calls = list(occurrences(intent))
+        nodes = [call.node for call in calls]
         systems = {row["name"]: row.get("config", {}) for row in intent.get("systems", [])}
-        self.route_coverage.check(nodes, systems, self.dialogue)
+        self.route_coverage.check(calls, systems, self.dialogue)
         seen = {node["capability"] for node in nodes}
         wanted = {self.dialogue.choices[name].selector["uses"] for name in self.bindings}
         missing = wanted - {node.get("uses") for node in nodes}
@@ -632,20 +628,19 @@ def catalog_completion(llm, payload, output_tokens):
         compact, operations = None, selected
         compact_error = ""
         try:
-            if "failure-only work" in controls:
-                if selection.routes and controls <= {ControlSelection.iteration, "failure-only work"}:
-                    compact = record_procedure(draft, selection, selected, structured)
-                elif not selection.routes and controls <= {"failure-only work", "on-demand workflow start"}:
-                    compact, operations = source_sequence(draft, selection, selected, review.clauses,
-                        "on-demand workflow start" in controls, structured, protected=True, failure_clause=failure_clause,
-                        failure_action=scope.get('failureAction')) or (None, selected)
-                elif draft.source_retries and not selection.routes and not selection.bindings:
-                    supported = {"bounded retry", "failure-only work", ControlSelection.iteration}
-                    if "bounded retry" in controls and controls <= supported:
-                        compact, operations = retry_procedure(draft, selected, review.clauses, structured) or (None, selected)
-            elif scope is not None and not selection.routes and controls <= {"on-demand workflow start"}:
-                compact, operations = source_sequence(draft, selection, selected, review.clauses,
-                    "on-demand workflow start" in controls, structured, protected=False) or (None, selected)
+            protected = "failure-only work" in controls
+            manual = "on-demand workflow start" in controls
+            if selection.route_coverage.selected:
+                if protected and controls <= {ControlSelection.iteration, "failure-only work", "on-demand workflow start"}:
+                    compact = record_procedure(draft, selection, selected, structured, manual=manual)
+            elif scope is not None and controls <= {"failure-only work", "on-demand workflow start"}:
+                compact, operations = source_sequence(
+                    draft, selection, selected, review.clauses, manual, structured, protected=protected,
+                    failure_clause=failure_clause, failure_action=scope.get("failureAction")) or (None, selected)
+            elif protected and "bounded retry" in controls and not selection.bindings and draft.source_retries:
+                if controls <= {"bounded retry", "failure-only work", ControlSelection.iteration, "on-demand workflow start"}:
+                    compact, operations = retry_procedure(
+                        draft, selected, review.clauses, structured, manual=manual) or (None, selected)
             if compact is not None:
                 # This outline already bound its regions to the source before choosing any inputs.
                 # Preserve them for the independent whole-request review.
@@ -654,6 +649,12 @@ def catalog_completion(llm, payload, output_tokens):
             return dialogue.clarification([error.question]), usage, request_id
         except ValueError as error:
             compact_error = str(error)
+        if "for each record" in selection.route_coverage.selected.values():
+            try:
+                if coverage.expected_rows is None and prepare_records(draft, coverage, structured) is None:
+                    return dialogue.clarification(["Which exact records and field values should be processed?"]), usage, request_id
+            except UnresolvedRecordIdentity as error:
+                return dialogue.clarification([error.question]), usage, request_id
         draft.choices = {name: choice for name, choice in draft.choices.items()
                          if name in selection.labels and choice.selector["capability"] in selected}
         initial = draft

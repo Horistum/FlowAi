@@ -1,14 +1,12 @@
 """Bind explicit retry policies to independent work and exhaustion instructions."""
 import json
 
-from anchored_arguments import bind_anchored_arguments
+from operation_graph import Call, Region, compile_operations, supported_handlers
 from operations_profile import record
-from staged_profile import OperationFields
 from source_retry import only_retry_policy
-from source_actions import requested_actions
 
 
-def retry_procedure(draft, selected, clauses, ask):
+def retry_procedure(draft, selected, clauses, ask, *, manual=False):
     """Offer the compact representation only when every requested operation fits its control graph."""
     policies = draft.source_retries
     if not policies or len(policies) > 8:
@@ -50,19 +48,11 @@ def retry_procedure(draft, selected, clauses, ask):
             return None
         anchored.update((work, handler))
         observed.update((work[1], handler[1]))
-        repeated = {"retry": [{"do": work[1], "for": clauses[work[0]]}], "maxAttempts": count, "delaySeconds": delay}
-        body.append({"attempt": [repeated], "onFailure": [{"do": handler[1], "for": clauses[handler[0]]}],
-                     "disposition": row["afterHandling"]})
+        body.append(Region((Call(work[1], clauses[work[0]]),),
+                           (Call(handler[1], clauses[handler[0]]),), row["afterHandling"], (count, delay)))
     if not selected <= observed:
         return None
-    for clause, cap in sorted(anchored):
-        if cap in selected:
-            continue
-        if draft.dialogue.capabilities[cap].get("loweringStrategy") == "approval-gate":
-            return None
-        evidence = requested_actions(draft.dialogue, clauses[clause], ask)
-        if cap not in evidence or not evidence <= observed:
-            return None
-    plan = OperationFields(draft.dialogue, {"manual": False, "body": body})
-    proposal = bind_anchored_arguments(draft, plan, ask)
-    return proposal, observed
+    handlers = (call for region in body for call in region.failure)
+    if not supported_handlers(draft, handlers, selected, observed, ask):
+        return None
+    return compile_operations(draft, body, manual=manual, ask=ask), observed

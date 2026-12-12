@@ -3,8 +3,7 @@ from collections import Counter
 import json
 
 from operations_profile import record
-from anchored_arguments import bind_anchored_arguments
-from staged_profile import OperationFields
+from operation_graph import Call, Region, compile_operations, supported_handlers
 from source_actions import requested_actions
 
 
@@ -27,27 +26,26 @@ def single_occurrences(draft, labels, clauses, manual, ask):
                 or row["clause"] not in clauses or type(row["position"]) is not int
                 or row["position"] not in positions):
             return None
-        ordered.setdefault(row["position"], []).append({"do": name, "for": clauses[row["clause"]]})
+        ordered.setdefault(row["position"], []).append(Call(name, clauses[row["clause"]]))
     steps = []
     for position in sorted(ordered):
         group = ordered[position]
         if len(group) > 1:
             if len(group) != 2:
                 return None
-            anchors = {step["do"]: step["for"] for step in group}
-            source = (group[0]["for"] if len(set(anchors.values())) == 1
+            anchors = {step.label: step.evidence for step in group}
+            source = (group[0].evidence if len(set(anchors.values())) == 1
                       else json.dumps(anchors, ensure_ascii=False))
-            names = [step["do"] for step in group]
+            names = [step.label for step in group]
             prompt = ("Which of these two operations must happen first according to the supplied instructions? "
                       "Choose unclear if their execution order cannot be established. Operations: " + ", ".join(names))
             order = ask(draft.dialogue.conversation(prompt, goal=source), record({"first": {"enum": [*names, "unclear"]}}),
                         32, "compound operation order")
             if not isinstance(order, dict) or order.get("first") not in names:
                 return None
-            group.sort(key=lambda step: step["do"] != order["first"])
+            group.sort(key=lambda step: step.label != order["first"])
         steps.extend(group)
-    plan = OperationFields(draft.dialogue, {"manual": manual, "body": steps})
-    return bind_anchored_arguments(draft, plan, ask)
+    return compile_operations(draft, steps, manual=manual, ask=ask)
 
 
 def source_sequence(draft, selection, selected, clauses, manual, ask, *, protected, failure_clause=None, failure_action=None):
@@ -108,12 +106,12 @@ def source_sequence(draft, selection, selected, clauses, manual, ask, *, protect
                     or row["operation"] not in (ordinary if arm == 'ordinary' else labels) or row["clause"] not in clauses):
                 return None
             name = row["operation"]
-            group.append({"do": name, "for": clauses[row["clause"]]})
+            group.append(Call(name, clauses[row["clause"]]))
         groups[arm] = group
     # A repeated label anchored to the very same sentence has no occurrence identity.
     # Remove a non-executing clause only on an independent source decision. Real
     # compound work needs the richer sketch with distinct operands for each call.
-    counts = Counter((step["do"], step["for"]) for group in groups.values() for step in group)
+    counts = Counter((step.label, step.evidence) for group in groups.values() for step in group)
     ambiguous = {source for (_, source), count in counts.items() if count > 1}
     for source in sorted(ambiguous):
         roles = ["requests work", "exclusion or background", "unclear"]
@@ -123,25 +121,17 @@ def source_sequence(draft, selection, selected, clauses, manual, ask, *, protect
                       32, "repeated occurrence evidence")
         if verdict != {"role": "exclusion or background"}:
             return None
-        groups = {arm: [step for step in group if step["for"] != source] for arm, group in groups.items()}
+        groups = {arm: [step for step in group if step.evidence != source] for arm, group in groups.items()}
     if not all(groups.values()):
         return None
-    used = {step["do"] for group in groups.values() for step in group}
+    used = {step.label for group in groups.values() for step in group}
     observed = {labels[name].selector["capability"] for name in used}
     if not selected <= observed or not selection.bindings <= used:
         return None
-    for operation in groups.get('onFailure', []):
-        cap = labels[operation['do']].selector['capability']
-        if cap in selected:
-            continue
-        entry = draft.dialogue.capabilities[cap]
-        if entry.get('loweringStrategy') == 'approval-gate':
-            return None
-        evidence = (recovered if operation['for'] == failure_clause else
-                    requested_actions(draft.dialogue, operation['for'], ask))
-        if cap not in evidence or not evidence <= observed:
-            return None
+    if not supported_handlers(draft, groups.get("onFailure", ()), selected, observed, ask,
+                              reviewed={failure_clause: recovered}):
+        return None
     body = groups["ordinary"]
     if protected:
-        body = [{"attempt": body, "onFailure": groups["onFailure"], "disposition": answer["afterHandling"]}]
-    return bind_anchored_arguments(draft, OperationFields(draft.dialogue, {"manual": manual, "body": body}), ask), observed
+        body = [Region(tuple(body), tuple(groups["onFailure"]), answer["afterHandling"])]
+    return compile_operations(draft, body, manual=manual, ask=ask), observed

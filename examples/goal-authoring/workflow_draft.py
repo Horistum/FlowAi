@@ -724,15 +724,16 @@ class WorkflowDraft:
     def system_config(self, choice, expr):
         if not isinstance(expr, ast.Call) or not isinstance(expr.func, ast.Name) or expr.func.id != "using" or expr.args:
             raise ValueError("A bound operation requires using(...) with public system inputs.")
+        return self.validated_config(choice, {k: self.value(node, {}) for k, node in self.keywords(expr).items()})
+
+    def validated_config(self, choice, params):
         types = self.public_system_inputs(choice)
-        params = self.keywords(expr)
         if not params or not params.keys() <= types.keys():
             raise ValueError("Unknown or private system configuration field.")
         config_choice = replace(choice, fields=types)
         config = {}
-        for key, node in params.items():
-            value = self.value(node, {})
-            if value.keys() not in ({"quote"}, {"context"}):
+        for key, value in params.items():
+            if not isinstance(value, dict) or value.keys() not in ({"quote"}, {"context"}):
                 raise ValueError("A system input requires supplied literal data.")
             config[key] = self.dialogue.argument_value(config_choice, key, value)
         return config
