@@ -106,34 +106,64 @@ needed before export.
 
 Fresh Qwen3.5-2B sessions at `cc94ce5a` completed none of four requests under independent review. The Czech Helm draft contained seven API calls and seven rollbacks. The recovery request exhausted the completion-token budget, the two-repository request asked for a Docker push setting, and the Italian policy request stopped on an ungrounded argument. A separate Qwen2.5-7B recovery run labeled two sentences both context and action. The provider declined to produce a plan. The staged decoding grammar now restricts `@context` to a decision by itself and permits repeated actions for distinct requested resources.
 
-## Occurrences and source records
+## Composing operations
 
-The composed provider decodes ordered clauses, retry policies and record tables into calls and nested regions.
-All three use the same operation compiler for sequencing, retry scope, recovery and manual launch.
-A binding is either grounded by clause or supplied as typed field references for the whole outline.
-Public system fields pass through the same validation as the general sketch. A procedure that does not
-fit the compact decoder still uses the sketch, including Boolean branches and runtime references.
+The composed provider uses the same operation tree for source-aligned sequences and declarative sketches.
+A call carries clause evidence or typed arguments. A region can repeat a group and protect its failure
+boundary. A Boolean branch references a visible, guaranteed result. A finite source table supplies cells
+to a procedure through typed column references. The compiler allocates IDs, checks visibility, validates
+public system settings and materializes prerequisite edges in one traversal of the ordered outline.
 
-A reviewed table pins the expected tuples for the current route selection before accepting a draft or repair.
-A unique, matching context table supplies an additional membership check. Protected calls join by workflow
-and enclosing attempt, flat calls by occurrence index within each route. Complete records can move together.
-Missing, repeated or reassociated tuples fail validation. A varying column can repeat within distinct tuples.
-This assumes a single batch with one occurrence per selected route per row. Ambiguous tables require clarification.
-For prose alone, extraction and review still depend on the model. The comparison cannot detect an omission
-made consistently by both of those passes.
+The source decoder asks for ordered occurrences and their supporting clauses. Consecutive operations
+with the same policy form one retry group. Each explicit policy must cover one contiguous group and
+retain its bounds. A failure handler runs outside that retry. The same decoder can combine ordinary
+steps, retry groups, failure handling and per-record work. The previous dedicated retry and record
+procedure generators have been removed. The HTTP reader still interprets service declarations and the
+quantity reader recognizes explicit retry totals. Both supply evidence to the shared decoder.
 
-## Live holdout
+A general sketch can express additional structures, including Boolean branches. Both paths use the
+same control and input checks before independent source review. Approval wording does not implicitly
+consume an earlier result. A confirmed single-command instruction with a direct identifier can supply
+the catalog's canonical input even when the first proposal omitted it. Conflicting bindings require repair.
 
-The separate heldout matrix entry generates a new portfolio on the runner after checkout.
-It pairs two operation orders with two languages and fresh identifiers. The evaluator checks the resulting
-operation counts, input, ordering and launch semantics. No response text is prescribed. Only the request
-goes to the provider. The live-heldout-1 artifact retains heldout.json alongside report.json and sessions.
-Use that portfolio with the evaluator's --sessions option to recheck the same inputs.
-The task families are public. This measures transfer within those families, not arbitrary unseen workflows.
-Keep failed inputs for diagnosis as regression cases and use fresh data for subsequent evaluation.
+## Record membership and ownership
 
-The instruction-order job replays the original four cases from the first holdout run as fixed regressions.
-For straight-line requests the author checks whether each sentence supplies one distinct command in written
-order. A confirmed mapping constrains subsequent repairs. Explicit temporal rearrangements and compound
-instructions remain with the general order resolver. Where a single identifier could fill the catalog's
-primary input, an independent role check can recover an omitted value. Conflicts require a corrected proposal.
+A unique complete context table is authoritative. Otherwise the provider extracts and reviews the
+table from the original text. The table and the selected route order are fixed before accepting a
+proposal or repair. The validator joins by structural attempt position and checks consecutive groups
+in flat procedures. Each group must cover every selected route once, in order, within the intended
+control scope. It compares all columns together, retaining multiplicity. Whole records may move together.
+A projected field may repeat across otherwise distinct records. Typed portable expressions are checked
+against the same row, including failure recipients and message content.
+
+The compact record form supports one batch of two to sixteen distinct tuples, one invocation per selected
+route per row and at most one occurrence of each portable operation per arm. Explicit retry policies
+support up to eight policies per outline. Unsupported shapes go through the checked sketch path or require
+clarification. An ambiguous context table cannot establish membership. Enumerated opaque identifiers
+provide an extra omission check for a single column. Free prose can still be misunderstood by both the
+extractor and the reviewer. Structural agreement alone cannot establish natural-language accuracy.
+
+## Development tests and live evaluation
+
+Run the deterministic checks from the repository root.
+
+```sh
+PYTHONPATH=tools/tests python3 -m unittest test_operation_properties test_record_integrity test_heldout_separation
+```
+
+The development suite generates 100 batches and ten mutations per batch, including exchanges of failure
+handlers, changes to retry bounds and reversed operation order. It also exercises all six permutations
+of three dynamically named operations in four languages. These checks inject model decisions and evaluate
+the resulting plans. They measure compilation and validation. The live workflow measures model decisions.
+
+The public instruction-order suite preserves four earlier failures as permanent regressions. The independent
+heldout job generates six fresh requests after checkout using a random seed. It uses two opposite orders
+of three commands and a bounded retry with failure-only work, each in English and Czech. It checks for
+collisions with public portfolios. The provider receives only the public request. The evaluator supplies
+counts, forbidden extra fields, order, trigger, retry and outcome assertions to the compiler separately.
+
+The live-heldout-1 artifact contains heldout.json, provider-tree.txt, report.json and the sessions. Use the
+saved portfolio with the evaluator's --sessions option to replay a run. Keep concrete holdout requests out
+of prompts, decoder development and regression fixtures. Use independent development examples for diagnosis
+and generate a new holdout for every changed revision. The evaluation families are visible in the repository.
+The actual inputs are fresh, and this finite sample cannot establish accuracy on arbitrary unseen tasks.

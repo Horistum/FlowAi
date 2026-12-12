@@ -64,8 +64,9 @@ jobs:
           portfolio="conformance/goal-scenarios/$SUITE.json"
           if [[ "$SUITE" == heldout ]]; then
             portfolio="$RUNNER_TEMP/heldout.json"
-            python tools/heldout_authoring.py > "$portfolio"
-            trap 'mkdir -p "$RUNNER_TEMP/live-results" && cp "$portfolio" "$RUNNER_TEMP/live-results/"' EXIT
+            git rev-parse HEAD:examples/goal-authoring > "$RUNNER_TEMP/provider-tree.txt"
+            python -I tools/heldout_authoring.py > "$portfolio"
+            trap 'mkdir -p "$RUNNER_TEMP/live-results" && cp "$portfolio" "$RUNNER_TEMP/provider-tree.txt" "$RUNNER_TEMP/live-results/"' EXIT
           fi
           python -u tools/evaluate_goal_scenarios.py --author flow-cli/build/install/flow-core/bin/flow-author \
             --config "$RUNNER_TEMP/author.json" --portfolio "$portfolio" \

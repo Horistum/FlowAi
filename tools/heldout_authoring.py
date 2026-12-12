@@ -1,33 +1,91 @@
-"""Fresh evaluation inputs. This module has no provider or training dependencies."""
+"""Generate fresh evaluation data after the provider revision has been fixed.
+
+Only the evaluator consumes this output. No provider, prompt builder or
+capability parser is imported here. Archive the resulting JSON for replay.
+"""
+from itertools import pairwise
 import json
+from pathlib import Path
 import random
 import secrets
+import string
+
+
+def identifier(rng):
+    stem = "".join(rng.choices(string.ascii_lowercase, k=8))
+    return f"{stem}-{rng.getrandbits(48):012x}"
+
+
+def commands(rng, index, order):
+    resource, recipient = identifier(rng), identifier(rng)
+    wording = {
+        "VERIFY": (f"Inspect {resource}.", f"Zkontroluj {resource}."),
+        "NOTIFY": (f"Notify {recipient}.", f"Upozorni {recipient}."),
+        "APPROVE": ("Obtain human authorization.", "Vyžádej si souhlas člověka."),
+    }
+    checks = {"launch": {"kind": "trigger-kinds", "kinds": []}}
+    for n, (left, right) in enumerate(pairwise(order)):
+        checks[f"order-{n}"] = {"kind": "before", "before": {"capability": left},
+                                "after": {"capability": right}}
+    for name, field, value in (("VERIFY", "resource", resource), ("NOTIFY", "to", recipient)):
+        checks[f"input-{field}"] = {"kind": "literal-parameter", "selector": {"capability": name},
+                                   "parameter": field, "expected": value}
+    return {
+        "id": f"blind-chain-{index}",
+        "goals": [" ".join(wording[name][lang] for name in order) for lang in range(2)],
+        "counts": dict.fromkeys(order, 1),
+        "allowedParameters": {"VERIFY": ["resource"], "NOTIFY": ["to"], "APPROVE": []},
+        "checks": checks,
+    }
+
+
+def exhaustion(rng):
+    resource, recipient = identifier(rng), identifier(rng)
+    count, delay = rng.randint(2, 9), rng.randint(11, 45)
+    work = {"capability": "VERIFY", "parameters": {"resource": resource}}
+    handler = {"capability": "NOTIFY", "parameters": {"to": recipient}}
+    return {
+        "id": "blind-exhaustion",
+        "goals": [
+            f"Inspect {resource}. Make at most {count} attempts, {delay} seconds apart. "
+            f"Only after the last failure notify {recipient} and keep the run failed.",
+            f"Zkontroluj {resource}. Celkem {count} pokusů s odstupem {delay} sekund. "
+            f"Pouze po selhání posledního pokusu upozorni {recipient} a ponech běh neúspěšný.",
+        ],
+        "declaredCounts": {"VERIFY": 1, "NOTIFY": 1},
+        "allowedParameters": {"VERIFY": ["resource"], "NOTIFY": ["to"]},
+        "checks": {
+            "launch": {"kind": "trigger-kinds", "kinds": []},
+            "bounds": {"kind": "retry-region", "operations": [work], "maxAttempts": count, "delaySeconds": delay},
+            "outcome": {"kind": "failure-region", "protected": [work], "handler": [handler], "disposition": "PROPAGATE"},
+        },
+    }
 
 
 def portfolio(seed):
     rng = random.Random(seed)
-    tasks = []
-    for index, order in enumerate((("VERIFY", "APPROVE"), ("APPROVE", "VERIFY"))):
-        resource = rng.choice(("kiln", "silo", "gantry", "mill", "relay", "turbine")) + "-" + str(rng.randrange(10000, 100000))
-        instructions = {
-            "VERIFY": (f"Verify {resource}.", f"Ověř {resource}."),
-            "APPROVE": ("Request approval from a human operator.", "Vyžádej si schválení operátora."),
-        }
-        goals = [" ".join(instructions[cap][lang] for cap in order) for lang in range(2)]
-        tasks.append({
-            "id": f"heldout-order-{index}",
-            "goals": goals,
-            "counts": {cap: 1 for cap in order},
-            "allowedParameters": {"VERIFY": ["resource"], "APPROVE": []},
-            "checks": {
-                "ordering": {"kind": "before", "before": {"capability": order[0]}, "after": {"capability": order[1]}},
-                "operand": {"kind": "literal-parameter", "selector": {"capability": "VERIFY", "parameters": {}},
-                            "parameter": "resource", "expected": resource},
-                "launch": {"kind": "trigger-kinds", "kinds": []},
-            },
-        })
+    order = ["VERIFY", "APPROVE", "NOTIFY"]
+    rng.shuffle(order)
+    tasks = [commands(rng, 1, order), commands(rng, 2, order[::-1]), exhaustion(rng)]
     return {"formatVersion": 1, "parameterAliases": {"VERIFY": {"resource": ["subject", "target"]}}, "scenarios": tasks}
 
 
+def verify_separation(batch, directory):
+    def normalized(goal):
+        return " ".join(goal.split()).casefold()
+
+    goals = [normalized(goal) for case in batch["scenarios"] for goal in case["goals"]]
+    if len(set(goals)) != len(goals):
+        raise ValueError("Duplicate holdout inputs.")
+    for path in directory.glob("*.json"):
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            public = {normalized(goal) for case in data.get("scenarios", []) for goal in case["goals"]}
+            if public.intersection(goals):
+                raise ValueError("A holdout input duplicates a development case.")
+
+
 if __name__ == "__main__":
-    print(json.dumps(portfolio(secrets.randbits(128)), ensure_ascii=False, indent=2))
+    batch = portfolio(secrets.randbits(256))
+    verify_separation(batch, Path(__file__).resolve().parents[1] / "conformance/goal-scenarios")
+    print(json.dumps(batch, ensure_ascii=False, indent=2))
