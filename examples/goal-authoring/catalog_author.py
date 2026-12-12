@@ -4,7 +4,8 @@ import re
 from dataclasses import replace
 
 from operations_profile import record
-from source_sequence import source_sequence
+from operation_graph import compile_operations
+from source_sequence import check_instruction_order, instruction_order, source_sequence
 from source_actions import failure_action_phrase
 from record_procedure import record_procedure, prepare_records
 from record_integrity import occurrences
@@ -613,6 +614,7 @@ def catalog_completion(llm, payload, output_tokens):
             review_source_operands(dialogue, proposal["normalizedIntent"], review.clauses, structured)
             review_literal_assignments(dialogue, proposal["normalizedIntent"])
             review_expected_states(draft, review.clauses, proposal, structured)
+            check_instruction_order(draft, proposal["normalizedIntent"], commands, structured)
             verdict = ask(review.messages(proposal["normalizedIntent"]), 32 + 70 * len(review.clauses), phase="source review", grammar=review_grammar)
             issues = review.corrections(json.loads(verdict))
             if issues:
@@ -626,6 +628,7 @@ def catalog_completion(llm, payload, output_tokens):
             scope = read_scope()
         controls = set(scope["controls"]) if scope else set()
         compact, operations = None, selected
+        commands = ()
         compact_error = ""
         try:
             protected = "failure-only work" in controls
@@ -634,9 +637,14 @@ def catalog_completion(llm, payload, output_tokens):
                 if protected and controls <= {ControlSelection.iteration, "failure-only work", "on-demand workflow start"}:
                     compact = record_procedure(draft, selection, selected, structured, manual=manual)
             elif scope is not None and controls <= {"failure-only work", "on-demand workflow start"}:
-                compact, operations = source_sequence(
-                    draft, selection, selected, review.clauses, manual, structured, protected=protected,
-                    failure_clause=failure_clause, failure_action=scope.get("failureAction")) or (None, selected)
+                if not protected and not selection.bindings:
+                    commands = instruction_order(draft, selected, review.clauses, confirmed_gates, structured)
+                if commands:
+                    compact = compile_operations(draft, commands, manual=manual, ask=structured)
+                else:
+                    compact, operations = source_sequence(
+                        draft, selection, selected, review.clauses, manual, structured, protected=protected,
+                        failure_clause=failure_clause, failure_action=scope.get("failureAction")) or (None, selected)
             elif protected and "bounded retry" in controls and not selection.bindings and draft.source_retries:
                 if controls <= {"bounded retry", "failure-only work", ControlSelection.iteration, "on-demand workflow start"}:
                     compact, operations = retry_procedure(

@@ -131,3 +131,9 @@ goes to the provider. The live-heldout-1 artifact retains heldout.json alongside
 Use that portfolio with the evaluator's --sessions option to recheck the same inputs.
 The task families are public. This measures transfer within those families, not arbitrary unseen workflows.
 Keep failed inputs for diagnosis as regression cases and use fresh data for subsequent evaluation.
+
+The instruction-order job replays the original four cases from the first holdout run as fixed regressions.
+For straight-line requests the author checks whether each sentence supplies one distinct command in written
+order. A confirmed mapping constrains subsequent repairs. Explicit temporal rearrangements and compound
+instructions remain with the general order resolver. Where a single identifier could fill the catalog's
+primary input, an independent role check can recover an omitted value. Conflicts require a corrected proposal.

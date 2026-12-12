@@ -118,3 +118,39 @@ class RecordIntegrityTests(unittest.TestCase):
             self.assertFalse(catalog_draft(dialogue(prefix + " Use GET /parts/{unit}.")).source_calls)
         for total in ("-3", "1.5", "101", "0"):
             self.assertFalse(source_retries({"c1": f"Try {total} times in total, waiting 5 seconds between attempts."}))
+
+    def test_instruction_alignment_applies_to_repairs_without_overwriting_conflicts(self):
+        from unittest.mock import Mock
+        import test_authoring_staged as examples
+        from source_sequence import check_instruction_order, instruction_order
+        from staged_profile import StagedDialogue
+        from operation_graph import Call, compile_operations
+
+        staged = examples.StagedProviderTests()
+        staged.setUp()
+        inputs = staged.payload["input"]
+        inputs["capabilityCatalog"].append(dict(examples.capability("WEIGH", []),
+            optionalParams=["object", "item"], authoringAliases={"object": ["item"]}))
+        clauses = {"c1": "Read shelf-17.", "c2": "Zvaž box-202."}
+        inputs["request"]["userText"] = " ".join(clauses.values())
+        draft = catalog_draft(StagedDialogue(staged.payload))
+        selected = {"READ", "WEIGH"}
+        answer = {"actions": {"c2": "WEIGH", "c1": "READ"}, "sequence": "listed order"}
+        commands = instruction_order(draft, selected, clauses, {}, Mock(return_value=answer))
+        self.assertEqual(["READ", "WEIGH"], [call.label for call in commands])
+        for mutation in (dict(answer, sequence="explicit reordering"), dict(answer, sequence="uncertain"),
+                         dict(answer, actions={"c1": "READ", "c2": "READ"})):
+            self.assertFalse(instruction_order(draft, selected, clauses, {}, Mock(return_value=mutation)))
+        intent = compile_operations(draft, [Call("READ", arguments={"item": {"quote": "shelf-17"}}),
+                                            Call("WEIGH", arguments={})])["normalizedIntent"]
+        nodes = intent["workflows"][0]["body"]
+        check_instruction_order(draft, intent, commands, Mock(return_value={"role": "other"}))
+        self.assertEqual({}, nodes[1]["params"])
+        check_instruction_order(draft, intent, commands, Mock(return_value={"role": "object"}))
+        self.assertEqual({"object": "box-202"}, nodes[1]["params"])
+        nodes[1]["params"]["object"] = "shelf-17"
+        with self.assertRaises(ValueError):
+            check_instruction_order(draft, intent, commands, Mock(return_value={"role": "object"}))
+        nodes.reverse()
+        with self.assertRaisesRegex(ValueError, "order"):
+            check_instruction_order(draft, intent, commands, Mock())

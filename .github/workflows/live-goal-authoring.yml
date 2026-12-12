@@ -22,6 +22,7 @@ jobs:
       matrix:
         include:
           - {suite: heldout, shard: 1/1, index: 1}
+          - {suite: instruction-order, shard: 1/1, index: 1}
           - {suite: portfolio, shard: 1/4, index: 1}
           - {suite: portfolio, shard: 2/4, index: 2}
           - {suite: portfolio, shard: 3/4, index: 3}

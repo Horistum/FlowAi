@@ -1,8 +1,9 @@
 """Compile sequential work, optionally inside a shared failure boundary, from source clauses."""
 from collections import Counter
 import json
+import re
 
-from operations_profile import record
+from operations_profile import GroundedArguments, record
 from operation_graph import Call, Region, compile_operations, supported_handlers
 from source_actions import requested_actions
 
@@ -135,3 +136,68 @@ def source_sequence(draft, selection, selected, clauses, manual, ask, *, protect
     if protected:
         body = [Region(tuple(body), tuple(groups["onFailure"]), answer["afterHandling"])]
     return compile_operations(draft, body, manual=manual, ask=ask), observed
+
+
+def instruction_order(draft, selected, clauses, confirmed, ask):
+    """Establish a bijection before drafting when the source lists one command per sentence."""
+    if (not 2 <= len(selected) == len(clauses) <= 8 or not selected <= draft.choices.keys()
+            or draft.dialogue.inputs["userAnswers"]):
+        return ()
+    names = sorted(selected)
+    options = [*names, "other or compound"]
+    prompt = ("Identify the single action commanded in each sentence. Choose other or compound for "
+              "background, exclusions, or multiple actions. Are these simple commands to be executed "
+              "in the order written? Use explicit reordering if a temporal dependency changes this order.")
+    focus = {"sentences": clauses, "definitions": {k: draft.dialogue.capabilities[k]["description"] for k in names}}
+    modes = ["listed order", "explicit reordering", "uncertain"]
+    schema = record({"actions": record(dict.fromkeys(clauses, {"enum": options})), "sequence": {"enum": modes}})
+    answer = ask(draft.dialogue.conversation(prompt, goal=json.dumps(focus, ensure_ascii=False)),
+                 schema, 56 + 18 * len(names), "source instruction order")
+    if not isinstance(answer, dict) or answer.get("sequence") != modes[0]:
+        return ()
+    actions = answer.get("actions")
+    if (not isinstance(actions, dict) or actions.keys() != clauses.keys()
+            or not all(isinstance(name, str) for name in actions.values()) or set(actions.values()) != selected
+            or any(actions.get(key) != name for name, key in confirmed.items())):
+        return ()
+    return tuple(Call(actions[key], clause) for key, clause in clauses.items())
+
+
+def check_instruction_order(draft, intent, commands, ask):
+    """Recheck the original instruction sequence after any alternative decoding or repair."""
+    if not commands:
+        return
+    workflows = intent["workflows"]
+    nodes = workflows[0]["body"] if len(workflows) == 1 else []
+    if [node.get("capability") for node in nodes] != [cmd.label for cmd in commands]:
+        raise ValueError(f"Preserve the source instruction order {[cmd.label for cmd in commands]}.")
+    for node, cmd in zip(nodes, commands, strict=True):
+        if node.get("uses"):
+            continue
+        entry = draft.dialogue.capabilities[cmd.label]
+        primary = entry.get("authoringAliases", {})
+        if len(primary) != 1:
+            continue
+        field, = primary
+        choice = draft.choices[cmd.label]
+        if field not in choice.fields:
+            continue
+        local = GroundedArguments({"request": {"userText": cmd.evidence, "context": {}}, "userAnswers": []})
+        identifiers = local.quoted | {word for word in local.atoms if re.search(r"\w[-_./:@]\w", word)}
+        if len(identifiers) != 1:
+            continue
+        value, = identifiers
+        params = node["params"]
+        if params.get(field) == value:
+            continue
+        focus = {"instruction": cmd.evidence, "definition": entry["description"], "input": field,
+                 "aliases": primary[field], "identifier": value}
+        question = ("Is this identifier explicitly the object supplied to this input? Exclude background, "
+                    "prohibitions, other fields and references to results. Use uncertain if ambiguous.")
+        reply = ask(draft.dialogue.conversation(question, goal=json.dumps(focus, ensure_ascii=False)),
+                    record({"role": {"enum": ["object", "other", "uncertain"]}}), 32, "source object evidence")
+        if reply == {"role": "other"}:
+            continue
+        if reply != {"role": "object"} or field in params or value in params.values():
+            raise ValueError(f"Resolve the source identifier for {cmd.label}.{field} against {cmd.evidence!r}.")
+        params[field] = draft.dialogue.argument_value(choice, field, {"quote": value})
