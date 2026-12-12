@@ -9,7 +9,8 @@ from urllib.parse import urlsplit
 from operations_profile import record
 from source_http import grounded_request_path
 from workflow_iteration import Substitution, records, source_cell, source_declarations
-from staged_profile import MAX_DEPTH, MAX_STATEMENTS, OperationFields, terminal
+from operation_graph import Branch, Call, Region, operation_plan
+from staged_profile import MAX_DEPTH, MAX_STATEMENTS, terminal
 
 
 class ConflictingUnaryOperand(ValueError):
@@ -427,7 +428,7 @@ class WorkflowDraft:
                         yield from handlers(getattr(stmt, "orelse", []))
             self.handler_template = list(handlers(body))
         calls = self.author_calls()
-        fields, system_config = {}, {}
+        call_count = 0
         optional_references = set()
         occurrences = Counter()
         capability_counts, producers = Counter(), {}
@@ -446,7 +447,7 @@ class WorkflowDraft:
         count = 0
 
         def group(stmts, depth=0, aliases=None):
-            nonlocal count
+            nonlocal count, call_count
             if aliases is None:
                 aliases = {}
             if depth > MAX_DEPTH:
@@ -465,16 +466,15 @@ class WorkflowDraft:
                         raise ValueError("A source-bound retry already has fixed bounds.")
                     controls.add("repeat")
                     attempts, delay = self.source_retries[handle]
-                    result.append({"retry": group(stmt.body, depth + 1, aliases.copy()),
-                                   "maxAttempts": attempts, "delaySeconds": delay})
+                    result.append(Region(group(stmt.body, depth + 1, aliases.copy()), retry=(attempts, delay)))
                 elif self.manager(stmt, "retry"):
                     controls.add("repeat")
                     call = stmt.items[0].context_expr
                     args = self.keywords(call)
                     if call.args or args.keys() != {"attempts", "delay"}:
                         raise ValueError("A retry needs total attempts and delay in seconds.")
-                    result.append({"retry": group(stmt.body, depth + 1, aliases.copy()), "maxAttempts": self.integer(args["attempts"]),
-                                   "delaySeconds": self.integer(args["delay"])})
+                    result.append(Region(group(stmt.body, depth + 1, aliases.copy()),
+                                         retry=(self.integer(args["attempts"]), self.integer(args["delay"]))))
                 elif isinstance(stmt, ast.Try):
                     if len(stmt.handlers) != 1 or stmt.finalbody or stmt.orelse:
                         raise ValueError("Expected a single failure handler.")
@@ -487,13 +487,13 @@ class WorkflowDraft:
                         result.extend(group(stmt.body, depth + 1, aliases))
                         continue
                     controls.add("failureHandler")
-                    result.append({"attempt": group(stmt.body, depth + 1, aliases.copy()),
-                                   "onFailure": group(handler.body[:-1] if propagate else handler.body, depth + 1, aliases.copy()),
-                                   "disposition": "propagate" if propagate else "recover"})
+                    result.append(Region(group(stmt.body, depth + 1, aliases.copy()),
+                                         group(handler.body[:-1] if propagate else handler.body, depth + 1, aliases.copy()),
+                                         "propagate" if propagate else "recover"))
                 elif isinstance(stmt, ast.If):
                     controls.add("dataBranch")
-                    result.append({"if": self.reference(stmt.test, aliases), "then": group(stmt.body, depth + 1, aliases.copy()),
-                                   "otherwise": group(stmt.orelse, depth + 1, aliases.copy())})
+                    result.append(Branch(self.reference(stmt.test, aliases), group(stmt.body, depth + 1, aliases.copy()),
+                                         group(stmt.orelse, depth + 1, aliases.copy())))
                 else:
                     if not isinstance(stmt, (ast.Assign, ast.Expr)) or not isinstance(stmt.value, ast.Call):
                         raise ValueError("Only catalog calls and declared workflow controls are supported.")
@@ -524,13 +524,11 @@ class WorkflowDraft:
                         raise ValueError(f"Unknown catalog operation {name!r}.")
                     if self.source_review and not choice.selector.get("uses"):
                         name, choice = self.endpoint_binding(name, choice, call)
-                    key = f"s{len(fields) + 1}"
+                    call_count += 1
+                    key = f"s{call_count}"
                     params = {}
                     actual = self.keywords(call)
-                    if self.composed and choice.selector.get("uses"):
-                        config = self.system_arguments(choice, actual)
-                        if config:
-                            system_config[key] = config
+                    config = self.system_arguments(choice, actual) if self.composed and choice.selector.get("uses") else {}
                     for field, expr in actual.items():
                         if field not in choice.fields:
                             errors.append(f"{name} has no field {field!r}.")
@@ -549,7 +547,8 @@ class WorkflowDraft:
                             optional_references.add((key, field))
                         if field == "path" and self.source_calls:
                             value = grounded_request_path(self.source_calls, name, actual.get("method"),
-                                                          system_config.get(key, {}), value, self.dialogue.arguments)
+                                                          self.validated_config(choice, config) if config else {},
+                                                          value, self.dialogue.arguments)
                         if reviewed_literals is not None and (key, field) in reviewed_literals and "from" not in value:
                             if field in choice.required or value.keys() not in ({"quote"}, {"words"}, {"parts", "cells"}, {"template", "bindings"}):
                                 raise ValueError("Only optional source operands may be rebound by input review.")
@@ -621,7 +620,6 @@ class WorkflowDraft:
                     missing = set(choice.required) - params.keys()
                     if missing:
                         errors.append(f"{name} requires {', '.join(sorted(missing))}.")
-                    fields[key] = params
                     if isinstance(stmt, ast.Assign):
                         if len(stmt.targets) != 1 or not isinstance(stmt.targets[0], ast.Name):
                             raise ValueError("An operation result needs a single name.")
@@ -629,17 +627,17 @@ class WorkflowDraft:
                         if variable in aliases and not self.source_review:
                             raise ValueError("Each operation result needs its own name.")
                         aliases[variable] = key
-                    result.append({"do": name})
-            return result
+                    result.append(Call(name, arguments=params, system=config or None))
+            return tuple(result)
 
-        outline = {"manual": bool(manual), "body": group(body)}
+        operations = group(body)
         if any(occurrences[name] < index for name, index in self.source_operands):
             errors.append("An operation occurrence with explicit source operands is missing.")
         if self.scoped and controls != self.controls:
             errors.append(f"Expected controls {sorted(self.controls)} but found {sorted(controls)}.")
         if errors:
             raise ValueError(" ".join(dict.fromkeys(errors)))
-        plan = OperationFields(self.dialogue, outline, bound=True)
+        plan, fields, system_config = operation_plan(self, operations, manual=bool(manual))
         # Only a genuinely unavailable OPTIONAL reference can enter the source review.
         # A required value, a valid producer, and arbitrary expressions keep their ordinary semantics.
         for key, field in sorted(optional_references):
@@ -716,23 +714,27 @@ class WorkflowDraft:
                 if value.keys() not in ({"quote"}, {"context"}):
                     raise ValueError(f"{field} requires a supplied public configuration literal.")
                 resolved = self.dialogue.argument_value(replace(choice, fields=public), field, value)
-                if field in config and config[field] != resolved:
+                if field in config and self.dialogue.argument_value(replace(choice, fields=public), field, config[field]) != resolved:
                     raise ValueError(f"Conflicting public configuration for {field}.")
-                config[field] = resolved
+                config[field] = value
         return config
 
     def system_config(self, choice, expr):
         if not isinstance(expr, ast.Call) or not isinstance(expr.func, ast.Name) or expr.func.id != "using" or expr.args:
             raise ValueError("A bound operation requires using(...) with public system inputs.")
+        params = {k: self.value(node, {}) for k, node in self.keywords(expr).items()}
+        if not params:
+            raise ValueError("Unknown or private system configuration field.")
+        return params
+
+    def validated_config(self, choice, params):
         types = self.public_system_inputs(choice)
-        params = self.keywords(expr)
         if not params or not params.keys() <= types.keys():
             raise ValueError("Unknown or private system configuration field.")
         config_choice = replace(choice, fields=types)
         config = {}
-        for key, node in params.items():
-            value = self.value(node, {})
-            if value.keys() not in ({"quote"}, {"context"}):
+        for key, value in params.items():
+            if not isinstance(value, dict) or value.keys() not in ({"quote"}, {"context"}):
                 raise ValueError("A system input requires supplied literal data.")
             config[key] = self.dialogue.argument_value(config_choice, key, value)
         return config

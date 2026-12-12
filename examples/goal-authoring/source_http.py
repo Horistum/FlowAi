@@ -1,10 +1,12 @@
-"""Catalog calls backed by explicit HTTP method and path templates in the same source clause as their service."""
+"""Catalog calls backed by explicit HTTP method and path templates with unambiguous service ownership."""
 import ast
 from dataclasses import dataclass
 from itertools import combinations
 import json
 import re
 from urllib.parse import urlsplit
+
+from record_integrity import reconcile_records
 
 
 @dataclass(frozen=True)
@@ -107,6 +109,8 @@ class RouteCoverage:
         self.selected = {}
         self.reviewed = {}
         self.shared_values = {}
+        self.expected_rows = None
+        self.expected_layout = None
 
     def schema(self):
         from operations_profile import record
@@ -125,6 +129,8 @@ class RouteCoverage:
                 or any(mode not in self.modes for mode in answer.values())):
             raise ValueError("Invalid source service route selection.")
         self.shared_values.clear()
+        self.expected_rows = None
+        self.expected_layout = None
         self.reviewed = dict(answer)
         self.selected = {key: mode for key, mode in answer.items() if mode != "available only"}
 
@@ -187,17 +193,24 @@ class RouteCoverage:
                         all(entry.get(k) == row[k] for k in route.slots) for entry in public_rows):
                     raise UnresolvedRecordIdentity(route, left, right)
 
-    def check(self, nodes, systems, dialogue):
+    def check(self, occurrences, systems, dialogue):
         records = {}
+        methods = {}
+        recognized = set()
+        reviewed_uses = set()
+        repeated_single = False
         for key, mode in self.reviewed.items():
             route = self.routes[key]
             uses = dialogue.choices[route.binding].selector["uses"]
+            reviewed_uses.add(uses)
             rows = []
-            for node in nodes:
+            calls = []
+            for occurrence in occurrences:
+                node = occurrence.node
                 params = node.get("params", {})
                 config = systems.get(params.get("system"), {})
                 if (node.get("uses") != uses or config.get(route.endpoint_field) != route.address
-                        or params.get("method") != route.method):
+                        or params.get("method") not in (route.method, route.method.upper())):
                     continue
                 path = params.get("path")
                 if not isinstance(path, str):
@@ -206,6 +219,14 @@ class RouteCoverage:
                     rows.append({})
                 elif matched := route.copied_path(path, dialogue.arguments):
                     rows.append({name: ref["quote"] for name, ref in matched["bindings"].items()})
+                else:
+                    continue
+                position = (occurrence.workflow, occurrence.path)
+                if position in recognized:
+                    raise ValueError("Ambiguous service route assignment.")
+                recognized.add(position)
+                methods[position] = (params, route.method.upper())
+                calls.append((occurrence, rows[-1]))
             if mode == "available only":
                 if rows:
                     raise ValueError(f"The workflow calls {route.method} {route.path}, which was only advertised.")
@@ -216,14 +237,20 @@ class RouteCoverage:
                 for name in self.shared_values.keys() & set(route.slots):
                     if any(row[name] != self.shared_values[name] for row in rows):
                         raise ValueError(f"Every {key} call must preserve the shared source value for {name}.")
-                records[key] = rows
+                records[key] = calls
             self.check_distinct_fields(route, rows, dialogue)
-        for index, (left, first) in enumerate(records.items()):
-            for right, second in list(records.items())[index + 1:]:
-                shared = sorted(first[0].keys() & second[0].keys())
-                if shared and {tuple(row[name] for name in shared) for row in first} != {
-                        tuple(row[name] for name in shared) for row in second}:
-                    raise ValueError(f"The shared source record fields {shared} must agree across {left} and {right}.")
+            if mode == "requested" and len(rows) != 1:
+                repeated_single = True
+        if repeated_single:
+            raise ValueError("A single requested service route cannot be repeated.")
+        if any(call.node.get("uses") in reviewed_uses and (call.workflow, call.path) not in recognized
+               for call in occurrences):
+            raise ValueError("An installed service call does not match a reviewed route.")
+        rows = reconcile_records(records, dialogue.arguments, self.expected_rows, self.expected_layout)
+        # Normalize only catalog calls matched to a declared verb, service and path.
+        for params, method in methods.values():
+            params["method"] = method
+        return rows
 
 
 def grounded_request_path(routes, binding, method, config, value, arguments):
@@ -253,9 +280,13 @@ def source_requests(dialogue, clauses):
         return {}
     binding, capability, field = bindings[0]
     requests = {}
+    clauses = list(clauses)
+    urls = re.compile(r'https?://[^\s<>"\x27`]+')
+    unique_origin = len({m[0].rstrip(".,;:!)") for clause in clauses for m in urls.finditer(clause)}) == 1
+    previous = set()
     for clause in clauses:
         addresses = set()
-        for match in re.finditer(r'https?://[^\s<>"\x27`]+', clause):
+        for match in urls.finditer(clause):
             address = match.group().rstrip(".,;:!)")
             try:
                 url = urlsplit(address)
@@ -264,10 +295,14 @@ def source_requests(dialogue, clauses):
                     addresses.add(address)
             except ValueError:
                 continue
+        local = addresses
+        if not urls.search(clause) and unique_origin and previous:
+            addresses = previous
+        previous = local if re.search(r"\b(?:at|service|api|endpoint|služba|služby|na)\b", clause, re.I) else set()
         if len(addresses) != 1:
             continue
         address, = addresses
-        for match in re.finditer(r'\b(GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS)\s+(/[^\s<>"\x27`]*)', clause):
+        for match in re.finditer(r'\b(GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS|get|head|post|put|patch|delete|options)\s+(/[^\s<>"\x27`]*)', clause):
             method, path = match[1], match[2].rstrip(".,;!)")
             if path.startswith("//") or "#" in path:
                 continue
