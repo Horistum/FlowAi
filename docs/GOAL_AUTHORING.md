@@ -242,6 +242,44 @@ flow-author status --run ledger-review
 
 With a provider configured at the start, the same decisions lead directly to draft review. The host checks each compiled action and its declared inputs. A substituted release, chart or additional namespace yields `scope-mismatch`. The named destination, tool runner and orchestration target remain in the scope record. Executable export requires independent evidence for those roles. For the separately maintained Jenkins release kit for two existing AKS Deployments, see the existing-cluster release reference below.
 
+### Verify placement on a saved draft
+
+```sh
+flow-author check --run ledger-review --placement --json
+```
+
+This command reconstructs the decisions from the original request, installed declarations and retained answers. It recompiles the proposal with the adjacent installed compiler, without invoking the provider or rendering. Use the same distribution and module inventory as the draft. A saved scope whose selected module contract has changed needs a new review. Use a separate check for operation counts or independent requirements.
+
+For each operation, `placement-review.json` identifies the requested role, expected literal, original compiler node and projected job. The receipt binds the scope, proposal, graph and compiler evidence files by SHA-256. The session inventory detects file changes within the local trust boundary. It provides no signature or runtime attestation.
+
+| Placement result | Meaning | Check exit |
+| --- | --- | --- |
+| `matched` | All requested role inputs and native selectors agree on an executable preview. | 0 |
+| `incomplete` or `not-applicable` | Evidence is missing, the target requires review, or no placement was requested. | 3 |
+| `conflict` | The adapter selects a different environment or a task projection is ambiguous. | 4 |
+| Blocked target | The target refused materialization, including an installed target without a projection provider. | 4 |
+
+An invalid or changed receipt exits 2. A mismatched operation or literal stops at `scope-mismatch` before a matching graph can be claimed. A target conflict also returns `scope-mismatch` and keeps the conflicting placement receipt for inspection. The original source-coverage and render gates remain in force even after exit 0.
+
+A module opts in through public text inputs named `workloadEnvironment` and/or `executionEnvironment`. The host supplies the exact subject to the applicable field. With `--scope-file` a second distinct role may also be supplied as an explicit literal. References and conflicting values are rejected. A module without a role input can produce a draft, but its system name, namespace and other parameters cannot prove placement.
+
+The provider's action choices expose placement fields only for independently selected roles. This keeps launch instructions such as manual scheduling separate from machine selection. The full catalog is retained for review.
+
+The installed Helm upgrade action carries either role in the graph. The reference distribution has no native upgrade projection. The example above therefore shows the destination in the graph and an incomplete target review. Git checkout can carry the runner. For example, save this declaration as `checkout.json`:
+
+```json
+[{"uses":"git.checkout","capability":"CHECKOUT","inputs":{"url":"https://github.com/example/infra-charts.git","branch":"release/harbor"}}]
+```
+
+```sh
+flow-author plan 'Run git on the existing ubuntu-latest to checkout url https://github.com/example/infra-charts.git' \
+  --scope-file checkout.json --target github-actions --out runner-scope
+flow-author plan --from-scope runner-scope --config provider.json --out runner-review
+flow-author check --run runner-review --placement
+```
+
+The GitHub Actions adapter publishes its fixed hosted runner selector and checks the corresponding resolved task parameter. A different name cannot direct work to a self-hosted runner. An adapter that cannot carry the requested placement withholds executable output. A matching selector proves what the generated job would request, without asserting where a real job ran.
+
 The installed catalog includes the chart render and resource lookup used in `examples/complex-devops-flow.flow`. The `helm.template` binding implements `TRANSFORM` and uses `chart`, `values` and `namespace` to render manifests. The `kubernetes.get` binding implements the module-specific `CUSTOM` operation and returns resource JSON for the selected namespace, name or label selector. Verifying pod health needs a separate assertion on that result. A target adapter still needs its own implementation evidence before export.
 
 ## Generate a pipeline from a goal

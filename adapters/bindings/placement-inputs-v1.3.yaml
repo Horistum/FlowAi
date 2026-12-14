@@ -1,0 +1,9 @@
+# Add binding-only inputs without changing historical semantic mappings.
+version: "1.3"
+bindings:
+  - id: "git.checkout#CHECKOUT"
+    inputs: [executionEnvironment]
+    limitation: "The runner selector needs independent evidence from the job that performs the checkout."
+  - id: "helm.upgrade#DEPLOY"
+    inputs: [workloadEnvironment, executionEnvironment]
+    limitation: "A named destination or runner constrains placement. Neither selects credentials nor authorizes deployment."

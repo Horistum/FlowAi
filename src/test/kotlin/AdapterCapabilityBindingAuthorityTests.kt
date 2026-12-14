@@ -34,7 +34,10 @@ class AdapterCapabilityBindingAuthorityTests {
 
         assertEquals("PASS", report.status, report.findings.joinToString())
         val active = AdapterCapabilityBindingLoader.load()
-        assertEquals("1.2", active.version)
+        assertEquals("1.3", active.version)
+        assertEquals(setOf("depth", "executionEnvironment"), active.records.single { it.id == "git.checkout#CHECKOUT" }.bindingParameters)
+        assertTrue(active.records.single { it.id == "helm.upgrade#DEPLOY" }.bindingParameters
+            .containsAll(listOf("executionEnvironment", "workloadEnvironment")))
         assertTrue(active.records.any { it.id == "helm.template#TRANSFORM" })
         assertTrue(active.records.any { it.id == "kubernetes.get#CUSTOM" })
         assertEquals(report.recordCount, report.implementationClaimCount)

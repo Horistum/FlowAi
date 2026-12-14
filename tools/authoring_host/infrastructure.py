@@ -8,6 +8,7 @@ from .contracts import MAX_COLLECTION_ITEMS, HostError, canonical, keys, loads, 
 
 READY = "scope-ready"
 BLOCKED = "implementation-unavailable"
+PLACEMENT_FIELDS = {"runner": "executionEnvironment", "reuse": "workloadEnvironment"}
 # Captures made before the target-ID inventory existed retain their original selection vocabulary.
 V6_TARGETS = ("jenkins", "github-actions", "tekton")
 RESOURCE = re.compile(r"(?:[a-z0-9][a-z0-9._/-]{0,127} )?[a-z0-9/][a-z0-9_./:@-]{0,255}", re.I)
@@ -205,7 +206,8 @@ def _apply(scope, question, answer, inventory):
     if question == "scope-resource-field":
         field = answer.strip()
         binding = next(row for row in inventory.actions if row["uses"] == scope["selectedBinding"])
-        require(field in binding["inputs"] and field not in binding["sensitiveInputs"], "Select a listed non-sensitive input")
+        require(field in binding["inputs"] and field not in binding["sensitiveInputs"]
+                and field not in PLACEMENT_FIELDS.values(), "Select a listed non-sensitive resource input")
         resource = scope["managedResource"]
         value = resource.partition(" ")[2] or resource
         captured = literal(binding, field, value)
@@ -239,7 +241,7 @@ def _apply(scope, question, answer, inventory):
         require(choice is not None, "Choose provision, manage-existing, reuse or runner, optionally with one requested operation")
         role = choice[1].lower()
         scope.update(clusterState="existing", clusterRole=role)
-        scope["workloadEnvironment" if role == "reuse" else "executionEnvironment"] = scope["cluster"]
+        scope[PLACEMENT_FIELDS[role]] = scope["cluster"]
         if not choice[2]:
             return
         text = choice[2]
@@ -252,6 +254,41 @@ def _apply(scope, question, answer, inventory):
         return
     operation, resource = read_work(text, available)
     scope.update(operation=operation, managedResource=resource)
+
+
+def provider_bindings(bindings, scope):
+    """Offer placement inputs only for actions whose role the operator actually selected."""
+    fields = set(PLACEMENT_FIELDS.values())
+    allowed = {}
+    if scope:
+        for operation in scope.get("operations", [scope]):
+            allowed.setdefault(operation["selectedBinding"], set()).update(fields & operation["parameters"].keys())
+    result = []
+    for row in bindings:
+        hidden = fields - allowed.get(row["uses"], set())
+        if hidden.intersection(row["requiredInputs"]):
+            continue
+        result.append({**row, "inputs": {k: v for k, v in row["inputs"].items() if k not in hidden}})
+    return result
+
+
+def _bind_placement(scope, binding):
+    """Reserve public text fields for independently named environments, including a second explicit role."""
+    for field in PLACEMENT_FIELDS.values():
+        if field not in binding["inputs"]:
+            continue
+        require(field not in scope.get("valueFrom", {}), "Placement cannot depend on an operation result")
+        supplied = scope["parameters"].get(field)
+        expected = scope[field]
+        if expected is None and supplied is None:
+            continue
+        require(binding["inputs"][field] == "text" and field not in binding["sensitiveInputs"],
+                "Placement requires a public text input")
+        require(expected is None or supplied is None or expected == supplied,
+                "A placement input conflicts with the named environment")
+        value = _checked_literal(binding, field, expected if expected is not None else supplied)
+        require(value.strip() == value and value, "Supply the exact environment name")
+        scope["parameters"][field] = scope[field] = value
 
 
 def _decision(scope, inventory):
@@ -293,9 +330,10 @@ def _decision(scope, inventory):
     supplied = scope.pop("_inputs", None)
     if supplied is not None:
         scope["parameters"].update(_named_inputs(binding, supplied))
+    _bind_placement(scope, binding)
     resource = scope["managedResource"]
     label, separator, value = resource.partition(" ") if resource else ("", "", "")
-    fields = [name for name in binding["inputs"] if name.casefold() == label.casefold()]
+    fields = [name for name in binding["inputs"] if name not in PLACEMENT_FIELDS.values() and name.casefold() == label.casefold()]
     if separator and len(fields) == 1:
         field = fields[0]
         if binding["inputs"][field] == "text" and field not in binding["sensitiveInputs"]:
@@ -304,7 +342,7 @@ def _decision(scope, inventory):
     if resource and not scope.get("resourceField") and not (
             separator and fields and fields[0] in scope["parameters"]):
         available = sorted(f for f, k in binding["inputs"].items() if f not in binding["sensitiveInputs"]
-                           and binding["literalKinds"].get(k))
+                           and f not in PLACEMENT_FIELDS.values() and binding["literalKinds"].get(k))
         if not available:
             return BLOCKED, None, "The selected operation cannot bind the named resource."
         return ask("scope-resource-field", f"Which input of {selected} identifies {resource}? Choose " + ", ".join(available) + ".")
@@ -376,6 +414,7 @@ def _from_declaration(item, source):
 def _validate_connections(item, declarations, preceding_count, bindings):
     references = item.get("valueFrom", {})
     require(isinstance(references, dict), "valueFrom must map input names to preceding step outputs")
+    require(not references.keys() & set(PLACEMENT_FIELDS.values()), "Placement cannot depend on an operation result")
     require(not references.keys() & item["inputs"].keys(), "An input may have only one value source")
     consumer = bindings.get(item["uses"])
     for field, reference in references.items():
@@ -506,7 +545,11 @@ def _empty_sequence_scope(source, declarations):
 
 
 def candidate_mismatch(scope, plans):
-    """Compare the compiler's observed task to the scoped module choice. Full request fidelity stays unassessed."""
+    return match_candidate(scope, plans)[1]
+
+
+def match_candidate(scope, plans):
+    """Return only the exact, ordered occurrences that passed all scope checks."""
     workflows = plans["workflows"]
     nodes = workflows[0]["canonicalPlan"]["nodes"] if len(workflows) == 1 else []
     regions = ("then", "otherwise", "branches", "cases", "errorCase", "defaultSteps", "body", "errorHandler")
@@ -514,9 +557,11 @@ def candidate_mismatch(scope, plans):
     if any(operation.get("regionPath") for operation in operations):
         nodes, mismatch = scope_regions.match_tasks(nodes, operations)
         if mismatch:
-            return mismatch
+            return [], mismatch
     elif len(nodes) != len(operations) or any(node.get(region) for node in nodes for region in regions):
-        return "The compiled operations do not match the scoped sequence."
+        return [], "The compiled operations do not match the scoped sequence."
+    if len(nodes) > 1 and (any(not task.get("id") for task in nodes) or len({task["id"] for task in nodes}) != len(nodes)):
+        return [], "The scoped operations require distinct graph node identities."
     for index, (operation, task) in enumerate(zip(operations, nodes)):
         references = operation.get("valueFrom", {})
         for field, source in references.items():
@@ -524,19 +569,19 @@ def candidate_mismatch(scope, plans):
             result = producer.get("resultName")
             expected_input = f"{result}.{source['output']}"
             if not result or task.get("inputs", {}).get(field) != expected_input:
-                return "A scoped input does not read the selected producer output."
+                return [], "A scoped input does not read the selected producer output."
             relations = workflows[0]["canonicalPlan"].get("dependencyRelations", [])
             if not any(edge.get("sourceNodeId") == producer["id"] and edge.get("targetNodeId") == task["id"]
                        and edge.get("kind") == "VALUE" and edge.get("resolution") == "RESOLVED"
                        and edge.get("channel") == result for edge in relations):
-                return "The compiler did not resolve the scoped value dependency."
+                return [], "The compiler did not resolve the scoped value dependency."
         mismatch = _operation_mismatch(operation, task)
         if mismatch:
-            return mismatch
+            return [], mismatch
         same_region = index and operations[index - 1].get("regionPath", []) == operation.get("regionPath", [])
         if same_region and nodes[index - 1]["id"] not in task.get("dependencies", []):
-            return "Missing dependency between consecutive scoped operations."
-    return None
+            return [], "Missing dependency between consecutive scoped operations."
+    return nodes, None
 
 
 def _operation_mismatch(scope, task):

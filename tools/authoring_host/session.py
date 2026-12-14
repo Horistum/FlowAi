@@ -12,7 +12,7 @@ from .contracts import (HostError, INSTRUCTIONS, PROMPT_VERSION, SELECTED_OPERAT
                         integer, keys, loads, nonblank, preserve_requirements, priced_usage, public_contracts, read,
                         require, requirements, reservation, save, validate_config, validate_goal_context, verify_inventory)
 from .transport import capability_catalog, compiler_environment, compiler_fingerprint, credentials, invoke, module_bindings, source_goal_coverage, target_ids
-from . import dialogue, infrastructure, investigation, release_reference
+from . import dialogue, infrastructure, investigation, placement, release_reference
 
 
 def _now():
@@ -649,14 +649,22 @@ def _compile(root, state, config, attempt, proposal):
               "--out", str(out)]
     if requirements_file is not None:
         command += ["--requirements", str(root / requirements_file)]
-    if state["target"]:
-        command += ["--target", state["target"]]
+    target = state["target"]
+    if "infrastructureReview" in state:
+        scope = _scope_review(root, state)
+        require(scope == state["infrastructureReview"] and scope["status"] == infrastructure.READY and not state["render"],
+                "The saved infrastructure decisions do not authorize this preview")
+        target = scope["scope"]["orchestrationTarget"]
+    if target:
+        command += ["--target", target]
     if state["render"]:
         command += ["--render"]
     result = invoke(command, b"", config["budget"]["timeoutSeconds"], compiler_environment())
     require(not result["failure"], "Compiler process did not complete")
     verify_inventory(root, state)
     require(compiler_fingerprint(config) == state["compilerDigest"], "Compiler distribution changed")
+    require((out / "proposal-review.json").is_file(),
+            f"The compiler exited with code {result['returncode']} without a proposal review")
     review = loads(read(out / "proposal-review.json"))
     expected_version = 2 if requirements_file is not None else 1
     require(review.get("formatVersion") == expected_version and review.get("exitCode") == result["returncode"] and
@@ -785,11 +793,17 @@ def _advance(root, state, config, environment, kind):
         if "moduleBindings" in contracts and config["provider"].get("includeModuleBindings"):
             payload["input"]["moduleBindings"] = contracts["moduleBindings"]
         if "infrastructureGoal" in contracts:
-            scope = _scope_review(root, state)["scope"]
+            reconstructed = _scope_review(root, state)
+            require(reconstructed == state["infrastructureReview"] and reconstructed["status"] == infrastructure.READY,
+                    "The saved placement decisions changed before dispatch")
+            scope = reconstructed["scope"]
             payload["input"]["infrastructureScope"] = scope
             if "moduleBindings" not in payload["input"]:
                 selected = {step["selectedBinding"] for step in scope.get("operations", [scope])}
                 payload["input"]["moduleBindings"] = [row for row in contracts["moduleBindings"] if row["uses"] in selected]
+        if "moduleBindings" in payload["input"]:
+            payload["input"]["moduleBindings"] = infrastructure.provider_bindings(
+                payload["input"]["moduleBindings"], payload["input"].get("infrastructureScope"))
         data = canonical(payload)
         # Conservative byte bound; token caps must additionally be enforced by the configured adapter.
         if len(data) > budget["maxInputTokensPerCall"]:
@@ -933,8 +947,11 @@ def _advance(root, state, config, environment, kind):
             attempt["status"] = "reviewed"
             outcome = _reviewed_status(review, state)
             if "infrastructureGoal" in contracts and review["semanticAcceptance"] == "accepted" and review.get("graphDigest"):
-                plans = loads(read(root / attempt["directory"] / "review/workflow-execution-plan-set.json"))
-                mismatch = infrastructure.candidate_mismatch(payload["input"]["infrastructureScope"], plans)
+                receipt, mismatch = placement.inspect(root / attempt["directory"] / "review", scope, review)
+                if receipt:
+                    name = attempt["directory"] + "/placement-review.json"
+                    save(root, name, canonical(receipt), state["files"])
+                    attempt["placementReview"] = name
                 if mismatch:
                     attempt["reason"] = mismatch
                     return _finish(root, state, "scope-mismatch")
@@ -1005,7 +1022,8 @@ def _reviewed_status(review, state):
         if state["requirementsFile"] is None:
             disposition = review.get("targetDisposition")
             scope = state.get("infrastructureReview", {}).get("scope", {})
-            preview = disposition == "review_only" and scope.get("orchestrationTarget") == review.get("target") and bool(review.get("target"))
+            preview = (disposition in ("review_only", "executable") and bool(review.get("target"))
+                       and scope.get("orchestrationTarget") == review["target"])
             ready = (review["semanticAcceptance"] == "accepted" and fidelity == "unassessed" and
                      review.get("graphDigest") and (disposition == "not-requested" or preview) and
                      not review.get("renderAuthorized") and not review.get("renderRequested") and

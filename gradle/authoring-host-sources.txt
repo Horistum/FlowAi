@@ -10,6 +10,7 @@ authoring_host/inventory_provenance.py
 authoring_host/investigation.py
 authoring_host/operation_check.py
 authoring_host/operation_expectations.py
+authoring_host/placement.py
 authoring_host/presentation.py
 authoring_host/release_reference.py
 authoring_host/scope_regions.py

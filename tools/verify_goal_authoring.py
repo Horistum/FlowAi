@@ -387,6 +387,9 @@ def verify_binding_draft(run, work, config, author, sequence, counter):
                                "steps": [{"capability": "CHECKOUT", "uses": "git.checkout", "systemType": "git",
                                           "after": [], "params": {"branch": branch, "url": url}}]}}}])
     plan = run(0, "plan", f"Check out {url} on branch {branch}.", "--out", folder, "--config", config_file)
+    offered = loads(read(folder / "attempt-000/provider-request.json"))["input"]["moduleBindings"]
+    require(not any({"executionEnvironment", "workloadEnvironment"} & row["inputs"].keys() for row in offered),
+            "An ordinary source request offered placement arguments without a scoped decision")
     require(plan["status"] == "accepted" and not plan["sourceGoalReview"]["unmet"],
             "The compiler must check the provider binding against the original goal")
     destination = work / "generated-binding-target"

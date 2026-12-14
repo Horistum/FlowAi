@@ -332,6 +332,9 @@ targets:
               kind: TASK_PARAMETER
               name: depth
               defaultValue: "0"
+            executionEnvironment:
+              kind: TASK_PARAMETER
+              name: executionEnvironment
       - module: docker
         action: build
         mode: native

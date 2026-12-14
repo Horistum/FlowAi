@@ -142,8 +142,10 @@ earlier results are eligible. Separate approval steps remain ordering prerequisi
 does not establish the shared form, ordinary argument binding and whole-request review still apply.
 A repaired sketch that leaves result descriptions as literal inputs to several consumers of one
 named object must resolve those descriptions before acceptance. The provider also counts complete
-identifier mentions before reusing a name in an extra optional role. A field named in the source,
-submitted answers or context may supply independent evidence.
+identifier mentions before reusing a name in an extra optional role. A later operation may own the
+name even if the draft omitted a dependency. Identifier fragments in URLs and longer dotted names
+cannot justify another use. An explicit field in the source or a matching field and value in an
+answer or context can support a second assignment. Unrelated answers leave this check in force.
 
 ## Record membership and ownership
 

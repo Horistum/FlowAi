@@ -2,6 +2,7 @@ import java.io.File
 import kotlin.io.path.createTempDirectory
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 import org.flowlang.adapters.binding.AdapterCapabilityBindingLoader
 import org.flowlang.adapters.binding.AdapterCapabilityBindingMigrationAuthority
@@ -22,6 +23,18 @@ class AdapterCapabilityBindingMigrationAuthorityTests {
         assertTrue("dockerfile" in frozen.mappedSemanticParameters)
         assertTrue("dockerfile" !in live.mappedSemanticParameters)
         assertTrue("dockerfile" in live.bindingParameters)
+    }
+
+    @Test
+    fun placementEvidenceMayOnlyExtendExistingBindingsWithDistinctRoleInputs() = withBindingFixture { root ->
+        val file = File(root, AdapterCapabilityBindingLoader.PLACEMENT_PATH)
+        val original = file.readText()
+        for (invalid in listOf(original.replace("executionEnvironment", "namespace"),
+                original.replace("git.checkout#CHECKOUT", "unknown.action#TEST"),
+                original.replace("helm.upgrade#DEPLOY", "git.checkout#CHECKOUT"))) {
+            file.writeText(invalid)
+            assertFailsWith<IllegalArgumentException> { AdapterCapabilityBindingLoader.load(root) }
+        }
     }
 
     @Test
@@ -49,7 +62,8 @@ class AdapterCapabilityBindingMigrationAuthorityTests {
     private fun withBindingFixture(block: (File) -> Unit) {
         val root = createTempDirectory("flow-si03-binding").toFile()
         File("modules").copyRecursively(File(root, "modules"), overwrite = true)
-        listOf(AdapterCapabilityBindingLoader.C04_FROZEN_PATH, AdapterCapabilityBindingLoader.PATH, AdapterCapabilityBindingLoader.ADDITIONS_PATH).forEach { path ->
+        listOf(AdapterCapabilityBindingLoader.C04_FROZEN_PATH, AdapterCapabilityBindingLoader.PATH,
+            AdapterCapabilityBindingLoader.ADDITIONS_PATH, AdapterCapabilityBindingLoader.PLACEMENT_PATH).forEach { path ->
             val source = File(path)
             val target = File(root, path)
             target.parentFile.mkdirs()

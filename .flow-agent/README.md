@@ -157,3 +157,9 @@ S4.6 gives source fidelity priority over another authoring profile. The first
 slice checks the requested repository, branch, operation count and target from
 one explicit checkout goal before admitting an executable. S4.7 adds exact operation inventories, explicit order and prohibitions to fully
 recognized linear requests. S4.8 resolves the cluster role and orchestration target before selecting an installed action. Infrastructure drafts still require evidence of the workload destination or tool runner before export. [Work package and acceptance cases](work-packages/source-goal-fidelity.yaml)
+
+S4.9 compares each workload destination and runner with its compiled action and
+selected target. Scope review retains the placement receipt for independent
+replay. A match does not close the source or executable export gates.
+[Work package](work-packages/infrastructure-role-evidence.yaml) and
+[validation scope](reports/infrastructure-role-evidence.md).

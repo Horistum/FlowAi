@@ -7,6 +7,7 @@ on:
       - '.github/workflows/aks-release-check.yml'
       - 'tools/authoring_host/**'
       - 'tools/flow-author'
+      - 'tools/verify_infrastructure_goals.py'
       - 'tools/release_kits/**'
       - 'gradle/authoring-host-sources.txt'
       - 'flow-cli/build.gradle.kts'
@@ -38,6 +39,8 @@ jobs:
           java-version: '25'
       - uses: gradle/actions/setup-gradle@v5
       - run: ./gradlew --build-cache :flow-cli:installDist
+      - name: Check infrastructure roles with the installed compiler
+        run: python3 tools/verify_authoring_host.py --cli flow-cli/build/install/flow-core/bin/flow-core --infrastructure-only
       - name: Exercise installed release workflow on Jenkins and Kubernetes
         run: bash verification/aks-release/run.sh
       - if: always()

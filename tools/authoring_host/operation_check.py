@@ -6,6 +6,7 @@ from pathlib import Path
 import tempfile
 
 from .contracts import HostError, canonical, digest, loads, read, require, requirements
+from . import infrastructure, placement
 from .operation_expectations import expected_checks
 from .presentation import describe_selector, display_value, load_session, proposed_arguments
 from .target_output import export_result
@@ -17,6 +18,7 @@ def add_command(commands):
     parser.add_argument("--only", action="store_true", help="Require exactly the listed operation occurrences")
     parser.add_argument("--run", type=Path, required=True, help="Existing flow-author session directory")
     parser.add_argument("--json", action="store_true", help="Print the compiler assessment and individual findings as JSON")
+    parser.add_argument("--placement", action="store_true", help="Recompile and verify saved destination and runner evidence")
     _review_arguments(parser)
     export = commands.add_parser("export", help="Review a proposal and write its compiler-authorized target file")
     export.set_defaults(only=True)
@@ -126,11 +128,10 @@ def _criteria(args, compiler, request, folder=None):
     return _expected_criteria(args, compiler, request, folder), "complete" if args.only else "listed"
 
 
-def _saved_inputs(args, compiler):
+def _saved_candidate(args):
     folder = args.run.absolute()
     require((folder / "state.json").is_file(), "Specify a saved flow-author session with --run")
     state = load_session(folder)
-    require(state["status"] != "scope-mismatch", "The compiled operation differs from the retained infrastructure decisions")
     attempt = state["attempts"][-1] if state["attempts"] else {}
     graph = attempt.get("review", {}).get("graphDigest")
     require(graph and attempt["review"].get("semanticAcceptance") == "accepted",
@@ -143,11 +144,70 @@ def _saved_inputs(args, compiler):
     request = loads(read(folder / "request.json"))
     candidate = loads(proposal)
     require(candidate["request"] == request, "Retained proposal and session refer to different requests")
+    return folder, state, attempt, graph, proposal, request
+
+
+def _check_placement(args, compiler):
+    from .session import _scope_review, _selected_bindings_match
+    from .transport import module_bindings, target_ids
+    require(not (args.expect or args.forbid or args.in_order or args.requirements or args.only),
+            "Check placement separately from operation expectations")
+    folder, state, attempt, graph, proposal, request = _saved_candidate(args)
+    require(attempt.get("placementReview") == attempt["directory"] + "/placement-review.json"
+            and attempt["placementReview"] in state["files"], "This attempt has no independently recorded placement review")
+    contracts = loads(read(folder / "contracts.json"))
+    captured = contracts["infrastructureGoal"]
+    config = {"compiler": {"argv": [str(compiler)]}, "budget": {"timeoutSeconds": 120}}
+    _, _, original = source_goal_coverage([str(compiler)], request, 120)
+    require(original, "The installed compiler no longer recognizes this scope")
+    context = request.get("context", {})
+    installed = module_bindings(config)
+    source = infrastructure.capture(original, captured["orchestrationTarget"], context.get("target"), target_ids(config),
+                                    captured.get("declarations"), request["userText"] if context.get("operationScope") else None)
+    infrastructure.retain_named_fields(source, installed, request["userText"])
+    restored = _scope_review(folder, state)
+    scope = restored["scope"]
+    require(source == captured and restored == state["infrastructureReview"] and restored["status"] == infrastructure.READY
+            and _selected_bindings_match(scope, contracts["moduleBindings"], installed),
+            "The original source, module contracts or placement decisions changed")
+    retained, _ = placement.inspect(folder / attempt["directory"] / "review", scope, attempt["review"])
+    require(retained and canonical(retained) == read(folder / attempt["placementReview"]), "Placement receipt changed")
+    with tempfile.TemporaryDirectory(prefix="flow-placement-") as work:
+        path, out = Path(work) / "proposal.json", Path(work) / "review"
+        path.write_bytes(proposal)
+        command = [str(compiler), "proposal", str(path), "--out", str(out)]
+        if scope["orchestrationTarget"]:
+            command.extend(["--target", scope["orchestrationTarget"]])
+        process = invoke(command, b"", 120, compiler_environment())
+        require(not process["failure"] and (out / "proposal-review.json").is_file(), "Placement replay failed")
+        review = loads(read(out / "proposal-review.json"))
+        require(review["exitCode"] == process["returncode"] and review["semanticAcceptance"] == "accepted"
+                and review["graphDigest"] == graph and review["inputSource"]["sha256"] == digest(proposal),
+                "The installed compiler could not reproduce this proposal and graph")
+        current, mismatch = placement.inspect(out, scope, review)
+        require(current and all(current[k] == v for k, v in retained.items() if k != "evidenceSha256"),
+                "The installed compiler produced different placement evidence")
+    if args.json:
+        print(json.dumps(current, ensure_ascii=False))
+    else:
+        print("Placement review:", current["state"])
+        for item in current["roles"]:
+            print("Step", item["operation"], item["role"], display_value(item["expected"]),
+                  "graph", item["graph"], "target", item["projection"])
+        print("Placement alone does not authorize export.")
+    return 4 if mismatch or current["targetDisposition"] == "blocked" else 0 if current["state"] == "matched" else 3
+
+
+def _saved_inputs(args, compiler):
+    folder, state, attempt, graph, proposal, request = _saved_candidate(args)
+    require(state["status"] != "scope-mismatch", "The compiled operation differs from the retained infrastructure decisions")
     exporting = args.command == "export"
     supplied = bool(args.expect or args.forbid or args.in_order)
     retained = attempt.get("requirementsFile")
     source = retained in state["files"] and loads(read(folder / retained))["origin"] == "SOURCE_DECLARED"
     if exporting:
+        require(not state.get("infrastructureReview") and not attempt.get("placementReview"),
+                "Infrastructure drafts require full source review before export. Use check --placement for role evidence.")
         # Source-derived failures can be replayed to show exactly which clause
         # blocked export. The native gate still runs on the original request.
         statuses = {"accepted", "plan-ready-for-review", "target-blocked"}
@@ -160,8 +220,6 @@ def _saved_inputs(args, compiler):
         require(not retained or source or digest(criteria) == state["files"].get(retained),
                 "This session already has independent criteria. Use the retained requirements")
         if exporting:
-            require(not state.get("infrastructureReview"),
-                    "The saved infrastructure decisions require independent role evidence before export")
             require(not state["requirementsFile"] or retained, "Missing the criteria for this attempt")
         return ReviewInputs(proposal, criteria, mode, graph, state["status"])
     if retained and (exporting or not supplied):
@@ -181,6 +239,8 @@ def _saved_inputs(args, compiler):
 
 def run(args, compiler):
     require(compiler.is_file(), "Use the installed flow-author beside flow-core")
+    if getattr(args, "placement", False):
+        return _check_placement(args, compiler)
     exporting = args.command == "export"
     if args.run is not None:
         if loads(read(args.run / "state.json")).get("hostVersion") == "release-reference/1":

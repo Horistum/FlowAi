@@ -64,13 +64,32 @@ object AdapterCapabilityBindingLoader {
     const val PATH = "adapters/bindings/builtin-capability-bindings-v1.1.yaml"
     const val C04_FROZEN_PATH = "adapters/bindings/builtin-capability-bindings.yaml"
     const val ADDITIONS_PATH = "adapters/bindings/authoring-bindings-v1.2.yaml"
-    const val SUPPORTED_VERSION = "1.2"
+    const val PLACEMENT_PATH = "adapters/bindings/placement-inputs-v1.3.yaml"
+    const val SUPPORTED_VERSION = "1.3"
     const val C04_FROZEN_VERSION = "1.0"
 
     fun load(rootDir: File = FlowRepository.root()): AdapterCapabilityBindingDocument {
         val baseline = loadV11(rootDir)
-        val additions = loadAt(rootDir, ADDITIONS_PATH, SUPPORTED_VERSION)
-        return additions.copy(records = baseline.records + additions.records)
+        val additions = loadAt(rootDir, ADDITIONS_PATH, "1.2")
+        val records = baseline.records + additions.records
+        val placement = FlowYaml.readMap(File(rootDir, PLACEMENT_PATH))
+        requireExactKeys(placement, ROOT_KEYS, PLACEMENT_PATH)
+        require(placement["version"] == SUPPORTED_VERSION) { "Unsupported placement input version." }
+        val extensions = mutableMapOf<String, AdapterCapabilityBindingRecord>()
+        objectList(placement["bindings"], PLACEMENT_PATH).forEachIndexed { index, row ->
+            val path = "$PLACEMENT_PATH.bindings[$index]"
+            requireExactKeys(row, setOf("id", "inputs", "limitation"), path)
+            val id = text(row, "id", path)
+            val original = requireNotNull(records.singleOrNull { it.id == id }) { "$path requires one existing binding." }
+            val fields = stringList(row["inputs"], path, required = true)
+            require(id !in extensions && fields.all {
+                it in setOf("executionEnvironment", "workloadEnvironment") && it !in original.bindingParameters
+            }) { "$path may only add distinct placement inputs." }
+            extensions[id] = original.copy(bindingParameters = original.bindingParameters + fields,
+                limitations = original.limitations + text(row, "limitation", path))
+        }
+        require(extensions.isNotEmpty()) { "Missing placement inputs." }
+        return AdapterCapabilityBindingDocument(SUPPORTED_VERSION, records.map { extensions[it.id] ?: it })
     }
 
     fun loadV11(rootDir: File): AdapterCapabilityBindingDocument = loadAt(rootDir, PATH, "1.1")
@@ -239,6 +258,14 @@ class AdapterCapabilityBindingAuthority(
         if (action == null) return
 
         val derived = IntentBindingContractAuthority.derive(record.module, record.action, record.capability, action)
+        for (role in record.bindingParameters.intersect(setOf("executionEnvironment", "workloadEnvironment"))) {
+            val field = action.input[role]
+            if (field == null || field.type != org.flowlang.modules.SchemaType.TEXT ||
+                field.sensitive || field.defaultValue != null || field.required) {
+                finding(findings, "BINDING_PLACEMENT_INPUT_INVALID", label,
+                    "Built-in placement input '$role' must be optional public text without a default.")
+            }
+        }
         if (record.systemTypes != derived.systemTypes) {
             finding(findings, "BINDING_SYSTEM_TYPES_MISMATCH", label, "declared=${record.systemTypes.sorted()} derived=${derived.systemTypes.sorted()}")
         }
@@ -264,7 +291,8 @@ class AdapterCapabilityBindingAuthority(
         }
         record.evidenceReferences.forEach { reference ->
             val filePart = reference.substringBefore('#')
-            if (filePart in setOf(AdapterCapabilityBindingLoader.PATH, AdapterCapabilityBindingLoader.C04_FROZEN_PATH, AdapterCapabilityBindingLoader.ADDITIONS_PATH) || filePart == "targets/builtin-targets.yaml") {
+            if (filePart in setOf(AdapterCapabilityBindingLoader.PATH, AdapterCapabilityBindingLoader.C04_FROZEN_PATH,
+                    AdapterCapabilityBindingLoader.ADDITIONS_PATH, AdapterCapabilityBindingLoader.PLACEMENT_PATH) || filePart == "targets/builtin-targets.yaml") {
                 finding(findings, "BINDING_EVIDENCE_SELF_REFERENTIAL", label, "Evidence cannot cite '$filePart'.")
             } else if (!File(rootDir, filePart).isFile) {
                 finding(findings, "BINDING_EVIDENCE_UNRESOLVED", label, "Evidence file does not exist: $reference")

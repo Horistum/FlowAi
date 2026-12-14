@@ -2,7 +2,7 @@
 import json
 
 from . import infrastructure, release_reference
-from .contracts import loads, read, verify_inventory
+from .contracts import digest, loads, read, require, verify_inventory
 
 
 def display_value(value):
@@ -99,6 +99,16 @@ def session_view(directory, state):
     result["graphDigest"] = review.get("graphDigest")
     folder = directory / attempt["directory"]
     result["reviewFile"] = str(folder / "review/proposal-review.json")
+    if "placementReview" in attempt:
+        name = attempt["directory"] + "/placement-review.json"
+        require(attempt["placementReview"] == name and name in state["files"], "Missing placement review")
+        data = read(directory / name)
+        receipt = loads(data)
+        require(digest(data) == state["files"][name] and receipt["graphDigest"] == review["graphDigest"]
+                and receipt["proposalSha256"] == review["inputSource"]["sha256"]
+                and all(state["files"].get(attempt["directory"] + "/review/" + key) == value
+                        for key, value in receipt["evidenceSha256"].items()), "Placement review does not belong to this draft")
+        result.update(placementReview=receipt, placementReviewFile=str(directory / name))
     for name in ("source-goal-review.json", "request-fidelity-review.json"):
         receipt = folder / "review" / name
         if str(receipt.relative_to(directory)) not in state["files"]:

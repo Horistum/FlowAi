@@ -10,6 +10,9 @@ import org.flowlang.generators.manifest.TargetManifest
 import org.flowlang.generators.manifest.TargetNativeProjectionCatalog
 import org.flowlang.generators.manifest.TargetProjectionAuthorization
 
+// Scheduling is adapter-owned. Never turn a requested label into a runner selection.
+internal const val HOSTED_RUNNER = "ubuntu-latest"
+
 class GitHubActionsManifestGenerator(
     override val nativeProjectionCatalog: TargetNativeProjectionCatalog = GitHubActionsNativeProjectionCatalog.catalog
 ) : ReconciledTargetManifestGenerator() {
@@ -42,7 +45,10 @@ class GitHubActionsManifestGenerator(
             compatibility = compatibility,
             inputs = plan.inputs.map(AdapterManifestLowering::input),
             triggers = plan.triggers.map(AdapterManifestLowering::trigger),
-            jobs = materializedJobs,
+            jobs = materializedJobs.map { job ->
+                if (job.steps.none { "executionEnvironment" in it.params }) job
+                else job.copy(metadata = job.metadata + ("executionEnvironment" to HOSTED_RUNNER))
+            },
             mappingNotes = AdapterManifestLowering.mappingNotes(compatibility, target),
             metadata = AdapterManifestLowering.metadata(plan, "GitHubActionsManifestGenerator") + mapOf(
                 "jobPerTask" to "true",

@@ -17,6 +17,7 @@ object GitHubActionsNativeProjectionCatalog {
             bindings = mapOf(
                 "repository" to TargetNativeProjectionBindingContract(setOf(ProjectionBindingKind.TASK_PARAMETER)),
                 "ref" to TargetNativeProjectionBindingContract(setOf(ProjectionBindingKind.TASK_PARAMETER)),
+                "executionEnvironment" to TargetNativeProjectionBindingContract(setOf(ProjectionBindingKind.TASK_PARAMETER), required = false),
                 "fetch-depth" to TargetNativeProjectionBindingContract(setOf(ProjectionBindingKind.TASK_PARAMETER), required = false)
             )
         ),
