@@ -1,5 +1,5 @@
 project: Flow
-stateVersion: 161
+stateVersion: 162
 
 currentVersion: "0.9.5"
 currentPackage: "flow-core-prod-v0_9_5_universal_model_completion.zip"
@@ -912,9 +912,12 @@ recoveryBoundedAuthoring:
   workPackage: .flow-agent/work-packages/bounded-authoring-host.yaml
   report: .flow-agent/reports/bounded-authoring-host.md
   sourceGoalFidelity:
-    selectedSlice: AI-A3-S4.8
-    workPackage: .flow-agent/work-packages/source-goal-fidelity.yaml
-    nextSlice: S4 independent evidence for workload destination and tool execution environment before infrastructure export
+    selectedSlice: AI-A3-S4.9
+    baselineMain: f2ee98cb1e7c208a87d69e0f40a75c13be3a271f
+    predecessorPullRequest: 288
+    workPackage: .flow-agent/work-packages/infrastructure-role-evidence.yaml
+    report: .flow-agent/reports/infrastructure-role-evidence.md
+    nextSlice: S4 complete source coverage for scoped operations before executable export
     recoveryClosure: false
   goalAuthoringBindings:
     selectedSlice: AI-A3-S4.5

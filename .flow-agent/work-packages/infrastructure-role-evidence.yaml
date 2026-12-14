@@ -1,0 +1,23 @@
+version: AI-A3-S4.9
+name: Independent placement evidence for scoped operations
+status: candidate
+stream: architecture-recovery
+roadmapReference: .flow-agent/roadmap-architecture-recovery.yaml#AI-A3
+baseline: f2ee98cb1e7c208a87d69e0f40a75c13be3a271f
+predecessorPullRequest: 288
+predecessorWorkPackage: .flow-agent/work-packages/source-goal-fidelity.yaml
+objective: Compare the requested workload destination or tool runner with each compiled operation and its actual target projection.
+architecturePurpose: Keep scope decisions outside the model. Consume installed module contracts and compiler evidence without granting the host authority to render.
+invariants:
+  - The orchestration target, managed resource, destination and runner have distinct meanings.
+  - Match occurrences including their control regions, arguments, value edges and order before assessing placement.
+  - A literal, alias, namespace or model explanation alone cannot prove target placement.
+  - An unrepresented role leaves a reviewable draft. A contradiction blocks the candidate.
+  - Recheck retained source decisions and compiler artifacts. No weaker expectation, detached proposal or review preview authorizes export.
+verification:
+  - Installed author and compiler with a resumed scope, an external module, changed role values and target evidence.
+  - Mutation tests for multiple operations, role substitution, missing bindings, duplicate evidence and changed receipts.
+  - Existing authoring tests, repository validation and pull request CI.
+limits:
+  - No new runtime, deployment adapter or provider-specific compiler semantics.
+  - The live corpus, held-out render gates and architecture recovery remain open.

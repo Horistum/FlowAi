@@ -58,7 +58,9 @@ class GitHubActionsManifestRenderer(
         val opaqueNames = materializedSteps.flatMap { TargetProjectionDiagnostics.opaqueNames(it) }.distinct()
         sb.appendLine("  ${sanitizeId(job.id)}:")
         sb.appendLine("    name: ${yamlScalar(job.name)}")
-        sb.appendLine("    runs-on: ubuntu-latest")
+        val runner = job.metadata["executionEnvironment"] ?: HOSTED_RUNNER
+        require(runner == HOSTED_RUNNER) { "Job runner differs from the supported hosted runner." }
+        sb.appendLine("    runs-on: $runner")
         if (job.dependsOn.isNotEmpty()) {
             sb.appendLine("    needs: [${job.dependsOn.joinToString(", ") { sanitizeId(it) }}]")
         }

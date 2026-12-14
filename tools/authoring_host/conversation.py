@@ -70,6 +70,12 @@ def show_result(view):
                 print(f"  Step {index}", _display(step["selectedBinding"]), _display(step["parameters"]))
         if scope["candidateBindings"]:
             print("Candidate bindings:", ", ".join(scope["candidateBindings"]))
+    if placement := view.get("placementReview"):
+        print("Placement review:", _display(placement["state"]))
+        for item in placement["roles"]:
+            print("  Step", item["operation"], _display(item["role"]), "=", _display(item["expected"]),
+                  "  Graph:", _display(item["graph"]), "  Target:", _display(item["projection"]))
+        print("This preview does not authorize export.")
     if view.get("failure"):
         if view.get("failurePhase") == "provider" or view["status"] == "provider-error":
             print("The provider did not return a usable reply for this turn. No new plan was compiled.")

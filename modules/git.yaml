@@ -23,6 +23,8 @@ actions:
         type: text
       depth:
         type: number
+      executionEnvironment:
+        type: text
     output:
       ok:
         type: boolean

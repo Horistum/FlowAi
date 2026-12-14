@@ -59,7 +59,8 @@ def verify(root, cli, work, config, sequence, counter):
     intent = proposal["response"]["normalizedIntent"]
     intent["systems"] = [{"name": "release-tools", "type": "helm", "config": {}}]
     step = {"id": "delivery", "capability": "DEPLOY", "uses": "helm.upgrade",
-            "params": {"system": "release-tools", "release": "Glacier", "chart": "charts/payments"}, "requires": []}
+            "params": {"system": "release-tools", "release": "Glacier", "chart": "charts/payments",
+                       "workloadEnvironment": "AKS cluster named Alpine-9"}, "requires": []}
     intent["workflows"] = [{"name": "delivery", "kind": "CUSTOM", "steps": [step]}]
     sequence([proposal])
     draft = work / "draft"
@@ -70,6 +71,14 @@ def verify(root, cli, work, config, sequence, counter):
     require([row["uses"] for row in request["moduleBindings"]] == ["helm.upgrade"] and
             "chart" in request["moduleBindings"][0]["requiredInputs"], "The provider lost the selected implementation contract")
     require(final["status"] == "plan-ready-for-review" and not final["renderAuthorized"], "The Helm draft was not reviewed")
+    receipt = final["placementReview"]
+    row, = receipt["roles"]
+    require(receipt["state"] == "incomplete" and row["role"] == "workloadEnvironment" and row["graph"] == "matched"
+            and row["projection"] == "unavailable" and receipt["target"] == "github-actions"
+            and "target-manifest.json" in receipt["evidenceSha256"], "A review manifest invented workload delivery evidence")
+    checked = command(3, "check", "--run", draft, "--placement", "--json")
+    require(checked["roles"] == receipt["roles"] and checked["graphDigest"] == final["graphDigest"],
+            "A placement replay changed the workload or graph")
     plans = loads(read(Path(final["planFile"])))
     task, = plans["workflows"][0]["canonicalPlan"]["nodes"]
     require(task["module"] == "helm" and task["action"] == "upgrade" and
@@ -99,6 +108,14 @@ def verify(root, cli, work, config, sequence, counter):
     require(preview["status"] == "plan-ready-for-review" and not preview["renderAuthorized"]
             and preview["targetDisposition"] == "review_only", "Native review-only target preview was misclassified")
 
+    for role, value in (("executionEnvironment", "AKS cluster named Alpine-9"), ("workloadEnvironment", "Alpine-9")):
+        step["params"].pop("workloadEnvironment", None)
+        step["params"].pop("executionEnvironment", None)
+        step["params"][role] = value
+        sequence([proposal])
+        wrong = command(4, "plan", "--from-scope", folder, "--config", cfg, "--out", work / ("wrong-" + role))
+        require(wrong["status"] == "scope-mismatch" and "planFile" not in wrong, "An altered role was accepted")
+    step["params"]["workloadEnvironment"] = "AKS cluster named Alpine-9"
     # A compiler-valid replacement on the wrong release must not reappear as a successful draft.
     step["params"]["release"] = "Alpine-9"
     sequence([proposal])
@@ -151,7 +168,8 @@ def verify_external_scope(cli, work, config, sequence, command, template):
     require(descriptor.is_file(), "Missing installed reference contract index")
     module = "relay" + uuid.uuid4().hex[:8]
     action = {"kind": "action", "implements": ["NOTIFY"], "targetTypes": ["notify"],
-              "input": {"channel": {"type": "text", "required": True}, "receipt": {"type": "boolean", "required": True}},
+              "input": {"channel": {"type": "text", "required": True}, "receipt": {"type": "boolean", "required": True},
+                        "executionEnvironment": {"type": "text", "required": True}},
               "output": {"ok": {"type": "boolean"}}, "effects": {"writes": ["notification.record"]}, "safety": {"destructive": False}}
     declaration = {"kind": "FlowModule", "name": module, "version": "1.0", "description": "Receipt service",
                    "systemTypes": {"notify": {"input": {}}}, "actions": {"deliver": action}}
@@ -170,7 +188,7 @@ def verify_external_scope(cli, work, config, sequence, command, template):
     intent["systems"] = [{"name": "team", "type": "notify", "config": {}}]
     intent["workflows"] = [{"name": "dispatch", "kind": "CUSTOM", "steps": [
         {"id": "delivery", "capability": "NOTIFY", "uses": module + ".deliver",
-         "params": {"system": "team", "channel": "Night", "receipt": False}, "requires": []}]}]
+         "params": {"system": "team", "channel": "Night", "receipt": False, "executionEnvironment": "Ledger room"}, "requires": []}]}]
     sequence([proposal])
     goal = "The night shift needs a message when the books close."
     folder = work / "free-prose"
@@ -182,11 +200,15 @@ def verify_external_scope(cli, work, config, sequence, command, template):
     require(question["questions"][0]["id"] == "scope-input-receipt" and not list(folder.glob("attempt-*")),
             "An unseen module did not supply its own required input")
     command(2, "answer", "--run", folder, "--reviewer", "operator", "--answer", "scope-input-receipt", "0")
-    final = command(3, "answer", "--run", folder, "--reviewer", "operator", "--answer", "scope-input-receipt", "false")
-    require(final["status"] == "plan-ready-for-review" and not final["renderAuthorized"], "Unseen module draft was not reviewed")
+    final = command(4, "answer", "--run", folder, "--reviewer", "operator", "--answer", "scope-input-receipt", "false")
+    require(final["status"] == "target-blocked" and not final["renderAuthorized"] and
+            final["placementReview"]["roles"][0]["graph"] == "matched" and
+            final["placementReview"]["roles"][0]["projection"] == "unavailable",
+            "A target with no projection provider was treated as executable")
     graph = loads(read(Path(final["planFile"])))["workflows"][0]["canonicalPlan"]["nodes"]
     require(len(graph) == 1 and graph[0]["module"] == module and graph[0]["action"] == "deliver" and
-            {k: json.loads(v) for k, v in graph[0]["inputs"].items()} == {"channel": "Night", "receipt": False},
+            {k: json.loads(v) for k, v in graph[0]["inputs"].items()} == {"channel": "Night", "receipt": False,
+                                                                       "executionEnvironment": "Ledger room"},
             "Compiler did not observe the selected external action and its typed inputs")
     native_out = work / "free-prose-export"
     native = subprocess.run([cli, "proposal", final["proposalFile"], "--contracts", contracts, "--target", "local",
@@ -216,9 +238,11 @@ def verify_scoped_sequence(work, config, sequence, command, template):
 
     url = "https://github.com/field-ops/report-pack.git"
     branch = "release/audit-27"
-    checkout = dict(id="source", uses="git.checkout", capability="CHECKOUT", params=dict(system="repo", url=url, branch=branch), requires=[])
+    checkout = dict(id="source", uses="git.checkout", capability="CHECKOUT",
+                    params=dict(system="repo", url=url, branch=branch, executionEnvironment="Praha"), requires=[])
     deploy = dict(id="deploy", uses="helm.upgrade", capability="DEPLOY",
-                  params=dict(system="installer", release="ledger", namespace="qa", chart="ref:source.path"), requires=["source"])
+                  params=dict(system="installer", release="ledger", namespace="qa", chart="ref:source.path",
+                              executionEnvironment="Praha"), requires=["source"])
     proposal = copy.deepcopy(template)
     intent = proposal["response"]["normalizedIntent"]
     intent["systems"] = [{"name": "repo", "type": "git", "config": {}}]
@@ -234,7 +258,8 @@ def verify_scoped_sequence(work, config, sequence, command, template):
     answer(folder, "scope-named-inputs", "{}", 2)
     answer(folder, "scope-named-inputs", '{"branch":"main"}', 2)
     ready = answer(folder, "scope-named-inputs", json.dumps({"branch": branch}))
-    require(ready["infrastructureScope"]["parameters"] == {"url": url, "branch": branch}, "Named branch was not captured")
+    require(ready["infrastructureScope"]["parameters"] == {"url": url, "branch": branch, "executionEnvironment": "Praha"},
+            "Named branch or runner was not captured")
     sequence([proposal])
     complete = command(3, "plan", "--from-scope", folder, "--config", config, "--out", work / "branch-present")
     require(complete["status"] == "plan-ready-for-review" and not complete["renderAuthorized"], "Complete scoped checkout was rejected")
@@ -243,6 +268,28 @@ def verify_scoped_sequence(work, config, sequence, command, template):
     omitted = command(4, "plan", "--from-scope", folder, "--config", config, "--out", work / "branch-omitted")
     require(omitted["status"] == "scope-mismatch", "Missing branch was accepted")
     checkout["params"]["branch"] = branch
+
+    for runner, code in (("ubuntu-latest", 3), ("Praha", 4)):
+        checkout["params"]["executionEnvironment"] = runner
+        sequence([proposal])
+        path = work / ("runner-" + runner)
+        command(3, "plan", goal, "--subject", runner, "--using", "git", "--target", "github-actions",
+                "--config", config, "--out", path)
+        answer(path, "scope-cluster-role", "runner to checkout url " + url)
+        view = answer(path, "scope-named-inputs", json.dumps({"branch": branch}), code)
+        receipt = view["placementReview"]
+        row, = receipt["roles"]
+        require(row["graph"] == "matched" and row["expected"] == runner and row["jobId"] and
+                row["projection"] == ("matched" if code == 3 else "conflict") and not view["renderAuthorized"],
+                "The provider supplied its own runner evidence")
+        replay = command(0 if code == 3 else 4, "check", "--run", path, "--placement", "--json")
+        require(replay["roles"] == receipt["roles"], "Runner replay changed the evidence")
+        if code == 3:
+            forbidden = work / "runner-export"
+            command(2, "export", "--run", path, "--expect", "CHECKOUT", "--target", "github-actions", "--out", forbidden)
+            require(not forbidden.exists(), "A matching placement bypassed full source review")
+            Path(view["placementReviewFile"]).write_bytes(b"{}")
+            command(2, "check", "--run", path, "--placement", "--json")
 
     goal = "Fetch the chart repository and install its root chart into the qa namespace."
     folder = work / "ordered-scope"
@@ -260,7 +307,8 @@ def verify_scoped_sequence(work, config, sequence, command, template):
     from_file = command(3, "plan", "Run git on the existing Praha to checkout url " + url,
                         "--target", "jenkins", "--scope-file", declared, "--out", work / "file-scope")
     require(from_file["status"] == "scope-ready" and
-            [step["parameters"] for step in from_file["infrastructureScope"]["operations"]] == [first["inputs"], second["inputs"]] and
+            [step["parameters"] for step in from_file["infrastructureScope"]["operations"]] ==
+            [dict(step["inputs"], executionEnvironment="Praha") for step in (first, second)] and
             from_file["infrastructureScope"]["operations"][1]["valueFrom"] == second["valueFrom"],
             "Structured scope lost an optional operand or producer output")
     intent["systems"].append({"name": "installer", "type": "helm", "config": {}})

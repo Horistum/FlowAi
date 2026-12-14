@@ -1,6 +1,8 @@
 package org.flowlang.generators.manifest
 
 import org.flowlang.capabilities.SupportLevel
+import org.flowlang.projection.ProjectionBindingKind
+import org.flowlang.projection.ProjectionBindingResolutionStatus
 
 enum class TargetRenderMode {
     EXECUTABLE,
@@ -79,7 +81,11 @@ object TargetRenderPolicy {
                 ))
             }
         }
-        val unresolved = (compatibilityFindings + structuralFindings + concreteFindings).distinct()
+        val placement = manifest.jobs.flatMap { job ->
+            job.steps.flatMap { it.flattenForReadiness() }.filter { it.type == "action" }
+                .flatMap { placementFindings(job, it) }
+        }
+        val unresolved = (compatibilityFindings + structuralFindings + concreteFindings + placement).distinct()
 
         return if (unresolved.isEmpty()) {
             TargetRenderReadiness(manifest.target, TargetRenderMode.EXECUTABLE, emptyList())
@@ -87,6 +93,22 @@ object TargetRenderPolicy {
             TargetRenderReadiness(manifest.target, TargetRenderMode.REVIEW_ONLY, unresolved)
         }
     }
+
+    // Both the original literal and a provider-owned selector are required. An
+    // otherwise native action must not silently drop placement on another target.
+    private fun placementFindings(job: TargetJob, step: TargetStep): List<TargetRenderFinding> =
+        listOf("executionEnvironment", "workloadEnvironment").mapNotNull { role ->
+            val requested = step.params[role]
+            val binding = step.rendererPayload?.bindings?.get(role)
+            if (requested == null && binding == null) return@mapNotNull null
+            val selected = if (role == "executionEnvironment") job.metadata[role] else step.metadata[role]
+            if (!requested.isNullOrBlank() && selected == requested &&
+                binding?.kind == ProjectionBindingKind.TASK_PARAMETER && binding.name == role &&
+                binding.resolutionStatus == ProjectionBindingResolutionStatus.RESOLVED &&
+                binding.defaultValue == null && binding.value == "\"$requested\"") null
+            else TargetRenderFinding(step.id, "PLACEMENT_UNPROVEN",
+                "The target cannot demonstrate the requested $role for this operation.")
+        }
 
     /**
      * A structural parent is an executable boundary in its own right. Native leaf

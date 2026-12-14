@@ -43,6 +43,10 @@ actions:
       release:
         type: text
         required: true
+      workloadEnvironment:
+        type: text
+      executionEnvironment:
+        type: text
       values:
         type: text
       namespace:

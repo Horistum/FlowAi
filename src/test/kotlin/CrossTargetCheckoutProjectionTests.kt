@@ -28,6 +28,40 @@ class CrossTargetCheckoutProjectionTests {
     private val analyzer by lazy { CompatibilityAnalyzer(targets) }
 
     @Test
+    fun runnerSelectionRequiresAResolvedLiteralAndTheActualJobSelector() {
+        fun placed(value: String, target: String = "github-actions"): org.flowlang.generators.manifest.TargetManifest {
+            val base = checkoutPlan("https://github.com/acme/widget.git")
+            val task = base.tasks.single()
+            val plan = base.copy(nodes = listOf(task.copy(params = task.params + ("executionEnvironment" to value))))
+            return BuiltInTargetProjections.registry.requireProvider(target).generate(plan, analyzer.analyze(plan, target))
+        }
+        val provider = BuiltInTargetProjections.registry.requireProvider("github-actions")
+        val manifest = placed("\"ubuntu-latest\"")
+        val job = manifest.jobs.single()
+        val step = job.steps.single()
+        val payload = assertNotNull(step.rendererPayload)
+        val runner = payload.bindings.getValue("executionEnvironment")
+        assertEquals("\"ubuntu-latest\"", runner.value)
+        assertEquals("ubuntu-latest", job.metadata["executionEnvironment"])
+        assertEquals(TargetRenderMode.EXECUTABLE, TargetRenderPolicy.evaluate(manifest).mode)
+        assertEquals(1, provider.render(manifest).lines().count { it.trim() == "runs-on: ubuntu-latest" })
+
+        val missing = step.copy(rendererPayload = payload.copy(bindings = payload.bindings - "executionEnvironment"))
+        val swapped = step.copy(rendererPayload = payload.copy(bindings = payload.bindings +
+            ("executionEnvironment" to runner.copy(name = "branch"))))
+        val changed = listOf(placed("\"Build-West\""), placed("ubuntu-latest"),
+            placed("\"ubuntu-latest\"", "jenkins"), placed("\"ubuntu-latest\"", "tekton"),
+            manifest.copy(jobs = listOf(job.copy(metadata = job.metadata - "executionEnvironment"))),
+            manifest.copy(jobs = listOf(job.copy(steps = listOf(missing)))),
+            manifest.copy(jobs = listOf(job.copy(steps = listOf(swapped)))))
+        changed.forEach {
+            val readiness = TargetRenderPolicy.evaluate(it)
+            assertEquals(TargetRenderMode.REVIEW_ONLY, readiness.mode)
+            assertTrue(readiness.findings.any { finding -> finding.status == "PLACEMENT_UNPROVEN" })
+        }
+    }
+
+    @Test
     fun repositoryRegistryAndProviderCatalogsAgreeForEveryBuiltInCheckoutProjection() {
         val catalogs = mapOf(
             "jenkins" to BuiltInNativeProjectionCatalogs.jenkins,
