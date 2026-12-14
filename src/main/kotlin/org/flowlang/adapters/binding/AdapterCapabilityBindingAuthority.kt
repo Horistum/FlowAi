@@ -258,6 +258,14 @@ class AdapterCapabilityBindingAuthority(
         if (action == null) return
 
         val derived = IntentBindingContractAuthority.derive(record.module, record.action, record.capability, action)
+        for (role in record.bindingParameters.intersect(setOf("executionEnvironment", "workloadEnvironment"))) {
+            val field = action.input[role]
+            if (field == null || field.type != org.flowlang.modules.SchemaType.TEXT ||
+                field.sensitive || field.defaultValue != null || field.required) {
+                finding(findings, "BINDING_PLACEMENT_INPUT_INVALID", label,
+                    "Built-in placement input '$role' must be optional public text without a default.")
+            }
+        }
         if (record.systemTypes != derived.systemTypes) {
             finding(findings, "BINDING_SYSTEM_TYPES_MISMATCH", label, "declared=${record.systemTypes.sorted()} derived=${derived.systemTypes.sorted()}")
         }

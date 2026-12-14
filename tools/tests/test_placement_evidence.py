@@ -3,7 +3,10 @@ import copy
 import json
 from pathlib import Path
 import random
+import shutil
+import subprocess
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -16,6 +19,19 @@ DESTINATION = "workloadEnvironment"
 
 
 class PlacementEvidenceTests(unittest.TestCase):
+    def test_installed_host_manifest_includes_all_imports_for_placement_replay(self):
+        project = Path(__file__).resolve().parents[2]
+        with tempfile.TemporaryDirectory() as work:
+            dest = Path(work)
+            shutil.copyfile(project / "tools/flow-author", dest / "flow-author")
+            for name in (project / "gradle/authoring-host-sources.txt").read_text().splitlines():
+                (dest / name).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(project / "tools" / name, dest / name)
+            result = subprocess.run([sys.executable, "-E", "-s", "flow-author", "check", "--help"],
+                                    cwd=dest, capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("--placement", result.stdout)
+
     def setUp(self):
         self.target = "orchestrator"
         self.action = dict(uses="atlas.deliver", inputs={"item": "text", RUNNER: "text", DESTINATION: "text"},
