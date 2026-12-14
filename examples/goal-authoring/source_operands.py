@@ -117,6 +117,26 @@ def object_fields(entry):
     return fields
 
 
+def standalone(value, flags=0):
+    """Keep punctuation at sentence boundaries, exclude longer identifiers and URL segments."""
+    return re.compile(r"(?<![\w./@-])" + re.escape(value) + r"(?![\w/@-]|[.:][\w/])", flags)
+
+
+def supplied_role(dialogue, field, value):
+    """An unrelated answer or context entry is never evidence for a new role."""
+    for path, item in dialogue.arguments.context.items():
+        if path.rsplit("/", 1)[-1] == field and item == value:
+            return True
+    label = standalone(field, re.I)
+    for reply in dialogue.inputs["userAnswers"]:
+        answer = reply["answer"].strip()
+        if answer == value and label.search(reply.get("question", "")):
+            return True
+        if label.search(answer) and standalone(value).search(answer):
+            return True
+    return False
+
+
 def remaining_mentions(dialogue, node, value, nodes, evidence):
     """Count complete source tokens after independent object assignments.
 
@@ -124,7 +144,7 @@ def remaining_mentions(dialogue, node, value, nodes, evidence):
     one occurrence. Repeated appearances inside a longer identifier do not fund
     another input. An explicitly labelled role is handled before this check.
     """
-    token = re.compile(r"(?<![\w-])" + re.escape(value) + r"(?![\w-])")
+    token = standalone(value)
     count = sum(len(token.findall(text)) for text in evidence.values())
     for other in nodes.values():
         params = other.get("params", {})
@@ -142,17 +162,24 @@ def review_additional_inputs(dialogue, node, evidence, nodes, ask):
     primary = object_fields(entry)
     fixed = {params[key] for key in primary if isinstance(params.get(key), str)
              and not params[key].startswith("ref:")}
-    if not fixed or dialogue.arguments.context or dialogue.inputs["userAnswers"]:
+    if not fixed:
         return
     for field in list(params):
         value = params[field]
-        if field in primary or not isinstance(value, str):
+        if field in primary or not isinstance(value, str) or supplied_role(dialogue, field, value):
             continue
+        # A later operation can own this literal even when the candidate omitted
+        # the dependency. Check all named objects before trusting a second role.
         reused = value in fixed or any(
-            value in nodes[parent]["params"].values() for parent in node.get("requires", ()) if parent in nodes)
+            value == other.get("params", {}).get(key)
+            for other in nodes.values() if other is not node
+            for key in object_fields(dialogue.capabilities[other["capability"]]))
+        reused = reused or any(value in nodes[parent].get("params", {}).values()
+                               for parent in node.get("requires", ()) if parent in nodes)
         if reused and not value.startswith("ref:"):
             # A name reused from another role needs separate evidence.
-            if re.search(r"(?<!\w)" + re.escape(field) + r"(?!\w)", " ".join(evidence.values()), re.I):
+            if field.casefold() != value.casefold() and any(
+                    standalone(field, re.I).search(text) for text in evidence.values()):
                 continue
             if remaining_mentions(dialogue, node, value, nodes, evidence) <= 0:
                 del params[field]
@@ -178,7 +205,7 @@ def review_additional_inputs(dialogue, node, evidence, nodes, ask):
             continue
         # Select a real clause ID. Do not have the model reproduce or translate a substring.
         candidates = {key: text for key, text in evidence.items()
-                      if value.startswith("ref:") or re.search(r"(?<![\w-])" + re.escape(value) + r"(?![\w-])", text)}
+                      if value.startswith("ref:") or standalone(value).search(text)}
         if not candidates:
             raise ValueError("Additional input evidence must occur in the request.")
         schema = record({"clause": {"oneOf": [{"type": "null"}, {"enum": list(candidates)}]}})

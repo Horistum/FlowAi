@@ -210,6 +210,35 @@ class OperationProperties(unittest.TestCase):
         review_source_operands(d, intent, {"c1": text, "c2": "Use the same value for zone."}, Mock())
         self.assertEqual({"asset": "node-77", "zone": "node-77"}, intent["workflows"][0]["body"][1]["params"])
 
+    def test_context_answers_and_other_occurrences_do_not_grant_an_optional_role(self):
+        rng = random.Random(9207)
+        for verbs in (("Measure", "Retain"), ("Změř", "Ulož"), ("Mesurer", "Garder")):
+            for _ in range(10):
+                first, second = identifier(rng), identifier(rng)
+                source = f"{verbs[0]} {first}. {verbs[1]} {second}."
+                data = inputs()
+                data["input"]["capabilityCatalog"] = [
+                    dict(capability("SENSE", ["resource"]), optionalParams=["zone", "destination"]),
+                    capability("STORE", ["item"])]
+                data["input"]["request"].update(userText=source, context={"note": first})
+                data["input"]["userAnswers"] = [{"question": "Which ticket?", "answer": second}]
+                d = StagedDialogue(data)
+                sketch = (f'SENSE(resource="{first}", zone="{first}", destination="{second}")\n'
+                          f'STORE(item="{second}")')
+                draft = catalog_draft(d).read(sketch)["normalizedIntent"]
+                for suffix in ("", f" See https://docs.example/zone/{first} and {second}.backup."):
+                    mutated = deepcopy(draft)
+                    review_source_operands(d, mutated, {"a": source, "b": suffix},
+                                           Mock(side_effect=AssertionError("No second occurrence")))
+                    a, b = mutated["workflows"][0]["body"]
+                    self.assertEqual({"resource": first}, a["params"])
+                    self.assertEqual({"item": second}, b["params"])
+                data["input"]["request"]["context"] = {"zone": first}
+                data["input"]["userAnswers"] = [{"question": "Which destination?", "answer": second}]
+                review_source_operands(StagedDialogue(data), draft, {"a": source}, Mock())
+                self.assertEqual({"resource": first, "zone": first, "destination": second},
+                                 draft["workflows"][0]["body"][0]["params"])
+
     def test_several_returned_values_are_bound_by_role_and_visible_occurrence(self):
         from source_slots import bind_source_slots
 
