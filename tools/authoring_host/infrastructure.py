@@ -256,6 +256,22 @@ def _apply(scope, question, answer, inventory):
     scope.update(operation=operation, managedResource=resource)
 
 
+def provider_bindings(bindings, scope):
+    """Offer placement inputs only for actions whose role the operator actually selected."""
+    fields = set(PLACEMENT_FIELDS.values())
+    allowed = {}
+    if scope:
+        for operation in scope.get("operations", [scope]):
+            allowed.setdefault(operation["selectedBinding"], set()).update(fields & operation["parameters"].keys())
+    result = []
+    for row in bindings:
+        hidden = fields - allowed.get(row["uses"], set())
+        if hidden.intersection(row["requiredInputs"]):
+            continue
+        result.append({**row, "inputs": {k: v for k, v in row["inputs"].items() if k not in hidden}})
+    return result
+
+
 def _bind_placement(scope, binding):
     """Reserve public text fields for independently named environments, including a second explicit role."""
     for field in PLACEMENT_FIELDS.values():

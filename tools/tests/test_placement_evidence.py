@@ -159,6 +159,21 @@ class PlacementEvidenceTests(unittest.TestCase):
         del self.action["inputs"][DESTINATION]
         self.assertEqual(self.scope({})["parameters"], {"item": "Bay"})
 
+    def test_only_reviewed_roles_are_proposable_without_changing_the_installed_catalog(self):
+        other = dict(self.action, uses="boreal.read")
+        mandatory = dict(other, uses="tundra.send", requiredInputs=[RUNNER])
+        bindings = [self.action, other, mandatory]
+        snapshot = copy.deepcopy(bindings)
+        ordinary = infrastructure.provider_bindings(bindings, None)
+        self.assertEqual([row["inputs"] for row in ordinary], [{"item": "text"}] * 2)
+        one = infrastructure.provider_bindings(bindings, self.scope({}))
+        self.assertEqual(one[0]["inputs"], {"item": "text", DESTINATION: "text"})
+        self.assertEqual(one[1]["inputs"], {"item": "text"})
+        both = infrastructure.provider_bindings(bindings, self.scope({}, {RUNNER: "Lab"}))
+        self.assertEqual(both[0], self.action)
+        self.assertEqual(both[1]["inputs"], {"item": "text"})
+        self.assertEqual(bindings, snapshot)
+
     def test_portable_and_missing_role_fields_stay_unproven(self):
         case = self.sample()
         scope, plans, review = case[:3]

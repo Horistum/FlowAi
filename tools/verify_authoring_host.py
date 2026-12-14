@@ -28,7 +28,7 @@ from verify_runtime_identities import verify as verify_runtime_identities
 from verify_operation_preconditions import verify as verify_operation_preconditions
 
 
-def verify(root, cli):
+def verify(root, cli, *, infrastructure_only=False):
     root, cli = Path(root).resolve(), Path(cli).resolve()
     corpus = root / "conformance/authoring"
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
@@ -49,6 +49,11 @@ def verify(root, cli):
             counter.unlink(missing_ok=True)
         goal_work = work / "goal-authoring"
         goal_work.mkdir()
+        if infrastructure_only:
+            from verify_infrastructure_goals import verify as verify_infrastructure
+            verify_infrastructure(root, cli, goal_work, config, sequence, counter)
+            print("Installed infrastructure scope and placement checks passed.")
+            return
         verify_goal_authoring(root, cli, goal_work, config, sequence, counter)
         proposal = fixture("deployment-specified")
         req = read(corpus / "deployment-specified.requirements.json")
@@ -186,5 +191,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", default=".")
     parser.add_argument("--cli", required=True)
+    parser.add_argument("--infrastructure-only", action="store_true", help="Run the installed infrastructure scope checks in isolation")
     args = parser.parse_args()
-    verify(args.root, args.cli)
+    verify(args.root, args.cli, infrastructure_only=args.infrastructure_only)

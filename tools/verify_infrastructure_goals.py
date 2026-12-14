@@ -69,7 +69,10 @@ def verify(root, cli, work, config, sequence, counter):
     require(request["request"]["userText"] == configured and request["infrastructureScope"] == scope and
             len(request["userAnswers"]) == 3, "The provider did not receive the original goal and recorded decisions")
     require([row["uses"] for row in request["moduleBindings"]] == ["helm.upgrade"] and
-            "chart" in request["moduleBindings"][0]["requiredInputs"], "The provider lost the selected implementation contract")
+            "chart" in request["moduleBindings"][0]["requiredInputs"] and
+            "workloadEnvironment" in request["moduleBindings"][0]["inputs"] and
+            "executionEnvironment" not in request["moduleBindings"][0]["inputs"],
+            "The provider lost the selected implementation or received an unrequested placement role")
     require(final["status"] == "plan-ready-for-review" and not final["renderAuthorized"], "The Helm draft was not reviewed")
     receipt = final["placementReview"]
     row, = receipt["roles"]

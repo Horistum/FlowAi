@@ -663,6 +663,8 @@ def _compile(root, state, config, attempt, proposal):
     require(not result["failure"], "Compiler process did not complete")
     verify_inventory(root, state)
     require(compiler_fingerprint(config) == state["compilerDigest"], "Compiler distribution changed")
+    require((out / "proposal-review.json").is_file(),
+            f"The compiler exited with code {result['returncode']} without a proposal review")
     review = loads(read(out / "proposal-review.json"))
     expected_version = 2 if requirements_file is not None else 1
     require(review.get("formatVersion") == expected_version and review.get("exitCode") == result["returncode"] and
@@ -799,6 +801,9 @@ def _advance(root, state, config, environment, kind):
             if "moduleBindings" not in payload["input"]:
                 selected = {step["selectedBinding"] for step in scope.get("operations", [scope])}
                 payload["input"]["moduleBindings"] = [row for row in contracts["moduleBindings"] if row["uses"] in selected]
+        if "moduleBindings" in payload["input"]:
+            payload["input"]["moduleBindings"] = infrastructure.provider_bindings(
+                payload["input"]["moduleBindings"], payload["input"].get("infrastructureScope"))
         data = canonical(payload)
         # Conservative byte bound; token caps must additionally be enforced by the configured adapter.
         if len(data) > budget["maxInputTokensPerCall"]:

@@ -263,6 +263,8 @@ An invalid or changed receipt exits 2. A mismatched operation or literal stops a
 
 A module opts in through public text inputs named `workloadEnvironment` and/or `executionEnvironment`. The host supplies the exact subject to the applicable field. With `--scope-file` a second distinct role may also be supplied as an explicit literal. References and conflicting values are rejected. A module without a role input can produce a draft, but its system name, namespace and other parameters cannot prove placement.
 
+The provider's action choices expose placement fields only for independently selected roles. This keeps launch instructions such as manual scheduling separate from machine selection. The full catalog is retained for review.
+
 The installed Helm upgrade action carries either role in the graph. The reference distribution has no native upgrade projection. The example above therefore shows the destination in the graph and an incomplete target review. Git checkout can carry the runner. For example, save this declaration as `checkout.json`:
 
 ```json
