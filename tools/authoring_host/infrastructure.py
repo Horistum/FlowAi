@@ -142,24 +142,28 @@ def _missing_named(evidence, steps):
 
 
 
-def bind_source_inputs(scope, selectors):
-    """Join the compiler's ordered selectors to the corresponding scope occurrences."""
-    following = scope.get("following", [])
-    require(isinstance(following, list) and len(selectors) == 1 + len(following),
-            "The source selectors do not cover every scoped operation")
-    bound = []
-    for step, selector in zip([scope, *following], selectors):
-        require(isinstance(step, dict) and isinstance(selector, dict), "Invalid scoped operation")
-        role = PLACEMENT_FIELDS.get(step.get("clusterRole"))
-        values = selector.get("parameters")
-        require(role and step.get("clusterState") == "existing" and step.get("cluster")
-                and selector.get("capability") == capability(step.get("operation"))
-                and isinstance(values, dict) and values.get(role) == step["cluster"]
-                and set(values).intersection(PLACEMENT_FIELDS.values()) == {role}
-                and len(values) > 1 and all(isinstance(v, str) and v for v in values.values()),
-                "A source operation does not match its placement or literal inputs")
-        bound.append({"managedResource": None, **step, "sourceInputs": dict(values)})
-    return {**bound[0], "following": bound[1:]}
+def occurrence_scope(rules, target):
+    """Adapt compiler-owned occurrence records to the existing interactive binding protocol."""
+    steps = []
+    for row in rules:
+        item = row["check"]
+        if item["kind"] in ("forbid-capability", "disabled-option"):
+            continue
+        values = item["inputs"]
+        roles = [role for role, name in PLACEMENT_FIELDS.items() if name in values]
+        require(item["kind"] == "operation-at" and type(item["position"]) is int and item["position"] == len(steps) + 1
+                and len(roles) == 1, "Invalid source occurrence or placement")
+        role, = roles
+        cluster = values[PLACEMENT_FIELDS[role]]
+        require(isinstance(cluster, str) and cluster.strip(), "Invalid source environment")
+        step = dict(implementation=item["implementation"], operation=item["capability"].lower(),
+                    cluster=cluster, clusterRole=role, clusterState="existing", managedResource=None,
+                    sourceInputs=values, orchestrationTarget=target)
+        if item.get("valueFrom"):
+            step["valueFrom"] = item["valueFrom"]
+        steps.append(step)
+    require(steps, "Missing source operations")
+    return {**steps[0], "following": steps[1:]}
 
 
 def capture(source, target, request_target, targets, declarations=None, original_prose=None):
@@ -350,10 +354,14 @@ def _decision(scope, inventory):
         return BLOCKED, None, f"{selected} needs system configuration outside the captured inputs."
     if "sourceInputs" in scope:
         values = scope["sourceInputs"]
-        if not (set(binding["requiredInputs"]) <= values.keys() <= binding["inputs"].keys()
-                and all(binding["inputs"][key] == "text" and key not in binding["sensitiveInputs"] for key in values)):
-            return BLOCKED, None, f"{selected} cannot bind all and only the requested public text inputs."
-        scope["parameters"].update(_named_inputs(binding, values))
+        references = scope.get("valueFrom", {})
+        fields = values.keys() | references.keys()
+        if not set(binding["requiredInputs"]) <= fields <= binding["inputs"].keys():
+            return BLOCKED, None, f"{selected} cannot bind all and only the requested inputs."
+        try:
+            scope["parameters"].update(_named_inputs(binding, values))
+        except HostError as error:
+            return BLOCKED, None, str(error)
     supplied = scope.pop("_inputs", None)
     if supplied is not None:
         scope["parameters"].update(_named_inputs(binding, supplied))
@@ -554,6 +562,14 @@ def assess(source, contracts, answers):
             pos += 1
         if review["status"] != READY:
             return review
+        if "sourceInputs" in item and item.get("valueFrom"):
+            preceding = [{"uses": step["selectedBinding"]} for step in finished]
+            connection = dict(uses=review["scope"]["selectedBinding"], inputs=item["sourceInputs"],
+                              valueFrom=item["valueFrom"])
+            try:
+                _validate_connections(connection, preceding, index, bindings)
+            except HostError as error:
+                return dict(scope=review["scope"], status=BLOCKED, questions=[], reason=str(error))
         finished.append(review["scope"])
         chosen_target = finished[0]["orchestrationTarget"]
     require(pos == len(answers), "Unexpected extra decisions after the final operation")

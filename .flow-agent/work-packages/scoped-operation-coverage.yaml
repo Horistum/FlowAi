@@ -18,5 +18,13 @@ verification:
   - Verify successful and withheld publication through installed commands, including detached proposals.
   - Run repository checks, existing unit tests and hosted validation.
 limits:
-  - Bounded explicit text inputs on ordered operations. Arbitrary prose and control-flow inference remain outside automatic coverage.
+  - Bounded scalar inputs and direct output references on ordered operations. Arbitrary prose and control-flow inference remain outside automatic coverage.
   - No new adapter, runtime, permission or architecture closure.
+reviewCorrection:
+  finding: Parallel selector and role lists cannot distinguish equal operations and v7 permits only four capabilities and two literal fields.
+  invariant: Bind one typed record per occurrence to the compiler task, predecessor, actual implementation and selected producer outputs.
+  scope:
+    - Give scoped operations a separate versioned contract and preserve v1 through v8 without widening their schemas.
+    - Allow independent confirmed reviews in arbitrary languages while keeping reviewer checks private.
+    - Check typed literals and earlier output references through installed bindings, compiled dependencies and end-to-end mutations.
+  limits: The automatic reader remains bounded. A confirmed interpretation is attributed to the caller. It cannot waive an unresolved source obligation.

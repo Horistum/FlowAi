@@ -174,7 +174,7 @@ def verify_external_scope(cli, work, config, sequence, command, template):
     action = {"kind": "action", "implements": ["NOTIFY"], "targetTypes": ["notify"],
               "input": {"channel": {"type": "text", "required": True}, "receipt": {"type": "boolean", "required": True},
                         "executionEnvironment": {"type": "text", "required": True}},
-              "output": {"ok": {"type": "boolean"}}, "effects": {"writes": ["notification.record"]}, "safety": {"destructive": False}}
+              "output": {"ok": {"type": "boolean"}, "delivered": {"type": "boolean"}}, "effects": {"writes": ["notification.record"]}, "safety": {"destructive": False}}
     declaration = {"kind": "FlowModule", "name": module, "version": "1.0", "description": "Receipt service",
                    "systemTypes": {"notify": {"input": {}}}, "actions": {"deliver": action}}
     descriptor.write_text(json.dumps(declaration))
@@ -221,6 +221,7 @@ def verify_external_scope(cli, work, config, sequence, command, template):
     require(native.returncode != 0 and not report["renderAuthorized"] and
             any(d["code"] == "PROPOSAL_SOURCE_CLAUSE_UNREVIEWED" for d in report["diagnostics"]),
             "Detaching the free-prose proposal bypassed its native review obligation")
+    verify_occurrences(cli, work, cfg_path, sequence, command, contracts, module, proposal)
     stale = work / "stale-scope"
     command(3, "plan", goal, *options, "--out", stale)
     command(3, "answer", "--run", stale, "--reviewer", "operator", "--answer", "scope-cluster-role", "runner to notify channel Night")
@@ -402,7 +403,7 @@ def verify_source_export(work, config, sequence, command, template, cli, counter
             "A placement match replaced independent source fidelity or rendered the preview")
     check = command(0, "check", "--run", run, "--json")
     require(check["criteria"] == "source" and check["graphDigest"] == view["graphDigest"]
-            and {r["id"] for r in check["requirements"]} >= {"operation-scope", "order-1-2", "forbid-deploy"},
+            and {r["id"] for r in check["requirements"]} >= {"operation-1", "operation-2", "forbid-deploy"},
             "The installed compiler dropped an ordering or prohibition check")
     output = work / "covered-output"
     command(0, "export", "--run", run, "--out", output)
@@ -446,3 +447,64 @@ def verify_source_export(work, config, sequence, command, template, cli, counter
     withheld = work / "changed-receipt"
     command(2, "export", "--run", run, "--out", withheld)
     require(not withheld.exists() and counter.read_text() == "1", "Export trusted altered evidence or replayed the provider")
+
+
+def verify_occurrences(cli, work, cfg, sequence, command, contracts, module, template):
+    """Two identical producers and a consumer through a newly installed, randomly named module."""
+    import copy
+
+    proposal = copy.deepcopy(template)
+    steps = proposal["response"]["normalizedIntent"]["workflows"][0]["steps"]
+    steps[0]["id"] = "primary"
+    steps.append(dict(copy.deepcopy(steps[0]), id="secondary", requires=["primary"]))
+    steps.append(dict(copy.deepcopy(steps[0]), id="sink", requires=["secondary"]))
+    steps[-1]["params"].update(channel="Day", receipt="ref:secondary.ok")
+    prefix = f"Run {module} on the existing Ledger room to notify"
+    first = prefix + " channel=Night receipt=false"
+    goal = f"{first}, then {first}, then {prefix} channel=Day receipt=@2.ok"
+    folder = work / "generated-occurrences"
+    sequence([proposal])
+    opened = command(3, "plan", goal, "--config", cfg, "--out", folder)
+    require(opened["questions"][0]["id"] == "step-1-scope-target", "A scoped occurrence disappeared before dispatch")
+    view = command(0, "answer", "--run", folder, "--reviewer", "ops", "--answer", "step-1-scope-target", "portable")
+    require(view["sourceGoalReview"]["state"] == "REQUIREMENTS_SATISFIED"
+            and len(view["placementReview"]["roles"]) == 3, "The repeated operations did not reach independent review")
+    for label, receipt in (("other-producer", "ref:primary.ok"), ("other-output", "ref:secondary.delivered"),
+                           ("substitute", True)):
+        mutated = loads(read(view["proposalFile"]))
+        mutated["response"]["normalizedIntent"]["workflows"][0]["steps"][-1]["params"]["receipt"] = receipt
+        path, out = work / (label + ".json"), work / label
+        path.write_bytes(canonical(mutated))
+        result = subprocess.run([cli, "proposal", path, "--contracts", contracts, "--out", out],
+                                capture_output=True, timeout=120)
+        report = loads(read(out / "request-fidelity-review.json"))
+        require(result.returncode == 4 and report["state"] == "VIOLATED" and
+                report["requirements"][-1]["code"] == "FIDELITY_OPERATION_PRODUCER",
+                f"An equally typed replacement was not rejected by the source review for {label}: {report}")
+
+    # Independent language-neutral criteria are private, including on the repair path.
+    quotes = ["Odešli noční hlášení bez potvrzení. ", "Postup opakuj. ", "Pro denní hlášení použij výsledek druhého odeslání."]
+    request = dict(userText="".join(quotes), context={}, mode="DRAFT")
+    criteria = dict(formatVersion=9, request=request, origin="REVIEWER_AUTHORED", confirmation="CONFIRMED",
+                    reviewerId="independent-operator", requirements=[])
+    for n, quote in enumerate(quotes, 1):
+        inputs = dict(channel="Day" if n == 3 else "Night", executionEnvironment="Ledger room")
+        check = dict(kind="operation-at", position=n, implementation=module, action="deliver", capability="NOTIFY", inputs=inputs)
+        if n == 3:
+            check["valueFrom"] = {"receipt": {"step": 2, "output": "ok"}}
+        else:
+            inputs["receipt"] = False
+        criteria["requirements"].append(dict(id=f"private-occurrence-{n}", sourceQuote=quote, check=check))
+    path, reviewed = work / "reviewed-sequence.json", work / "independent-sequence"
+    path.write_bytes(canonical(criteria))
+    sequence([proposal])
+    result = command(0, "plan", request["userText"], "--config", cfg, "--requirements", path, "--out", reviewed)
+    public = read(reviewed / "attempt-000/provider-request.json")
+    require(result["requestFidelity"] == "requirements-satisfied" and "sourceGoalReview" not in result
+            and b"private-occurrence" not in public and b"independent-operator" not in public,
+            "The host disclosed independent criteria or mislabeled human review as automatic coverage")
+    criteria["requirements"].pop()
+    path.write_bytes(canonical(criteria))
+    rejected = work / "truncated-sequence"
+    command(2, "plan", request["userText"], "--config", cfg, "--requirements", path, "--out", rejected)
+    require(not rejected.exists(), "A truncated review was sent to the provider")

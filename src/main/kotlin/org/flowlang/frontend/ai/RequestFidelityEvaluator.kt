@@ -99,6 +99,9 @@ object RequestFidelityEvaluator {
             }
             seen - after
         }
+        val occurrences by lazy {
+            OperationSequence.review(document, unit, unit.requireReviewedAiProposalEvidence().intent)
+        }
         val conditional by lazy { ConditionalFidelityEvaluator(graph) }
         val recovery by lazy { RecoveryFidelityEvaluator(graph) }
         fun check(check: FidelityCheck): Pair<FidelityRequirementState, String> {
@@ -119,6 +122,10 @@ object RequestFidelityEvaluator {
             if (selectors.any { selection(it).uncertain })
                 return result(FidelityRequirementState.REVIEW_REQUIRED, "FIDELITY_DYNAMIC_SELECTION")
             return when (check) {
+                is OperationOccurrence -> {
+                    val issue = occurrences[check.position - 1]
+                    if (issue == null) boolean(true) else result(FidelityRequirementState.VIOLATED, issue)
+                }
                 is TriggerKinds -> {
                     val selected = workflows.values.filter { check.workflow == null || it.name == check.workflow }
                     val expected = check.kinds.sorted()
@@ -129,21 +136,9 @@ object RequestFidelityEvaluator {
                 })
                 is ExactOperations -> {
                     val nodes = check.operations.mapNotNull { select(it).singleOrNull() }
-                    val intent = unit.requireReviewedAiProposalEvidence().intent
-                    val authored = intent.workflows.singleOrNull()?.operations()
-                    // Version 7 is reconstructed from the original request by the reader. Recover the
-                    // implementation for each selector there, never from a model-supplied system name.
-                    val scope = SourceGoalContract.inspect(document.request).infrastructure
-                    val scoped = scope?.let { listOf(it) + it.following }.orEmpty()
+                    val authored = unit.requireReviewedAiProposalEvidence().intent.workflows.singleOrNull()?.operations()
                     boolean(authored != null && authored.size == check.operations.size &&
-                        (scope == null || scoped.size == check.operations.size && intent.systems.all { it.config.isEmpty() }) &&
-                        check.operations.indices.all { i ->
-                            val selector = check.operations[i]
-                            val step = authored.singleOrNull { matchesAuthoredOperation(it, selector) }
-                            step != null && (scope == null ||
-                                step.uses?.substringBefore('.')?.equals(scoped[i].implementation, ignoreCase = true) == true &&
-                                step.params.keys - "system" == selector.parameters.keys)
-                        } &&
+                        check.operations.all { selector -> authored.count { matchesAuthoredOperation(it, selector) } == 1 } &&
                         graph.workflows.size == 1 && graph.nodes.size == check.operations.size && nodes.toSet().size == graph.nodes.size &&
                         nodes.all { it is CanonicalTaskNode } && flat(nodes) && graph.inputs.isEmpty() &&
                         graph.triggers.all { it.kind == CanonicalTriggerKind.MANUAL })
@@ -276,7 +271,7 @@ object RequestFidelityEvaluator {
 
     private fun RequestFidelityReview.withProvenance(requirementsVersion: Int): RequestFidelityReview = when (requirementsVersion) {
         6 -> copy(formatVersion = 2, scope = "source-declared-checkout", reviewerAttribution = "source-grammar-v1")
-        7 -> copy(formatVersion = 3, scope = "source-declared-clauses", reviewerAttribution = "source-grammar-v2")
+        7, 9 -> if (origin != RequirementOrigin.SOURCE_DECLARED) this else copy(formatVersion = 3, scope = "source-declared-clauses", reviewerAttribution = "source-grammar-v2")
         else -> this
     }
 }

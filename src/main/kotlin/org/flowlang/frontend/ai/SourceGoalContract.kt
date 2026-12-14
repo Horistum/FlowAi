@@ -25,6 +25,9 @@ sealed interface SourceGoalContract {
     data class Sequence(val operations: List<RequirementSelector>, override val requirements: RequestRequirementsDocument,
                         override val target: String?) : SourceGoalContract
 
+    /** The ordered checks are the only operation inventory for a fully bound request. */
+    data class Scoped(override val requirements: RequestRequirementsDocument, override val target: String?) : SourceGoalContract
+
     companion object {
         private const val URL = """(?<url>https://[A-Za-z0-9.-]+(?::[0-9]{1,5})?/[A-Za-z0-9._~/-]+)"""
         private const val BRANCH = """(?<branch>[A-Za-z0-9][A-Za-z0-9._/-]{0,199})"""

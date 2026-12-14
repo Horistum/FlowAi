@@ -284,7 +284,7 @@ The installed catalog includes the chart render and resource lookup used in `exa
 
 ### Export a complete scoped sequence
 
-The compiler can review a linear request when every operation names the tool, its role, the existing environment and all text arguments. This example fetches two revisions in order. Each checkout has its own job and workspace.
+The compiler can review a linear request when every operation names the tool, its role, the existing environment and every argument. This example fetches two revisions in order. Each checkout has its own job and workspace.
 
 ```sh
 flow-author plan 'Run Git on the existing ubuntu-latest to fetch branch Release/East-92 from https://github.com/river-lab/measurements.git, then run Git on the existing ubuntu-latest to fetch branch Release/West-47 from https://github.com/river-lab/measurements.git. Never deploy.' \
@@ -298,11 +298,23 @@ flow-author export --run revisions --out revisions-output
 The example repository and refs are illustrative. Substitute repositories and branches you control before use. The provider-free first command exits 3 at `scope-ready`. The second command accepts a faithful plan with exit 0. No workflow is written until export. To plan in one invocation, pass `--config provider.json` with the original goal.
 
 - Use `Run TOOL on the existing HOST to OPERATION` for a runner or `Using TOOL, OPERATION on the existing PLACE` for a workload destination. The module must expose the corresponding public text field.
-- Use an existing [linear operation](#check-the-complete-operation-list) or a capability name with underscores replaced by spaces and up to 16 distinct `field=value` text arguments. For example, `Using Helm, deploy release=Lake-4 chart=charts/a on the existing Bay-8` describes a destination. Its native deployment projection remains unavailable. Do not include secrets, system configuration, expressions or inferred parameters.
-- Join clauses with `then` or use consecutive numbered lines. A request can contain up to 12 clauses, including terminal prohibitions. Repeated capabilities require distinct values of at least one shared field. Mixed scoped and unscoped operations, unresolved qualifiers and ambiguous repetitions remain outside automatic coverage.
+- Use an existing [linear operation](#check-the-complete-operation-list) or a capability name with underscores replaced by spaces and up to 16 distinct `field=value` arguments. The reader preserves ordinary text, signed 32-bit integers, lowercase `true` and `false`, and direct references of the form `@N.output`. For example, `Using Helm, deploy release=Lake-4 chart=charts/a on the existing Bay-8` describes a destination. Its native deployment projection remains unavailable. Do not include secrets, system configuration, expressions or inferred parameters.
+- Join clauses with `then` or use consecutive numbered lines. A request can contain up to 12 clauses, including terminal prohibitions. Position identifies each occurrence, even when two operations have identical inputs. Mixed scoped and unscoped operations and unresolved qualifiers remain outside automatic coverage.
 - Inspect `sourceGoalReview` and `placementReview` separately. A plan with a satisfied source review may still lack an executable projection. Export reuses the saved target, rejects replacement criteria, recompiles the proposal and checks the rendered jobs before publishing the adapter's file. Changing the target requires a new plan.
 
-A free-prose hint or separate scope file may guide a draft. Neither can supply missing source clauses. The native compiler re-derives the source obligations for a detached proposal as well. A request containing an unrecognized condition, a reference to a prior result or an unreviewed step cannot use this automatic export route. The checks concern the request captured in the session and do not authenticate its author.
+A free-prose hint or separate scope file may guide a draft. Neither can supply missing source clauses. The native compiler re-derives the source obligations for a detached proposal as well. An unrecognized condition, an unresolved value dependency or an unreviewed step blocks this route. The checks concern the request captured in the session and do not authenticate its author.
+
+### Check which result a later operation consumes
+
+For example, the following goal selects the path of a particular checkout. The installed binding inventory must declare compatible output and input types.
+
+```text
+Run Git on the existing Build-West to fetch branch main from https://github.com/example/charts.git, then run Helm on the existing Build-West to deploy release=Lake-4 chart=@1.path
+```
+
+Here `@1.path` selects the named output from the first operation. The compiler checks the consumer expression, the producer identity, the field and the resolved value dependency. A string containing the path or an ordering dependency alone fails. The Helm action still lacks a native deployment projection. Checking this plan cannot establish workspace continuity or authorize deployment.
+
+For an independent review of an arbitrary-language request, use [ordered occurrences](REQUEST_FIDELITY_REVIEW.md#ordered-occurrences) with `--requirements`. The provider receives the original request. Keep the independent checks separate from the prompt. The source reader remains bounded to its documented English forms.
 
 ## Generate a pipeline from a goal
 

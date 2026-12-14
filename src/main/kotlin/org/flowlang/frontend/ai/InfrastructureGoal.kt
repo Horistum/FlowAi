@@ -53,38 +53,46 @@ internal object InfrastructureGoalReader {
     }
 
     private val destination = pattern("""^using ($TOOL), (.+) (?:on|inside|in|to) (.+)$""")
-    private val assignment = Regex("""([A-Za-z][A-Za-z0-9_]{0,63})=([A-Za-z0-9/][A-Za-z0-9_./:@-]{0,255})""")
+    private val assignment = Regex("""([A-Za-z][A-Za-z0-9_]{0,63})=([A-Za-z0-9/@][A-Za-z0-9_./:@-]{0,255}|-[1-9][0-9]{0,9})""")
+    private val output = Regex("""@([1-9][0-9]{0,2})\.([A-Za-z_][A-Za-z0-9_]{0,63})""")
+    private val integer = Regex("""0|-?[1-9][0-9]*""")
     private val reservedInputs = setOf("system", "executionenvironment", "workloadenvironment")
 
-    /** Only explicit public text assignments can augment the existing clause vocabulary. */
-    private fun assignedOperation(words: String): RequirementSelector? {
-        val verb = operationNames.firstOrNull { words.startsWith("$it ", ignoreCase = true) } ?: return null
-        val tokens = words.drop(verb.length + 1).split(' ')
-        if (tokens.size !in 1..16) return null
-        val fields = mutableMapOf<String, String>()
-        val seen = mutableSetOf<String>()
-        for (token in tokens) {
-            val (key, value) = assignment.matchEntire(token)?.destructured ?: return null
-            if (key.lowercase() in reservedInputs || !seen.add(key.lowercase()) ||
-                value.endsWith('.') || value.substringBefore(':') in setOf("ref", "expr", "secret") && ':' in value) return null
-            fields[key] = value
-        }
-        return RequirementSelector(capabilities.getValue(verb), parameters = fields)
-    }
-
-    /** Compose a scope with a complete operation. A scope hint alone never constitutes evidence. */
-    fun scopedOperation(text: String, operation: (String) -> RequirementSelector?): Pair<InfrastructureGoal, RequirementSelector>? {
+    /** The language adapter produces the same typed occurrence as an independent reviewer. */
+    fun scopedOperation(text: String, position: Int, operation: (String) -> RequirementSelector?): OperationOccurrence? {
         val runner = runTool.matchEntire(text)
         val match = runner ?: destination.matchEntire(text) ?: return null
         val environment = place(match.groupValues[if (runner != null) 2 else 3]) ?: return null
         if (environment.state != "existing") return null
         val words = match.groupValues[if (runner != null) 3 else 2]
-        val selector = operation(words) ?: assignedOperation(words) ?: return null
-        val role = if (runner != null) "runner" else "reuse"
-        val field = if (runner != null) "executionEnvironment" else "workloadEnvironment"
-        val goal = InfrastructureGoal(environment.name, match.groupValues[1], environment.state, role,
-            selector.capability.name.lowercase(), null, null)
-        return goal to selector.copy(parameters = selector.parameters + (field to environment.name))
+        val role = if (runner != null) "executionEnvironment" else "workloadEnvironment"
+        val inputs = mutableMapOf<String, Any>(role to environment.name)
+        val references = mutableMapOf<String, OccurrenceOutput>()
+        val recognized = operation(words)
+        val capability: StandardCapability
+        if (recognized != null) {
+            capability = recognized.capability
+            inputs.putAll(recognized.parameters)
+        } else {
+            val verb = operationNames.firstOrNull { words.startsWith("$it ", ignoreCase = true) } ?: return null
+            capability = capabilities.getValue(verb)
+            val tokens = words.drop(verb.length + 1).split(' ')
+            if (tokens.size !in 1..16) return null
+            for (token in tokens) {
+                val (key, value) = assignment.matchEntire(token)?.destructured ?: return null
+                if (key.lowercase() in reservedInputs || key in inputs || key in references || value.endsWith('.')) return null
+                if (value.startsWith('@')) {
+                    val (number, name) = output.matchEntire(value)?.destructured ?: return null
+                    references[key] = OccurrenceOutput(number.toInt(), name)
+                } else inputs[key] = when {
+                    integer.matches(value) -> value.toIntOrNull() ?: return null
+                    value == "true" || value == "false" -> value.toBoolean()
+                    else -> value
+                }
+            }
+        }
+        return OperationOccurrence(position, capability, match.groupValues[1], inputs = inputs, valueFrom = references)
+            .takeIf(OperationSequence::valid)
     }
 
     // An unsupported tail or malformed assignment must not turn a scoped request into

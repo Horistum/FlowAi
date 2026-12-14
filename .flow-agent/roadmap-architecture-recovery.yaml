@@ -37,7 +37,7 @@ authoringDevelopment:
   selectedFollowupWorkPackage: .flow-agent/work-packages/scoped-operation-coverage.yaml
   selectedFollowupCorrection: Require full source coverage, graph fidelity and independent placement evidence before scoped export.
   previousFollowupCorrection: S4.9 checked workload destinations and tool runners against compiled tasks and native selectors.
-  nextFollowupSlice: S4 source coverage for producer outputs and typed value dependencies in scoped operations
+  nextFollowupSlice: S4 explicit control regions and path-sensitive occurrence review
   outcome: Whole environment changes across infrastructure, DevOps, identity, data, recovery and retirement; delivery is one use case.
   parentMilestone: AR-07
   status: active

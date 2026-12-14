@@ -14,21 +14,20 @@ class ScopedSourceCoverageTests {
     @Test fun rolesFollowEachOccurrenceAndCriteriaCannotBeRewritten() {
         val text = "Create a GitHub Actions workflow to $checkout, then $publish."
         val coverage = SourceGoalContract.inspect(AiIntentRequest(text))
-        val source = assertIs<SourceGoalContract.Sequence>(coverage.contract)
+        val source = assertIs<SourceGoalContract.Scoped>(coverage.contract)
         assertFalse(coverage.partial)
         assertTrue(coverage.unconsumedClauses.isEmpty())
-        val scope = assertNotNull(coverage.infrastructure)
         assertEquals("github-actions", source.target)
-        assertEquals(source.target, scope.orchestrationTarget)
-        assertEquals("Git", scope.implementation)
-        assertEquals("Quill", scope.following.single().implementation)
-        val (first, last) = source.operations
-        assertEquals(mapOf("executionEnvironment" to "Build-West", "url" to "https://example.org/A/Book.git",
-            "branch" to "Audit/X"), first.parameters)
-        assertEquals(mapOf("workloadEnvironment" to "Bay-8", "chart" to "charts/a", "release" to "Lake-4"), last.parameters)
+        assertEquals(9, source.requirements.formatVersion)
+        val (first, last) = source.requirements.requirements.map { assertIs<OperationOccurrence>(it.check) }
+        assertEquals("Git", first.implementation)
+        assertEquals("Quill", last.implementation)
+        assertEquals(mapOf<String, Any>("executionEnvironment" to "Build-West", "url" to "https://example.org/A/Book.git",
+            "branch" to "Audit/X"), first.inputs)
+        assertEquals(mapOf<String, Any>("workloadEnvironment" to "Bay-8", "chart" to "charts/a", "release" to "Lake-4"), last.inputs)
         val original = source.requirements
         assertTrue(original.requirements.all { it.sourceQuote in text })
-        assertEquals(RequiredOrdering(first, last), original.requirements.single { it.id == "order-1-2" }.check)
+        assertEquals(listOf(1, 2), listOf(first.position, last.position))
         fun decode(doc: RequestRequirementsDocument) = RequestRequirementsReader.decode(Json.mapper.writeValueAsBytes(doc))
         assertEquals(original, decode(original))
         for (i in original.requirements.indices) {
@@ -47,21 +46,58 @@ class ScopedSourceCoverageTests {
             }
             val text = lines.joinToString("\n")
             val result = SourceGoalContract.inspect(AiIntentRequest(text))
-            val contract = assertIs<SourceGoalContract.Sequence>(result.contract)
-            val first = assertNotNull(result.infrastructure)
-            assertEquals(resources.indices.map { "tool$it" }, (listOf(first) + first.following).map { it.implementation })
-            assertEquals(resources, contract.operations.map { it.parameters["resource"] })
-            assertEquals(resources.indices.map { "Pool-$it" }, contract.operations.map { it.parameters["executionEnvironment"] })
-            assertEquals(contract.operations.zipWithNext { a, b -> RequiredOrdering(a, b) },
-                contract.requirements.requirements.map { it.check }.filterIsInstance<RequiredOrdering>())
+            val contract = assertIs<SourceGoalContract.Scoped>(result.contract)
+            val steps = contract.requirements.requirements.map { assertIs<OperationOccurrence>(it.check) }
+            assertEquals(resources.indices.map { "tool$it" }, steps.map { it.implementation })
+            assertEquals(resources, steps.map { it.inputs.getValue("resource") as String })
+            assertEquals(resources.indices.map { "Pool-$it" }, steps.map { it.inputs.getValue("executionEnvironment") as String })
+            assertEquals((1..resources.size).toList(), steps.map { it.position })
             assertTrue(contract.requirements.requirements.all { it.sourceQuote in text })
+        }
+    }
+
+    @Test fun repeatedProducersRetainDistinctIdentitiesAndTypedReferences() {
+        val consumer = "Run Ledger on the existing Lab to transform source=@1.path other=@2.path keep=false retries=3"
+        val text = "$checkout, then $checkout, then $consumer"
+        val doc = assertNotNull(SourceGoalContract.parse(AiIntentRequest(text))).requirements
+        assertEquals(doc, RequestRequirementsReader.decode(Json.mapper.writeValueAsBytes(doc)))
+        val (a, b, c) = doc.requirements.map { assertIs<OperationOccurrence>(it.check) }
+        assertEquals(a.copy(position = 2), b)
+        assertEquals(false, c.inputs["keep"])
+        assertEquals(3, c.inputs["retries"])
+        assertEquals(mapOf("source" to OccurrenceOutput(1, "path"), "other" to OccurrenceOutput(2, "path")), c.valueFrom)
+        for (replacement in listOf("@0.path", "@3.path", "@4.path", "@1.", "@01.path", "@1.path.x")) {
+            val coverage = SourceGoalContract.inspect(AiIntentRequest(text.replace("@1.path", replacement)))
+            assertTrue(coverage.partial)
+            assertNull(coverage.contract)
+        }
+    }
+
+    @Test fun independentReviewsCoverEveryCharacterInAnyLanguageAndCannotChooseTheirOwnProvenance() {
+        for (quotes in listOf(listOf("Zapiš vzorek. ", "Potvrď výsledek."), listOf("Sichere die Messung. ", "Prüfe das Ergebnis."),
+                listOf("保存測定値。", "結果を確認。"))) {
+            val request = AiIntentRequest(quotes.joinToString(""))
+            val rows = quotes.mapIndexed { i, quote ->
+                RequestRequirement("row-$i", quote, OperationOccurrence(i + 1,
+                    org.flowlang.intent.StandardCapability.VERIFY, "meter", "inspect", mapOf("rail" to "Å-$i")))
+            }
+            val doc = RequestRequirementsDocument(9, request, RequirementOrigin.REVIEWER_AUTHORED,
+                RequirementConfirmation.CONFIRMED, "operator", rows)
+            fun decode(value: RequestRequirementsDocument) = RequestRequirementsReader.decode(Json.mapper.writeValueAsBytes(value))
+            assertEquals(doc, decode(doc))
+            for (bad in listOf(doc.copy(requirements = rows.take(1)), doc.copy(requirements = rows.reversed()),
+                    doc.copy(origin = RequirementOrigin.MODEL_EXTRACTED), doc.copy(origin = RequirementOrigin.SOURCE_DECLARED),
+                    doc.copy(confirmation = RequirementConfirmation.PROVISIONAL), doc.copy(reviewerId = ""))) {
+                assertFailsWith<RequestRequirementsException> { decode(bad) }
+            }
+            for (v in 1..8) assertFailsWith<RequestRequirementsException> { decode(doc.copy(formatVersion = v)) }
         }
     }
 
     @Test fun unknownClausesMixedScopesAndDuplicateOrDynamicInputsStayOutsideAutomaticExport() {
         val prefix = "Run relay on the existing Bay to notify "
         for (text in listOf(
-            "$checkout, then $checkout", "$checkout, then verify resource Extra", "Verify resource Other, then $publish",
+            "$checkout, then verify resource Extra", "Verify resource Other, then $publish",
             "$checkout only if approved", "$checkout, then check operator permission, then $publish",
             "$checkout. $publish", "$publish unless stopped", "Do not $checkout", "$checkout, then $publish, then stop",
             prefix + "channel=ops Channel=quiet", prefix + "channel=ops system=other",

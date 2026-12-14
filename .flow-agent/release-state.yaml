@@ -917,7 +917,7 @@ recoveryBoundedAuthoring:
     predecessorPullRequest: 289
     workPackage: .flow-agent/work-packages/scoped-operation-coverage.yaml
     report: .flow-agent/reports/scoped-operation-coverage.md
-    nextSlice: S4 source coverage for producer outputs and typed value dependencies in scoped operations
+    nextSlice: S4 explicit control regions and path-sensitive occurrence review
     recoveryClosure: false
   goalAuthoringBindings:
     selectedSlice: AI-A3-S4.5
