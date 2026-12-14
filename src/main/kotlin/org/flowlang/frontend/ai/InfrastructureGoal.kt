@@ -52,6 +52,46 @@ internal object InfrastructureGoalReader {
         return Work(capabilities.getValue(verb).name.lowercase(), argument)
     }
 
+    private val destination = pattern("""^using ($TOOL), (.+) (?:on|inside|in|to) (.+)$""")
+    private val assignment = Regex("""([A-Za-z][A-Za-z0-9_]{0,63})=([A-Za-z0-9/][A-Za-z0-9_./:@-]{0,255})""")
+    private val reservedInputs = setOf("system", "executionenvironment", "workloadenvironment")
+
+    /** Only explicit public text assignments can augment the existing clause vocabulary. */
+    private fun assignedOperation(words: String): RequirementSelector? {
+        val verb = operationNames.firstOrNull { words.startsWith("$it ", ignoreCase = true) } ?: return null
+        val tokens = words.drop(verb.length + 1).split(' ')
+        if (tokens.size !in 1..16) return null
+        val fields = mutableMapOf<String, String>()
+        val seen = mutableSetOf<String>()
+        for (token in tokens) {
+            val (key, value) = assignment.matchEntire(token)?.destructured ?: return null
+            if (key.lowercase() in reservedInputs || !seen.add(key.lowercase()) ||
+                value.endsWith('.') || value.substringBefore(':') in setOf("ref", "expr", "secret") && ':' in value) return null
+            fields[key] = value
+        }
+        return RequirementSelector(capabilities.getValue(verb), parameters = fields)
+    }
+
+    /** Compose a scope with a complete operation. A scope hint alone never constitutes evidence. */
+    fun scopedOperation(text: String, operation: (String) -> RequirementSelector?): Pair<InfrastructureGoal, RequirementSelector>? {
+        val runner = runTool.matchEntire(text)
+        val match = runner ?: destination.matchEntire(text) ?: return null
+        val environment = place(match.groupValues[if (runner != null) 2 else 3]) ?: return null
+        if (environment.state != "existing") return null
+        val words = match.groupValues[if (runner != null) 3 else 2]
+        val selector = operation(words) ?: assignedOperation(words) ?: return null
+        val role = if (runner != null) "runner" else "reuse"
+        val field = if (runner != null) "executionEnvironment" else "workloadEnvironment"
+        val goal = InfrastructureGoal(environment.name, match.groupValues[1], environment.state, role,
+            selector.capability.name.lowercase(), null, null)
+        return goal to selector.copy(parameters = selector.parameters + (field to environment.name))
+    }
+
+    // An unsupported tail or malformed assignment must not turn a scoped request into
+    // unrecognized free prose that could be exported under weaker external criteria.
+    private val scopeMarker = pattern("""(?:^|\s)(?:run $TOOL (?:on|inside|in) |using $TOOL, )""")
+    fun hasScopeMarker(text: String): Boolean = scopeMarker.containsMatchIn(text)
+
     fun inspect(original: String): SourceGoalCoverage? {
         val text = original.trim().removeSuffix(".").replace(whitespace, " ")
         val parts = text.split(pattern(""" (?:and )?then """), limit = IntentStructure.MAX_STATEMENTS + 1)

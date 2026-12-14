@@ -122,7 +122,14 @@ def source_goal_coverage(command, request, timeout):
     require(not clauses and not coverage["partial"] and doc["formatVersion"] in (6, 7)
             and doc["origin"] == "SOURCE_DECLARED", "Invalid source-goal provenance")
     # Keep omitted defaults identical to the caller's original request bytes.
-    return {**source, "requirements": {**doc, "request": request}}, [], None
+    scope = coverage.get("infrastructure")
+    if scope is not None:
+        require(isinstance(scope, dict) and doc["formatVersion"] == 7 and
+                isinstance(source.get("operations"), list) and scope.get("orchestrationTarget") == source.get("target"),
+                "Invalid scoped source contract")
+        from .infrastructure import bind_source_inputs
+        scope = bind_source_inputs(scope, source["operations"])
+    return {**source, "requirements": {**doc, "request": request}}, [], scope
 
 
 def target_ids(config):

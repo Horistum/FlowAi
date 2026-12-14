@@ -142,6 +142,26 @@ def _missing_named(evidence, steps):
 
 
 
+def bind_source_inputs(scope, selectors):
+    """Join the compiler's ordered selectors to the corresponding scope occurrences."""
+    following = scope.get("following", [])
+    require(isinstance(following, list) and len(selectors) == 1 + len(following),
+            "The source selectors do not cover every scoped operation")
+    bound = []
+    for step, selector in zip([scope, *following], selectors):
+        require(isinstance(step, dict) and isinstance(selector, dict), "Invalid scoped operation")
+        role = PLACEMENT_FIELDS.get(step.get("clusterRole"))
+        values = selector.get("parameters")
+        require(role and step.get("clusterState") == "existing" and step.get("cluster")
+                and selector.get("capability") == capability(step.get("operation"))
+                and isinstance(values, dict) and values.get(role) == step["cluster"]
+                and set(values).intersection(PLACEMENT_FIELDS.values()) == {role}
+                and len(values) > 1 and all(isinstance(v, str) and v for v in values.values()),
+                "A source operation does not match its placement or literal inputs")
+        bound.append({"managedResource": None, **step, "sourceInputs": dict(values)})
+    return {**bound[0], "following": bound[1:]}
+
+
 def capture(source, target, request_target, targets, declarations=None, original_prose=None):
     source = dict(source)
     if not source.get("following"):
@@ -149,6 +169,7 @@ def capture(source, target, request_target, targets, declarations=None, original
     if original_prose is not None:
         source["operandEvidence"] = source_operands(original_prose)
     if declarations is not None:
+        require("sourceInputs" not in source, "A scope file cannot replace complete source operations")
         require(isinstance(declarations, list) and 0 < len(declarations) <= MAX_COLLECTION_ITEMS,
                 "Supply a nonempty list of operations within the host collection limit")
         for item in declarations:
@@ -327,6 +348,12 @@ def _decision(scope, inventory):
     binding = next(row for row in module if row["uses"] == selected)
     if not any(not fields for fields in binding["requiredSystemConfig"].values()):
         return BLOCKED, None, f"{selected} needs system configuration outside the captured inputs."
+    if "sourceInputs" in scope:
+        values = scope["sourceInputs"]
+        if not (set(binding["requiredInputs"]) <= values.keys() <= binding["inputs"].keys()
+                and all(binding["inputs"][key] == "text" and key not in binding["sensitiveInputs"] for key in values)):
+            return BLOCKED, None, f"{selected} cannot bind all and only the requested public text inputs."
+        scope["parameters"].update(_named_inputs(binding, values))
     supplied = scope.pop("_inputs", None)
     if supplied is not None:
         scope["parameters"].update(_named_inputs(binding, supplied))

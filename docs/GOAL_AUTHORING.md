@@ -282,6 +282,28 @@ The GitHub Actions adapter publishes its fixed hosted runner selector and checks
 
 The installed catalog includes the chart render and resource lookup used in `examples/complex-devops-flow.flow`. The `helm.template` binding implements `TRANSFORM` and uses `chart`, `values` and `namespace` to render manifests. The `kubernetes.get` binding implements the module-specific `CUSTOM` operation and returns resource JSON for the selected namespace, name or label selector. Verifying pod health needs a separate assertion on that result. A target adapter still needs its own implementation evidence before export.
 
+### Export a complete scoped sequence
+
+The compiler can review a linear request when every operation names the tool, its role, the existing environment and all text arguments. This example fetches two revisions in order. Each checkout has its own job and workspace.
+
+```sh
+flow-author plan 'Run Git on the existing ubuntu-latest to fetch branch Release/East-92 from https://github.com/river-lab/measurements.git, then run Git on the existing ubuntu-latest to fetch branch Release/West-47 from https://github.com/river-lab/measurements.git. Never deploy.' \
+  --target github-actions --out revisions-scope
+flow-author plan --from-scope revisions-scope --config provider.json --out revisions
+flow-author check --run revisions --json
+flow-author check --run revisions --placement --json
+flow-author export --run revisions --out revisions-output
+```
+
+The example repository and refs are illustrative. Substitute repositories and branches you control before use. The provider-free first command exits 3 at `scope-ready`. The second command accepts a faithful plan with exit 0. No workflow is written until export. To plan in one invocation, pass `--config provider.json` with the original goal.
+
+- Use `Run TOOL on the existing HOST to OPERATION` for a runner or `Using TOOL, OPERATION on the existing PLACE` for a workload destination. The module must expose the corresponding public text field.
+- Use an existing [linear operation](#check-the-complete-operation-list) or a capability name with underscores replaced by spaces and up to 16 distinct `field=value` text arguments. For example, `Using Helm, deploy release=Lake-4 chart=charts/a on the existing Bay-8` describes a destination. Its native deployment projection remains unavailable. Do not include secrets, system configuration, expressions or inferred parameters.
+- Join clauses with `then` or use consecutive numbered lines. A request can contain up to 12 clauses, including terminal prohibitions. Repeated capabilities require distinct values of at least one shared field. Mixed scoped and unscoped operations, unresolved qualifiers and ambiguous repetitions remain outside automatic coverage.
+- Inspect `sourceGoalReview` and `placementReview` separately. A plan with a satisfied source review may still lack an executable projection. Export reuses the saved target, rejects replacement criteria, recompiles the proposal and checks the rendered jobs before publishing the adapter's file. Changing the target requires a new plan.
+
+A free-prose hint or separate scope file may guide a draft. Neither can supply missing source clauses. The native compiler re-derives the source obligations for a detached proposal as well. A request containing an unrecognized condition, a reference to a prior result or an unreviewed step cannot use this automatic export route. The checks concern the request captured in the session and do not authenticate its author.
+
 ## Generate a pipeline from a goal
 
 From the repository checkout, use the installed CLI and the local environment from

@@ -140,6 +140,7 @@ def verify(root, cli, work, config, sequence, counter):
     require(extra_known["status"] == "scope-mismatch" and not extra_known["renderAuthorized"]
             and "planFile" not in extra_known, "A classified namespace was added outside the approved scope")
     del step["params"]["namespace"]
+    verify_source_export(work, cfg, sequence, command, proposal, cli, counter)
     verify_scoped_sequence(work, cfg, sequence, command, proposal)
     verify_scoped_branches(root, cli, work, cfg, sequence, command)
     verify_external_scope(cli, work, config, sequence, command, proposal)
@@ -371,3 +372,77 @@ def verify_scoped_branches(root, cli, work, cfg, sequence, command):
             "The scoped author could not review the compiler's native retry and failure handler")
     retry["max"] = 2
     require(match_tasks([attempt], expected)[1], "The native retry limit was accepted under a different scope")
+
+
+def verify_source_export(work, config, sequence, command, template, cli, counter):
+    """Use only the original request to authorize a real installed target export."""
+    import copy
+
+    url = "https://github.com/river-lab/measurements.git"
+    branches = ["Release/East-92", "Release/West-47"]
+    runner = "ubuntu-latest"
+    clauses = [f"Run Git on the existing {runner} to fetch branch {branch} from {url}" for branch in branches]
+    goal = ", then ".join(clauses) + ". Never deploy."
+    proposal = copy.deepcopy(template)
+    intent = proposal["response"]["normalizedIntent"]
+    intent["systems"] = [dict(name="source", type="git", config={})]
+    steps = [dict(id=name, uses="git.checkout", capability="CHECKOUT",
+                  params=dict(system="source", url=url, branch=branch, executionEnvironment=runner),
+                  requires=["east"] if i else []) for i, (name, branch) in enumerate(zip(("east", "west"), branches))]
+    intent["workflows"] = [dict(name="delivery", kind="CUSTOM", steps=steps)]
+    scope, run = work / "covered-scope", work / "covered-run"
+    opened = command(3, "plan", goal, "--target", "github-actions", "--out", scope)
+    require(opened["status"] == "scope-ready" and
+            [s["parameters"]["branch"] for s in opened["infrastructureScope"]["operations"]] == branches,
+            "The original clauses did not bind both distinct occurrences before calling the provider")
+    sequence([proposal])
+    view = command(0, "plan", "--from-scope", scope, "--config", config, "--out", run)
+    require(view["sourceGoalReview"] == {"state": "REQUIREMENTS_SATISFIED", "unmet": []}
+            and view["placementReview"]["state"] == "matched" and not view["renderAuthorized"],
+            "A placement match replaced independent source fidelity or rendered the preview")
+    check = command(0, "check", "--run", run, "--json")
+    require(check["criteria"] == "source" and check["graphDigest"] == view["graphDigest"]
+            and {r["id"] for r in check["requirements"]} >= {"operation-scope", "order-1-2", "forbid-deploy"},
+            "The installed compiler dropped an ordering or prohibition check")
+    output = work / "covered-output"
+    command(0, "export", "--run", run, "--out", output)
+    workflow = (output / "github-actions.yml").read_text()
+    require(workflow.count('uses: "actions/checkout@') == 2 and workflow.count("runs-on: ubuntu-latest") == 2
+            and workflow.count('repository: "river-lab/measurements"') == 2 and "needs: [" in workflow
+            and all(workflow.count(f'ref: "{branch}"') == 1 for branch in branches)
+            and workflow.index(branches[0]) < workflow.index(branches[1]),
+            "The exported workflow lost the runner, a repository, a branch or its prerequisite")
+    for option in (("--expect", "CHECKOUT"), ("--target", "jenkins")):
+        blocked = work / ("blocked-" + option[0][2:])
+        command(2, "export", "--run", run, *option, "--out", blocked)
+        require(not blocked.exists(), "A weaker criterion or changed target published a file")
+    original = loads(read(view["proposalFile"]))
+    for mutation in ("omit", "swap", "order", "tool", "runner", "qualification"):
+        changed = copy.deepcopy(original)
+        steps = changed["response"]["normalizedIntent"]["workflows"][0]["steps"]
+        if mutation == "omit":
+            steps.pop()
+        elif mutation == "swap":
+            for step, branch in zip(steps, reversed(branches)):
+                step["params"]["branch"] = branch
+        elif mutation == "order":
+            steps[1]["requires"] = []
+        elif mutation == "tool":
+            changed["request"]["userText"] = goal.replace("Run Git", "Run Other", 1)
+        elif mutation == "runner":
+            steps[0]["params"]["executionEnvironment"] = "elsewhere"
+        else:
+            changed["request"]["userText"] = goal + " Only after a second approval."
+        path = work / ("mutated-" + mutation + ".json")
+        path.write_bytes(canonical(changed))
+        out = work / ("detached-" + mutation)
+        result = subprocess.run([cli, "proposal", path, "--target", "github-actions", "--render", "--out", out],
+                                capture_output=True, timeout=120)
+        review = loads(read(out / "proposal-review.json"))
+        require(result.returncode in (2, 4) and not review["renderAuthorized"] and not (out / "github-actions.yml").exists()
+                and review["targetDisposition"] == "withheld-for-fidelity",
+                f"Native export did not enforce the original scoped instructions for {mutation}: {review}")
+    Path(view["placementReviewFile"]).write_bytes(b"{}")
+    withheld = work / "changed-receipt"
+    command(2, "export", "--run", run, "--out", withheld)
+    require(not withheld.exists() and counter.read_text() == "1", "Export trusted altered evidence or replayed the provider")

@@ -129,9 +129,21 @@ object RequestFidelityEvaluator {
                 })
                 is ExactOperations -> {
                     val nodes = check.operations.mapNotNull { select(it).singleOrNull() }
-                    val authored = unit.requireReviewedAiProposalEvidence().intent.workflows.singleOrNull()?.operations()
+                    val intent = unit.requireReviewedAiProposalEvidence().intent
+                    val authored = intent.workflows.singleOrNull()?.operations()
+                    // Version 7 is reconstructed from the original request by the reader. Recover the
+                    // implementation for each selector there, never from a model-supplied system name.
+                    val scope = SourceGoalContract.inspect(document.request).infrastructure
+                    val scoped = scope?.let { listOf(it) + it.following }.orEmpty()
                     boolean(authored != null && authored.size == check.operations.size &&
-                        check.operations.all { selector -> authored.count { matchesAuthoredOperation(it, selector) } == 1 } &&
+                        (scope == null || scoped.size == check.operations.size && intent.systems.all { it.config.isEmpty() }) &&
+                        check.operations.indices.all { i ->
+                            val selector = check.operations[i]
+                            val step = authored.singleOrNull { matchesAuthoredOperation(it, selector) }
+                            step != null && (scope == null ||
+                                step.uses?.substringBefore('.')?.equals(scoped[i].implementation, ignoreCase = true) == true &&
+                                step.params.keys - "system" == selector.parameters.keys)
+                        } &&
                         graph.workflows.size == 1 && graph.nodes.size == check.operations.size && nodes.toSet().size == graph.nodes.size &&
                         nodes.all { it is CanonicalTaskNode } && flat(nodes) && graph.inputs.isEmpty() &&
                         graph.triggers.all { it.kind == CanonicalTriggerKind.MANUAL })

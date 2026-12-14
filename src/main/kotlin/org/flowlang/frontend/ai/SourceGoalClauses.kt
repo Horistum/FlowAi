@@ -88,6 +88,7 @@ internal object SourceGoalClauses {
     private fun readClauses(request: AiIntentRequest, clauses: List<Clause>, headingTarget: String?): SourceGoalCoverage {
         if (clauses.isEmpty() || clauses.size > MAX_CLAUSES) return SourceGoalCoverage(null, listOf(request.userText.trim()), partial = true)
         val operations = mutableListOf<RequirementSelector>()
+        val scopes = mutableListOf<InfrastructureGoal>()
         val checks = mutableListOf<RequestRequirement>()
         val uncovered = mutableListOf<String>()
         val forbidden = mutableSetOf<StandardCapability>()
@@ -111,13 +112,15 @@ internal object SourceGoalClauses {
                 recognized = true
                 continue
             }
+            val scoped = InfrastructureGoalReader.scopedOperation(action, ::operation)
+            if (scoped != null || InfrastructureGoalReader.hasScopeMarker(action)) recognized = true
             val source = SourceGoalContract.workspaceSource(action)
             // "Use URL at REF" names a source, not an unconditional extra checkout.
             // A following build with a workspace path is its consumer.
             val suppliesWorkspace = source != null && clauses.getOrNull(index + 1)?.let {
                 SourceImageBuild.operation(it.words)?.parameters?.containsKey("path")
             } == true
-            val selector = if (suppliesWorkspace) source else operation(action)
+            val selector = if (suppliesWorkspace) source else scoped?.second ?: operation(action)
             if (selector != null || source != null) recognized = true
             val consumesWorkspace = workspaceIndex == index - 1
             val ordered = index == 0 || clause.ordered || consumesWorkspace
@@ -130,6 +133,7 @@ internal object SourceGoalClauses {
                 uncovered += quote
                 continue
             }
+            if (scoped != null) scopes += scoped.first
             val number = operations.size + 1
             checks += RequestRequirement("operation-$number", quote, CapabilityCount(selector, 1, 1))
             operations.lastOrNull()?.let { before ->
@@ -139,11 +143,15 @@ internal object SourceGoalClauses {
             if (suppliesWorkspace) workspaceIndex = index
             operations += selector
         }
+        // A scope cannot implicitly extend over a neighboring unscoped instruction.
+        if (scopes.isNotEmpty() && scopes.size != operations.size)
+            return SourceGoalCoverage(null, clauses.map { it.text }, partial = true)
         if (uncovered.isNotEmpty() || operations.isEmpty())
             return SourceGoalCoverage(null, uncovered.ifEmpty { clauses.map { it.text } }, recognized || target != null)
         checks.add(0, RequestRequirement("operation-scope", request.userText.trim(), ExactOperations(operations)))
         val document = RequestRequirementsDocument(7, request, RequirementOrigin.SOURCE_DECLARED,
             RequirementConfirmation.SOURCE_DEFINED, null, checks)
-        return SourceGoalCoverage(SourceGoalContract.Sequence(operations, document, target), emptyList())
+        val infrastructure = scopes.firstOrNull()?.copy(orchestrationTarget = target, following = scopes.drop(1))
+        return SourceGoalCoverage(SourceGoalContract.Sequence(operations, document, target), emptyList(), infrastructure = infrastructure)
     }
 }

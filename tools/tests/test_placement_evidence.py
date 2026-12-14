@@ -183,3 +183,49 @@ class PlacementEvidenceTests(unittest.TestCase):
         self.assertIsNone(mismatch)
         self.assertEqual(report["state"], "incomplete")
         self.assertEqual({r["projection"] for r in report["roles"]}, {"unavailable"})
+
+
+class ScopedContractTests(unittest.TestCase):
+    def setUp(self):
+        self.target = "orchestrator"
+        self.action = dict(uses="beacon.publish", inputs={"topic": "text", RUNNER: "text"},
+                           capabilities=["NOTIFY"], sensitiveInputs=[], requiredSystemConfig={"beacon": []},
+                           requiredInputs=["topic"], literalKinds={"text": ["text"]})
+        self.contracts = dict(moduleBindings=[self.action], scopeTargets=[self.target])
+        self.scope = dict(cluster="Pool-1", implementation="Beacon", clusterRole="runner", clusterState="existing",
+                          operation="notify", following=[dict(cluster="Pool-2", implementation="Beacon",
+                                                             clusterRole="runner", clusterState="existing", operation="notify")])
+        self.steps = [dict(capability="NOTIFY", parameters={"topic": name, RUNNER: f"Pool-{n}"})
+                      for n, name in enumerate(("Audit", "Recovery"), 1)]
+
+    def capture(self):
+        source = infrastructure.bind_source_inputs(self.scope, self.steps)
+        return infrastructure.capture(source, self.target, None, [self.target])
+
+    def test_scoped_inputs_are_independent_and_match_the_installed_action(self):
+        source = self.capture()
+        review = infrastructure.assess(source, self.contracts, [])
+        self.assertEqual(infrastructure.READY, review["status"])
+        self.assertEqual([{"topic": "Audit", RUNNER: "Pool-1"}, {"topic": "Recovery", RUNNER: "Pool-2"}],
+                         [step["parameters"] for step in review["scope"]["operations"]])
+        self.assertEqual(["beacon.publish"] * 2, [step["selectedBinding"] for step in review["scope"]["operations"]])
+        with self.assertRaises(HostError):
+            infrastructure.capture(source, self.target, None, [self.target],
+                                   [dict(uses="beacon.publish", capability="NOTIFY", inputs={"topic": "Audit"})])
+
+    def test_occurrences_cannot_borrow_placements_or_invent_a_second_role(self):
+        for changed in (self.steps[:1], self.steps[::-1], self.steps * 2,
+                        [self.steps[0], dict(self.steps[1], capability="VERIFY")],
+                        [self.steps[0], dict(self.steps[1], parameters={"topic": "Recovery"})],
+                        [self.steps[0], dict(self.steps[1], parameters={RUNNER: "Pool-2", DESTINATION: "East"})]):
+            with self.subTest(changed=changed), self.assertRaises(HostError):
+                infrastructure.bind_source_inputs(self.scope, changed)
+
+    def test_partial_or_sensitive_binding_is_blocked_before_provider_dispatch(self):
+        for change in (dict(requiredInputs=["topic", "missing"]), dict(sensitiveInputs=["topic"]),
+                       dict(inputs={"topic": "number", RUNNER: "text"}), dict(inputs={"topic": "text"})):
+            with self.subTest(change=change):
+                contracts = dict(self.contracts, moduleBindings=[dict(self.action, **change)])
+                result = infrastructure.assess(self.capture(), contracts, [])
+                self.assertEqual(infrastructure.BLOCKED, result["status"])
+                self.assertEqual([], result["questions"])

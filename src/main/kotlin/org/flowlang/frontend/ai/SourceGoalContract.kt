@@ -95,9 +95,10 @@ sealed interface SourceGoalContract {
                 if (request.mode != NormalizationMode.DRAFT || request.context.copy(operationScope = null, target = null) != AiIntentContext() ||
                     !hint.implementation.matches(Regex("[A-Za-z][A-Za-z0-9_-]{0,79}")) ||
                     hint.subject.codePointCount(0, hint.subject.length) !in 1..160 || hint.subject.isBlank() || hint.subject.any(Char::isISOControl)) return partial
+                if (coverage.contract != null) return partial
                 val source = coverage.infrastructure
                 if (source != null) return if (source.cluster == hint.subject && source.implementation.equals(hint.implementation, true)) coverage else partial
-                if (coverage.contract != null || coverage.partial) return partial
+                if (coverage.partial) return partial
                 return partial.copy(infrastructure = InfrastructureGoal(hint.subject, hint.implementation, null, null, null, null, null))
             }
             if ((coverage.contract != null || coverage.partial) &&
