@@ -26,6 +26,7 @@ class RecordProcedureTests(unittest.TestCase):
         self.chosen = self.selection.read({"operations": ["route1", "route2", "DELIVER"]})
         self.selection.route_coverage.read({"route1": "for each record", "route2": "for each record"})
         self.layout = {"ordinary": ["route1", "route2", "DELIVER"], "onFailure": ["DELIVER"]}
+        self.outcome = [{"handler1": {"effect": "continue", "clause": "c1"}}, {"effect": "independent items", "quote": "independently"}]
         self.message_sources = {"destination": "c3", "heading": "c3"}
         self.rows = [{"station": "reef-9", "sensor": "43"}, {"station": "reef-3", "sensor": "77"}]
 
@@ -40,7 +41,7 @@ class RecordProcedureTests(unittest.TestCase):
                 {'destination': 'absent', 'heading': 'absent'}, {'shared': True}, {'shared': True}]
             return [*sources, {'kind': 'constant'}, {'value': 'field-office'},
                     {'kind': 'composition'}, {'columns': 1, 'literals': 1}, {'column': 'station', 'literal': state}, {'part1': 1, 'part2': 2}]
-        model = Mock(side_effect=[self.layout, {"handler1": "resume:c1"}, {"rows": self.rows}, {"table": "exact"}, *message("success"), *message("failure")])
+        model = Mock(side_effect=[self.layout, *self.outcome, {"rows": self.rows}, {"table": "exact"}, *message("success"), *message("failure")])
         proposal = self.compile(model)
         self.selection.check(proposal["normalizedIntent"], self.chosen)
         records = proposal["normalizedIntent"]["workflows"][0]["body"]
@@ -68,19 +69,20 @@ class RecordProcedureTests(unittest.TestCase):
         sources = {"destination": "c3", "heading": "absent"}
         relation = {'source': '43', 'destination': '77', 'stated': False}
         columns = {key: [row[key] for row in self.rows] for key in self.rows[0]}
-        ask = Mock(side_effect=[self.layout, {"handler1": "resume:c1"}, {"rows": bad}, facts, relation, columns, {"table": "exact"}, sources, {'kind': 'constant'}, notice, sources, {'kind': 'constant'}, notice])
+        ask = Mock(side_effect=[self.layout, *self.outcome, {"rows": bad}, facts, relation, columns, {"table": "exact"}, sources, {'kind': 'constant'}, notice, sources, {'kind': 'constant'}, notice])
         proposal = self.compile(ask)
         self.selection.check(proposal["normalizedIntent"], self.chosen)
         self.assertEqual(2, len(proposal["normalizedIntent"]["workflows"][0]["body"]))
         self.assertEqual("recover", proposal["normalizedIntent"]["workflows"][0]["body"][0]["disposition"])
-        self.assertEqual(13, ask.call_count)
+        self.assertEqual(14, ask.call_count)
+        self.assertEqual(1, sum(call.args[-1] == "recovery evidence review" for call in ask.call_args_list))
 
         from source_http import UnresolvedRecordIdentity
-        unchanged = Mock(side_effect=[self.layout, {"handler1": "resume:c1"}, {"rows": bad}, facts, relation,
+        unchanged = Mock(side_effect=[self.layout, *self.outcome, {"rows": bad}, facts, relation,
                                       {key: [row[key] for row in bad] for key in bad[0]}])
         with self.assertRaises(UnresolvedRecordIdentity):
             self.compile(unchanged)
-        self.assertEqual(6, unchanged.call_count)
+        self.assertEqual(7, unchanged.call_count)
 
     def test_record_input_fields_are_explicit_and_literals_remain_source_bound(self):
         model = Mock(side_effect=[self.message_sources, {'kind': 'constant'}, {'value': 'field-office'},
@@ -264,9 +266,9 @@ class RecordProcedureTests(unittest.TestCase):
 
     def test_missing_route_swapped_records_or_fabricated_cells_cannot_be_authorized(self):
         for replies in ([{**self.layout, "ordinary": self.layout["ordinary"][1:]}],
-                        [self.layout, {"handler1": "resume:c1"}, {"rows": self.rows}, {"table": "wrong or missing data"}],
-                        [self.layout, {"handler1": "resume:c1"}, {"rows": [self.rows[0], self.rows[0]]}],
-                        [self.layout, {"handler1": "resume:c1"}, {"rows": [self.rows[0], {"station": "reef-7", "sensor": "77"}]}]):
+                        [self.layout, *self.outcome, {"rows": self.rows}, {"table": "wrong or missing data"}],
+                        [self.layout, *self.outcome, {"rows": [self.rows[0], self.rows[0]]}],
+                        [self.layout, *self.outcome, {"rows": [self.rows[0], {"station": "reef-7", "sensor": "77"}]}]):
             with self.subTest(replies=replies):
                 self.assertIsNone(self.compile(Mock(side_effect=replies)))
 

@@ -283,7 +283,9 @@ This reader covers one named decision, optional local retries and one enclosing 
 
 The composed profile separates the operation order from the decision to continue after handling a failure. For example, a request to alert someone on failure does not by itself authorize continuing. State whether the original failure should propagate or processing should continue with the next item. When two handlers use the same action, give each handler its own instruction.
 
-An unambiguous terminal instruction can settle the outcome directly. Otherwise a separate model decision must cite a source clause to support recovery. An explicit stop, an unknown clause or a clause assigned exclusively to another handler cannot authorize that decision. The resulting proposal still needs independent review. The reviewer must still check whether the cited instruction supports the decision.
+An unambiguous terminal instruction can settle the outcome directly. Otherwise a separate model decision must cite a source clause to support recovery. An explicit stop, an unknown clause or a clause assigned exclusively to another handler cannot authorize that decision.
+
+For inferred recovery, the provider checks the cited clause again without showing the previous decision. It masks quoted messages, paths and assignments and requires the exact words supporting continuation or independent processing. A missing or contradictory answer invalidates the candidate. A matching phrase can still be misinterpreted. The independent reviewer must check the actual control flow against the original request.
 
 ### Reviewing a workload destination
 

@@ -30,7 +30,7 @@ class ProtectedSequenceTests(unittest.TestCase):
     def test_failure_inventory_is_grounded_before_the_compact_sequence_and_remains_failure_only(self):
         draft, authority, selected, clauses, outline = example()
         selected.remove('NOTICE')
-        model = Mock(side_effect=[{'handler': clauses['c3']}, {'action': 'NOTICE'}, outline, {'handler1': 'propagate'},
+        model = Mock(side_effect=[{'handler': clauses['c3']}, {'action': 'NOTICE'}, outline, {'handler1': {'effect': 'unspecified', 'clause': 'none'}},
                                   {'item': 'catalog-east'}, {'source': {'from': 's1.record'}},
                                   {'recipient': 'duty-team'}])
         proposal, observed = source_sequence(draft, authority, selected, clauses, True, model,
@@ -51,7 +51,7 @@ class ProtectedSequenceTests(unittest.TestCase):
     def test_omitted_failure_action_requires_separate_source_confirmation(self):
         draft, authority, selected, clauses, outline = example()
         selected.remove('NOTICE')
-        model = Mock(side_effect=[outline, {'handler': clauses['c3']}, {'action': 'NOTICE'}, {'handler1': 'propagate'}, {'item': 'catalog-east'},
+        model = Mock(side_effect=[outline, {'handler': clauses['c3']}, {'action': 'NOTICE'}, {'handler1': {'effect': 'unspecified', 'clause': 'none'}}, {'item': 'catalog-east'},
                                   {'source': {'from': 's1.record'}}, {'recipient': 'duty-team'}])
         proposal, observed = source_sequence(draft, authority, selected, clauses, True, model, protected=True)
         self.assertEqual(selected | {'NOTICE'}, observed)
@@ -64,7 +64,7 @@ class ProtectedSequenceTests(unittest.TestCase):
 
     def test_native_data_output_survives_the_scope_and_the_handler_cannot_read_it(self):
         draft, authority, selected, clauses, outline = example()
-        model = Mock(side_effect=[outline, {"handler1": "propagate"}, {"item": "catalog-east"}, {"source": {"from": "s1.record"}},
+        model = Mock(side_effect=[outline, {"handler1": {"effect": "unspecified", "clause": "none"}}, {"item": "catalog-east"}, {"source": {"from": "s1.record"}},
                                   {"recipient": "duty-team"}])
         proposal, observed = source_sequence(draft, authority, selected, clauses, True, model, protected=True)
         self.assertEqual(selected, observed)
@@ -84,7 +84,7 @@ class ProtectedSequenceTests(unittest.TestCase):
         draft, authority, selected, clauses, outline = example()
         for value in ("catalog-east", {"from": "s1.record"}):
             with self.subTest(value=value), self.assertRaises(ValueError):
-                replies = [outline, {"handler1": "propagate"}, {"item": "catalog-east"}, {"source": {"from": "s1.record"}},
+                replies = [outline, {"handler1": {"effect": "unspecified", "clause": "none"}}, {"item": "catalog-east"}, {"source": {"from": "s1.record"}},
                            {"recipient": value}]
                 source_sequence(draft, authority, selected, clauses, False, Mock(side_effect=replies), protected=True)
 
@@ -105,7 +105,7 @@ class ProtectedSequenceTests(unittest.TestCase):
             "userText": " ".join([*clauses.values(), clause]), "context": {}}, "userAnswers": []})
         clauses["c4"] = clause
         outline["ordinary"].extend([{"operation": "INSPECT", "clause": "c4"}] * 2)
-        model = Mock(side_effect=[outline, {"role": "exclusion or background"}, {"handler1": "propagate"}, {"item": "catalog-east"},
+        model = Mock(side_effect=[outline, {"role": "exclusion or background"}, {"handler1": {"effect": "unspecified", "clause": "none"}}, {"item": "catalog-east"},
                                   {"source": {"from": "s1.record"}}, {"recipient": "duty-team"}])
         proposal, _ = source_sequence(draft, authority, selected, clauses, True, model, protected=True)
         self.assertEqual(2, len(proposal["normalizedIntent"]["workflows"][0]["body"][0]["body"]))
@@ -252,6 +252,49 @@ class AnchoredArgumentTests(unittest.TestCase):
             self.assertEqual(keep, "filter" in op["params"])
             self.assertEqual("steady", op["params"]["criteria"])
 
+
+    def test_equal_source_terms_keep_their_role_when_objects_and_order_change(self):
+        import json
+        staged = examples.StagedProviderTests()
+        staged.setUp()
+        data = staged.payload["input"]
+        data["capabilityCatalog"].append(
+            {"capability": "MEASURE", "description": "Check the state of a device", "requiredParams": ["item"],
+             "optionalParams": ["filter", "criteria"], "localizableParams": ["criteria"], "bindingOnlyParams": [],
+             "loweringStrategy": "standard", "requiredDesignQuestions": []})
+        def verify(order, choice, *, explicit=False, context=False):
+            records = [("gauge-952", "filter"), ("sensor-173", "criteria")]
+            if order:
+                records.reverse()
+            text = " ".join(f"Inspect {device} for steady" +
+                            (" using filter." if explicit and field == "filter" else ".") for device, field in records)
+            data["request"].update(userText=text, context={"filter": "steady"} if context else {})
+            dialogue = StagedDialogue(staged.payload)
+            draft = catalog_draft(dialogue)
+            proposal = draft.read("\n".join(f'MEASURE(item="{device}", {field}="steady")' for device, field in records))
+            seen = []
+            def answer(messages, schema, limit, phase):
+                if phase == "repeated operand role":
+                    seen.append(json.loads(messages[-1]["content"]))
+                    self.assertEqual(["criteria", "filter", "separate"], schema["properties"]["field"]["enum"])
+                    return {"field": choice}
+                self.assertEqual(phase, "expected state evidence")
+                return {"meaning": "expected condition"}
+            review_expected_states(draft, ClauseSelection(dialogue).clauses, proposal, answer)
+            steps = proposal["normalizedIntent"]["workflows"][0]["body"]
+            self.assertEqual([device for device, _ in records], [step["params"]["item"] for step in steps])
+            self.assertEqual(0 if explicit or context else 1, len(seen))
+            for step, (device, field) in zip(steps, records, strict=True):
+                target = "criteria" if seen and choice == "criteria" else field
+                self.assertEqual({"item": device, target: "steady"}, step["params"])
+            return seen
+        self.assertEqual(verify(False, "criteria"), verify(True, "criteria"))
+        verify(True, "separate")
+        verify(True, "filter")
+        verify(False, "criteria", explicit=True)
+        verify(False, "criteria", context=True)
+        with self.assertRaises(ValueError):
+            verify(True, "invented")
 
     def test_finite_inventory_rejects_repeated_or_colliding_positions(self):
         draft, _, _, clauses, _ = example()

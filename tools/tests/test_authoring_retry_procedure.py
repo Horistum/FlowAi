@@ -35,7 +35,7 @@ class RetryProcedureTests(unittest.TestCase):
 
     def test_handler_missing_from_first_inventory_requires_its_own_source_evidence(self):
         model = Mock(side_effect=[self.regions, {"handler": self.clauses["c2"]}, {"action": "DELIVER"},
-                                  {"handler": self.clauses["c4"]}, {"action": "DELIVER"}, {"handler1": "propagate"},
+                                  {"handler": self.clauses["c4"]}, {"action": "DELIVER"}, {"handler1": {"effect": "unspecified", "clause": "none"}},
                                   {"resource": "north-8"}, {"destination": "amber", "content": None},
                                   {"resource": "south-3"}, {"destination": "violet", "content": None}])
         proposal, selected = self.compile({"SAMPLE"}, model)
@@ -66,7 +66,7 @@ class RetryProcedureTests(unittest.TestCase):
                 self.assertIsNone(self.compile({"SAMPLE"}, Mock(side_effect=replies)))
 
     def test_out_of_source_resource_does_not_bind(self):
-        model = Mock(side_effect=[self.regions, {"handler1": "propagate"}, {"resource": "south-3"}])
+        model = Mock(side_effect=[self.regions, {"handler1": {"effect": "unspecified", "clause": "none"}}, {"resource": "south-3"}])
         with self.assertRaises(ValueError):
             self.compile({"SAMPLE", "DELIVER"}, model)
 
@@ -80,7 +80,7 @@ class RetryProcedureTests(unittest.TestCase):
         selected = selection.read({"operations": ["SAMPLE", "DELIVER"]})
         anchors = {"retry_c2": {"work": "SAMPLE", "workClause": "c1", "onExhaustion": "DELIVER",
                                 "exhaustionClause": "c3"}}
-        model = Mock(side_effect=[anchors, {"handler1": "propagate"}, {"resource": "north-8"}, {"destination": "amber", "content": None}])
+        model = Mock(side_effect=[anchors, {"handler1": {"effect": "unspecified", "clause": "none"}}, {"resource": "north-8"}, {"destination": "amber", "content": None}])
         proposal, observed = source_sequence(draft, selection, selected, clauses, False, model,
                                              protected=True, policies=draft.source_retries)
         schema = model.call_args_list[0].args[1]["properties"]["retry_c2"]["properties"]

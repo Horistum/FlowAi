@@ -22,6 +22,12 @@ The operation order, retry anchors and per-record procedure used to accept a mod
 
 An order reversal in a public development experiment changed the outcome for one of two independent operations using the same handler action. The anchored reader now presents each procedure with its own clauses and the shared instructions. It numbers those clauses locally, so moving a procedure does not renumber the evidence seen by its reviewer. Identical reviews within the same request are reused. The test compares the actual review requests in both orders and rejects missing, unrelated and explicitly negative evidence.
 
+Selecting a real clause was insufficient when a response cited a prohibition or a data value. The provider now checks the effect of the selected clause in isolation before accepting inferred recovery. It requires a matching phrase outside masked values. The mutation tests include forged evidence, negated commands, an extra condition, a path and a quoted message. The independent compiled-plan check remains necessary.
+
+Two public live cases demonstrated the difference between selecting valid operations and preserving the intended failure behavior. A terminal instruction can be anchored to the handler action even without a standard failure prefix. In the remaining cases the model first classifies the effect, then identifies the source. The set of possible effects stays constant as the number of source clauses changes.
+
+A separate experiment reversed two retry procedures and changed their resource names, recipients and outcomes. One expected state moved to a different optional input. When two occurrences of the same portable operation assign a repeated literal to competing fields, the provider can now compare their source instructions and the installed contract before the final field review. It can only reassign an existing value within the same operation. Required inputs, identities, explicit assignments and ambiguous source matches are excluded.
+
 ## Verification
 
 - Run `python3 -m unittest discover -s tools/tests -p 'test_path_sensitive_operations.py'` to exercise generated nested inventories, sorted JSON round trips, unavailable values, invalid controls and private review preflight. The 50 generated cases vary installed names, scope positions, retry policies, failure disposition and selected earlier producers.
