@@ -590,6 +590,9 @@ def verify_structured_occurrences(cli, work, cfg, sequence, command, contracts, 
 
     protected = dict(node=1, kind="try", arm="body", propagate=True)
     choice = dict(node=1, kind="condition", condition="step_1", arm="then")
+    handler = dict(protected, arm="errorHandler")
+    fallback = dict(protected, propagate=False)
+    alternative = dict(choice, condition="system_s1")
     retry = dict(node=1, kind="retry", arm="body", max=3, delay="5s", backoff="fixed")
     dispatch = dict(uses=module + ".deliver", capability="NOTIFY", inputs=dict(channel="Night", receipt=False))
     steps = [
@@ -598,10 +601,16 @@ def verify_structured_occurrences(cli, work, cfg, sequence, command, contracts, 
              valueFrom={"receipt": dict(step=1, output="ok")}),
         dict(uses=module + ".inspect", capability="VERIFY", inputs=dict(resource="Archive"),
              regionPath=[protected, dict(choice, arm="otherwise"), retry]),
-        dict(dispatch, regionPath=[dict(protected, arm="errorHandler")], inputs=dict(channel="Failure", receipt=False)),
+        dict(dispatch, regionPath=[handler, fallback], inputs=dict(channel="Failure", receipt=False)),
+        dict(dispatch, regionPath=[handler, dict(fallback, arm="errorHandler"), alternative],
+             inputs=dict(channel="Backup", receipt=False)),
+        dict(dispatch, regionPath=[handler, dict(fallback, arm="errorHandler"), dict(alternative, arm="otherwise")],
+             inputs=dict(channel="Duty", receipt=False)),
     ]
     quotes = ["V okně odešli hlášení. ", "Předej výsledek auditu. ",
-              "Jinak třikrát ověř archiv s odstupem pěti sekund. ", "Při chybě upozorni obsluhu a chybu předej dál."]
+              "Jinak třikrát ověř archiv s odstupem pěti sekund. ", "Při chybě upozorni obsluhu. ",
+              "Pokud upozornění selže a je dostupná záloha, informuj ji. ",
+              "Jinak informuj službu. Po náhradním upozornění předej původní chybu dál."]
     goal = "".join(quotes)
     declaration = work / "nested-scope.json"
     args = [goal, "--config", cfg, "--subject", "Ledger room", "--using", module, "--scope-file", declaration]
@@ -620,16 +629,21 @@ def verify_structured_occurrences(cli, work, cfg, sequence, command, contracts, 
     command(3, "answer", "--run", folder, "--reviewer", "ops", "--answer", "scope-cluster-role", "runner")
     view = command(3, "answer", "--run", folder, "--reviewer", "ops", "--answer", "step-1-scope-target", "portable")
     require(view["status"] == "plan-ready-for-review" and not view.get("renderAuthorized")
-            and len(view["placementReview"]["roles"]) == 4, "A complete nested scope was not preserved")
+            and len(view["placementReview"]["roles"]) == len(steps), "A complete nested scope was not preserved")
     proposal = loads(read(view["proposalFile"]))
     body = proposal["response"]["normalizedIntent"]["workflows"][0]["body"]
     branch = body[0]["body"][0]
     producer, consumer = branch["then"]
     output = producer["id"].replace("-", "_")
+    inner, = body[0]["onFailure"]
+    backup, = inner["onFailure"]
     require(branch["when"] == "ref:step_1" and output != "step_1"
             and consumer["params"]["receipt"] == f"ref:{output}.ok" and producer["id"] in consumer["requires"]
             and not branch["otherwise"][0]["body"][0].get("requires")
-            and not body[0]["onFailure"][0].get("requires"), "Profile introduced a cross-arm dependency")
+            and inner["disposition"] == "recover" and body[0]["disposition"] == "propagate"
+            and backup["when"] == "ref:system_s1" and producer["params"]["system"] != "system_s1"
+            and not any(op.get("requires") for op in [*inner["body"], *backup["then"], *backup["otherwise"]]),
+            "The nested handler changed a binding, disposition or dependency")
 
     # The independent review has neither the operator scope nor its draft approval.
     request = dict(userText=goal, context={}, mode="DRAFT")

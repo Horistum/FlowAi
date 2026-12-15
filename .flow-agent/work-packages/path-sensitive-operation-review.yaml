@@ -16,6 +16,7 @@ invariants:
   - Preserve version 9 linear contracts and prevent a scoped draft from granting render authority.
   - Preserve ordered literal groups, reject unexpected triggers and reserve result names and wire depth before dispatch.
   - Lower explicit named Boolean instructions and operator declarations through the same structured operation tree.
+  - Restore shadowed loop and error bindings on the surviving descendant paths without extending producer coverage.
 verification:
   - Use generated trees, fresh module names, multilingual review and control and value mutations.
   - Exercise public scope files, interactive continuation, local profile construction and installed compiler review.

@@ -293,10 +293,9 @@ class FlowAvailabilityAnalyzer {
             inspectExpression(statement.source, input, path, "loop source")
             val zero = input.enterAlternative(path, "loop:zero", budget)
             val bodyBase = input.enterAlternative(path, "loop:body", budget)
-            val originalItem = bodyBase.binding(statement.item)
-            val bodyInput = bodyBase.withExternal(statement.item, budget)
+            val bodyInput = bodyBase.enterLocal(statement.item, budget)
             val bodyOutput = analyzeStatements(statement.body, bodyInput) { index -> path.child("body", index) }
-                .restore(statement.item, originalItem, budget)
+                .leaveLocal(budget)
             // A dynamic loop may execute zero times.
             return joinAvailabilityAlternatives(input, listOf(
                 AvailabilityAlternative(zero, zero),
@@ -337,10 +336,9 @@ class FlowAvailabilityAnalyzer {
             }
             statement.errorCase?.let { errorSteps ->
                 val errorBase = input.enterAlternative(path, "match:error", budget)
-                val originalError = errorBase.binding("error")
-                val errorOutput = analyzeStatements(errorSteps, errorBase.withExternal("error", budget)) { index ->
+                val errorOutput = analyzeStatements(errorSteps, errorBase.enterLocal("error", budget)) { index ->
                     path.child("errorCase", index)
-                }.restore("error", originalError, budget)
+                }.leaveLocal(budget)
                 alternatives += AvailabilityAlternative(errorBase, errorOutput)
             }
             val defaultInput = input.enterAlternative(path, "match:default", budget)
@@ -357,10 +355,9 @@ class FlowAvailabilityAnalyzer {
             val successInput = input.enterAlternative(path, "try:success", budget)
             val success = analyzeStatements(statement.steps, successInput) { index -> path.child("body", index) }
             val failureBase = input.enterAlternative(path, "try:error", budget)
-            val originalError = failureBase.binding("error")
-            val handledFailure = analyzeStatements(statement.errorHandler.steps, failureBase.withExternal("error", budget)) { index ->
+            val handledFailure = analyzeStatements(statement.errorHandler.steps, failureBase.enterLocal("error", budget)) { index ->
                 path.child("errorHandler", index)
-            }.restore("error", originalError, budget)
+            }.leaveLocal(budget)
             return joinAvailabilityAlternatives(input, listOf(
                 AvailabilityAlternative(successInput, success),
                 AvailabilityAlternative(failureBase, handledFailure)
