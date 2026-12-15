@@ -4,7 +4,6 @@ import json
 
 from operations_profile import record
 from source_retry import only_retry_policy
-from source_control_review import handler_outcome
 
 
 @dataclass(frozen=True)
@@ -25,17 +24,16 @@ def label_order(draft, labels, ask):
     """For row bindings only ordering is unknown. Argument evidence is collected per field."""
     actions = {"type": "array", "maxItems": 16, "items": {"enum": list(labels)}}
     schema = {"oneOf": [record({"differentProcedure": {"const": True}}),
-                        record({"ordinary": actions, "onFailure": actions, "disposition": {"enum": ["recover", "propagate"]}})]}
+                        record({"ordinary": actions, "onFailure": actions})]}
     prompt = ("Design ONE independent record's execution. Give its actions in order. Later ordinary actions "
-              "run only after earlier ones succeed. Failure-only work belongs to onFailure. Use recover when "
-              "another independent record must proceed after a failure. Include only explicitly requested "
+              "run only after earlier ones succeed. Failure-only work belongs to onFailure. Include only explicitly requested "
               "work. Use differentProcedure if the goal requires any work outside the per-record procedure, "
               "nested controls, runtime output data, or multiple calls to the same route per record. Available "
               "operations:\n" + "\n".join(labels.values()))
     answer = ask(draft.dialogue.conversation(prompt), schema, 180, "operation order")
-    if not isinstance(answer, dict) or answer.keys() != {"ordinary", "onFailure", "disposition"}:
+    if not isinstance(answer, dict) or answer.keys() != {"ordinary", "onFailure"}:
         return None
-    packet = {"afterHandling": answer["disposition"]}
+    packet = {}
     for key in ("ordinary", "onFailure"):
         if not isinstance(answer[key], list):
             return None
@@ -49,8 +47,7 @@ def policy_anchors(draft, clauses, names, policies, ask):
             if name in draft.dialogue.capabilities}
     work_clauses = [key for key, text in clauses.items() if not only_retry_policy(text)]
     schema = record({key: record({"workClause": {"enum": [*work_clauses, "unresolved"]}, "work": {"enum": sorted(names)},
-                                  "exhaustionClause": {"enum": [*clauses, "unresolved"]}, "onExhaustion": {"enum": list(caps)},
-                                  "afterHandling": {"enum": ["propagate", "recover"]}})
+                                  "exhaustionClause": {"enum": [*clauses, "unresolved"]}, "onExhaustion": {"enum": list(caps)}})
                      for key in policies})
     source = {key: clauses[key.removeprefix("retry_")] for key in policies}
     prompt = ("Map each explicit retry policy to the source instruction requesting the repeated operation and "
@@ -59,7 +56,7 @@ def policy_anchors(draft, clauses, names, policies, ask):
               "cannot represent its work, when data crosses the regions, or when the source requests no "
               "exhaustion action. A limit can be stated separately from the repeated work. An additional "
               "exhaustion action can come from the catalog even when omitted from the initial inventory. "
-              "Use propagate for a failed run, recover for continuation. Return one row for each policy.")
+              "Return one row for each policy. Failure outcomes are decided separately.")
     goal = json.dumps({"source": clauses, "policies": source, "selectedOperations": sorted(names),
                        "operationCatalog": caps}, ensure_ascii=False)
     answer = ask(draft.dialogue.conversation(prompt, goal=goal), schema, 40 + 100 * len(policies), "policy anchors")
@@ -73,8 +70,7 @@ def policy_anchors(draft, clauses, names, policies, ask):
         if "unresolved" in row.values():
             return None
         packets.append({"ordinary": [{"operation": row["work"], "clause": row["workClause"], "policy": key}],
-                        "onFailure": [{"operation": row["onExhaustion"], "clause": row["exhaustionClause"]}],
-                        "afterHandling": row["afterHandling"]})
+                        "onFailure": [{"operation": row["onExhaustion"], "clause": row["exhaustionClause"]}]})
     return packets
 
 
@@ -83,7 +79,7 @@ def full_outline(draft, clauses, labels, schema, protected, policies, repeated, 
     shape = ("Ordinary operations are protected by one handler. Each ordinary operation starts only after the "
              "preceding one succeeds. A failure skips remaining ordinary operations. Put only failure-specific "
              "operations in onFailure. "
-             "Keep the workflow failed after handling unless continuation is requested."
+             "Handler outcomes are decided separately."
              if protected else "Only ordinary sequential operations are representable. By default a failed operation stops the sequence.")
     if manual:
         shape += " The requested manual launch is already provided; it is not an operation in this sequence."
@@ -135,7 +131,7 @@ def read_blocks(draft, clauses, ordinary, labels, protected, policies, repeated,
     work, failure = fields(ordinary, True), fields(labels, False)
     structure = {"ordinary": arm(work)}
     if protected:
-        structure.update(onFailure=arm(failure), afterHandling={"enum": ["recover", "propagate"]})
+        structure["onFailure"] = arm(failure)
     schema = record(structure)
     multiple = len(policies) > 1
     if multiple:
@@ -172,12 +168,7 @@ def read_blocks(draft, clauses, ordinary, labels, protected, policies, repeated,
             return None
         body = read_arm(packet["ordinary"], work)
         handlers = read_arm(packet["onFailure"], failure) if protected else ()
-        disposition = packet.get("afterHandling")
-        if not body or protected and (not handlers or disposition not in ("recover", "propagate")):
+        if not body or protected and not handlers:
             return None
-        if protected:
-            # Multiple handlers need separate evidence. Never copy a terminal policy across regions.
-            owned = {step.clause: clauses[step.clause] for step in handlers if step.clause}
-            disposition = handler_outcome(clauses if len(packets) == 1 else owned) or disposition
-        blocks.append(Block(body, handlers, disposition))
+        blocks.append(Block(body, handlers, None))
     return blocks

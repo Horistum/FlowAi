@@ -19,25 +19,23 @@ class RetryProcedureTests(unittest.TestCase):
         self.clauses = ClauseSelection(dialogue).clauses
         self.regions = {"blocks": [
             {"ordinary": [{"operation": "SAMPLE", "clause": work, "policy": "retry_" + work}],
-             "onFailure": [{"operation": "DELIVER", "clause": failure}], "afterHandling": outcome}
-            for work, failure, outcome in (("c1", "c2", "propagate"), ("c3", "c4", "recover"))]}
+             "onFailure": [{"operation": "DELIVER", "clause": failure}]}
+            for work, failure in (("c1", "c2"), ("c3", "c4"))]}
 
     def compile(self, selected, ask):
         # Mark the narrow policy question unresolved to exercise the general multi-step decoder.
         def full(messages, schema, limit, phase):
             if phase == "policy anchors":
                 return {name: {"work": "SAMPLE", "workClause": "unresolved", "onExhaustion": "DELIVER",
-                               "exhaustionClause": "unresolved", "afterHandling": "propagate"}
+                               "exhaustionClause": "unresolved"}
                         for name in self.draft.source_retries}
             return ask(messages, schema, limit, phase)
         return source_sequence(self.draft, RequestedOperations(self.draft.dialogue), selected, self.clauses,
                                False, full, protected=True, policies=self.draft.source_retries)
 
     def test_handler_missing_from_first_inventory_requires_its_own_source_evidence(self):
-        # A local recovery instruction must survive a contradictory model selection.
-        self.regions["blocks"][1]["afterHandling"] = "propagate"
         model = Mock(side_effect=[self.regions, {"handler": self.clauses["c2"]}, {"action": "DELIVER"},
-                                  {"handler": self.clauses["c4"]}, {"action": "DELIVER"},
+                                  {"handler": self.clauses["c4"]}, {"action": "DELIVER"}, {"handler1": "propagate"},
                                   {"resource": "north-8"}, {"destination": "amber", "content": None},
                                   {"resource": "south-3"}, {"destination": "violet", "content": None}])
         proposal, selected = self.compile({"SAMPLE"}, model)
@@ -68,7 +66,7 @@ class RetryProcedureTests(unittest.TestCase):
                 self.assertIsNone(self.compile({"SAMPLE"}, Mock(side_effect=replies)))
 
     def test_out_of_source_resource_does_not_bind(self):
-        model = Mock(side_effect=[self.regions, {"resource": "south-3"}])
+        model = Mock(side_effect=[self.regions, {"handler1": "propagate"}, {"resource": "south-3"}])
         with self.assertRaises(ValueError):
             self.compile({"SAMPLE", "DELIVER"}, model)
 
@@ -81,8 +79,8 @@ class RetryProcedureTests(unittest.TestCase):
         selection = RequestedOperations(draft.dialogue)
         selected = selection.read({"operations": ["SAMPLE", "DELIVER"]})
         anchors = {"retry_c2": {"work": "SAMPLE", "workClause": "c1", "onExhaustion": "DELIVER",
-                                "exhaustionClause": "c3", "afterHandling": "propagate"}}
-        model = Mock(side_effect=[anchors, {"resource": "north-8"}, {"destination": "amber", "content": None}])
+                                "exhaustionClause": "c3"}}
+        model = Mock(side_effect=[anchors, {"handler1": "propagate"}, {"resource": "north-8"}, {"destination": "amber", "content": None}])
         proposal, observed = source_sequence(draft, selection, selected, clauses, False, model,
                                              protected=True, policies=draft.source_retries)
         schema = model.call_args_list[0].args[1]["properties"]["retry_c2"]["properties"]

@@ -5,7 +5,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "examples/goal-authoring"))
 from catalog_author import catalog_draft
-from source_control_review import review_control_policy
+from source_control_review import handler_outcome, resolve_outcomes, review_control_policy
+from source_outline import Block, Step
+from source_sequence import resolve_blocks
 from staged_profile import ClauseSelection, StagedDialogue
 from test_catalog_author import inputs
 
@@ -28,11 +30,72 @@ class ControlReviewTests(unittest.TestCase):
     def test_bounds_and_outcomes_are_independent_for_each_resource(self):
         plan = self.draft.read(self.code)
         replies = iter([{"retry_c1": "region2", "retry_c2": "region4"},
-                        {"region1": "ordinary stop", "region3": "continue after handling"}])
+                        {"region1": "propagate", "region3": "resume:c4"}])
         review_control_policy(plan, self.draft, self.clauses, lambda *args: next(replies))
         a, b = plan["normalizedIntent"]["workflows"][0]["body"]
         self.assertEqual([(6, 11), (7, 9)], [(r["body"][0]["maxAttempts"], r["body"][0]["delaySeconds"]) for r in (a, b)])
         self.assertEqual(("propagate", "recover"), (a["disposition"], b["disposition"]))
+
+    def test_handler_policy_is_local_even_when_both_handlers_use_the_same_operation(self):
+        examples = (
+            ("On failure notify the operator and rethrow the original error.",
+             "On failure notify the operator and continue with the next record."),
+            ("Při chybě upozorni obsluhu a chybu předej dál.", "Při chybě upozorni obsluhu a pokračuj."),
+            ("Bei Fehler melde den Vorfall und gib den Fehler weiter.", "Bei Fehler melde den Vorfall und fahre fort."),
+        )
+        blocks = [Block((Step("SAMPLE", work),), (Step("DELIVER", handler),), None)
+                  for work, handler in (("c1", "c2"), ("c3", "c4"))]
+        for failed, recovered in examples:
+            clauses = dict(c1="Sample east.", c2=failed, c3="Sample west.", c4=recovered)
+            for order in (blocks, blocks[::-1]):
+                resolved = resolve_blocks(self.draft.dialogue, order, clauses, lambda *_: self.fail("Explicit policy"))
+                self.assertEqual({b.handlers[0].clause: b.disposition for b in resolved},
+                                 {"c2": "propagate", "c4": "recover"})
+        with self.assertRaisesRegex(ValueError, "both continue and rethrow"):
+            resolve_blocks(self.draft.dialogue, blocks[:1], clauses, lambda *_: self.fail("Conflicting policy"))
+
+    def test_ordinal_continuation_is_scoped_to_the_failure_condition(self):
+        for clause in ("If the inspection fails, record it, then proceed to the next shipment.",
+                       "Pokud přenos selže, ulož protokol a přejdi k dalšímu souboru.",
+                       "Jestliže kontroly selžou, pokračuj další položkou.",
+                       "Wenn die Abfrage fehlschlägt, fahre mit dem nächsten Auftrag fort."):
+            self.assertEqual(handler_outcome({"c1": clause}), "recover", clause)
+        for clause in ("If ready, proceed to the next shipment.", "If verification never fails, continue.",
+                       "Pokud přenos selže, pokud lze, pokračuj dalším souborem.",
+                       "On failure read /archive.continue.", "On error do not proceed to the next shipment.",
+                       "When sending a message, continue with the next item."):
+            self.assertIsNone(handler_outcome({"c1": clause}), clause)
+
+    def test_continuation_needs_a_real_clause_outside_other_handlers(self):
+        import json
+        rows = [("Inspect R.", "Log a problem in R. Do not continue."),
+                ("Inspect S.", "Even if S failed, still process the next entry.")]
+        seen = {}
+        def decide(order, override=None):
+            text = [text for index in order for text in rows[index]]
+            clauses = {f"c{i}": value for i, value in enumerate(text, 1)}
+            focus = {name: {"protected": [dict(operation="SAMPLE", clause=f"c{2*i+1}")],
+                            "onFailure": [dict(operation="DELIVER", clause=f"c{2*i+2}")]}
+                     for i, name in enumerate(("first", "second"))}
+            def select(messages, schema, *_):
+                self.assertEqual(list(schema["properties"]), ["handler1"])
+                self.assertNotIn("resume:c4", schema["properties"]["handler1"]["enum"])
+                request = messages[-1]["content"]
+                source = json.loads(request)["source"]
+                self.assertIn(tuple(source.values()), rows)
+                self.assertEqual(request, seen.setdefault(source["c1"], request))
+                if override is not None:
+                    return override
+                return dict(handler1="propagate" if source["c1"] == rows[0][0] else "resume:c2")
+            return resolve_outcomes(self.draft.dialogue, clauses, focus, select)
+        self.assertEqual(dict(first="propagate", second="recover"), decide([0, 1]))
+        self.assertEqual(dict(first="recover", second="propagate"), decide([1, 0]))
+        self.assertEqual(2, len(seen))
+        for invalid in ("resume:c4", "resume:c2", "resume:c9", "recover", None):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                decide([0, 1], dict(handler1=invalid))
+        with self.assertRaises(ValueError):
+            decide([0, 1], {})
 
     def test_wrong_region_is_rejected_and_merely_mentioned_policy_does_not_create_work(self):
         plan = self.draft.read('SAMPLE("node-blue")')

@@ -279,6 +279,12 @@ For other installed actions, use their declared names and public input names, fo
 
 This reader covers one named decision, optional local retries and one enclosing handler. More complex nesting, quoted argument groups and cross-operation output references can be declared with a scope file. A successful draft still needs separate review and does not authorize execution.
 
+### Reviewing continuation after failure
+
+The composed profile separates the operation order from the decision to continue after handling a failure. For example, a request to alert someone on failure does not by itself authorize continuing. State whether the original failure should propagate or processing should continue with the next item. When two handlers use the same action, give each handler its own instruction.
+
+An unambiguous terminal instruction can settle the outcome directly. Otherwise a separate model decision must cite a source clause to support recovery. An explicit stop, an unknown clause or a clause assigned exclusively to another handler cannot authorize that decision. The resulting proposal still needs independent review. The reviewer must still check whether the cited instruction supports the decision.
+
 ### Reviewing a workload destination
 
 To review a Helm workload on an existing cluster, start with the actual release and destination:

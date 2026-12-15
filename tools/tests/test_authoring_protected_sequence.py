@@ -22,7 +22,7 @@ def example():
     selection = RequestedOperations(d)
     selected = selection.read({"operations": ["catalog.read@catalog", "INSPECT", "NOTICE"]})
     outline = {"ordinary": [{"operation": "catalog.read@catalog", "clause": "c1"}, {"operation": "INSPECT", "clause": "c2"}],
-               "onFailure": [{"operation": "NOTICE", "clause": "c3"}], "afterHandling": "propagate"}
+               "onFailure": [{"operation": "NOTICE", "clause": "c3"}]}
     return catalog_draft(d), selection, selected, clauses, outline
 
 
@@ -30,7 +30,7 @@ class ProtectedSequenceTests(unittest.TestCase):
     def test_failure_inventory_is_grounded_before_the_compact_sequence_and_remains_failure_only(self):
         draft, authority, selected, clauses, outline = example()
         selected.remove('NOTICE')
-        model = Mock(side_effect=[{'handler': clauses['c3']}, {'action': 'NOTICE'}, outline,
+        model = Mock(side_effect=[{'handler': clauses['c3']}, {'action': 'NOTICE'}, outline, {'handler1': 'propagate'},
                                   {'item': 'catalog-east'}, {'source': {'from': 's1.record'}},
                                   {'recipient': 'duty-team'}])
         proposal, observed = source_sequence(draft, authority, selected, clauses, True, model,
@@ -51,7 +51,7 @@ class ProtectedSequenceTests(unittest.TestCase):
     def test_omitted_failure_action_requires_separate_source_confirmation(self):
         draft, authority, selected, clauses, outline = example()
         selected.remove('NOTICE')
-        model = Mock(side_effect=[outline, {'handler': clauses['c3']}, {'action': 'NOTICE'}, {'item': 'catalog-east'},
+        model = Mock(side_effect=[outline, {'handler': clauses['c3']}, {'action': 'NOTICE'}, {'handler1': 'propagate'}, {'item': 'catalog-east'},
                                   {'source': {'from': 's1.record'}}, {'recipient': 'duty-team'}])
         proposal, observed = source_sequence(draft, authority, selected, clauses, True, model, protected=True)
         self.assertEqual(selected | {'NOTICE'}, observed)
@@ -64,7 +64,7 @@ class ProtectedSequenceTests(unittest.TestCase):
 
     def test_native_data_output_survives_the_scope_and_the_handler_cannot_read_it(self):
         draft, authority, selected, clauses, outline = example()
-        model = Mock(side_effect=[outline, {"item": "catalog-east"}, {"source": {"from": "s1.record"}},
+        model = Mock(side_effect=[outline, {"handler1": "propagate"}, {"item": "catalog-east"}, {"source": {"from": "s1.record"}},
                                   {"recipient": "duty-team"}])
         proposal, observed = source_sequence(draft, authority, selected, clauses, True, model, protected=True)
         self.assertEqual(selected, observed)
@@ -76,7 +76,7 @@ class ProtectedSequenceTests(unittest.TestCase):
         self.assertEqual("ref:" + reader["id"] + ".record", inspect["params"]["source"])
         self.assertEqual({"recipient": "duty-team"}, region["onFailure"][0]["params"])
         import json
-        focus = json.loads(model.call_args_list[2].args[0][-1]['content'])
+        focus = json.loads(model.call_args_list[3].args[0][-1]['content'])
         self.assertEqual(clauses['c1'], focus['visibleResults']['s1.record']['instruction'])
         self.assertEqual("MANUAL", intent["triggers"][0]["type"])
 
@@ -84,7 +84,7 @@ class ProtectedSequenceTests(unittest.TestCase):
         draft, authority, selected, clauses, outline = example()
         for value in ("catalog-east", {"from": "s1.record"}):
             with self.subTest(value=value), self.assertRaises(ValueError):
-                replies = [outline, {"item": "catalog-east"}, {"source": {"from": "s1.record"}},
+                replies = [outline, {"handler1": "propagate"}, {"item": "catalog-east"}, {"source": {"from": "s1.record"}},
                            {"recipient": value}]
                 source_sequence(draft, authority, selected, clauses, False, Mock(side_effect=replies), protected=True)
 
@@ -105,7 +105,7 @@ class ProtectedSequenceTests(unittest.TestCase):
             "userText": " ".join([*clauses.values(), clause]), "context": {}}, "userAnswers": []})
         clauses["c4"] = clause
         outline["ordinary"].extend([{"operation": "INSPECT", "clause": "c4"}] * 2)
-        model = Mock(side_effect=[outline, {"role": "exclusion or background"}, {"item": "catalog-east"},
+        model = Mock(side_effect=[outline, {"role": "exclusion or background"}, {"handler1": "propagate"}, {"item": "catalog-east"},
                                   {"source": {"from": "s1.record"}}, {"recipient": "duty-team"}])
         proposal, _ = source_sequence(draft, authority, selected, clauses, True, model, protected=True)
         self.assertEqual(2, len(proposal["normalizedIntent"]["workflows"][0]["body"][0]["body"]))

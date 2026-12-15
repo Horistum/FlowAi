@@ -37,7 +37,10 @@ def generate_batch(rng, index):
     policy = (f"Try {attempts} times in total, waiting {delay} seconds between attempts."
               if index % 3 else f"Celkem {attempts} pokusů s odstupem {delay} sekund.")
     declarations = " and ".join(f"{verb} {path}" for verb, path in zip(verbs, paths))
-    source = f"API at {origin}. Use {declarations}. {policy} Apply the procedure separately to every row."
+    disposition = rng.choice(("recover", "propagate"))
+    after = "continue with the next record" if disposition == "recover" else "propagate the original error"
+    source = (f"API at {origin}. Use {declarations}. {policy} Apply the procedure separately to every row. "
+              f"On failure use the last route and {after}.")
     d = dialogue(source)
     d.inputs["request"]["context"] = {"objects": rows}
     d.arguments = type(d.arguments)(d.inputs)
@@ -47,8 +50,7 @@ def generate_batch(rng, index):
     clauses = ClauseSelection(d).clauses
     packet = {"ordinary": [{"operation": f"route{i + 1}", "clause": "c2",
                              "policy": "retry_c3" if i == retry_index else "once"} for i in order],
-              "onFailure": [{"operation": "route3", "clause": "c2"}],
-              "afterHandling": rng.choice(("recover", "propagate"))}
+              "onFailure": [{"operation": "route3", "clause": "c2"}]}
     decisions = Mock(side_effect=[packet])
     result, observed = source_sequence(draft, selection, selected, clauses, bool(index % 2), decisions,
                                        protected=True, policies=draft.source_retries)
@@ -57,7 +59,7 @@ def generate_batch(rng, index):
     for row in rows:
         expected.append([(verbs[i], paths[i].format(**row), (attempts, delay) if i == retry_index else None)
                          for i in (*order, 2)])
-    return result["normalizedIntent"], selection, observed, expected, packet["afterHandling"]
+    return result["normalizedIntent"], selection, observed, expected, disposition
 
 
 def unpack(node):

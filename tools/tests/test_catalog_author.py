@@ -58,7 +58,7 @@ class CatalogAuthorTests(unittest.TestCase):
                                               'After exhaustion deliver to observer and keep the result failed.')
         scope = dict(SCOPE, **{'bounded retry': 'c2', 'failure-only work': 'c3', ControlSelection.iteration: 'c1'})
         region = {'retry_c2': {'work': 'SAMPLE', 'workClause': 'c2', 'onExhaustion': 'DELIVER',
-                               'exhaustionClause': 'c3', 'afterHandling': 'recover'}}
+                               'exhaustionClause': 'c3'}}
         replies = [scope, region, {'handler': 'After exhaustion deliver to observer and keep the result failed.'},
                    {'action': 'DELIVER'}, {'resource': 'node-blue'},
                    {'destination': 'observer', 'content': None},

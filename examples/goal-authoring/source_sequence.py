@@ -1,5 +1,6 @@
 """Compile sequential work, optionally inside a shared failure boundary, from source clauses."""
 from collections import Counter
+from dataclasses import replace
 from itertools import groupby
 import json
 import re
@@ -8,6 +9,7 @@ from operations_profile import GroundedArguments, record
 from operation_graph import Call, ForEach, Region, compile_operations, supported_handlers
 from record_inputs import bind_record_call, prepare_records
 from source_outline import Block, read_blocks
+from source_control_review import resolve_outcomes
 from source_actions import requested_actions
 
 
@@ -104,6 +106,17 @@ def pin_record_layout(coverage, block, routes, policies):
     coverage.expected_layout = tuple(layout)
 
 
+def resolve_blocks(dialogue, blocks, clauses, ask):
+    """Keep each handler with its source occurrences before expanding records or pinning a repair."""
+    focus = {}
+    for index, block in enumerate(blocks, 1):
+        key = f"handler{index}"
+        focus[key] = {arm: [{"operation": step.label, "clause": step.clause} for step in rows]
+                      for arm, rows in (("protected", block.ordinary), ("onFailure", block.handlers))}
+    outcomes = resolve_outcomes(dialogue, clauses, focus, ask)
+    return [replace(block, disposition=outcomes[key]) for key, block in zip(focus, blocks, strict=True)]
+
+
 def source_sequence(draft, selection, selected, clauses, manual, ask, *, protected,
                     failure_clause=None, failure_action=None, policies=None):
     """Resolve the vocabulary, read a single outline, then supply either clause or row bindings."""
@@ -167,15 +180,18 @@ def source_sequence(draft, selection, selected, clauses, manual, ask, *, protect
             names = [s.label for b in blocks for s in getattr(b, arm)]
             if len(names) != len(set(names)):
                 return None
+    else:
+        handlers = (Call(s.label, clauses[s.clause]) for b in blocks for s in b.handlers)
+        if not supported_handlers(draft, handlers, selected, observed, ask, reviewed={failure_clause: recovered}):
+            return None
+    if protected:
+        blocks = resolve_blocks(draft.dialogue, blocks, clauses, ask)
+    if routes:
         pin_record_layout(coverage, blocks[0], routes, policies)
         table = prepare_records(draft, coverage, ask)
         if table is None:
             return None
         columns, rows = table
-    else:
-        handlers = (Call(s.label, clauses[s.clause]) for b in blocks for s in b.handlers)
-        if not supported_handlers(draft, handlers, selected, observed, ask, reviewed={failure_clause: recovered}):
-            return None
 
     def bind(step, arm):
         if routes:
