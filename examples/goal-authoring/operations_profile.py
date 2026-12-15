@@ -487,16 +487,48 @@ class OperationDialogue:
                                            "The local profile supplies the proposal envelope. Confidence is unmeasured."]}}
 
 
+def structured_intent(intent, layout):
+    """Fill reviewed operation slots in order. Only the installed compiler can accept the resulting Intent."""
+    workflow, = intent["workflows"]
+    steps = workflow.pop("steps")
+    next_slot = 1
+
+    def fill(items):
+        nonlocal next_slot
+        result = []
+        for item in items:
+            if type(item) is int:
+                if item != next_slot or item > len(steps):
+                    raise ValueError("Invalid reviewed operation position")
+                result.append(dict(steps[item - 1], kind="operation"))
+                next_slot += 1
+            else:
+                # JSON object order is immaterial. The host serializes "otherwise" before "then".
+                control = dict(item)
+                for arm in ("then", "otherwise", "body", "onFailure"):
+                    if arm in control:
+                        control[arm] = fill(control[arm])
+                result.append(control)
+        return result
+
+    workflow["body"] = fill(layout["body"])
+    if next_slot != len(steps) + 1:
+        raise ValueError("Incomplete reviewed operation inventory")
+    intent.update(intentVersion="3.1", inputs=layout["inputs"])
+
+
 class SourceOperationDialogue(OperationDialogue):
     """Bind the complete source-defined sequence without letting the provider replace arguments or edges."""
 
     def __init__(self, payload):
         super().__init__(payload, bindings=True)
         self.sequence = "sourceSequence" in self.inputs
+        self.layout = None
         self.needs_regions = False
         if scope := self.inputs.get("infrastructureScope"):
             self.sequence = "operations" in scope
-            self.needs_regions = any(step.get("regionPath") for step in scope.get("operations", [scope]))
+            self.layout = scope.get("controlLayout")
+            self.needs_regions = not self.layout and any(step.get("regionPath") for step in scope.get("operations", [scope]))
             operations = [{"capability": step["requiredCapability"], "parameters": step["parameters"],
                            "uses": step["selectedBinding"], "valueFrom": step.get("valueFrom", {})} for step in scope.get("operations", [scope])]
         else:
@@ -564,9 +596,21 @@ class SourceOperationDialogue(OperationDialogue):
             params = {name: {"quote": value} for name, value in operation["parameters"].items()}
             references = operation.get("valueFrom", {})
             params.update({field: {"valueFrom": source} for field, source in references.items()})
-            after = sorted({len(steps), *(source["step"] for source in references.values())}) if steps else []
+            after = {source["step"] for source in references.values()}
+            if steps:
+                index = len(steps)
+                if self.layout:
+                    rows = self.inputs["infrastructureScope"]["operations"]
+                    same_arm = rows[index - 1].get("regionPath", []) == rows[index].get("regionPath", [])
+                else:
+                    same_arm = True
+                if same_arm:
+                    after.add(index)
+            after = sorted(after)
             steps.append({**choice.selector, "params": params, "after": after})
         reply = super().reply({"summary": self.inputs["request"]["userText"], "questions": [], "steps": steps})
+        if self.layout and "normalizedIntent" in reply:
+            structured_intent(reply["normalizedIntent"], self.layout)
         if "report" in reply:
             reply["report"]["explanation"] = ["The captured source and operator decisions supplied the operations, literal arguments and order. "
                                               "The model selected the module action and system type for each operation."]

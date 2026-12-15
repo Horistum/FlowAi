@@ -124,7 +124,11 @@ def provider():
     result = value.get("response", {"normalizedIntent": value, "report": {"openQuestions": []}})
     if "response" in value:
         result = from_input(result, request["input"])
-    if set(result) == {"semanticBindingDraft"}:
+    if set(result) == {"sourceSelections"}:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "examples/goal-authoring"))
+        from operations_profile import SourceOperationDialogue
+        result = SourceOperationDialogue(request).reply(result["sourceSelections"])
+    elif set(result) == {"semanticBindingDraft"}:
         sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "examples/goal-authoring"))
         from binding_profile import BindingDialogue
         result = BindingDialogue(request).reply(result["semanticBindingDraft"])

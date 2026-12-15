@@ -225,7 +225,45 @@ flow-author plan --from-scope charts-scope --config provider.json --out charts-r
 
 The default local profile uses the installed bindings selected during scope review. The host compares every declared operation and literal with the canonical plan. Consecutive operations in the same execution region need a compiled dependency. To consume a typed output from an earlier operation, set an input through `"valueFrom":{"chart":{"step":1,"output":"path"}}` and leave that input out of `inputs`. The installed catalog supplies the input and output types. The compiled plan must reference the selected output and contain its resolved value edge. An ordering dependency alone cannot establish shared checkout files on the target runner.
 
-For nested module actions, add a `regionPath` to each affected declaration. The default operations profile selects the full decoder for these regions. You can also select `--profile full` explicitly. For example, `[{"node":1,"kind":"condition","condition":"window","arm":"then"}]` places an operation on the true arm of the first control node at its level. Node positions count all siblings starting at one. A retry entry records `max`, `delay`, and `backoff`. A try entry records `body` or `errorHandler` and the Boolean `propagate`. See the installed branch and retry tests for complete examples. For workflows with native approval steps or workflow-wide handlers, use `flow-author plan --requirements` with independent criteria for approval order, failure regions and produced values. The compiler checks those criteria against the actual plan.
+For nested actions, add a `regionPath` to each affected declaration. See [declaring control regions](#declaring-control-regions) for the public inputs and [independent path review](REQUEST_FIDELITY_REVIEW.md#operations-in-control-regions) for a separate, private assessment. Workflows with approvals or workflow-wide handlers still need their own independent criteria.
+
+### Declaring control regions
+
+A scope file lists operations in depth-first order. Each path starts at the outermost control. A `node` counts all sibling statements from one, including operations and controls. In contrast, the `step` in a `valueFrom` reference counts operations only. The following scope uses two calls to the same installed action in mutually exclusive arms. Save it as `observations.json`.
+
+```json
+[
+  {
+    "uses": "rest.call", "capability": "CALL_API",
+    "inputs": {"method": "GET", "path": "/active"},
+    "regionPath": [{"node": 1, "kind": "condition", "condition": "window", "arm": "then"}]
+  },
+  {
+    "uses": "rest.call", "capability": "CALL_API",
+    "inputs": {"method": "GET", "path": "/queued"},
+    "regionPath": [{"node": 1, "kind": "condition", "condition": "window", "arm": "otherwise"}]
+  }
+]
+```
+
+```sh
+flow-author plan 'Read /active during the window and /queued otherwise.' \
+  --subject Lab --using rest --scope-file observations.json --target jenkins --out window-scope
+flow-author answer --run window-scope --reviewer operator --answer scope-cluster-role runner
+flow-author plan --from-scope window-scope --config provider.json --out window-draft
+```
+
+| Region | Order and operands |
+| --- | --- |
+| `condition` | Use a required Boolean input without a default. List the `then` arm first and optionally `otherwise`. |
+| `try` | List a nonempty `body` followed by a nonempty `errorHandler`. Repeat the same Boolean `propagate` on both arms. True rethrows the original failure after successful handling. |
+| `retry` | Use `body`, `max` from 1 to 100 total attempts, a whole-second `delay` from `0s` to `3600s` and `backoff` set to `fixed`. The compiler enforces read-only effects. Nested attempts and retries inside a retry are unavailable. |
+
+The default local profile receives the public control structure and fills the operation slots using installed system and action choices. It emits Intent 3.1. An explicit `--profile full` retains full decoding. The host checks both against the compiled regions, including each predicate, failure policy, retry setting, direct value edge and input. A valid scoped draft still requires independent authority for export.
+
+A result can flow into a later operation in the same arm or a descendant arm. An unconditional read before a branch can supply either arm. A result from the true arm cannot supply the false arm, a handler cannot assume the protected operation completed, and a value cannot escape a retry or branch without explicit join semantics. Operator declarations that violate these rules stop before model dispatch. Changing the identifiers or field types of the installed module cannot waive this check.
+
+### Reviewing a workload destination
 
 To review a Helm workload on an existing cluster, start with the actual release and destination:
 

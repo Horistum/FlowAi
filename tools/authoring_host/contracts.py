@@ -180,7 +180,7 @@ def reservation(config):
 
 # Versions 6 and 7 are generated exclusively from the source grammar.
 SELECTED_OPERATION_VERSIONS = (5, 8)
-INDEPENDENT_REQUIREMENTS_VERSIONS = (1, 2, 3, 4, *SELECTED_OPERATION_VERSIONS, 9)
+INDEPENDENT_REQUIREMENTS_VERSIONS = (1, 2, 3, 4, *SELECTED_OPERATION_VERSIONS, 9, 10)
 
 
 def requirements(data, request):
@@ -199,15 +199,22 @@ def requirements(data, request):
     for item in value["requirements"]:
         require(isinstance(item, dict) and isinstance(item.get("check"), dict), "Invalid requirements entry")
     _requirements_by_id(value)
-    if value["formatVersion"] == 9 and value["origin"] != "SOURCE_DECLARED":
+    if value["formatVersion"] == 9:
+        require(all("regionPath" not in row["check"] for row in value["requirements"]),
+                "Control regions require confirmed version 10 requirements")
+    if value["formatVersion"] in (9, 10) and value["origin"] != "SOURCE_DECLARED":
         rows = value["requirements"]
         require(value["origin"] == "REVIEWER_AUTHORED" and value["confirmation"] == "CONFIRMED"
                 and isinstance(value.get("reviewerId"), str) and value["reviewerId"].strip()
                 and all(isinstance(row.get("sourceQuote"), str) and row["sourceQuote"].strip()
-                        and row["check"].get("kind") == "operation-at" and row["check"].get("position") == n
+                        and row["check"].get("kind") == "operation-at" and type(row["check"].get("position")) is int
+                        and row["check"]["position"] == n
                         for n, row in enumerate(rows, 1))
                 and "".join(row["sourceQuote"] for row in rows) == request["userText"],
                 "The reviewer must confirm each operation and cover the exact request in order")
+    if value["formatVersion"] == 10:
+        from .scope_regions import validate_review
+        validate_review([row["check"] for row in value["requirements"]])
     # Full requirement schema and semantic authority remain in the product reader.
     return value
 

@@ -1,5 +1,5 @@
 roadmap: "ARCHITECTURE-RECOVERY"
-revision: 103
+revision: 104
 status: "active"
 purpose: "Restore Flow to one target-neutral compiler architecture, move concrete target implementations behind enforced adapter boundaries, and close all 22 findings from the project-wide production-code audit without turning them into 22 disconnected roadmap items."
 
@@ -33,11 +33,11 @@ authoringDevelopment:
   investigationFollowup: .flow-agent/work-packages/evidence-driven-authoring.yaml
   selectedFollowup: docs/GOAL_AUTHORING.md
   systemAutomationDirection: docs/SYSTEM_AUTOMATION_DIRECTION.md
-  selectedFollowupSlice: AI-A3-S4.10
-  selectedFollowupWorkPackage: .flow-agent/work-packages/scoped-operation-coverage.yaml
-  selectedFollowupCorrection: Require full source coverage, graph fidelity and independent placement evidence before scoped export.
-  previousFollowupCorrection: S4.9 checked workload destinations and tool runners against compiled tasks and native selectors.
-  nextFollowupSlice: S4 explicit control regions and path-sensitive occurrence review
+  selectedFollowupSlice: AI-A3-S4.11
+  selectedFollowupWorkPackage: .flow-agent/work-packages/path-sensitive-operation-review.yaml
+  selectedFollowupCorrection: Preserve explicit control regions and verify occurrence identity and value availability on each path.
+  previousFollowupCorrection: S4.10 added exact typed ordered occurrences and rechecked placement before scoped export.
+  nextFollowupSlice: S4 explicit joins with independently verified output origins for every incoming branch
   outcome: Whole environment changes across infrastructure, DevOps, identity, data, recovery and retirement; delivery is one use case.
   parentMilestone: AR-07
   status: active

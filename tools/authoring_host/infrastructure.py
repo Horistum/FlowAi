@@ -457,6 +457,8 @@ def _validate_connections(item, declarations, preceding_count, bindings):
         number, output = reference["step"], reference["output"]
         require(type(number) is int and 1 <= number <= preceding_count, "Select a preceding producer step")
         require(isinstance(output, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", output), "Invalid output name")
+        require(scope_regions.covers(declarations[number - 1], item),
+                "A scoped input requires a producer available on every path to this operation")
         producer = bindings.get(declarations[number - 1]["uses"], {})
         output_type = producer.get("outputs", {}).get(output)
         require(consumer and field in consumer["inputs"] and field not in consumer["sensitiveInputs"] and output_type
@@ -473,6 +475,7 @@ def _check_declaration(item, declarations, preceding_count, bindings):
 def validate_declarations(source, contracts):
     declarations = source.get("declarations", [])
     if declarations:
+        scope_regions.control_layout(declarations)
         bindings = {row["uses"]: row for row in contracts["moduleBindings"]}
         for index, item in enumerate(declarations):
             _check_declaration(item, declarations, index, bindings)
@@ -495,6 +498,7 @@ def assess(source, contracts, answers):
         while True:
             question = f"scope-step-{len(declarations) + 1}"
             if answer_index == len(answers):
+                scope_regions.control_layout(declarations, partial=True)
                 wording = 'Enter {"uses":"module.action","capability":"NAME","inputs":{...}}'
                 return dict(scope=_empty_sequence_scope(source, declarations), status="awaiting-user",
                             questions=[dict(id=question, question=wording + (" or done." if declarations else "."))], reason=None)
@@ -514,6 +518,8 @@ def assess(source, contracts, answers):
             declarations.append(item)
     if not declarations and not following:
         return _assess_one(source, contracts, answers)
+    if declarations:
+        scope_regions.control_layout(declarations)
     evidence = source.pop("operandEvidence", [])
     field_evidence = source.pop("fieldEvidence", {})
     # Role-only decisions are common to an explicitly declared list. A source-derived
@@ -597,18 +603,31 @@ def match_candidate(scope, plans):
     nodes = workflows[0]["canonicalPlan"]["nodes"] if len(workflows) == 1 else []
     regions = ("then", "otherwise", "branches", "cases", "errorCase", "defaultSteps", "body", "errorHandler")
     operations = scope.get("operations", [scope])
-    if any(operation.get("regionPath") for operation in operations):
+    structured = any(operation.get("regionPath") for operation in operations)
+    if structured:
         nodes, mismatch = scope_regions.match_tasks(nodes, operations)
         if mismatch:
             return [], mismatch
+        layout = scope_regions.control_layout(operations)
+        if layout and not scope_regions.match_inputs(workflows[0]["canonicalPlan"].get("inputs", []), layout):
+            return [], "The compiled Boolean inputs differ from the scoped conditions."
     elif len(nodes) != len(operations) or any(node.get(region) for node in nodes for region in regions):
         return [], "The compiled operations do not match the scoped sequence."
     if len(nodes) > 1 and (any(not task.get("id") for task in nodes) or len({task["id"] for task in nodes}) != len(nodes)):
         return [], "The scoped operations require distinct graph node identities."
+    positions = {node.get("id"): pos for pos, node in enumerate(nodes)}
     for index, (operation, task) in enumerate(zip(operations, nodes)):
+        if structured:
+            for dependency in task.get("dependencies", []):
+                prior = positions.get(dependency)
+                if prior is not None and (prior >= index or not scope_regions.covers(operations[prior], operation)):
+                    return [], "The compiled prerequisite is unavailable on this path."
         references = operation.get("valueFrom", {})
         for field, source in references.items():
-            producer = nodes[source["step"] - 1]
+            number = source["step"]
+            if type(number) is not int or not 1 <= number <= index or not scope_regions.covers(operations[number - 1], operation):
+                return [], "The selected producer does not precede this operation on every path."
+            producer = nodes[number - 1]
             result = producer.get("resultName")
             expected_input = f"{result}.{source['output']}"
             if not result or task.get("inputs", {}).get(field) != expected_input:

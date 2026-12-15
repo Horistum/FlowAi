@@ -12,7 +12,7 @@ from .contracts import (HostError, INSTRUCTIONS, PROMPT_VERSION, SELECTED_OPERAT
                         integer, keys, loads, nonblank, preserve_requirements, priced_usage, public_contracts, read,
                         require, requirements, reservation, save, validate_config, validate_goal_context, verify_inventory)
 from .transport import capability_catalog, compiler_environment, compiler_fingerprint, credentials, invoke, module_bindings, source_goal_coverage, target_ids
-from . import dialogue, infrastructure, investigation, placement, release_reference
+from . import dialogue, infrastructure, investigation, placement, release_reference, scope_regions
 
 
 def _now():
@@ -800,7 +800,8 @@ def _advance(root, state, config, environment, kind):
             require(reconstructed == state["infrastructureReview"] and reconstructed["status"] == infrastructure.READY,
                     "The saved placement decisions changed before dispatch")
             scope = reconstructed["scope"]
-            payload["input"]["infrastructureScope"] = scope
+            layout = scope_regions.control_layout(scope.get("operations", [scope]))
+            payload["input"]["infrastructureScope"] = dict(scope, controlLayout=layout) if layout else scope
             if "moduleBindings" not in payload["input"]:
                 selected = {step["selectedBinding"] for step in scope.get("operations", [scope])}
                 payload["input"]["moduleBindings"] = [row for row in contracts["moduleBindings"] if row["uses"] in selected]

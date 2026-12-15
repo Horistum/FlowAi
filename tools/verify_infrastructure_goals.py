@@ -177,6 +177,9 @@ def verify_external_scope(cli, work, config, sequence, command, template):
               "output": {"ok": {"type": "boolean"}, "delivered": {"type": "boolean"}}, "effects": {"writes": ["notification.record"]}, "safety": {"destructive": False}}
     declaration = {"kind": "FlowModule", "name": module, "version": "1.0", "description": "Receipt service",
                    "systemTypes": {"notify": {"input": {}}}, "actions": {"deliver": action}}
+    declaration["actions"]["inspect"] = dict(kind="action", implements=["VERIFY"], targetTypes=["notify"],
+        input={"resource": {"type": "text", "required": True}, "executionEnvironment": {"type": "text", "required": True}},
+        output={"ok": {"type": "boolean"}}, effects={"reads": ["archive.state"]}, safety={"destructive": False})
     descriptor.write_text(json.dumps(declaration))
     # Forward only commands whose native argument schema accepts --contracts.
     wrapper = work / "external_compiler.py"
@@ -222,6 +225,7 @@ def verify_external_scope(cli, work, config, sequence, command, template):
             any(d["code"] == "PROPOSAL_SOURCE_CLAUSE_UNREVIEWED" for d in report["diagnostics"]),
             "Detaching the free-prose proposal bypassed its native review obligation")
     verify_occurrences(cli, work, cfg_path, sequence, command, contracts, module, proposal)
+    verify_structured_occurrences(cli, work, cfg_path, sequence, command, contracts, module)
     stale = work / "stale-scope"
     command(3, "plan", goal, *options, "--out", stale)
     command(3, "answer", "--run", stale, "--reviewer", "operator", "--answer", "scope-cluster-role", "runner to notify channel Night")
@@ -351,7 +355,9 @@ def verify_scoped_branches(root, cli, work, cfg, sequence, command):
     captured = command(3, "answer", "--run", folder, "--reviewer", "ops", "--answer", "scope-cluster-role", "runner")
     require(captured["status"] == "scope-ready", "Conditional operation scope was lost")
     for name, code in (("matched", 3), ("wrong-condition", 4), ("swapped", 4)):
-        conditional["when"] = "ref:extra" if name == "wrong-condition" else "ref:window"
+        predicate = "extra" if name == "wrong-condition" else "window"
+        intent["inputs"] = [dict(name=predicate, type="boolean", required=True)]
+        conditional["when"] = "ref:" + predicate
         if name == "swapped":
             conditional["then"], conditional["otherwise"] = conditional["otherwise"], conditional["then"]
         sequence([source])
@@ -508,3 +514,91 @@ def verify_occurrences(cli, work, cfg, sequence, command, contracts, module, tem
     rejected = work / "truncated-sequence"
     command(2, "plan", request["userText"], "--config", cfg, "--requirements", path, "--out", rejected)
     require(not rejected.exists(), "A truncated review was sent to the provider")
+
+
+def verify_structured_occurrences(cli, work, cfg, sequence, command, contracts, module):
+    """Use actual profile binding selections, then independently review the compiled result."""
+    import copy
+
+    protected = dict(node=1, kind="try", arm="body", propagate=True)
+    choice = dict(node=1, kind="condition", condition="window", arm="then")
+    retry = dict(node=1, kind="retry", arm="body", max=3, delay="5s", backoff="fixed")
+    dispatch = dict(uses=module + ".deliver", capability="NOTIFY", inputs=dict(channel="Night", receipt=False))
+    steps = [
+        dict(dispatch, regionPath=[protected, choice]),
+        dict(dispatch, regionPath=[protected, choice], inputs=dict(channel="Audit"),
+             valueFrom={"receipt": dict(step=1, output="ok")}),
+        dict(uses=module + ".inspect", capability="VERIFY", inputs=dict(resource="Archive"),
+             regionPath=[protected, dict(choice, arm="otherwise"), retry]),
+        dict(dispatch, regionPath=[dict(protected, arm="errorHandler")], inputs=dict(channel="Failure", receipt=False)),
+    ]
+    quotes = ["V okně odešli hlášení. ", "Předej výsledek auditu. ",
+              "Jinak třikrát ověř archiv s odstupem pěti sekund. ", "Při chybě upozorni obsluhu a chybu předej dál."]
+    goal = "".join(quotes)
+    declaration = work / "nested-scope.json"
+    args = [goal, "--config", cfg, "--subject", "Ledger room", "--using", module, "--scope-file", declaration]
+    invalid = copy.deepcopy(steps)
+    invalid[-1].update(inputs=dict(channel="Failure"), valueFrom=steps[1]["valueFrom"])
+    declaration.write_bytes(canonical(invalid))
+    rejected = work / "unavailable-in-handler"
+    command(2, "plan", *args, "--out", rejected)
+    require(not rejected.exists(), "A failure handler with an unavailable input reached the provider")
+
+    declaration.write_bytes(canonical(steps))
+    selections = {f"step{i}": dict(uses=row["uses"], systemType="notify") for i, row in enumerate(steps, 1)}
+    sequence([{"response": {"sourceSelections": selections}}])
+    folder = work / "nested-draft"
+    command(3, "plan", *args, "--out", folder)
+    command(3, "answer", "--run", folder, "--reviewer", "ops", "--answer", "scope-cluster-role", "runner")
+    view = command(3, "answer", "--run", folder, "--reviewer", "ops", "--answer", "step-1-scope-target", "portable")
+    require(view["status"] == "plan-ready-for-review" and not view.get("renderAuthorized")
+            and len(view["placementReview"]["roles"]) == 4, "A complete nested scope was not preserved")
+    proposal = loads(read(view["proposalFile"]))
+    body = proposal["response"]["normalizedIntent"]["workflows"][0]["body"]
+    branch = body[0]["body"][0]
+    require(branch["then"][1]["params"]["receipt"] == "ref:step_1.ok"
+            and not branch["otherwise"][0]["body"][0].get("requires")
+            and not body[0]["onFailure"][0].get("requires"), "Profile introduced a cross-arm dependency")
+
+    # The independent review has neither the operator scope nor its draft approval.
+    request = dict(userText=goal, context={}, mode="DRAFT")
+    criteria = dict(formatVersion=10, request=request, origin="REVIEWER_AUTHORED", confirmation="CONFIRMED",
+                    reviewerId="separate-reviewer", requirements=[])
+    for n, (quote, row) in enumerate(zip(quotes, steps), 1):
+        check = dict(kind="operation-at", position=n, implementation=module, action=row["uses"].split(".")[1],
+                     capability=row["capability"], regionPath=row["regionPath"],
+                     inputs=dict(row["inputs"], executionEnvironment="Ledger room"), valueFrom=row.get("valueFrom", {}))
+        criteria["requirements"].append(dict(id=f"private-step-{n}", sourceQuote=quote, check=check))
+    path, reviewed = work / "nested-requirements.json", work / "nested-reviewed"
+    path.write_bytes(canonical(criteria))
+    sequence([proposal])
+    result = command(0, "plan", goal, "--config", cfg, "--requirements", path, "--out", reviewed)
+    public = read(reviewed / "attempt-000/provider-request.json")
+    require(result["requestFidelity"] == "requirements-satisfied" and "sourceGoalReview" not in result
+            and b"private-step" not in public and b"separate-reviewer" not in public and b"controlLayout" not in public,
+            "The reviewed control criteria were exposed to the provider or mistaken for a source reading")
+
+    for label in ("propagation", "predicate", "attempts", "delay", "arms"):
+        mutant = loads(read(result["proposalFile"]))
+        intent = mutant["response"]["normalizedIntent"]
+        attempt = intent["workflows"][0]["body"][0]
+        branch = attempt["body"][0]
+        if label == "propagation":
+            attempt["disposition"] = "recover"
+        elif label == "predicate":
+            intent["inputs"][0]["name"] = "override"
+            branch["when"] = "ref:override"
+        elif label == "attempts":
+            branch["otherwise"][0]["maxAttempts"] = 2
+        elif label == "delay":
+            branch["otherwise"][0]["delaySeconds"] = 6
+        else:
+            branch["then"], branch["otherwise"] = branch["otherwise"], branch["then"]
+        candidate, out = work / f"changed-{label}.json", work / f"changed-{label}"
+        candidate.write_bytes(canonical(mutant))
+        checked = subprocess.run([cli, "proposal", candidate, "--contracts", contracts, "--requirements", path, "--out", out],
+                                 capture_output=True, timeout=120)
+        report = loads(read(out / "request-fidelity-review.json"))
+        require(checked.returncode == 4 and report["state"] == "VIOLATED" and
+                any(item["code"] == "FIDELITY_OPERATION_REGION" for item in report["requirements"]),
+                f"Expected a compiled region mismatch for {label}, got {report}")

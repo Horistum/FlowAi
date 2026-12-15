@@ -169,3 +169,8 @@ placement review. [Export a scoped sequence](../docs/GOAL_AUTHORING.md#export-a-
 describes the supported inputs and remaining limits.
 [Work package](work-packages/scoped-operation-coverage.yaml) and
 [verification](reports/scoped-operation-coverage.md).
+
+S4.11 adds [path-sensitive occurrence review](reports/path-sensitive-operation-review.md).
+The [work package](work-packages/path-sensitive-operation-review.yaml) follows merged PR #290.
+See [control declarations](../docs/GOAL_AUTHORING.md#declaring-control-regions) and
+[private review criteria](../docs/REQUEST_FIDELITY_REVIEW.md#operations-in-control-regions).

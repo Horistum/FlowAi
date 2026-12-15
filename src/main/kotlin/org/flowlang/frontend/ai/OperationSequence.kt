@@ -1,5 +1,6 @@
 package org.flowlang.frontend.ai
 
+import com.fasterxml.jackson.annotation.JsonInclude
 import org.flowlang.ast.BooleanLiteralNode
 import org.flowlang.ast.NumberLiteralNode
 import org.flowlang.ast.ReferenceNode
@@ -26,7 +27,8 @@ data class OperationOccurrence(
     val implementation: String,
     val action: String? = null,
     val inputs: Map<String, Any>,
-    val valueFrom: Map<String, OccurrenceOutput> = emptyMap()
+    val valueFrom: Map<String, OccurrenceOutput> = emptyMap(),
+    @get:JsonInclude(JsonInclude.Include.NON_EMPTY) val regionPath: List<OperationRegion> = emptyList()
 ) : FidelityCheck
 
 data class OccurrenceOutput(val step: Int, val output: String)
@@ -62,6 +64,7 @@ internal object OperationSequence {
         val rules = document.requirements
         require(rules.size in 1..256 && rules.distinctBy { it.id }.size == rules.size)
         val automatic = document.origin == RequirementOrigin.SOURCE_DECLARED
+        require(!automatic || document.formatVersion == 9)
         if (!automatic) {
             require(document.origin == RequirementOrigin.REVIEWER_AUTHORED &&
                 document.confirmation == RequirementConfirmation.CONFIRMED && !document.reviewerId.isNullOrBlank())
@@ -83,6 +86,7 @@ internal object OperationSequence {
             }
         }
         require(count > 0)
+        if (document.formatVersion == 10) OperationRegions.validate(rules.map { it.check as OperationOccurrence })
     }
 
     private fun literal(source: String?, argument: IntentValue?, expected: Any): Boolean {
@@ -100,15 +104,20 @@ internal object OperationSequence {
         val ops = document.requirements.mapNotNull { it.check as? OperationOccurrence }
         val graph = unit.graph
         val authored = intent.workflows.singleOrNull()?.operations().orEmpty().associateBy { it.id }
-        if (graph.workflows.size != 1 || graph.nodes.size != ops.size || authored.size != ops.size ||
-            graph.nodes.any { it !is CanonicalTaskNode } || graph.inputs.isNotEmpty() ||
+        val structured = document.formatVersion == 10
+        if (graph.workflows.size != 1 || graph.nodes.count { it is CanonicalTaskNode } != ops.size || authored.size != ops.size ||
+            !structured && (graph.nodes.size != ops.size || graph.inputs.isNotEmpty()) ||
             graph.triggers.any { it.kind != CanonicalTriggerKind.MANUAL } || intent.systems.any { it.config.isNotEmpty() })
             return List(ops.size) { "FIDELITY_OPERATION_INVENTORY" }
         val plan = unit.canonicalPlan
-        val nodes = plan.nodes
+        val nodes = if (structured) {
+            OperationRegions.match(ops, graph.inputs, plan.nodes)
+                ?: return List(ops.size) { "FIDELITY_OPERATION_REGION" }
+        } else plan.nodes
         if (nodes.size != ops.size || nodes.map { it.sourceId }.toSet() != authored.keys)
             return List(ops.size) { "FIDELITY_OPERATION_INVENTORY" }
 
+        val bySource = nodes.mapIndexed { index, node -> node.sourceId to ops[index] }.toMap()
         return ops.mapIndexed { i, op ->
             val task = nodes[i]
             val step = authored.getValue(requireNotNull(task.sourceId))
@@ -116,7 +125,9 @@ internal object OperationSequence {
                 !op.implementation.equals(task.module, ignoreCase = true) || task.action == null ||
                 op.action != null && op.action != task.action || step.uses != "${task.module}.${task.action}")
                 return@mapIndexed "FIDELITY_OPERATION_BINDING"
-            if (i > 0 && nodes[i - 1].id !in task.dependencies)
+            if (structured && step.requires.any { id -> bySource[id]?.let { OperationRegions.covers(it, op) } != true })
+                return@mapIndexed "FIDELITY_OPERATION_ORDER"
+            if (i > 0 && ops[i - 1].regionPath == op.regionPath && nodes[i - 1].id !in task.dependencies)
                 return@mapIndexed "FIDELITY_OPERATION_ORDER"
             val fields = op.inputs.keys + op.valueFrom.keys
             if (task.inputs.keys != fields || step.params.keys - "system" != fields ||
