@@ -90,8 +90,11 @@ def start(config, request_data, requirements_data, directory, *, target=None, re
                 original_requirements = requirements(requirements_data, request)
             if "operations" in source:
                 contracts["sourceSequence"] = source["operations"]
-            else:
+            elif "operation" in source:
                 contracts["sourceOperation"] = source["operation"]
+            else:
+                require(infrastructure_goal and source["requirements"]["formatVersion"] == 9,
+                        "Missing source operation inventory")
     require(not render or target or requested_target or source_target, "Rendering requires an explicitly selected target")
     if original_requirements is None and not scope:
         require(target is None and not render and not requested_target,

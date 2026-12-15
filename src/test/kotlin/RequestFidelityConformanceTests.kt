@@ -5,6 +5,29 @@ import kotlin.io.path.createTempDirectory
 import kotlin.test.*
 
 class RequestFidelityConformanceTests {
+    @Test fun emittedOccurrenceRequirementsHaveAPublishedSchemaWithoutBroadeningEarlierVersions() {
+        val goal = "Run Meter on the existing Lab to notify channel=Rail receipt=false count=7, " +
+            "then run Beacon on the existing Pool to notify channel=Rail receipt=@1.ok. Never deploy."
+        val request = org.flowlang.ai.normalization.AiIntentRequest(goal)
+        val contract = assertNotNull(org.flowlang.frontend.ai.SourceGoalContract.parse(request))
+        val json = org.flowlang.cli.Json.mapper
+        val document = json.readTree(json.writeValueAsBytes(contract.requirements)) as com.fasterxml.jackson.databind.node.ObjectNode
+        fun validate(version: Int) {
+            val suffix = if (version == 1) "" else "-v$version"
+            val schema = json.readTree(File("schemas/request-requirements$suffix.schema.json"))
+            org.flowlang.artifacts.ArtifactSchemaValidator.validate(document, schema)
+        }
+        validate(9)
+        for (version in 1..8) {
+            document.put("formatVersion", version)
+            assertFailsWith<IllegalArgumentException> { validate(version) }
+        }
+        document.put("formatVersion", 9)
+        (document["requirements"][1]["check"]["valueFrom"]["receipt"] as com.fasterxml.jackson.databind.node.ObjectNode)
+            .put("step", 0)
+        assertFailsWith<IllegalArgumentException> { validate(9) }
+    }
+
     @Test fun triggerInventoryRequiresIndependentVersionEightAndRetainsVersionFiveChecks() {
         val json = org.flowlang.serialization.FlowJson
         val schema = json.readTree(File("schemas/request-requirements-v8.schema.json"))

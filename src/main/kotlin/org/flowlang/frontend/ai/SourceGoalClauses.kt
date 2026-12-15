@@ -88,6 +88,7 @@ internal object SourceGoalClauses {
     private fun readClauses(request: AiIntentRequest, clauses: List<Clause>, headingTarget: String?): SourceGoalCoverage {
         if (clauses.isEmpty() || clauses.size > MAX_CLAUSES) return SourceGoalCoverage(null, listOf(request.userText.trim()), partial = true)
         val operations = mutableListOf<RequirementSelector>()
+        var scopedCount = 0
         val checks = mutableListOf<RequestRequirement>()
         val uncovered = mutableListOf<String>()
         val forbidden = mutableSetOf<StandardCapability>()
@@ -111,6 +112,17 @@ internal object SourceGoalClauses {
                 recognized = true
                 continue
             }
+            val scoped = InfrastructureGoalReader.scopedOperation(action, scopedCount + 1, ::operation)
+            if (scoped != null) {
+                recognized = true
+                if (!clause.ordered || forbidden.isNotEmpty()) uncovered += quote
+                else {
+                    scopedCount++
+                    checks += RequestRequirement("operation-$scopedCount", clause.marker + quote, scoped)
+                }
+                continue
+            }
+            if (InfrastructureGoalReader.hasScopeMarker(action)) recognized = true
             val source = SourceGoalContract.workspaceSource(action)
             // "Use URL at REF" names a source, not an unconditional extra checkout.
             // A following build with a workspace path is its consumer.
@@ -138,6 +150,14 @@ internal object SourceGoalClauses {
             }
             if (suppliesWorkspace) workspaceIndex = index
             operations += selector
+        }
+        // A scope cannot implicitly extend over a neighboring unscoped instruction.
+        if (scopedCount > 0) {
+            if (operations.isNotEmpty() || uncovered.isNotEmpty())
+                return SourceGoalCoverage(null, uncovered.ifEmpty { clauses.map { it.text } }, partial = true)
+            val document = RequestRequirementsDocument(9, request, RequirementOrigin.SOURCE_DECLARED,
+                RequirementConfirmation.SOURCE_DEFINED, null, checks)
+            return SourceGoalCoverage(SourceGoalContract.Scoped(document, target), emptyList())
         }
         if (uncovered.isNotEmpty() || operations.isEmpty())
             return SourceGoalCoverage(null, uncovered.ifEmpty { clauses.map { it.text } }, recognized || target != null)

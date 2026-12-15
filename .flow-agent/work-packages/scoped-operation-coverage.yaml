@@ -1,0 +1,30 @@
+version: AI-A3-S4.10
+name: Complete source coverage for scoped operations before executable export
+status: candidate
+stream: architecture-recovery
+roadmapReference: .flow-agent/roadmap-architecture-recovery.yaml#AI-A3
+baseline: cbd79ed72266c772b7705463a31f860e926c1492
+predecessorPullRequest: 289
+predecessorWorkPackage: .flow-agent/work-packages/infrastructure-role-evidence.yaml
+objective: Require compiler-derived obligations for every scoped operation, placement and literal before publishing executable output.
+architecturePurpose: Reuse the source clause contract and canonical graph evaluator. Keep binding choices outside the model and execution authority with the target adapter.
+invariants:
+  - Parse the entire original request. A partial clause, context hint, subset declaration or weaker independent review cannot authorize a scoped export.
+  - Preserve the requested implementation, roles, literal identity, ordering and complete occurrence set.
+  - Reconcile saved decisions and target evidence with a fresh compilation before writing any file.
+  - Keep incomplete drafts inspectable and existing unscoped contracts compatible.
+verification:
+  - Mutate clauses, bindings, roles, ordering, target, saved evidence and proposal parameters.
+  - Verify successful and withheld publication through installed commands, including detached proposals.
+  - Run repository checks, existing unit tests and hosted validation.
+limits:
+  - Bounded scalar inputs and direct output references on ordered operations. Arbitrary prose and control-flow inference remain outside automatic coverage.
+  - No new adapter, runtime, permission or architecture closure.
+reviewCorrection:
+  finding: Parallel selector and role lists cannot distinguish equal operations and v7 permits only four capabilities and two literal fields.
+  invariant: Bind one typed record per occurrence to the compiler task, predecessor, actual implementation and selected producer outputs.
+  scope:
+    - Give scoped operations a separate versioned contract and preserve v1 through v8 without widening their schemas.
+    - Allow independent confirmed reviews in arbitrary languages while keeping reviewer checks private.
+    - Check typed literals and earlier output references through installed bindings, compiled dependencies and end-to-end mutations.
+  limits: The automatic reader remains bounded. A confirmed interpretation is attributed to the caller. It cannot waive an unresolved source obligation.

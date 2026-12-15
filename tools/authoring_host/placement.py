@@ -56,14 +56,14 @@ def _projection(task, field, expected, target, actions, executable):
     return "matched", job["id"]
 
 
-def assess(scope, plans, review, projection=None):
+def assess(scope, plans, review, projection=None, *, rendered=False):
     """Correlate a single compiler invocation with the independently reconstructed operator decisions."""
     tasks, mismatch = infrastructure.match_candidate(scope, plans)
     if mismatch:
         return None, mismatch
     target = scope["orchestrationTarget"]
-    require(review.get("target") == target and not review["renderRequested"] and not review["renderAuthorized"],
-            "Expected an unrendered preview of the selected target")
+    require(review.get("target") == target and review["renderRequested"] is rendered
+            and review["renderAuthorized"] is rendered, "Unexpected target or rendering decision for placement review")
     plan = plans["workflows"][0]["canonicalPlan"]
     actions, executable = None, False
     if projection is not None:
@@ -94,11 +94,11 @@ def assess(scope, plans, review, projection=None):
     state = "conflict" if conflict else "matched" if complete else "incomplete" if rows else "not-applicable"
     report = dict(formatVersion=1, state=state, scopeSha256=digest(canonical(scope)), graphDigest=review["graphDigest"],
                   proposalSha256=review["inputSource"]["sha256"], target=target, targetDisposition=review["targetDisposition"],
-                  roles=rows, renderAuthorized=False)
+                  roles=rows, renderAuthorized=rendered)
     return report, "The target contradicts the selected placement or repeats a scoped task." if conflict else None
 
 
-def inspect(directory, scope, review):
+def inspect(directory, scope, review, *, rendered=False):
     hashes = {}
 
     def evidence(name):
@@ -112,7 +112,7 @@ def inspect(directory, scope, review):
     names = (MANIFEST, SELECTION, READINESS)
     if any(name in review["artifacts"] for name in names):
         projection = tuple(evidence(name) for name in names)
-    report, mismatch = assess(scope, plans, review, projection)
+    report, mismatch = assess(scope, plans, review, projection, rendered=rendered)
     if report:
         report["evidenceSha256"] = hashes
     return report, mismatch

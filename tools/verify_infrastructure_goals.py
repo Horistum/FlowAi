@@ -140,6 +140,7 @@ def verify(root, cli, work, config, sequence, counter):
     require(extra_known["status"] == "scope-mismatch" and not extra_known["renderAuthorized"]
             and "planFile" not in extra_known, "A classified namespace was added outside the approved scope")
     del step["params"]["namespace"]
+    verify_source_export(work, cfg, sequence, command, proposal, cli, counter)
     verify_scoped_sequence(work, cfg, sequence, command, proposal)
     verify_scoped_branches(root, cli, work, cfg, sequence, command)
     verify_external_scope(cli, work, config, sequence, command, proposal)
@@ -173,7 +174,7 @@ def verify_external_scope(cli, work, config, sequence, command, template):
     action = {"kind": "action", "implements": ["NOTIFY"], "targetTypes": ["notify"],
               "input": {"channel": {"type": "text", "required": True}, "receipt": {"type": "boolean", "required": True},
                         "executionEnvironment": {"type": "text", "required": True}},
-              "output": {"ok": {"type": "boolean"}}, "effects": {"writes": ["notification.record"]}, "safety": {"destructive": False}}
+              "output": {"ok": {"type": "boolean"}, "delivered": {"type": "boolean"}}, "effects": {"writes": ["notification.record"]}, "safety": {"destructive": False}}
     declaration = {"kind": "FlowModule", "name": module, "version": "1.0", "description": "Receipt service",
                    "systemTypes": {"notify": {"input": {}}}, "actions": {"deliver": action}}
     descriptor.write_text(json.dumps(declaration))
@@ -220,6 +221,7 @@ def verify_external_scope(cli, work, config, sequence, command, template):
     require(native.returncode != 0 and not report["renderAuthorized"] and
             any(d["code"] == "PROPOSAL_SOURCE_CLAUSE_UNREVIEWED" for d in report["diagnostics"]),
             "Detaching the free-prose proposal bypassed its native review obligation")
+    verify_occurrences(cli, work, cfg_path, sequence, command, contracts, module, proposal)
     stale = work / "stale-scope"
     command(3, "plan", goal, *options, "--out", stale)
     command(3, "answer", "--run", stale, "--reviewer", "operator", "--answer", "scope-cluster-role", "runner to notify channel Night")
@@ -371,3 +373,138 @@ def verify_scoped_branches(root, cli, work, cfg, sequence, command):
             "The scoped author could not review the compiler's native retry and failure handler")
     retry["max"] = 2
     require(match_tasks([attempt], expected)[1], "The native retry limit was accepted under a different scope")
+
+
+def verify_source_export(work, config, sequence, command, template, cli, counter):
+    """Use only the original request to authorize a real installed target export."""
+    import copy
+
+    url = "https://github.com/river-lab/measurements.git"
+    branches = ["Release/East-92", "Release/West-47"]
+    runner = "ubuntu-latest"
+    clauses = [f"Run Git on the existing {runner} to fetch branch {branch} from {url}" for branch in branches]
+    goal = ", then ".join(clauses) + ". Never deploy."
+    proposal = copy.deepcopy(template)
+    intent = proposal["response"]["normalizedIntent"]
+    intent["systems"] = [dict(name="source", type="git", config={})]
+    steps = [dict(id=name, uses="git.checkout", capability="CHECKOUT",
+                  params=dict(system="source", url=url, branch=branch, executionEnvironment=runner),
+                  requires=["east"] if i else []) for i, (name, branch) in enumerate(zip(("east", "west"), branches))]
+    intent["workflows"] = [dict(name="delivery", kind="CUSTOM", steps=steps)]
+    scope, run = work / "covered-scope", work / "covered-run"
+    opened = command(3, "plan", goal, "--target", "github-actions", "--out", scope)
+    require(opened["status"] == "scope-ready" and
+            [s["parameters"]["branch"] for s in opened["infrastructureScope"]["operations"]] == branches,
+            "The original clauses did not bind both distinct occurrences before calling the provider")
+    sequence([proposal])
+    view = command(0, "plan", "--from-scope", scope, "--config", config, "--out", run)
+    require(view["sourceGoalReview"] == {"state": "REQUIREMENTS_SATISFIED", "unmet": []}
+            and view["placementReview"]["state"] == "matched" and not view["renderAuthorized"],
+            "A placement match replaced independent source fidelity or rendered the preview")
+    check = command(0, "check", "--run", run, "--json")
+    require(check["criteria"] == "source" and check["graphDigest"] == view["graphDigest"]
+            and {r["id"] for r in check["requirements"]} >= {"operation-1", "operation-2", "forbid-deploy"},
+            "The installed compiler dropped an ordering or prohibition check")
+    output = work / "covered-output"
+    command(0, "export", "--run", run, "--out", output)
+    workflow = (output / "github-actions.yml").read_text()
+    require(workflow.count('uses: "actions/checkout@') == 2 and workflow.count("runs-on: ubuntu-latest") == 2
+            and workflow.count('repository: "river-lab/measurements"') == 2 and "needs: [" in workflow
+            and all(workflow.count(f'ref: "{branch}"') == 1 for branch in branches)
+            and workflow.index(branches[0]) < workflow.index(branches[1]),
+            "The exported workflow lost the runner, a repository, a branch or its prerequisite")
+    for option in (("--expect", "CHECKOUT"), ("--target", "jenkins")):
+        blocked = work / ("blocked-" + option[0][2:])
+        command(2, "export", "--run", run, *option, "--out", blocked)
+        require(not blocked.exists(), "A weaker criterion or changed target published a file")
+    original = loads(read(view["proposalFile"]))
+    for mutation in ("omit", "swap", "order", "tool", "runner", "qualification"):
+        changed = copy.deepcopy(original)
+        steps = changed["response"]["normalizedIntent"]["workflows"][0]["steps"]
+        if mutation == "omit":
+            steps.pop()
+        elif mutation == "swap":
+            for step, branch in zip(steps, reversed(branches)):
+                step["params"]["branch"] = branch
+        elif mutation == "order":
+            steps[1]["requires"] = []
+        elif mutation == "tool":
+            changed["request"]["userText"] = goal.replace("Run Git", "Run Other", 1)
+        elif mutation == "runner":
+            steps[0]["params"]["executionEnvironment"] = "elsewhere"
+        else:
+            changed["request"]["userText"] = goal + " Only after a second approval."
+        path = work / ("mutated-" + mutation + ".json")
+        path.write_bytes(canonical(changed))
+        out = work / ("detached-" + mutation)
+        result = subprocess.run([cli, "proposal", path, "--target", "github-actions", "--render", "--out", out],
+                                capture_output=True, timeout=120)
+        review = loads(read(out / "proposal-review.json"))
+        require(result.returncode in (2, 4) and not review["renderAuthorized"] and not (out / "github-actions.yml").exists()
+                and review["targetDisposition"] == "withheld-for-fidelity",
+                f"Native export did not enforce the original scoped instructions for {mutation}: {review}")
+    Path(view["placementReviewFile"]).write_bytes(b"{}")
+    withheld = work / "changed-receipt"
+    command(2, "export", "--run", run, "--out", withheld)
+    require(not withheld.exists() and counter.read_text() == "1", "Export trusted altered evidence or replayed the provider")
+
+
+def verify_occurrences(cli, work, cfg, sequence, command, contracts, module, template):
+    """Two identical producers and a consumer through a newly installed, randomly named module."""
+    import copy
+
+    proposal = copy.deepcopy(template)
+    steps = proposal["response"]["normalizedIntent"]["workflows"][0]["steps"]
+    steps[0]["id"] = "primary"
+    steps.append(dict(copy.deepcopy(steps[0]), id="secondary", requires=["primary"]))
+    steps.append(dict(copy.deepcopy(steps[0]), id="sink", requires=["secondary"]))
+    steps[-1]["params"].update(channel="Day", receipt="ref:secondary.ok")
+    prefix = f"Run {module} on the existing Ledger room to notify"
+    first = prefix + " channel=Night receipt=false"
+    goal = f"{first}, then {first}, then {prefix} channel=Day receipt=@2.ok"
+    folder = work / "generated-occurrences"
+    sequence([proposal])
+    opened = command(3, "plan", goal, "--config", cfg, "--out", folder)
+    require(opened["questions"][0]["id"] == "step-1-scope-target", "A scoped occurrence disappeared before dispatch")
+    view = command(0, "answer", "--run", folder, "--reviewer", "ops", "--answer", "step-1-scope-target", "portable")
+    require(view["sourceGoalReview"]["state"] == "REQUIREMENTS_SATISFIED"
+            and len(view["placementReview"]["roles"]) == 3, "The repeated operations did not reach independent review")
+    for label, receipt in (("other-producer", "ref:primary.ok"), ("other-output", "ref:secondary.delivered"),
+                           ("substitute", True)):
+        mutated = loads(read(view["proposalFile"]))
+        mutated["response"]["normalizedIntent"]["workflows"][0]["steps"][-1]["params"]["receipt"] = receipt
+        path, out = work / (label + ".json"), work / label
+        path.write_bytes(canonical(mutated))
+        result = subprocess.run([cli, "proposal", path, "--contracts", contracts, "--out", out],
+                                capture_output=True, timeout=120)
+        report = loads(read(out / "request-fidelity-review.json"))
+        require(result.returncode == 4 and report["state"] == "VIOLATED" and
+                report["requirements"][-1]["code"] == "FIDELITY_OPERATION_PRODUCER",
+                f"An equally typed replacement was not rejected by the source review for {label}: {report}")
+
+    # Independent language-neutral criteria are private, including on the repair path.
+    quotes = ["Odešli noční hlášení bez potvrzení. ", "Postup opakuj. ", "Pro denní hlášení použij výsledek druhého odeslání."]
+    request = dict(userText="".join(quotes), context={}, mode="DRAFT")
+    criteria = dict(formatVersion=9, request=request, origin="REVIEWER_AUTHORED", confirmation="CONFIRMED",
+                    reviewerId="independent-operator", requirements=[])
+    for n, quote in enumerate(quotes, 1):
+        inputs = dict(channel="Day" if n == 3 else "Night", executionEnvironment="Ledger room")
+        check = dict(kind="operation-at", position=n, implementation=module, action="deliver", capability="NOTIFY", inputs=inputs)
+        if n == 3:
+            check["valueFrom"] = {"receipt": {"step": 2, "output": "ok"}}
+        else:
+            inputs["receipt"] = False
+        criteria["requirements"].append(dict(id=f"private-occurrence-{n}", sourceQuote=quote, check=check))
+    path, reviewed = work / "reviewed-sequence.json", work / "independent-sequence"
+    path.write_bytes(canonical(criteria))
+    sequence([proposal])
+    result = command(0, "plan", request["userText"], "--config", cfg, "--requirements", path, "--out", reviewed)
+    public = read(reviewed / "attempt-000/provider-request.json")
+    require(result["requestFidelity"] == "requirements-satisfied" and "sourceGoalReview" not in result
+            and b"private-occurrence" not in public and b"independent-operator" not in public,
+            "The host disclosed independent criteria or mislabeled human review as automatic coverage")
+    criteria["requirements"].pop()
+    path.write_bytes(canonical(criteria))
+    rejected = work / "truncated-sequence"
+    command(2, "plan", request["userText"], "--config", cfg, "--requirements", path, "--out", rejected)
+    require(not rejected.exists(), "A truncated review was sent to the provider")

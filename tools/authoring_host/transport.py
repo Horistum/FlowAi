@@ -119,10 +119,15 @@ def source_goal_coverage(command, request, timeout):
                 "Invalid infrastructure scope in compiler coverage")
         return None, clauses if coverage["partial"] else [], scope
     doc = source["requirements"]
-    require(not clauses and not coverage["partial"] and doc["formatVersion"] in (6, 7)
+    require(not clauses and not coverage["partial"] and doc["formatVersion"] in (6, 7, 9)
             and doc["origin"] == "SOURCE_DECLARED", "Invalid source-goal provenance")
+    require(coverage.get("infrastructure") is None, "Conflicting source inventories")
+    scope = None
+    if doc["formatVersion"] == 9:
+        from .infrastructure import occurrence_scope
+        scope = occurrence_scope(doc["requirements"], source.get("target"))
     # Keep omitted defaults identical to the caller's original request bytes.
-    return {**source, "requirements": {**doc, "request": request}}, [], None
+    return {**source, "requirements": {**doc, "request": request}}, [], scope
 
 
 def target_ids(config):

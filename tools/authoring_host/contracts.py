@@ -180,7 +180,7 @@ def reservation(config):
 
 # Versions 6 and 7 are generated exclusively from the source grammar.
 SELECTED_OPERATION_VERSIONS = (5, 8)
-INDEPENDENT_REQUIREMENTS_VERSIONS = (1, 2, 3, 4, *SELECTED_OPERATION_VERSIONS)
+INDEPENDENT_REQUIREMENTS_VERSIONS = (1, 2, 3, 4, *SELECTED_OPERATION_VERSIONS, 9)
 
 
 def requirements(data, request):
@@ -188,7 +188,7 @@ def requirements(data, request):
     keys(value, ("formatVersion", "request", "origin", "confirmation", "requirements"), ("reviewerId",))
     require(type(value["formatVersion"]) is int and value["formatVersion"] in (*INDEPENDENT_REQUIREMENTS_VERSIONS, 6, 7) and value["request"] == request,
             "Requirements must retain the complete original request")
-    if value["formatVersion"] in (6, 7):
+    if value["formatVersion"] in (6, 7) or value["formatVersion"] == 9 and value["origin"] == "SOURCE_DECLARED":
         require(value["origin"] == "SOURCE_DECLARED" and value["confirmation"] == "SOURCE_DEFINED" and
                 value.get("reviewerId") is None, "Invalid source-goal provenance")
     else:
@@ -199,6 +199,15 @@ def requirements(data, request):
     for item in value["requirements"]:
         require(isinstance(item, dict) and isinstance(item.get("check"), dict), "Invalid requirements entry")
     _requirements_by_id(value)
+    if value["formatVersion"] == 9 and value["origin"] != "SOURCE_DECLARED":
+        rows = value["requirements"]
+        require(value["origin"] == "REVIEWER_AUTHORED" and value["confirmation"] == "CONFIRMED"
+                and isinstance(value.get("reviewerId"), str) and value["reviewerId"].strip()
+                and all(isinstance(row.get("sourceQuote"), str) and row["sourceQuote"].strip()
+                        and row["check"].get("kind") == "operation-at" and row["check"].get("position") == n
+                        for n, row in enumerate(rows, 1))
+                and "".join(row["sourceQuote"] for row in rows) == request["userText"],
+                "The reviewer must confirm each operation and cover the exact request in order")
     # Full requirement schema and semantic authority remain in the product reader.
     return value
 

@@ -163,3 +163,9 @@ selected target. Scope review retains the placement receipt for independent
 replay. A match does not close the source or executable export gates.
 [Work package](work-packages/infrastructure-role-evidence.yaml) and
 [validation scope](reports/infrastructure-role-evidence.md).
+
+S4.10 connects complete source clauses to the compiled graph and native
+placement review. [Export a scoped sequence](../docs/GOAL_AUTHORING.md#export-a-complete-scoped-sequence)
+describes the supported inputs and remaining limits.
+[Work package](work-packages/scoped-operation-coverage.yaml) and
+[verification](reports/scoped-operation-coverage.md).

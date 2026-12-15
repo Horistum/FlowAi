@@ -32,6 +32,7 @@ data class RequirementSelector(
 
 @JsonTypeInfo(use = JsonTypeInfo.Id.NAME, include = JsonTypeInfo.As.PROPERTY, property = "kind")
 @JsonSubTypes(
+    JsonSubTypes.Type(OperationOccurrence::class, name = "operation-at"),
     JsonSubTypes.Type(ExactOperations::class, name = "exact-operations"),
     JsonSubTypes.Type(DisabledOption::class, name = "disabled-option"),
     JsonSubTypes.Type(TriggerKinds::class, name = "trigger-kinds"),

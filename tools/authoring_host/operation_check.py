@@ -89,6 +89,7 @@ class ReviewInputs:
     mode: str
     saved_graph: str | None = None
     session_status: str | None = None
+    scoped_export: tuple | None = None
 
 
 def _expected_criteria(args, compiler, request, folder=None):
@@ -147,18 +148,15 @@ def _saved_candidate(args):
     return folder, state, attempt, graph, proposal, request
 
 
-def _check_placement(args, compiler):
+def _retained_placement(compiler, folder, state, attempt, request):
     from .session import _scope_review, _selected_bindings_match
     from .transport import module_bindings, target_ids
-    require(not (args.expect or args.forbid or args.in_order or args.requirements or args.only),
-            "Check placement separately from operation expectations")
-    folder, state, attempt, graph, proposal, request = _saved_candidate(args)
     require(attempt.get("placementReview") == attempt["directory"] + "/placement-review.json"
             and attempt["placementReview"] in state["files"], "This attempt has no independently recorded placement review")
     contracts = loads(read(folder / "contracts.json"))
     captured = contracts["infrastructureGoal"]
     config = {"compiler": {"argv": [str(compiler)]}, "budget": {"timeoutSeconds": 120}}
-    _, _, original = source_goal_coverage([str(compiler)], request, 120)
+    contract, _, original = source_goal_coverage([str(compiler)], request, 120)
     require(original, "The installed compiler no longer recognizes this scope")
     context = request.get("context", {})
     installed = module_bindings(config)
@@ -172,6 +170,14 @@ def _check_placement(args, compiler):
             "The original source, module contracts or placement decisions changed")
     retained, _ = placement.inspect(folder / attempt["directory"] / "review", scope, attempt["review"])
     require(retained and canonical(retained) == read(folder / attempt["placementReview"]), "Placement receipt changed")
+    return scope, retained, contract
+
+
+def _check_placement(args, compiler):
+    require(not (args.expect or args.forbid or args.in_order or args.requirements or args.only),
+            "Check placement separately from operation expectations")
+    folder, state, attempt, graph, proposal, request = _saved_candidate(args)
+    scope, retained, _ = _retained_placement(compiler, folder, state, attempt, request)
     with tempfile.TemporaryDirectory(prefix="flow-placement-") as work:
         path, out = Path(work) / "proposal.json", Path(work) / "review"
         path.write_bytes(proposal)
@@ -206,8 +212,24 @@ def _saved_inputs(args, compiler):
     retained = attempt.get("requirementsFile")
     source = retained in state["files"] and loads(read(folder / retained))["origin"] == "SOURCE_DECLARED"
     if exporting:
-        require(not state.get("infrastructureReview") and not attempt.get("placementReview"),
-                "Infrastructure drafts require full source review before export. Use check --placement for role evidence.")
+        if state.get("infrastructureReview") or attempt.get("placementReview"):
+            require(source and state["status"] == "accepted" and not supplied and not args.requirements,
+                    "Scoped export requires the complete original source review without replacement criteria")
+            scope, placement_receipt, contract = _retained_placement(compiler, folder, state, attempt, request)
+            target = scope["orchestrationTarget"]
+            require(target and args.target in (None, target) and placement_receipt["state"] == "matched"
+                    and placement_receipt["targetDisposition"] == "executable",
+                    "Export needs a matching executable preview of the same target")
+            require(contract and "sourceInputs" in scope and state["requirementsFile"] == retained
+                    and read(folder / retained) == canonical(contract["requirements"]),
+                    "The original source obligations changed")
+            receipt = loads(read(folder / attempt["directory"] / "review/request-fidelity-review.json"))
+            require(receipt["state"] == "REQUIREMENTS_SATISFIED" and receipt["origin"] == "SOURCE_DECLARED"
+                    and receipt["graphDigest"] == graph and receipt["requirementsSource"]["sha256"] == state["files"][retained],
+                    "Missing satisfied source review for this graph")
+            require(not args.out.resolve().is_relative_to(folder.resolve()), "Choose an output directory outside the session")
+            return ReviewInputs(proposal, canonical(contract["requirements"]), "source", graph, state["status"],
+                                (scope, placement_receipt))
         # Source-derived failures can be replayed to show exactly which clause
         # blocked export. The native gate still runs on the original request.
         statuses = {"accepted", "plan-ready-for-review", "target-blocked"}
@@ -260,8 +282,9 @@ def run(args, compiler):
         command = [str(compiler), "proposal", str(source), "--requirements", str(criteria), "--out", str(out)]
         if exporting:
             command.append("--render")
-            if args.target:
-                command.extend(["--target", args.target])
+            target = inputs.scoped_export[0]["orchestrationTarget"] if inputs.scoped_export else args.target
+            if target:
+                command.extend(["--target", target])
         process = invoke(command, b"", 120, compiler_environment())
         require(not process["failure"] and (out / "proposal-review.json").is_file(),
                 "The installed compiler did not complete the review")
@@ -322,5 +345,10 @@ def run(args, compiler):
         else:
             print("The compiler rejected the proposal before operation review.")
         if exporting:
-            export_result(args.target or review["target"], args.out, out, review, report)
+            if inputs.scoped_export and process["returncode"] == 0:
+                scope, preview = inputs.scoped_export
+                rendered, mismatch = placement.inspect(out, scope, review, rendered=True)
+                require(not mismatch and rendered and rendered["state"] == "matched" and rendered["roles"] == preview["roles"],
+                        "Rendered operations or placement differ from the saved preview")
+            export_result(target or review["target"], args.out, out, review, report)
         return process["returncode"]

@@ -37,7 +37,7 @@ object RequestRequirementsReader {
 
     fun fromSource(contract: SourceGoalContract): CapturedRequestRequirements {
         val bytes = mapper.writeValueAsBytes(contract.requirements)
-        return capture(bytes, if (contract is SourceGoalContract.Sequence) "source-goal/v2" else "source-goal/v1")
+        return capture(bytes, if (contract is SourceGoalContract.Checkout) "source-goal/v1" else "source-goal/v2")
     }
 
     private fun capture(bytes: ByteArray, identity: String): CapturedRequestRequirements =
@@ -57,6 +57,12 @@ object RequestRequirementsReader {
             val field = item.path("check").get("producerPath")
             field == null || (document.formatVersion == 8 && field.isArray && field.all { it.isTextual })
         })
+        if (document.formatVersion == 9) {
+            OperationSequence.validate(document)
+            if (document.origin == RequirementOrigin.SOURCE_DECLARED)
+                require(document == SourceGoalContract.parse(document.request)?.requirements)
+            return@guarded document
+        }
         if (document.formatVersion in 6..7) {
             val source = SourceGoalContract.parse(document.request)
             require(source != null && document == source.requirements)
@@ -92,7 +98,7 @@ object RequestRequirementsReader {
                     require(document.formatVersion == 8 && !nested && check.kinds.size <= 32)
                     require(check.workflow == null || check.workflow.isNotBlank())
                 }
-                is SoleOperation, is ExactOperations, is DisabledOption -> error("This check requires a source-defined contract")
+                is OperationOccurrence, is SoleOperation, is ExactOperations, is DisabledOption -> error("This check requires a source-defined contract")
                 is CapabilityCount -> {
                     selector(check.selector)
                     val lowerBound = if (document.formatVersion >= 2) 0 else 1

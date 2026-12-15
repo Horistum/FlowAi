@@ -52,6 +52,54 @@ internal object InfrastructureGoalReader {
         return Work(capabilities.getValue(verb).name.lowercase(), argument)
     }
 
+    private val destination = pattern("""^using ($TOOL), (.+) (?:on|inside|in|to) (.+)$""")
+    private val assignment = Regex("""([A-Za-z][A-Za-z0-9_]{0,63})=([A-Za-z0-9/@][A-Za-z0-9_./:@-]{0,255}|-[1-9][0-9]{0,9})""")
+    private val output = Regex("""@([1-9][0-9]{0,2})\.([A-Za-z_][A-Za-z0-9_]{0,63})""")
+    private val integer = Regex("""0|-?[1-9][0-9]*""")
+    private val reservedInputs = setOf("system", "executionenvironment", "workloadenvironment")
+
+    /** The language adapter produces the same typed occurrence as an independent reviewer. */
+    fun scopedOperation(text: String, position: Int, operation: (String) -> RequirementSelector?): OperationOccurrence? {
+        val runner = runTool.matchEntire(text)
+        val match = runner ?: destination.matchEntire(text) ?: return null
+        val environment = place(match.groupValues[if (runner != null) 2 else 3]) ?: return null
+        if (environment.state != "existing") return null
+        val words = match.groupValues[if (runner != null) 3 else 2]
+        val role = if (runner != null) "executionEnvironment" else "workloadEnvironment"
+        val inputs = mutableMapOf<String, Any>(role to environment.name)
+        val references = mutableMapOf<String, OccurrenceOutput>()
+        val recognized = operation(words)
+        val capability: StandardCapability
+        if (recognized != null) {
+            capability = recognized.capability
+            inputs.putAll(recognized.parameters)
+        } else {
+            val verb = operationNames.firstOrNull { words.startsWith("$it ", ignoreCase = true) } ?: return null
+            capability = capabilities.getValue(verb)
+            val tokens = words.drop(verb.length + 1).split(' ')
+            if (tokens.size !in 1..16) return null
+            for (token in tokens) {
+                val (key, value) = assignment.matchEntire(token)?.destructured ?: return null
+                if (key.lowercase() in reservedInputs || key in inputs || key in references || value.endsWith('.')) return null
+                if (value.startsWith('@')) {
+                    val (number, name) = output.matchEntire(value)?.destructured ?: return null
+                    references[key] = OccurrenceOutput(number.toInt(), name)
+                } else inputs[key] = when {
+                    integer.matches(value) -> value.toIntOrNull() ?: return null
+                    value == "true" || value == "false" -> value.toBoolean()
+                    else -> value
+                }
+            }
+        }
+        return OperationOccurrence(position, capability, match.groupValues[1], inputs = inputs, valueFrom = references)
+            .takeIf(OperationSequence::valid)
+    }
+
+    // An unsupported tail or malformed assignment must not turn a scoped request into
+    // unrecognized free prose that could be exported under weaker external criteria.
+    private val scopeMarker = pattern("""(?:^|\s)(?:run $TOOL (?:on|inside|in) |using $TOOL, )""")
+    fun hasScopeMarker(text: String): Boolean = scopeMarker.containsMatchIn(text)
+
     fun inspect(original: String): SourceGoalCoverage? {
         val text = original.trim().removeSuffix(".").replace(whitespace, " ")
         val parts = text.split(pattern(""" (?:and )?then """), limit = IntentStructure.MAX_STATEMENTS + 1)

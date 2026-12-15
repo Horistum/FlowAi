@@ -99,6 +99,9 @@ object RequestFidelityEvaluator {
             }
             seen - after
         }
+        val occurrences by lazy {
+            OperationSequence.review(document, unit, unit.requireReviewedAiProposalEvidence().intent)
+        }
         val conditional by lazy { ConditionalFidelityEvaluator(graph) }
         val recovery by lazy { RecoveryFidelityEvaluator(graph) }
         fun check(check: FidelityCheck): Pair<FidelityRequirementState, String> {
@@ -119,6 +122,10 @@ object RequestFidelityEvaluator {
             if (selectors.any { selection(it).uncertain })
                 return result(FidelityRequirementState.REVIEW_REQUIRED, "FIDELITY_DYNAMIC_SELECTION")
             return when (check) {
+                is OperationOccurrence -> {
+                    val issue = occurrences[check.position - 1]
+                    if (issue == null) boolean(true) else result(FidelityRequirementState.VIOLATED, issue)
+                }
                 is TriggerKinds -> {
                     val selected = workflows.values.filter { check.workflow == null || it.name == check.workflow }
                     val expected = check.kinds.sorted()
@@ -264,7 +271,7 @@ object RequestFidelityEvaluator {
 
     private fun RequestFidelityReview.withProvenance(requirementsVersion: Int): RequestFidelityReview = when (requirementsVersion) {
         6 -> copy(formatVersion = 2, scope = "source-declared-checkout", reviewerAttribution = "source-grammar-v1")
-        7 -> copy(formatVersion = 3, scope = "source-declared-clauses", reviewerAttribution = "source-grammar-v2")
+        7, 9 -> if (origin != RequirementOrigin.SOURCE_DECLARED) this else copy(formatVersion = 3, scope = "source-declared-clauses", reviewerAttribution = "source-grammar-v2")
         else -> this
     }
 }

@@ -1,5 +1,5 @@
 roadmap: "ARCHITECTURE-RECOVERY"
-revision: 102
+revision: 103
 status: "active"
 purpose: "Restore Flow to one target-neutral compiler architecture, move concrete target implementations behind enforced adapter boundaries, and close all 22 findings from the project-wide production-code audit without turning them into 22 disconnected roadmap items."
 
@@ -33,11 +33,11 @@ authoringDevelopment:
   investigationFollowup: .flow-agent/work-packages/evidence-driven-authoring.yaml
   selectedFollowup: docs/GOAL_AUTHORING.md
   systemAutomationDirection: docs/SYSTEM_AUTOMATION_DIRECTION.md
-  selectedFollowupSlice: AI-A3-S4.9
-  selectedFollowupWorkPackage: .flow-agent/work-packages/infrastructure-role-evidence.yaml
-  selectedFollowupCorrection: Verify role-specific graph inputs and independent native placement on the selected orchestration target.
-  previousFollowupCorrection: S4.8 resolved infrastructure roles, installed bindings and exact inputs before draft review.
-  nextFollowupSlice: S4 complete source coverage for scoped operations before executable export
+  selectedFollowupSlice: AI-A3-S4.10
+  selectedFollowupWorkPackage: .flow-agent/work-packages/scoped-operation-coverage.yaml
+  selectedFollowupCorrection: Require full source coverage, graph fidelity and independent placement evidence before scoped export.
+  previousFollowupCorrection: S4.9 checked workload destinations and tool runners against compiled tasks and native selectors.
+  nextFollowupSlice: S4 explicit control regions and path-sensitive occurrence review
   outcome: Whole environment changes across infrastructure, DevOps, identity, data, recovery and retirement; delivery is one use case.
   parentMilestone: AR-07
   status: active

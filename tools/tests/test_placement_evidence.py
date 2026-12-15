@@ -183,3 +183,59 @@ class PlacementEvidenceTests(unittest.TestCase):
         self.assertIsNone(mismatch)
         self.assertEqual(report["state"], "incomplete")
         self.assertEqual({r["projection"] for r in report["roles"]}, {"unavailable"})
+
+
+class ScopedContractTests(unittest.TestCase):
+    def setUp(self):
+        self.target = "orchestrator"
+        self.action = dict(uses="beacon.publish", inputs={"topic": "text", RUNNER: "text"},
+                           capabilities=["NOTIFY"], sensitiveInputs=[], requiredSystemConfig={"beacon": []},
+                           requiredInputs=["topic"], literalKinds={"text": ["text"]})
+        self.contracts = dict(moduleBindings=[self.action], scopeTargets=[self.target])
+        self.rules = [dict(check=dict(kind="operation-at", position=n, implementation="Beacon", capability="NOTIFY",
+                                      inputs={"topic": name, RUNNER: f"Pool-{n}"}))
+                      for n, name in enumerate(("Audit", "Recovery"), 1)]
+
+    def capture(self):
+        source = infrastructure.occurrence_scope(self.rules, self.target)
+        return infrastructure.capture(source, self.target, None, [self.target])
+
+    def test_scoped_inputs_are_independent_and_match_the_installed_action(self):
+        source = self.capture()
+        review = infrastructure.assess(source, self.contracts, [])
+        self.assertEqual(infrastructure.READY, review["status"])
+        self.assertEqual([{"topic": "Audit", RUNNER: "Pool-1"}, {"topic": "Recovery", RUNNER: "Pool-2"}],
+                         [step["parameters"] for step in review["scope"]["operations"]])
+        self.assertEqual(["beacon.publish"] * 2, [step["selectedBinding"] for step in review["scope"]["operations"]])
+        with self.assertRaises(HostError):
+            infrastructure.capture(source, self.target, None, [self.target],
+                                   [dict(uses="beacon.publish", capability="NOTIFY", inputs={"topic": "Audit"})])
+
+    def test_occurrences_cannot_borrow_positions_or_invent_a_second_role(self):
+        for changed in (self.rules[1:], self.rules[::-1], self.rules * 2,
+                        [dict(check=dict(self.rules[0]["check"], kind="unknown"))],
+                        [dict(check=dict(self.rules[0]["check"], inputs={"topic": "Recovery"}))],
+                        [dict(check=dict(self.rules[0]["check"], inputs={RUNNER: "Pool-2", DESTINATION: "East"}))]):
+            with self.subTest(changed=changed), self.assertRaises(HostError):
+                infrastructure.occurrence_scope(changed, self.target)
+
+    def test_earlier_output_must_exist_and_match_the_installed_consumer_type(self):
+        self.action["outputs"] = {"ok": "boolean", "address": "text"}
+        second = self.rules[1]["check"]
+        del second["inputs"]["topic"]
+        for index, field, expected in ((1, "address", infrastructure.READY), (1, "ok", infrastructure.BLOCKED),
+                                       (2, "address", infrastructure.BLOCKED), (1, "other", infrastructure.BLOCKED)):
+            second["valueFrom"] = {"topic": {"step": index, "output": field}}
+            result = infrastructure.assess(self.capture(), self.contracts, [])
+            self.assertEqual(expected, result["status"])
+            if expected == infrastructure.READY:
+                self.assertEqual(second["valueFrom"], result["scope"]["operations"][1]["valueFrom"])
+
+    def test_partial_or_sensitive_binding_is_blocked_before_provider_dispatch(self):
+        for change in (dict(requiredInputs=["topic", "missing"]), dict(sensitiveInputs=["topic"]),
+                       dict(inputs={"topic": "number", RUNNER: "text"}), dict(inputs={"topic": "text"})):
+            with self.subTest(change=change):
+                contracts = dict(self.contracts, moduleBindings=[dict(self.action, **change)])
+                result = infrastructure.assess(self.capture(), contracts, [])
+                self.assertEqual(infrastructure.BLOCKED, result["status"])
+                self.assertEqual([], result["questions"])

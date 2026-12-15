@@ -73,3 +73,33 @@ The [12-case corpus](../conformance/authoring/README.md) has independent expecta
 The original production-deployment request requires failure-only notification. Its candidate intentionally contains an unconditional notification; the independently recorded `OPERATION_FAILURE_SCOPE` blocker prevents a pass. Existing Intent cannot express this operation-specific failure predicate. External atomicity and live trust verification are also explicitly unsupported. Resolving these requires separate semantic or host evidence work, not a convenient adapter workaround.
 
 AI-A3 will add a configured external model host, actual confirmation handling and captured bounded repair attempts. No model calls or model-quality measurements are part of this implementation.
+
+## Ordered occurrences
+
+[Requirements v9](../schemas/request-requirements-v9.schema.json) identifies each occurrence by its one-based position in a closed linear workflow. Earlier versions retain their existing selectors and meanings. A sequence may contain identical operations. Each operation after the first needs its direct predecessor in the compiled ordering dependencies. A separate `valueFrom` entry names an earlier position and output for a particular input. The reviewer never needs a provider-generated node ID.
+
+There are two origins. The bounded reader reconstructs `SOURCE_DECLARED` requirements by parsing the original request. A reviewer can independently supply `REVIEWER_AUTHORED` requirements for text in any language. That document needs a reviewer ID, a confirmed decision, an exact request copy and a concrete action per occurrence. Its quotes must concatenate to the original text, including punctuation and whitespace. This enforces complete textual coverage. The reviewer remains responsible for the meaning of each quoted instruction. The compiler does not authenticate the reviewer or claim general language understanding.
+
+For example, save the following independent review as `review.json`. The two requests are deliberately indistinguishable by capability and input values.
+
+```json
+{
+  "formatVersion": 9,
+  "origin": "REVIEWER_AUTHORED",
+  "confirmation": "CONFIRMED",
+  "reviewerId": "operator",
+  "request": {"userText": "Read the meter. Read it again.", "context": {}, "mode": "DRAFT"},
+  "requirements": [
+    {"id": "first", "sourceQuote": "Read the meter. ",
+     "check": {"kind": "operation-at", "position": 1, "implementation": "meter", "action": "sample",
+               "capability": "VERIFY", "inputs": {"station": "Lake-4", "record": true}}},
+    {"id": "second", "sourceQuote": "Read it again.",
+     "check": {"kind": "operation-at", "position": 2, "implementation": "meter", "action": "sample",
+               "capability": "VERIFY", "inputs": {"station": "Lake-4", "record": true}}}
+  ]
+}
+```
+
+The example requires a matching installed module and a proposal for that request. Run `flow-author check --run SESSION --requirements review.json --json` or `flow-core proposal proposal.json --requirements review.json --out review`. A third operation consuming a Boolean result could specify `"valueFrom": {"record": {"step": 2, "output": "ok"}}` alongside its other inputs, leaving `record` out of `inputs`. The comparison checks the actual result owner, output name and resolved edge. Changing the reference to step 1 fails even if the operations share every other property.
+
+The check accepts literal strings, booleans and signed 32-bit integers. It rejects implicit arguments, extra inputs or operations, unreviewed system configuration, hidden control nodes and automatic triggers. A confirmed review cannot waive unresolved source clauses or make an unsupported adapter executable. For branch, retry and failure-region checks use the existing independent requirements contracts.
