@@ -10,8 +10,10 @@ def source_clauses(dialogue):
             **{f'answer{i}': row['answer'] for i, row in enumerate(dialogue.inputs['userAnswers'], 1)}}
 
 
-def source_value_facts(dialogue, ask):
+def source_value_facts(dialogue, ask, *, keys=None):
     clauses = source_clauses(dialogue)
+    if keys is not None:
+        clauses = {k: v for k, v in clauses.items() if k in keys}
     sources = {key: GroundedArguments({'request': {'userText': text, 'context': {}}, 'userAnswers': []})
                for key, text in clauses.items()}
     schema = record({key: {'type': 'array', 'maxItems': 16, 'items': {'enum': sorted(source.atoms)}}
@@ -56,6 +58,39 @@ def review_relationships(dialogue, facts, record_values, ask):
         if reply['stated'] and reply['source'] != reply['destination']:
             relationships[key] = {role: reply[role] for role in ('source', 'destination')}
     return relationships
+
+
+def review_common_endpoints(dialogue, routes, rows, fields, ask):
+    """A repeated, correctly spelled destination can still be the wrong operand for an action on the source."""
+    common = {k: rows[0][k] for k in fields if all(row[k] == rows[0][k] for row in rows)}
+    if not common:
+        return {}
+    clauses = {key: text for key, text in source_clauses(dialogue).items()
+               if not any(route.path in text for route in routes.values())}
+    atoms = {key: GroundedArguments({"request": {"userText": text, "context": {}}, "userAnswers": []}).atoms
+             for key, text in clauses.items()}
+    named = {w.casefold() for words in atoms.values() for w in words}
+    common = {k: v for k, v in common.items() if k.casefold() in named}
+    relevant = {key for key, words in atoms.items() if words.intersection(common.values())}
+    if not relevant:
+        return {}
+    facts = source_value_facts(dialogue, ask, keys=relevant)
+    # A proposed endpoint is also evidence for the direction check if the literal occurs
+    # in the same clause. It cannot supply the other endpoint or establish a relationship.
+    for key in facts:
+        facts[key] = sorted(set(facts[key]) | atoms[key].intersection(common.values()))
+    # Do not let a proposed common value hide one endpoint or bias the question about record ownership.
+    records = [{k: v for k, v in row.items() if k not in common} for row in rows]
+    relationships = review_relationships(dialogue, facts, {v for row in records for v in row.values()}, ask)
+    reviewed = {}
+    for field, literal in common.items():
+        candidates = {key: pair for key, pair in relationships.items() if literal in pair.values()}
+        if not candidates:
+            continue
+        if len({(pair["source"], pair["destination"]) for pair in candidates.values()}) > 1:
+            raise ValueError("Multiple source relationships compete for a shared input.")
+        reviewed.update(bind_relationship_fields(dialogue, routes, [field], candidates, ask, records=records))
+    return reviewed
 
 
 def bind_relationship_fields(dialogue, routes, fields, relationships, ask, *, records):

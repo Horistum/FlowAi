@@ -6,7 +6,7 @@ from record_integrity import context_records, identities
 from operations_profile import record
 from source_http import UnresolvedRecordIdentity
 from record_arguments import portable_arguments
-from source_value_facts import bind_relationship_fields, review_relationships, source_value_facts
+from source_value_facts import bind_relationship_fields, review_common_endpoints, review_relationships, source_value_facts
 
 
 def source_rows(draft, routes, shared, ask, *, identity_check=None):
@@ -83,6 +83,16 @@ def source_rows(draft, routes, shared, ask, *, identity_check=None):
                          " Check each role against the original clauses; do not infer new names or copy a destination into a source field. "
                          "Fixed inputs resolved through source roles: " + json.dumps({**shared, **inferred}, ensure_ascii=False) +
                          ". Available copied values: " + json.dumps(candidates, ensure_ascii=False)}]
+    reviewed = review_common_endpoints(draft.dialogue, routes, rows, [k for k in columns if k not in inferred], ask)
+    if reviewed:
+        rows = [dict(row, **reviewed) for row in rows]
+        for row in rows:
+            for route in routes.values():
+                if route.slots:
+                    draft.dialogue.arguments.formatted(route.path, {key: {"quote": row[key]} for key in route.slots})
+        if identity_check is not None:
+            identity_check(rows)
+        inferred.update(reviewed)
     judgments = ["exact", "wrong or missing data"]
     prompt = ("Independently verify that the table contains every requested record exactly once, with its "
               "own identifiers. Check shared settings and the role of each path parameter against the original "

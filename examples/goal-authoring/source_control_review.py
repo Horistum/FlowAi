@@ -71,15 +71,15 @@ FAILURE = re.compile(r"\s*(?:(?:only|pouze|jen|nur)\s+)?"
                      r"(?:on (?:error|failure|exhaustion)|after exhaustion|při chybě|po vyčerpání pokusů|"
                      r"bei fehler(?:n)?)\b[,:]?\s*", re.I)
 FAILED_CONDITION = re.compile(
-    r"\s*(?:if (?:[\w-]+ ){1,4}fails?|(?:pokud|jestliže) (?:[\w-]+ ){1,4}selž(?:e|ou)|"
-    r"(?:wenn|falls) (?:[\w-]+ ){1,4}fehlschlägt)\s*,\s*", re.I)
+    r"\s*(?:(?:only|pouze|jen|nur)\s+)?(?:if|when|pokud|jestliže|když|wenn|falls)\s+"
+    r"(?P<subject>(?:[\w-]+\s+){1,5})(?:fails?|selž(?:e|ou)|fehlschl(?:ägt|agen))\s*,\s*", re.I)
 
 
 def failure_marker(text):
     marker = FAILURE.match(text)
     if not marker and (conditional := FAILED_CONDITION.match(text)):
-        subject = conditional[0].strip().split(maxsplit=1)[1]
-        if not QUALIFIER.search(subject) and not re.search(r"\b(?:or|oder|nebo)\b", subject, re.I):
+        subject = conditional["subject"]
+        if not QUALIFIER.search(subject) and not re.search(r"\b(?:or|oder|nebo|when|když|wenn|falls|niemals)\b", subject, re.I):
             marker = conditional
     return marker
 

@@ -20,27 +20,6 @@ class Block:
     disposition: str | None
 
 
-def label_order(draft, labels, ask):
-    """For row bindings only ordering is unknown. Argument evidence is collected per field."""
-    actions = {"type": "array", "maxItems": 16, "items": {"enum": list(labels)}}
-    schema = {"oneOf": [record({"differentProcedure": {"const": True}}),
-                        record({"ordinary": actions, "onFailure": actions})]}
-    prompt = ("Design ONE independent record's execution. Give its actions in order. Later ordinary actions "
-              "run only after earlier ones succeed. Failure-only work belongs to onFailure. Include only explicitly requested "
-              "work. Use differentProcedure if the goal requires any work outside the per-record procedure, "
-              "nested controls, runtime output data, or multiple calls to the same route per record. Available "
-              "operations:\n" + "\n".join(labels.values()))
-    answer = ask(draft.dialogue.conversation(prompt), schema, 180, "operation order")
-    if not isinstance(answer, dict) or answer.keys() != {"ordinary", "onFailure"}:
-        return None
-    packet = {}
-    for key in ("ordinary", "onFailure"):
-        if not isinstance(answer[key], list):
-            return None
-        packet[key] = [{"operation": name} for name in answer[key]]
-    return [packet]
-
-
 def policy_anchors(draft, clauses, names, policies, ask):
     """Project known policy IDs onto clause pairs. No control nodes or arguments are created here."""
     caps = {name: draft.dialogue.capabilities[name]["description"] for name in draft.choices
@@ -83,16 +62,20 @@ def full_outline(draft, clauses, labels, schema, protected, policies, repeated, 
              if protected else "Only ordinary sequential operations are representable. By default a failed operation stops the sequence.")
     if manual:
         shape += " The requested manual launch is already provided; it is not an operation in this sequence."
+    anchors = ("The record fields and their source clauses are bound separately. Choose operation labels only. "
+               if repeated and protected and not policies else
+               "Attach the clause requesting each occurrence. One sentence can require several operations. ")
     prompt = ("Write only the operation order and failure boundary. Literal arguments and connections from "
-              "earlier results to later inputs will be bound in the next stage. " + shape +
-              " Attach the clause requesting each occurrence. One sentence can require several operations. "
+              "earlier results to later inputs will be bound in the next stage. " + shape + " " + anchors +
               "Select concrete bindings for explicitly specified mechanisms. Ignore exclusions and background. "
               "Failure-only work may use a catalog operation omitted from the initial inventory, but only when "
               "its source clause explicitly requests that action. "
               "Use unresolved for a requested operation or source anchor that cannot be represented.")
     if repeated:
         prompt += (" Describe ONE record only. Apply this same procedure independently to every source row. "
-                   "Include each requested route once. Use unresolved for work outside the procedure.")
+                   "Include each requested route once. An action needed on success and on failure belongs to "
+                   "both arms. A preceding action succeeding is ordinary sequencing. Use unresolved for work "
+                   "outside the procedure, nested decisions or unsupported dependencies.")
     if policies:
         prompt += (" Use the policy ID on exactly the work it repeats. Consecutive steps with the same ID "
                    "are retried together. Use once for other steps. Each policy belongs to one contiguous "
@@ -126,7 +109,8 @@ def read_blocks(draft, clauses, ordinary, labels, protected, policies, repeated,
         return fields
 
     def arm(spec):
-        return {"type": "array", "items": record(spec), "minItems": 1, "maxItems": 16}
+        item = spec["operation"] if labels_only else record(spec)
+        return {"type": "array", "items": item, "minItems": 1, "maxItems": 16}
 
     work, failure = fields(ordinary, True), fields(labels, False)
     structure = {"ordinary": arm(work)}
@@ -136,17 +120,12 @@ def read_blocks(draft, clauses, ordinary, labels, protected, policies, repeated,
     multiple = len(policies) > 1
     if multiple:
         schema = record({"blocks": {"type": "array", "minItems": 1, "maxItems": len(policies), "items": schema}})
-    # Restrict the model to missing facts. The same arm validator, occurrence checks,
-    # bindings and compiler handle the full outline and both smaller projections.
-    if labels_only:
-        packets = label_order(draft, labels, ask)
-    else:
-        packets = None
-        if (policies and protected and not repeated and len(ordinary) <= 2 * len(policies)
-                and ordinary.keys() <= draft.dialogue.capabilities.keys()):
-            packets = policy_anchors(draft, clauses, ordinary, policies, ask)
-        if packets is None:
-            packets = full_outline(draft, clauses, labels, schema, protected, policies, repeated, manual, ask)
+    packets = None
+    if (policies and protected and not repeated and len(ordinary) <= 2 * len(policies)
+            and ordinary.keys() <= draft.dialogue.capabilities.keys()):
+        packets = policy_anchors(draft, clauses, ordinary, policies, ask)
+    if packets is None:
+        packets = full_outline(draft, clauses, labels, schema, protected, policies, repeated, manual, ask)
     if not packets:
         return None
 
@@ -155,6 +134,8 @@ def read_blocks(draft, clauses, ordinary, labels, protected, policies, repeated,
             return ()
         group = []
         for row in rows:
+            if labels_only:
+                row = {"operation": row}
             if (not isinstance(row, dict) or row.keys() != spec.keys() or
                     any(not isinstance(v, str) or v == "unresolved" or v not in spec[k]["enum"]
                         for k, v in row.items())):

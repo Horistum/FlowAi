@@ -117,6 +117,40 @@ def resolve_blocks(dialogue, blocks, clauses, ask):
     return [replace(block, disposition=outcomes[key]) for key, block in zip(focus, blocks, strict=True)]
 
 
+def review_terminal_action(dialogue, block, portable, clauses, ask):
+    """Distinguish a path-specific action from a common final action in an independent procedure."""
+    for arm, other in (("ordinary", "handlers"), ("handlers", "ordinary")):
+        steps = getattr(block, arm)
+        if not steps:
+            continue
+        step = steps[-1]
+        if (step.label not in portable or any(item.label == step.label for item in getattr(block, other))
+                or step.policy != "once"):
+            continue
+        options = ["success only", "failure only", "after either outcome", "not a final action"]
+        prompt = ("For one record, when must the selected operation occur? Consider the end of successful "
+                  "processing separately from the end of failed processing. An instruction to perform this "
+                  "action for every outcome belongs to both. Identify the source clause requiring it. "
+                  "Choose not a final action for ordinary work, exclusions or missing instructions.")
+        goal = json.dumps({"source": clauses, "operation": portable[step.label]}, ensure_ascii=False)
+        schema = record({"when": {"enum": options}, "clause": {"enum": [*clauses, "none"]}})
+        answer = ask(dialogue.conversation(prompt, goal=goal), schema, 56, "terminal action scope")
+        if (not isinstance(answer, dict) or answer.keys() != {"when", "clause"} or answer["when"] not in options
+                or not isinstance(answer["clause"], str) or answer["clause"] not in (*clauses, "none")):
+            raise ValueError("Invalid source evidence for a terminal operation.")
+        if answer["when"] == ("success only" if arm == "handlers" else "failure only"):
+            raise ValueError("A terminal operation is on the wrong path.")
+        if answer["when"] != "after either outcome":
+            continue
+        if answer["clause"] not in clauses:
+            raise ValueError("A common final action requires a source instruction.")
+        if not getattr(block, other) or getattr(block, other)[-1].label in portable:
+            raise ValueError("The order of the final actions is ambiguous.")
+        copied = replace(step, clause=answer["clause"])
+        block = replace(block, **{other: (*getattr(block, other), copied)})
+    return block
+
+
 def source_sequence(draft, selection, selected, clauses, manual, ask, *, protected,
                     failure_clause=None, failure_action=None, policies=None):
     """Resolve the vocabulary, read a single outline, then supply either clause or row bindings."""
@@ -187,6 +221,9 @@ def source_sequence(draft, selection, selected, clauses, manual, ask, *, protect
     if protected:
         blocks = resolve_blocks(draft.dialogue, blocks, clauses, ask)
     if routes:
+        if protected:
+            blocks[0] = review_terminal_action(draft.dialogue, blocks[0],
+                {name: labels[name] for name in portable}, clauses, ask)
         pin_record_layout(coverage, blocks[0], routes, policies)
         table = prepare_records(draft, coverage, ask)
         if table is None:

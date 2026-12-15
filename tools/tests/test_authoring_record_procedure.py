@@ -264,6 +264,62 @@ class RecordProcedureTests(unittest.TestCase):
                 self.assertIsNone(result)
                 self.assertEqual({}, shared)
 
+    def test_a_valid_literal_from_the_wrong_endpoint_is_corrected_before_table_review(self):
+        from record_inputs import source_rows
+        relation = {"source": "cedar-18", "destination": "elm-48", "stated": True}
+        for order in (["path-9", "path-2"], ["path-2", "path-9"]):
+            for role in ("source", "destination"):
+                d = dialogue(f"Process {order[0]} and {order[1]} independently. Both move cedar-18 into elm-48. "
+                             f"Inspect the {role} pool. The service https://survey.example.test accepts "
+                             "GET /trails/{trail}/pools/{pool}.")
+                draft, selection = catalog_draft(d), RequestedOperations(d)
+                selection.route_coverage.read({"route1": "for each record"})
+                wrong = "destination" if role == "source" else "source"
+                rows = [{"trail": name, "pool": relation[wrong]} for name in order]
+                expected = [{"trail": name, "pool": relation[role]} for name in order]
+                replies = [{"rows": rows}, {"c2": [relation[role]]}, relation,
+                           {"records": ["record1", "record2"]}, {"role": role}]
+                for verdict in ("exact", "wrong or missing data"):
+                    shared = {}
+                    ask = Mock(side_effect=[*replies, {"table": verdict}])
+                    result = source_rows(draft, selection.routes, shared, ask)
+                    self.assertNotIn('"pool":', ask.call_args_list[3].args[0][-1]["content"])
+                    if verdict == "exact":
+                        self.assertEqual(expected, result[1])
+                        self.assertEqual({"pool": relation[role]}, shared)
+                    else:
+                        self.assertIsNone(result)
+                        self.assertEqual({}, shared)
+
+    def test_record_order_uses_the_common_outline_and_does_not_invent_steps(self):
+        for invalid in ("unresolved", "unavailable", {"operation": "route1"}):
+            packet = dict(self.layout, ordinary=[invalid, *self.layout["ordinary"][1:]])
+            model = Mock(return_value=packet)
+            self.assertIsNone(self.compile(model))
+            self.assertEqual("source sequence", model.call_args.args[-1])
+            self.assertEqual(1, model.call_count)
+
+    def test_terminal_scope_requires_evidence_and_never_duplicates_a_route(self):
+        from source_outline import Block, Step
+        from source_sequence import review_terminal_action
+        d = self.draft.dialogue
+        clauses = ClauseSelection(d).clauses
+        work, end = Step("route1", None), Step("DELIVER", None)
+        block = Block((work,), (end,), "recover")
+        def verify(when, source="c3", original=block):
+            ask = Mock(return_value={"when": when, "clause": source})
+            return review_terminal_action(d, original, {"DELIVER": "Report status"}, clauses, ask)
+        both = verify("after either outcome")
+        self.assertEqual((work, Step("DELIVER", "c3")), both.ordinary)
+        self.assertEqual((end,), both.handlers)
+        self.assertEqual("recover", both.disposition)
+        self.assertEqual(both, verify("invalid", original=both))
+        self.assertEqual(block, verify("failure only"))
+        for when, source in (("after either outcome", "none"), ("after either outcome", "c7"),
+                             ("success only", "c3"), ("invented", "c3")):
+            with self.assertRaises(ValueError):
+                verify(when, source)
+
     def test_missing_route_swapped_records_or_fabricated_cells_cannot_be_authorized(self):
         for replies in ([{**self.layout, "ordinary": self.layout["ordinary"][1:]}],
                         [self.layout, *self.outcome, {"rows": self.rows}, {"table": "wrong or missing data"}],

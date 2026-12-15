@@ -91,6 +91,22 @@ class ControlReviewTests(unittest.TestCase):
             self.assertIsNone(handler_outcome({"c1": sentence}, {"c1"}))
         self.assertIsNone(handler_outcome({"c1": "Record an unrelated result and continue."}))
 
+    def test_handler_entry_is_distinct_from_a_condition_on_continuation(self):
+        examples = (
+            ("Only if all requests fail, record the error and propagate the failure.", "propagate"),
+            ("When the lookup fails, report it and recover.", "recover"),
+            ("Jen když všechny pokusy selžou, oznam chybu a pokračuj.", "recover"),
+            ("Nur falls alle Zugriffe fehlschlagen, protokolliere dies und gib den Fehler weiter.", "propagate"),
+        )
+        for text, expected in examples:
+            with self.subTest(text=text):
+                self.assertEqual(handler_outcome({"c1": text}), expected)
+        for text in ("Only if all requests fail, if the operator allows it, continue.",
+                     "Only if the requests never fail, archive and recover.",
+                     "Jen když všechny pokusy selžou, pokud je čas, pokračuj.",
+                     "Nur falls alle Zugriffe fehlschlagen, wenn freigegeben, fahre fort."):
+            self.assertIsNone(handler_outcome({"c1": text}, {"c1"}), text)
+
     def test_continuation_needs_a_real_clause_outside_other_handlers(self):
         import json
         rows = [("Inspect R.", "Log a problem in R. Do not continue."),

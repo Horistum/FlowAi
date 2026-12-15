@@ -28,6 +28,10 @@ Two public live cases demonstrated the difference between selecting valid operat
 
 A separate experiment reversed two retry procedures and changed their resource names, recipients and outcomes. One expected state moved to a different optional input. When two occurrences of the same portable operation assign a repeated literal to competing fields, the provider can now compare their source instructions and the installed contract before the final field review. It can only reassign an existing value within the same operation. Required inputs, identities, explicit assignments and ambiguous source matches are excluded.
 
+The live portfolio also exposed a distinction between the condition that enters a handler and an additional predicate on continuation. The parser now isolates the leading failure condition before classifying the handler's terminal instruction. A second condition still requires its own control region. The original public case passed four compiled-plan simulations after this correction.
+
+Reversing two records exposed an order-dependent fallback and a source/destination substitution that survived an initial table review. Repeated procedures now use the common operation outline. For repeated literal operands, the reader checks a relevant directional relationship independently of the proposed value and verifies its scope over the affected records. A reviewed value is pinned only after the resulting table passes the existing identity and association checks.
+
 ## Verification
 
 - Run `python3 -m unittest discover -s tools/tests -p 'test_path_sensitive_operations.py'` to exercise generated nested inventories, sorted JSON round trips, unavailable values, invalid controls and private review preflight. The 50 generated cases vary installed names, scope positions, retry policies, failure disposition and selected earlier producers.
