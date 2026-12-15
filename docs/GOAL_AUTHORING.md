@@ -263,6 +263,22 @@ The default local profile receives the public control structure and fills the op
 
 A result can flow into a later operation in the same arm or a descendant arm. An unconditional read before a branch can supply either arm. A result from the true arm cannot supply the false arm, a handler cannot assume the protected operation completed, and a value cannot escape a retry or branch without explicit join semantics. Operator declarations that violate these rules stop before model dispatch. Changing the identifiers or field types of the installed module cannot waive this check.
 
+Name related arguments together, for example `method=POST path=/first`, followed by `method=GET path=/second`. The host checks complete groups in source order. Repeated groups must retain their multiplicity. A path swap between the two calls fails even if the two methods and two paths are individually present. The same check applies when resuming an earlier capture. Use separate clauses for different operations and quote values containing spaces.
+
+The host reserves space for the provider envelope, nested controls and argument values before dispatch. With scalar arguments, up to 28 nested Boolean decisions fit the 64-level JSON limit. Indexed arms and nested data consume more space. Input names take precedence over generated identifiers. If an input is named `step_1`, the provider allocates a different result name and uses it consistently for direct references and prerequisites. A scheduled or event-triggered workflow cannot satisfy an ordinary operation scope.
+
+### Using an explicit Boolean condition in text
+
+The composed catalog profile also accepts a named Boolean decision in English, Czech or German without a scope file. For example, try a read-only request against a catalog offering a method and a relative path.
+
+```bash
+flow-author plan 'If ready is true, read /north up to four times, seven seconds apart. Otherwise read /south. On failure read /log and propagate the failure.' --config provider.json --out readings
+```
+
+For other installed actions, use their declared names and public input names, for example `inventory.observe resource=hall`. A single required field also accepts a single simple literal. The catalog determines eligible bindings. The model selects among those bindings and cannot insert an extra operation. Use `then` between actions in an arm. Give each retry its own total attempt count and interval. A failure instruction must specify whether to continue or propagate the failure. An explicit false condition needs both alternatives.
+
+This reader covers one named decision, optional local retries and one enclosing handler. More complex nesting, quoted argument groups and cross-operation output references can be declared with a scope file. A successful draft still needs separate review and does not authorize execution.
+
 ### Reviewing a workload destination
 
 To review a Helm workload on an existing cluster, start with the actual release and destination:

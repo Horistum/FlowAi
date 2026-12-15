@@ -4,6 +4,7 @@ import json
 
 from operations_profile import record
 from source_retry import only_retry_policy
+from source_control_review import handler_outcome
 
 
 @dataclass(frozen=True)
@@ -174,5 +175,9 @@ def read_blocks(draft, clauses, ordinary, labels, protected, policies, repeated,
         disposition = packet.get("afterHandling")
         if not body or protected and (not handlers or disposition not in ("recover", "propagate")):
             return None
+        if protected:
+            # Multiple handlers need separate evidence. Never copy a terminal policy across regions.
+            owned = {step.clause: clauses[step.clause] for step in handlers if step.clause}
+            disposition = handler_outcome(clauses if len(packets) == 1 else owned) or disposition
         blocks.append(Block(body, handlers, disposition))
     return blocks

@@ -142,6 +142,12 @@ class ControlInventoryTests(unittest.TestCase):
         def mismatch():
             return infrastructure.candidate_mismatch(scope, dict(workflows=[dict(canonicalPlan=plan)]))
         self.assertIsNone(mismatch())
+        plan["triggers"] = [dict(type="MANUAL")]
+        self.assertIsNone(mismatch())
+        for extra in (dict(type="SCHEDULE"), dict(type="EVENT"), dict(type="unknown"), {}, None):
+            plan["triggers"] = [dict(type="MANUAL"), extra]
+            self.assertIn("trigger", mismatch())
+        del plan["triggers"]
         for override in (dict(type="text"), dict(required=False), dict(defaultExpression="true")):
             plan["inputs"][0].update(override)
             self.assertIsNotNone(mismatch())
@@ -153,6 +159,113 @@ class ControlInventoryTests(unittest.TestCase):
         second["inputs"]["ready"] = "result1.ok"
         plan["dependencyRelations"] = [dict(sourceNodeId="1", targetNodeId="2", kind="VALUE", resolution="RESOLVED", channel="result1")]
         self.assertIn("every path", mismatch())
+
+    def test_recursive_topologies_preserve_ancestry_and_result_identity(self):
+        """Generate the expected control tree separately from the flattened scope protocol."""
+        rng = random.Random(78342)
+        shapes = set()
+        for trial in range(72):
+            implementation = f"meter{rng.getrandbits(30)}"
+            self.source["implementation"] = implementation
+            self.binding["uses"] = implementation + ".read"
+            rows, conditions, edges = [], [], []
+
+            def generate(path, depth, *, in_retry=False):
+                nodes = []
+                for index in range(1, rng.randint(1, 3) + 1):
+                    kinds = ["leaf", "leaf", "condition"]
+                    if not in_retry:
+                        kinds += ["try", "retry"]
+                    kind = "leaf" if not depth else rng.choice(kinds)
+                    if not path and index == 1:
+                        kind = "condition"
+                    if kind == "leaf":
+                        # Only earlier entries on this actual path may provide data.
+                        sources = [i for i, row in enumerate(rows, 1)
+                                   if path[:len(row["regionPath"])] == row["regionPath"]]
+                        earlier = rng.choice(sources) if sources else None
+                        entry = self.step(*path, source=earlier)
+                        entry["uses"] = self.binding["uses"]
+                        if earlier:
+                            edges.append((earlier, len(rows) + 1))
+                        rows.append(entry)
+                        nodes.append(len(rows))
+                        continue
+                    control = dict(kind=kind, node=index)
+
+                    def descend(arm):
+                        return generate([*path, dict(control, arm=arm)], depth - 1,
+                                        in_retry=in_retry or kind == "retry")
+
+                    if kind == "condition":
+                        name = ("step_1", "step_1_1", "system_s1", "region1")[len(conditions)] if len(conditions) < 4 else f"p{len(conditions)}"
+                        conditions.append(name)
+                        control.update(condition=name)
+                        nodes.append(("branch", "ref:" + name, descend("then"), descend("otherwise")))
+                    elif kind == "try":
+                        propagate = rng.choice([True, False])
+                        control.update(propagate=propagate)
+                        nodes.append(("attempt", "propagate" if propagate else "recover", descend("body"), descend("errorHandler")))
+                    else:
+                        count, delay = rng.randint(2, 100), rng.randint(0, 3600)
+                        control.update(max=count, delay=f"{delay}s", backoff="fixed")
+                        nodes.append(("retry", (count, delay), descend("body")))
+                return nodes
+
+            expected = generate([], rng.randint(2, 4))
+            scope = self.review(rows)["scope"]
+            scope["controlLayout"] = scope_regions.control_layout(scope["operations"])
+            data = dict(self.inventory, infrastructureScope=scope, userAnswers=[], compilerFeedback={}, previousResponse={},
+                        request=dict(mode="DRAFT", userText="Observe.", context={}))
+            reader = SourceOperationDialogue({"input": data, "output_schema": {"oneOf": [
+                {"properties": {"kind": {"const": "clarify"}}}]}})
+            selected = {slot: dict(uses=self.binding["uses"], systemType="sensor")
+                        for slot in reader.schema()["required"]}
+            intent = reader.reply(selected)["normalizedIntent"]
+            leaves, shape, controls = [], [], []
+
+            def observe(group):
+                result = []
+                for node in group:
+                    kind = node["kind"]
+                    shape.append(kind)
+                    if kind != "operation":
+                        controls.append(node["id"].replace("-", "_"))
+                    if kind == "operation":
+                        leaves.append(node)
+                        result.append(len(leaves))
+                    elif kind == "branch":
+                        result.append((kind, node["when"], observe(node["then"]), observe(node["otherwise"])))
+                    elif kind == "attempt":
+                        result.append((kind, node["disposition"], observe(node["body"]), observe(node["onFailure"])))
+                    else:
+                        result.append((kind, (node["maxAttempts"], node["delaySeconds"]), observe(node["body"])))
+                shape.append("end")
+                return result
+
+            self.assertEqual(expected, observe(intent["workflows"][0]["body"]), trial)
+            shapes.add(tuple(shape))
+            symbols = [node["id"].replace("-", "_") for node in leaves]
+            systems = [row["name"].replace("-", "_") for row in intent["systems"]]
+            names = symbols + conditions + systems + controls
+            self.assertEqual(len(set(names)), len(names))
+            for source, target in edges:
+                self.assertIn(leaves[source-1]["id"], leaves[target-1]["requires"])
+                self.assertEqual(leaves[target-1]["params"]["ready"], f"ref:{symbols[source-1]}.ok")
+            # Move one producer to the opposite arm. Its earlier ordinal must not authorize it.
+            other = next(row for row in rows if row["regionPath"][0]["arm"] == "otherwise")
+            other.update(inputs={}, valueFrom={"ready": dict(step=1, output="ok")})
+            with self.assertRaisesRegex(HostError, "every path"):
+                self.review(rows)
+        self.assertGreater(len(shapes), 50)
+
+    def test_wire_depth_includes_the_envelope_and_the_deepest_value(self):
+        path = [dict(self.true, condition=f"p{index}") for index in range(28)]
+        self.assertEqual(self.review([self.step(*path)])["status"], infrastructure.READY)
+        for row in (self.step(*path, self.true), dict(self.step(*path), inputs={"arg": [1]}),
+                    dict(self.step(*path), inputs=None)):
+            with self.assertRaises(HostError):
+                scope_regions.control_layout([row], partial=True)
 
     def test_confirmed_criteria_are_versioned_and_keep_independent_provenance(self):
         quotes = ["Pokud ano, ověř. ", "Jinak vyčkej."]

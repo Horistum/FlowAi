@@ -46,6 +46,22 @@ def covers(producer, consumer):
     return consumer.get("regionPath", [])[:len(path)] == path
 
 
+def _check_envelope(operation, path):
+    """Include both the enclosing controls and the deepest nested literal in the host wire budget."""
+    # result / normalizedIntent / workflows / [0] / body / [i] / params / system
+    depth = 8 + 2 * len(path) + 2 * sum(part["arm"] in ("branches", "cases") for part in path)
+    require(depth <= MAX_JSON_DEPTH, "The scoped workflow exceeds the JSON nesting limit before dispatch")
+    values = operation.get("parameters", operation.get("inputs", {}))
+    require(isinstance(values, dict), "Operation arguments must be a JSON object")
+    pending = [(value, depth) for value in values.values()]
+    while pending:
+        value, level = pending.pop()
+        require(level <= MAX_JSON_DEPTH, "An operation argument exceeds the JSON nesting limit before dispatch")
+        if isinstance(value, (list, dict)):
+            children = value.values() if isinstance(value, dict) else value
+            pending.extend((child, level + 1) for child in children)
+
+
 def control_layout(operations, *, partial=False):
     """Consume paths in canonical order. Return a public Intent skeleton with one-based operation slots.
 
@@ -53,10 +69,11 @@ def control_layout(operations, *, partial=False):
     must have all mandatory arms. Wider canonical controls stay on the full profile.
     """
     paths = [op.get("regionPath", []) for op in operations]
+    for op, path in zip(operations, paths):
+        validate_path(path)
+        _check_envelope(op, path)
     if not any(paths):
         return None
-    for path in paths:
-        validate_path(path)
     cursor = controls = 0
     predicates = {}
     supported = True

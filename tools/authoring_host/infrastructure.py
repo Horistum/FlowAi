@@ -14,7 +14,7 @@ V6_TARGETS = ("jenkins", "github-actions", "tekton")
 RESOURCE = re.compile(r"(?:[a-z0-9][a-z0-9._/-]{0,127} )?[a-z0-9/][a-z0-9_./:@-]{0,255}", re.I)
 # Opaque literals survive translation of the surrounding prose. Their correct field still
 # comes from the installed action and the operator, never from a guessed language synonym.
-SOURCE_OPERAND = re.compile(r"`([^`\n]{1,256})`|(?<![\w./:-])((?:[A-Za-z][A-Za-z0-9+.-]*://|/|[\w.-]+/)[^\s,;!?\x22\x27`<>()[\]{}]+)")
+SOURCE_OPERAND = re.compile(r"`([^`\n]{1,256})`|(?<![\w./:-])((?:[A-Za-z][A-Za-z0-9+.-]*://|/|[\w.-]+/)[^\s,;\x22\x27`<>()[\]{}]+)")
 KINDS = {str: "text", int: "number", float: "number", bool: "boolean", dict: "map", list: "list", type(None): "null"}
 
 
@@ -105,29 +105,89 @@ def read_declarations(path):
 
 
 def source_operands(prose):
-    return list(dict.fromkeys(quote or token.rstrip(".") for quote, token in SOURCE_OPERAND.findall(prose)))
+    return list(dict.fromkeys(quote or token.rstrip(".!?") for quote, token in SOURCE_OPERAND.findall(prose)))
+
+
+# Capture a whole value before scanning for another label. In particular a query
+# string inside a URL and fields inside quoted strings are not new assignments.
+VALUE = r"""(?:`[^`\n]+`|"[^"\n]+"|'[^'\n]+'|[^\s,;()\[\]{}<>"`']+)"""
+ASSIGNMENT = re.compile(r"(?<![\w./?&:-])(?P<field>[A-Za-z_][A-Za-z_0-9]*)\s*[:=]\s*(?P<value>" + VALUE + ")")
+CLAUSE_BREAK = re.compile(r"[.;!?\n。！？]|(?:^|\W)(?:then|otherwise|else|potom|pak|jinak|dann|sonst)\b", re.I)
 
 
 def retain_named_fields(source, bindings, prose):
+    """Keep both the inventory for interactive questions and the ordered occurrences for review."""
     if "operandEvidence" not in source:
         return
-    # Use field names from the active declaration. Only retain explicit assignments
-    # (namespace=audit) or complete short phrases (namespace audit, chart ./chart).
-    fields = {field for binding in bindings if binding["uses"].partition(".")[0].casefold() == source["implementation"].casefold()
-              for field in binding["inputs"] if field not in binding["sensitiveInputs"]}
-    evidence = {}
-    for field in fields:
-        label = re.escape(field)
-        token = r"([`][^`\n]+[`]|[\w/./:@-]+)"
-        pattern = rf"(?<![\w/.-]){label}(?:\s*[:=]\s*{token}|\s+{token}(?=\s*(?:[,;.!?]|$)|\s+(?:and|using|with)\b))"
-        matches = []
-        for assignment, phrase in re.findall(pattern, prose, flags=re.IGNORECASE):
-            value = assignment or phrase
-            matches.append(value[1:-1] if value.startswith("`") else value.rstrip("."))
-        if matches:
-            evidence[field] = list(dict.fromkeys(matches))
+    local, spelling = set(), {}
+    for binding in bindings:
+        for field in binding["inputs"]:
+            if field in binding["sensitiveInputs"]:
+                continue
+            spelling.setdefault(field.casefold(), set()).add(field)
+            if binding["uses"].partition(".")[0].casefold() == source["implementation"].casefold():
+                local.add(field)
+    # Only the requested module can supply implicit short phrases such as 'namespace audit'.
+    # Later actions may name inputs from different installed modules explicitly.
+    mentions = []
+    for match in ASSIGNMENT.finditer(prose):
+        label = match["field"]
+        choices = spelling.get(label.casefold())
+        if not choices:
+            continue
+        require(label in choices or len(choices) == 1, "Use the exact spelling of an ambiguous input name")
+        field = label if label in choices else next(iter(choices))
+        mentions.append((match.start(), match.end(), field, match["value"]))
+    for field in local:
+        pattern = (rf"(?<![\w/.-]){re.escape(field)}\s+({VALUE})"
+                   r"(?=\s*(?:[,;.!?]|$)|\s+(?:and|using|with|then|otherwise)\b)")
+        for match in re.finditer(pattern, prose, re.I):
+            mentions.append((match.start(), match.end(), field, match[1]))
+    evidence, rows, end = {}, [], 0
+    for start, stop, field, token in sorted(mentions):
+        if start < end:
+            continue
+        quoted = token[0] in ('"', "'", "`")
+        value = token[1:-1] if quoted else token.rstrip(".!?")
+        if not value:
+            continue
+        if not rows or field in rows[-1] or CLAUSE_BREAK.search(prose[end:start]):
+            rows.append({})
+        rows[-1][field] = value
+        end = stop if quoted else stop - (len(token) - len(value))
+        if field in local:
+            evidence.setdefault(field, {})[value] = None
     if evidence:
-        source["fieldEvidence"] = evidence
+        source["fieldEvidence"] = {key: list(values) for key, values in evidence.items()}
+    if rows:
+        source["operandRows"] = rows
+
+
+def _ordered_operands(rows, steps):
+    """Consume whole source rows in order. Repeated signatures also fix their multiplicity."""
+    counts = {}
+    for row in rows:
+        fields = frozenset(row)
+        counts[fields] = counts.get(fields, 0) + 1
+    for fields, count in counts.items():
+        if count > 1:
+            supplied = sum(fields <= step["parameters"].keys() for step in steps)
+            expected = sum(fields <= row.keys() for row in rows)
+            if supplied != expected:
+                return False
+    remaining = iter(steps)
+    for row in rows:
+        for step in remaining:
+            params = step["parameters"]
+            if all(key in params and _spelling(params[key]) == value for key, value in row.items()):
+                break
+        else:
+            return False
+    return True
+
+
+def _spelling(value):
+    return str(value).lower() if type(value) is bool else str(value)
 
 
 def _missing_named(evidence, steps):
@@ -136,8 +196,7 @@ def _missing_named(evidence, steps):
         for field, value in step["parameters"].items():
             if type(value) not in (str, int, float, bool):
                 continue
-            spelling = str(value).lower() if type(value) is bool else str(value)
-            actual.setdefault(field, set()).add(spelling)
+            actual.setdefault(field, set()).add(_spelling(value))
     return {field: values for field, values in evidence.items() if not set(values) <= actual.get(field, set())}
 
 
@@ -483,6 +542,7 @@ def validate_declarations(source, contracts):
 
 def assess(source, contracts, answers):
     source = dict(source)
+    rows = source.pop("operandRows", [])
     following = source.pop("following", []) or []
     declarations = source.pop("declarations", None)
     bindings = {row["uses"]: row for row in contracts["moduleBindings"]}
@@ -517,7 +577,12 @@ def assess(source, contracts, answers):
                         "The first action must belong to the requested implementation")
             declarations.append(item)
     if not declarations and not following:
-        return _assess_one(source, contracts, answers)
+        review = _assess_one(source, contracts, answers)
+        if review["status"] == READY:
+            scope_regions.control_layout([review["scope"]])
+            if rows and not _ordered_operands(rows, [review["scope"]]):
+                review.update(status=BLOCKED, reason="Named input groups do not match the selected operation.")
+        return review
     if declarations:
         scope_regions.control_layout(declarations)
     evidence = source.pop("operandEvidence", [])
@@ -579,7 +644,11 @@ def assess(source, contracts, answers):
         finished.append(review["scope"])
         chosen_target = finished[0]["orchestrationTarget"]
     require(pos == len(answers), "Unexpected extra decisions after the final operation")
+    scope_regions.control_layout(finished)
     result = {**finished[0], "operations": finished}
+    if rows and not _ordered_operands(rows, finished):
+        return dict(scope=result, status=BLOCKED, questions=[],
+                    reason="Preserve each group of named inputs on its own operation in source order.")
     if (_unbound(evidence, [step["parameters"] for step in finished], [step["cluster"] for step in finished]) or
             _missing_named(field_evidence, finished)):
         return dict(scope=result, status=BLOCKED, questions=[], reason="The declared operations omit a literal from the request.")
@@ -600,7 +669,12 @@ def candidate_mismatch(scope, plans):
 def match_candidate(scope, plans):
     """Return only the exact, ordered occurrences that passed all scope checks."""
     workflows = plans["workflows"]
-    nodes = workflows[0]["canonicalPlan"]["nodes"] if len(workflows) == 1 else []
+    if len(workflows) != 1:
+        return [], "The scope requires exactly one workflow."
+    triggers = workflows[0]["canonicalPlan"].get("triggers", [])
+    if not isinstance(triggers, list) or any(not isinstance(t, dict) or t.get("type") != "MANUAL" for t in triggers):
+        return [], "Automatic triggers require independent review outside the operation scope."
+    nodes = workflows[0]["canonicalPlan"]["nodes"]
     regions = ("then", "otherwise", "branches", "cases", "errorCase", "defaultSteps", "body", "errorHandler")
     operations = scope.get("operations", [scope])
     structured = any(operation.get("regionPath") for operation in operations)

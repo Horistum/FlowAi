@@ -481,40 +481,14 @@ class OperationDialogue:
         return {"normalizedIntent": {"intentVersion": "2.0", "kind": "FlowIntentDocument", "name": "goal", "description": summary,
                                      **({"systems": systems} if systems else {}),
                                      "workflows": [{"name": "goal", "kind": "CUSTOM", "steps": steps}]},
-                "report": {"mode": "DRAFT", "classification": {"type": "operation-graph", "confidence": 0},
-                           "confidence": {k: 0 for k in ("overall", "intentType", "entities", "dependencies", "safety")},
-                           "explanation": ["The model selected catalog operations, supplied literals and dependency edges. "
-                                           "The local profile supplies the proposal envelope. Confidence is unmeasured."]}}
+                "report": operation_report()}
 
 
-def structured_intent(intent, layout):
-    """Fill reviewed operation slots in order. Only the installed compiler can accept the resulting Intent."""
-    workflow, = intent["workflows"]
-    steps = workflow.pop("steps")
-    next_slot = 1
-
-    def fill(items):
-        nonlocal next_slot
-        result = []
-        for item in items:
-            if type(item) is int:
-                if item != next_slot or item > len(steps):
-                    raise ValueError("Invalid reviewed operation position")
-                result.append(dict(steps[item - 1], kind="operation"))
-                next_slot += 1
-            else:
-                # JSON object order is immaterial. The host serializes "otherwise" before "then".
-                control = dict(item)
-                for arm in ("then", "otherwise", "body", "onFailure"):
-                    if arm in control:
-                        control[arm] = fill(control[arm])
-                result.append(control)
-        return result
-
-    workflow["body"] = fill(layout["body"])
-    if next_slot != len(steps) + 1:
-        raise ValueError("Incomplete reviewed operation inventory")
-    intent.update(intentVersion="3.1", inputs=layout["inputs"])
+def operation_report():
+    return {"mode": "DRAFT", "classification": {"type": "operation-graph", "confidence": 0},
+            "confidence": {k: 0 for k in ("overall", "intentType", "entities", "dependencies", "safety")},
+            "explanation": ["The model selected catalog operations, supplied literals and dependency edges. "
+                            "The local profile supplies the proposal envelope. Confidence is unmeasured."]}
 
 
 class SourceOperationDialogue(OperationDialogue):
@@ -545,6 +519,7 @@ class SourceOperationDialogue(OperationDialogue):
         if "infrastructureScope" in self.inputs:
             # reply() constructs these inputs solely from retained, checked operator decisions.
             if "valueFrom" in ref:
+                # The legacy flat Intent 2.0 format has fixed step names and no workflow inputs.
                 edge = ref["valueFrom"]
                 return f"ref:step_{edge['step']}.{edge['output']}"
             return self.validate_value(choice, key, literal_value(ref["quote"]))
@@ -585,6 +560,9 @@ class SourceOperationDialogue(OperationDialogue):
         selections = result if self.sequence else {"step1": result}
         if not isinstance(selections, dict) or selections.keys() != self.steps.keys():
             raise ValueError("Expected one implementation selection per source operation")
+        if self.layout:
+            from operation_graph import Call, bound_program, declared_program
+            self.choices = {}
         steps = []
         for key, (operation, choices) in self.steps.items():
             selection = selections[key]
@@ -595,22 +573,21 @@ class SourceOperationDialogue(OperationDialogue):
                 raise ValueError("Unknown implementation selection for the source operation")
             params = {name: {"quote": value} for name, value in operation["parameters"].items()}
             references = operation.get("valueFrom", {})
-            params.update({field: {"valueFrom": source} for field, source in references.items()})
-            after = {source["step"] for source in references.values()}
-            if steps:
-                index = len(steps)
-                if self.layout:
-                    rows = self.inputs["infrastructureScope"]["operations"]
-                    same_arm = rows[index - 1].get("regionPath", []) == rows[index].get("regionPath", [])
-                else:
-                    same_arm = True
-                if same_arm:
-                    after.add(index)
-            after = sorted(after)
-            steps.append({**choice.selector, "params": params, "after": after})
-        reply = super().reply({"summary": self.inputs["request"]["userText"], "questions": [], "steps": steps})
-        if self.layout and "normalizedIntent" in reply:
-            structured_intent(reply["normalizedIntent"], self.layout)
+            if self.layout:
+                self.choices[key] = choice
+                params.update({field: {"from": f"s{ref['step']}.{ref['output']}"} for field, ref in references.items()})
+                steps.append(Call(key, arguments=params))
+            else:
+                params.update({field: {"valueFrom": source} for field, source in references.items()})
+                after = sorted({len(steps), *(source["step"] for source in references.values())}) if steps else []
+                steps.append({**choice.selector, "params": params, "after": after})
+        if self.layout:
+            program = declared_program(self.layout, steps)
+            reply = bound_program(self, program, self.layout["inputs"])
+            reply["normalizedIntent"]["description"] = self.inputs["request"]["userText"]
+            reply["report"] = operation_report()
+        else:
+            reply = super().reply({"summary": self.inputs["request"]["userText"], "questions": [], "steps": steps})
         if "report" in reply:
             reply["report"]["explanation"] = ["The captured source and operator decisions supplied the operations, literal arguments and order. "
                                               "The model selected the module action and system type for each operation."]

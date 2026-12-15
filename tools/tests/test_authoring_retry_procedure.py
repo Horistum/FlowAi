@@ -34,6 +34,8 @@ class RetryProcedureTests(unittest.TestCase):
                                False, full, protected=True, policies=self.draft.source_retries)
 
     def test_handler_missing_from_first_inventory_requires_its_own_source_evidence(self):
+        # A local recovery instruction must survive a contradictory model selection.
+        self.regions["blocks"][1]["afterHandling"] = "propagate"
         model = Mock(side_effect=[self.regions, {"handler": self.clauses["c2"]}, {"action": "DELIVER"},
                                   {"handler": self.clauses["c4"]}, {"action": "DELIVER"},
                                   {"resource": "north-8"}, {"destination": "amber", "content": None},

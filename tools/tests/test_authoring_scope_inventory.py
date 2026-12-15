@@ -180,6 +180,48 @@ class ScopedSequenceTests(unittest.TestCase):
         with self.assertRaisesRegex(scope.HostError, "preceding producer"):
             get()
 
+    def test_explicit_assignments_remain_ordered_tuples_across_modules(self):
+        def review(prose, operations):
+            source = scope.capture(dict(self.source, clusterRole="runner", clusterState="existing"),
+                                   None, None, ["jenkins"], operations, prose)
+            scope.retain_named_fields(source, self.contracts["moduleBindings"], prose)
+            return self.review(source)["status"]
+
+        clauses = ['url="https://lab.invalid/v2?a=1&branch=test" branch=main',
+                   'chart=./rain namespace="East Gate"', 'branch=frost url=https://lab.invalid/a']
+        steps = [dict(self.declarations[0], inputs=dict(url="https://lab.invalid/v2?a=1&branch=test", branch="main")),
+                 dict(self.declarations[1], inputs=dict(chart="./rain", namespace="East Gate")),
+                 dict(self.declarations[0], inputs=dict(branch="frost", url="https://lab.invalid/a"))]
+        for separator in [". ", "; ", " then ", " potom ", " dann ", "\n"]:
+            original = separator.join(clauses)
+            self.assertEqual(review(original, steps), scope.READY)
+            for crossed in ([steps[2], steps[1], steps[0]], [steps[0], steps[2], steps[1]]):
+                self.assertEqual(review(original, crossed), scope.BLOCKED)
+            self.assertEqual(review(original + separator + clauses[-1], steps), scope.BLOCKED)
+            self.assertEqual(review(original, steps + [steps[-1]]), scope.BLOCKED)
+            self.assertEqual(review(original + separator + clauses[-1], steps + [steps[-1]]), scope.READY)
+            for field in ("branch", "url"):
+                mutant = copy.deepcopy(steps)
+                first, last = mutant[0]["inputs"], mutant[-1]["inputs"]
+                first[field], last[field] = last[field], first[field]
+                self.assertEqual(review(original, mutant), scope.BLOCKED)
+
+    def test_order_is_rebuilt_from_the_original_request_for_legacy_scope_files(self):
+        prose = "url=/a branch=blue. Then url=/b branch=green."
+        rows = [dict(self.declarations[0], inputs=dict(url="/a", branch="green")),
+                dict(self.declarations[0], inputs=dict(url="/b", branch="blue"))]
+        source = scope.capture(dict(self.source, clusterRole="runner", clusterState="existing"),
+                               None, None, ["jenkins"], rows, prose)
+        # A saved column-only capture can satisfy every individual field with the wrong pair.
+        source["fieldEvidence"] = dict(url=["/a", "/b"], branch=["blue", "green"])
+        self.assertEqual(self.review(source)["status"], scope.READY)
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            (root / "request.json").write_bytes(canonical(dict(userText=prose)))
+            (root / "contracts.json").write_bytes(canonical(dict(self.contracts, infrastructureGoal=source)))
+            result = session._scope_review(root, {"files": {}})
+            self.assertEqual(result["status"], scope.BLOCKED)
+
     def test_named_optional_field_must_be_bound_even_without_path_punctuation(self):
         prose = "Install our chart in namespace audit."
         source = scope.capture({**self.source, "implementation": "helm"}, None, None, ["jenkins"], original_prose=prose)

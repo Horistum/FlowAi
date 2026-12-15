@@ -9,6 +9,17 @@ from urllib.parse import urlsplit
 from record_integrity import reconcile_records
 
 
+def relative_request(verb, resource, fields):
+    """Interpret a single relative request only for a compatible installed method/path signature."""
+    if not {"method", "path"} <= fields.keys() or not re.fullmatch(r"/(?!/)[\w./~%-]+", resource):
+        return None
+    methods = {"read": "GET", "načti": "GET", "přečti": "GET", "lies": "GET"}
+    method = methods.get(verb.casefold(), verb.upper())
+    if method in {"GET", "HEAD", "POST", "PUT", "DELETE", "PATCH"}:
+        return {"method": method, "path": resource}
+    return None
+
+
 @dataclass(frozen=True)
 class SourceRequest:
     binding: str

@@ -40,6 +40,37 @@ def operations(group):
             for item in walk(group) if item["kind"] == "operation"]
 
 
+# Only an explicit, affirmative terminal instruction can settle a failure outcome.
+OUTCOME = re.compile(
+    r"(?:^|[.,;]\s*|\s+(?:and|a|und)\s+)"
+    r"(?:(?P<propagate>(?:propagate|rethrow) (?:(?:the|this) )?(?:original )?(?:failure|error)|"
+    r"(?:keep|leave|mark) (?:the )?(?:overall )?(?:run|workflow|job|result) (?:as )?failed|"
+    r"fail (?:the )?(?:run|workflow|job)|"
+    r"(?:chybu předej dál|předej chybu dál|ukonči běh chybou)|(?:gib den fehler weiter|wirf den fehler erneut))|"
+    r"(?P<recover>recover|continue(?: after handling| (?:with|to) the next (?:record|item))?|"
+    r"pokračuj(?: dalším záznamem)?|fahre fort))\s*\.?\s*$", re.I)
+
+
+def explicit_outcome(text):
+    match = OUTCOME.search(text)
+    if match and not re.search(r"\b(?:if|unless|except|pokud|wenn|falls|nebo|or|oder|not|never|ne|nicht|kein\w*)\b",
+                               text[:match.start()], re.I):
+        return match.lastgroup
+    return None
+
+
+FAILURE = re.compile(r"\s*(?:on (?:error|failure|exhaustion)|after exhaustion|při chybě|po vyčerpání pokusů|"
+                     r"bei fehler(?:n)?)\b[,:]?\s*", re.I)
+
+
+def handler_outcome(clauses):
+    """Read affirmative outcomes only from the clauses owned by this handler."""
+    outcomes = {value for text in clauses.values() if FAILURE.match(text) and (value := explicit_outcome(text))}
+    if len(outcomes) > 1:
+        raise ValueError("A single handler cannot both continue and rethrow its failure.")
+    return next(iter(outcomes), None)
+
+
 def review_control_policy(proposal, draft, clauses, ask):
     nodes = [node for flow in proposal["normalizedIntent"]["workflows"] for node in walk(flow["body"])]
     retries = {node["id"]: node for node in nodes if node["kind"] == "retry"}
@@ -83,5 +114,6 @@ def review_control_policy(proposal, draft, clauses, ask):
         answer = ask(draft.dialogue.conversation(prompt, goal=goal), schema, 32 + 14 * len(failures), "failure outcome alignment")
         if not isinstance(answer, dict) or answer.keys() != failures.keys() or any(v not in meanings for v in answer.values()):
             raise ValueError("Invalid source outcome for a failure handler.")
+        terminal = handler_outcome(clauses) if len(failures) == 1 else None
         for key, outcome in answer.items():
-            failures[key]["disposition"] = "recover" if outcome == "continue after handling" else "propagate"
+            failures[key]["disposition"] = terminal or ("recover" if outcome == "continue after handling" else "propagate")

@@ -4,7 +4,8 @@ import re
 from dataclasses import replace
 
 from operations_profile import record
-from operation_graph import check_program, compile_operations
+from operation_graph import bound_program, check_program, compile_operations
+from source_guards import guarded_program
 from source_sequence import atomic_inventory, check_instruction_order, instruction_order, source_sequence
 from source_actions import failure_action_phrase
 from record_inputs import prepare_records
@@ -563,6 +564,17 @@ def catalog_completion(llm, payload, output_tokens):
     description = ""
     decoding = {}
     try:
+        guarded = guarded_program(dialogue, structured)
+        if guarded is not None:
+            program, inputs = guarded
+            proposal = bound_program(dialogue, program, inputs)
+            intent = proposal["normalizedIntent"]
+            check_program(program, intent["workflows"], None, dialogue, systems=intent["systems"])
+            response = complete_full_proposal(proposal, dialogue.inputs["request"])
+            response["report"]["explanation"] = [
+                "The source declared the input conditions and operations. The model selected installed bindings. "
+                "The compiler must check the complete proposal. Confidence is unmeasured."]
+            return response, usage, request_id
         selection = RequestedOperations(dialogue)
         review = SourceReview(dialogue)
         select_grammar = LlamaGrammar.from_json_schema(json.dumps(selection.schema()), verbose=False)
