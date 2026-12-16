@@ -11,6 +11,7 @@ from record_inputs import bind_record_call, prepare_records
 from source_outline import Block, read_blocks
 from source_control_review import resolve_outcomes
 from source_actions import requested_actions
+from source_identity import object_roles
 
 
 def single_occurrences(draft, labels, clauses, manual, ask):
@@ -336,24 +337,12 @@ def independent_commands(draft, selected, clauses, confirmed, ask):
     return tuple(Call(anchored[key], text) for key, text in clauses.items())
 
 
-def object_roles(draft, name):
-    """Use a catalog alias or a communication recipient for a bare named object."""
-    entry = draft.dialogue.capabilities[name]
-    roles = entry.get("authoringAliases", {})
-    choice = draft.choices[name]
-    if not roles and entry.get("category") == "communication" and "to" in choice.fields:
-        return {"to": []}
-    if not roles and len(choice.required) == 1 and entry.get("loweringStrategy") != "approval-gate":
-        return {choice.required[0]: []}
-    return roles
-
-
 def direct_operand(draft, name, instruction):
     """Recognize the narrow command form 'verb identifier' after source alignment."""
     choice = draft.choices.get(name)
     if choice is None or choice.selector.get("uses"):
         return None
-    primary = object_roles(draft, name)
+    primary = object_roles(draft.dialogue, name)
     if len(primary) != 1:
         return None
     field, = primary
@@ -377,7 +366,7 @@ def check_instruction_order(draft, intent, commands, ask):
         if node.get("uses"):
             continue
         entry = draft.dialogue.capabilities[cmd.label]
-        primary = object_roles(draft, cmd.label)
+        primary = object_roles(draft.dialogue, cmd.label)
         if len(primary) != 1:
             continue
         field, = primary

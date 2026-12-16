@@ -1,12 +1,13 @@
 """Bind omitted failure work to an exact source phrase and an installed action."""
-from operations_profile import GroundedArguments, record
+from operations_profile import GroundedArguments, clause_literal_schema, record
 
 
 def failure_action_phrase(dialogue, source, ask):
     prompt = ('What extra action or recovery does this sentence direct AFTER an operation fails? '
               'Copy its exact wording. A mere instruction to stop, propagate the failure, or skip later tasks '
               'needs no handler; return null in that case. The failed operation already ran.')
-    schema = record({'handler': {'oneOf': [{'type': 'null'}, {'type': 'string', 'minLength': 1}]}})
+    words = GroundedArguments({'request': {'userText': source, 'context': {}}, 'userAnswers': []})
+    schema = record({'handler': {'oneOf': [{'type': 'null'}, clause_literal_schema(words)]}})
     answer = ask(dialogue.conversation(prompt, goal=source), schema, 80, 'failure-only action evidence')
     if not isinstance(answer, dict) or answer.keys() != {'handler'}:
         raise ValueError('Invalid source action evidence.')

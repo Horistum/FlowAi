@@ -279,6 +279,12 @@ For other installed actions, use their declared names and public input names, fo
 
 This reader covers one named decision, optional local retries and one enclosing handler. More complex nesting, quoted argument groups and cross-operation output references can be declared with a scope file. A successful draft still needs separate review and does not authorize execution.
 
+### Keeping repeated operations separate
+
+For independent retries, give each operation its own object, limit and handler. Two operations can have identical limits and still need different recipients. The composed profile uses separate clause references for each occurrence. A shared handler or interleaved instructions need the full sequence reader.
+
+During a single provider request, a corrected sketch must preserve the objects already bound to the corresponding source occurrences. The check follows the position within the control structure and the catalog role, so changing generated step IDs cannot transfer a recipient between handlers. The same object may be named explicitly in several instructions. For an ambiguous reference across sentences, repeat the name or supply the inputs in the operator declaration.
+
 ### Reviewing continuation after failure
 
 The composed profile separates the operation order from the decision to continue after handling a failure. For example, a request to alert someone on failure does not by itself authorize continuing. State whether the original failure should propagate or processing should continue with the next item. When two handlers use the same action, give each handler its own instruction.

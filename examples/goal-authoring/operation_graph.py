@@ -8,6 +8,7 @@ from dataclasses import dataclass, replace
 from anchored_arguments import bind_anchored_arguments
 from staged_profile import OperationFields
 from source_actions import requested_actions
+from source_identity import occurrence_objects
 
 
 @dataclass(frozen=True)
@@ -188,10 +189,11 @@ def check_program(program, workflows, rows, dialogue, *, systems=()):
     row order for portable steps too, without relying on generated operation IDs.
     """
     if not program:
-        return
+        return {}
     if rows is None:
         rows = (None,)  # A non-iterated source outline is executed once.
     allocated = iter(systems)
+    aligned = []
 
     def check_group(expected, actual, row):
         if len(expected) != len(actual):
@@ -221,7 +223,9 @@ def check_program(program, workflows, rows, dialogue, *, systems=()):
             if (node.get("uses") != choice.selector.get("uses") or
                     node["capability"] != choice.selector["capability"]):
                 raise ValueError("Changed the selected source operation.")
-            if item.arguments is not None and item.system is None:
+            if item.arguments is None:
+                aligned.append((item, node))
+            elif item.system is None:
                 expected_inputs = {field: dialogue.argument_value(choice, field, substitute(value, row))
                                    for field, value in item.arguments.items()}
                 if choice.selector.get("uses") and systems:
@@ -240,3 +244,4 @@ def check_program(program, workflows, rows, dialogue, *, systems=()):
         check_group(program, body[offset:offset + len(program)], row)
     if next(allocated, None) is not None:
         raise ValueError("Unclaimed system in a source program.")
+    return occurrence_objects(dialogue, aligned)

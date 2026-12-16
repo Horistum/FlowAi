@@ -169,6 +169,26 @@ class GroundedArguments:
         raise ValueError("The generated argument does not reference a supplied literal.")
 
 
+def clause_literal_schema(arguments):
+    """Use exact source spans for a small clause, retaining open extraction for long or compound inputs."""
+    spans = set(arguments.atoms)
+    size = sum(len(span) for span in spans)
+    for sentence, starts, ends in arguments.spans:
+        if len(starts) * len(ends) > 512 or size > 8192:
+            return {"type": "string", "minLength": 1}
+        for start in starts:
+            for end in ends:
+                if end <= start:
+                    continue
+                span = sentence[start:end]
+                if span not in spans:
+                    spans.add(span)
+                    size += len(span)
+                    if size > 8192:
+                        return {"type": "string", "minLength": 1}
+    return {"enum": sorted(spans)} if spans else {"type": "string", "minLength": 1}
+
+
 @dataclass
 class StepChoice:
     selector: dict

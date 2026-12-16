@@ -148,6 +148,7 @@ class RequestedOperations:
         self.routes = source_requests(dialogue, ClauseSelection(dialogue).clauses.values())
         self.route_coverage = RouteCoverage(self.routes)
         self.expected_program = None
+        self.expected_objects = {}
         self.confirmed_operations = set()
         self.labels = {name: name for name in self.catalog}
         words = set(re.findall(r"[^\W_]+", "\n".join(dialogue.arguments.texts).casefold()))
@@ -238,8 +239,6 @@ class RequestedOperations:
         nodes = [call.node for call in calls]
         systems = {row["name"]: row.get("config", {}) for row in intent.get("systems", [])}
         rows = self.route_coverage.check(calls, systems, self.dialogue)
-        if final:
-            check_program(self.expected_program, intent["workflows"], rows, self.dialogue)
         seen = {node["capability"] for node in nodes}
         wanted = {self.dialogue.choices[name].selector["uses"] for name in self.bindings}
         missing = wanted - {node.get("uses") for node in nodes}
@@ -247,6 +246,11 @@ class RequestedOperations:
             raise ValueError(f"Use the requested installed operations: {sorted(missing)}.")
         if seen != selected:
             raise ValueError(f"Source operations missing: {sorted(selected - seen)}. Extra operations: {sorted(seen - selected)}.")
+        if final:
+            objects = check_program(self.expected_program, intent["workflows"], rows, self.dialogue)
+            if not self.expected_objects.items() <= objects.items():
+                raise ValueError("A repair cannot discard or replace a source-bound object.")
+            self.expected_objects = objects
 
 
 class ControlSelection:

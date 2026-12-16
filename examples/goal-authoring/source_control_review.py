@@ -46,7 +46,8 @@ OUTCOME = re.compile(
     r"(?:(?P<propagate>(?:propagate|rethrow) (?:(?:the|this) )?(?:original )?(?:failure|error)|"
     r"(?:keep|leave|mark) (?:the )?(?:overall )?(?:run|workflow|job|result) (?:as )?failed|"
     r"fail (?:the )?(?:run|workflow|job)|"
-    r"(?:chybu předej dál|předej chybu dál|ukonči běh chybou)|(?:gib den fehler weiter|wirf den fehler erneut))|"
+    r"(?:chybu předej dál|předej chybu dál|ukonči běh chybou|skonči chybou)|"
+    r"(?:gib den fehler weiter|wirf den fehler erneut|brich mit fehler ab))|"
     r"(?P<recover>recover|continue(?: after handling)?|"
     r"(?:continue with|continue to|move on to|go on to|proceed to) the next [\w-]+|"
     r"pokračuj(?: (?:s )?další(?:m|mi)? [\w-]+)?|přejdi (?:k|na) další(?:mu|m)? [\w-]+|"
@@ -72,7 +73,7 @@ FAILURE = re.compile(r"\s*(?:(?:only|pouze|jen|nur)\s+)?"
                      r"bei fehler(?:n)?)\b[,:]?\s*", re.I)
 FAILED_CONDITION = re.compile(
     r"\s*(?:(?:only|pouze|jen|nur)\s+)?(?:if|when|pokud|jestliže|když|wenn|falls)\s+"
-    r"(?P<subject>(?:[\w-]+\s+){1,5})(?:fails?|selž(?:e|ou)|fehlschl(?:ägt|agen))\s*,\s*", re.I)
+    r"(?P<subject>(?:[\w-]+\s+){1,5})(?:fails?|selž(?:e|ou)|fehlschl(?:ägt|agen)|scheiter(?:t|n))\s*,\s*", re.I)
 
 
 def failure_marker(text):
@@ -225,8 +226,8 @@ def review_control_policy(proposal, draft, clauses, ask):
             if region == "available only":
                 continue
             bounds = draft.source_retries[policy]
-            if region in assigned and assigned[region] != bounds:
-                raise ValueError("Different source retry policies cannot both apply to the same region.")
+            if region in assigned:
+                raise ValueError("Two active source policies cannot claim the same retry region.")
             assigned[region] = bounds
         for key, (attempts, delay) in assigned.items():
             retries[key].update(maxAttempts=attempts, delaySeconds=delay)

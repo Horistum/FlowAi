@@ -32,7 +32,8 @@ def only_retry_policy(text):
     residual = INTERVAL.sub(" ", BOUND.sub(" ", text))
     words = re.findall(r"[\w-]+", residual.casefold())
     connectors = {"try", "retry", "repeat", "make", "allow", "waiting", "with", "and", "it",
-                  "zkus", "zkoušej", "opakuj", "to", "a", "s", "se"}
+                  "zkus", "zkoušej", "opakuj", "to", "a", "s", "se",
+                  "versuche", "wiederhole", "es", "mit", "und", "jeweils"}
     return all(word in connectors for word in words)
 
 

@@ -32,7 +32,17 @@ The live portfolio also exposed a distinction between the condition that enters 
 
 Reversing two records exposed an order-dependent fallback and a source/destination substitution that survived an initial table review. Repeated procedures now use the common operation outline. For repeated literal operands, the reader checks a relevant directional relationship independently of the proposed value and verifies its scope over the affected records. A reviewed value is pinned only after the resulting table passes the existing identity and association checks.
 
+## Object identity during sketch repair
+
+On `23859e44`, replacing the second protected object's name with the first object's name passed the program check. Replacing the second handler's destination with the first destination also passed. The program had clause evidence for these calls, but only pre-bound record arguments were compared with materialized inputs.
+
+The program check now collects source-local portable objects in traversal order after validating the control structure. Repairs must retain the previously grounded objects, including optional recipients. The installed catalog supplies spelling alternatives. A named object from another occurrence cannot establish local ownership. Context, external module arguments and record columns keep their separate binding rules.
+
+The compact retry projection rejects overlapping groups and references to other local policies. The full sequence reader can still represent shared work. During model extraction, the handler phrase and expected state use the same bounded source spans as ordinary arguments. A single named operand in a competing optional role requires a separate source decision before reassignment. These controls do not establish that the initial interpretation is correct. The independent compiler review remains necessary.
+
 ## Verification
+
+- Run `python3 -m unittest discover -s tools/tests -p 'test_authoring_source_identity.py'`. A deterministic peer exercises 18 permutations of three independent procedures across English, Czech and German with identical limits. The 108 mutations substitute, remove or redirect an object or recipient. Positive controls repeat an explicitly named object and change an allocated ID and a catalog spelling.
 
 - Run `python3 -m unittest discover -s tools/tests -p 'test_path_sensitive_operations.py'` to exercise generated nested inventories, sorted JSON round trips, unavailable values, invalid controls and private review preflight. The 50 generated cases vary installed names, scope positions, retry policies, failure disposition and selected earlier producers.
 - Another 72 recursive cases vary the control tree itself. Each comparison reconstructs the observed tree, verifies the visible producer for every data edge and attempts a forbidden cross-arm reference. The suite also checks generated ID collisions and the nesting boundary.

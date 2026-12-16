@@ -3,6 +3,7 @@ from dataclasses import dataclass
 import json
 
 from operations_profile import record
+from source_control_review import failure_marker
 from source_retry import only_retry_policy
 
 
@@ -24,10 +25,18 @@ def policy_anchors(draft, clauses, names, policies, ask):
     """Project known policy IDs onto clause pairs. No control nodes or arguments are created here."""
     caps = {name: draft.dialogue.capabilities[name]["description"] for name in draft.choices
             if name in draft.dialogue.capabilities}
-    work_clauses = [key for key, text in clauses.items() if not only_retry_policy(text)]
-    schema = record({key: record({"workClause": {"enum": [*work_clauses, "unresolved"]}, "work": {"enum": sorted(names)},
-                                  "exhaustionClause": {"enum": [*clauses, "unresolved"]}, "onExhaustion": {"enum": list(caps)}})
-                     for key in policies})
+    actions = [key for key, text in clauses.items() if not only_retry_policy(text)]
+    ordinary = [key for key in actions if not failure_marker(clauses[key])]
+    # A local limit cannot be borrowed by another invocation, even if the two
+    # limits are numerically equal. Keep the general outline for shared bodies.
+    def options(policy):
+        work = [key for key in ordinary if "retry_" + key not in policies or policy == "retry_" + key]
+        handlers = [key for key in actions if "retry_" + key not in policies or policy == "retry_" + key]
+        return record({"workClause": {"enum": [*work, "unresolved"]}, "work": {"enum": sorted(names)},
+                       "exhaustionClause": {"enum": [*handlers, "unresolved"]},
+                       "onExhaustion": {"enum": list(caps)}})
+
+    schema = record({key: options(key) for key in policies})
     source = {key: clauses[key.removeprefix("retry_")] for key in policies}
     prompt = ("Map each explicit retry policy to the source instruction requesting the repeated operation and "
               "the instruction requesting work ONLY after all attempts are exhausted. Read every clause. Choose "
@@ -41,16 +50,28 @@ def policy_anchors(draft, clauses, names, policies, ask):
     answer = ask(draft.dialogue.conversation(prompt, goal=goal), schema, 40 + 100 * len(policies), "policy anchors")
     if not isinstance(answer, dict) or answer.keys() != policies.keys():
         return None
-    packets = []
+    packets, observed = [], set()
+    positions = {key: i for i, key in enumerate(clauses)}
+    previous_end = -1
     for key in policies:
         row = answer[key]
-        if not isinstance(row, dict) or row.keys() != schema["properties"][key]["properties"].keys():
+        spec = schema["properties"][key]["properties"]
+        if (not isinstance(row, dict) or row.keys() != spec.keys() or
+                any(not isinstance(value, str) or value == "unresolved" or value not in spec[field]["enum"]
+                    for field, value in row.items())):
             return None
-        if "unresolved" in row.values():
+        # This projection is for separate procedures in source order. A shared
+        # handler, interleaved instructions or an explicit reordering requires
+        # the general sequence reader, which also decides execution order.
+        anchors = (key.removeprefix("retry_"), row["workClause"], row["exhaustionClause"])
+        indices = [positions[clause] for clause in anchors]
+        if min(indices) <= previous_end:
             return None
+        previous_end = max(indices)
+        observed.update((row["work"], row["onExhaustion"]))
         packets.append({"ordinary": [{"operation": row["work"], "clause": row["workClause"], "policy": key}],
                         "onFailure": [{"operation": row["onExhaustion"], "clause": row["exhaustionClause"]}]})
-    return packets
+    return packets if names.keys() <= observed else None
 
 
 def full_outline(draft, clauses, labels, schema, protected, policies, repeated, manual, ask):
