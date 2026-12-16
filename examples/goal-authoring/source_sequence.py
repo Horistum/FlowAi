@@ -453,6 +453,33 @@ def direct_operand(draft, name, instruction):
     return field, identifier
 
 
+def check_directional_pair(choice, primary, instruction, local, params):
+    """Keep the grammatical object and a named destination in separate input slots.
+
+    Punctuation in just one name is no evidence for its role. This narrow form
+    only corroborates complete, already bound pairs in the installed signature.
+    """
+    if primary not in choice.required or local.quoted or QUALIFIER.search(instruction):
+        return False
+    match = re.match(r"[^\W\d_]+\s+([\w./:@-]+)\s+(?i:into|to|do|na|nach|in|a|hacia)\s+"
+                     r"([\w./:@-]+?)(?=\s|[.!;,]?$)", instruction)
+    if not match:
+        return False
+    subject, destination = match.groups()
+    if subject == destination or not {subject, destination} <= local.atoms:
+        return False
+    targets = (choice.fields.keys() & {"destination", "to", "target", "recipient"}) - {primary}
+    assigned = targets & params.keys()
+    if len(assigned) != 1:
+        return False
+    target, = assigned
+    if subject not in (params.get(primary), params[target]) or destination not in (params.get(primary), params[target]):
+        return False  # A role name, an anaphora or an incomplete pair still needs full review.
+    if params.get(primary) != subject or params[target] != destination:
+        raise ValueError(f"Preserve the source relation between {primary} and {target}.")
+    return True
+
+
 def check_instruction_order(draft, intent, commands, ask):
     """Compare every proposal and repair against the same source-only decision."""
     if not commands:
@@ -473,11 +500,13 @@ def check_instruction_order(draft, intent, commands, ask):
         if field not in choice.fields:
             continue
         local = GroundedArguments({"request": {"userText": cmd.evidence, "context": {}}, "userAnswers": []})
+        params = node["params"]
+        if check_directional_pair(choice, field, cmd.evidence, local, params):
+            continue
         identifiers = local.quoted | {word for word in local.atoms if re.search(r"\w[-_./:@]\w", word)}
         if len(identifiers) != 1:
             continue
         value, = identifiers
-        params = node["params"]
         direct = direct_operand(draft, cmd.label, cmd.evidence)
         if (direct and not draft.dialogue.arguments.context and not draft.dialogue.inputs["userAnswers"]
                 and set(choice.required) <= {field}):
