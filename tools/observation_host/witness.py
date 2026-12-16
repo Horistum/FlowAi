@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """One explicitly enrolled run's durable checkpoint witness; contains no captured work."""
 from contextlib import contextmanager
 import os

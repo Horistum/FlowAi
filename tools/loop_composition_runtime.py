@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Native finite iteration evidence using the shared disposable composition observer."""
 import json
 from condition_composition_oracle import bind_graph, bind_manifest, jenkins_envelope, require

@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Portable and installed steps share one source-scoped failure boundary."""
 import unittest
 from unittest.mock import Mock
@@ -22,7 +25,7 @@ def example():
     selection = RequestedOperations(d)
     selected = selection.read({"operations": ["catalog.read@catalog", "INSPECT", "NOTICE"]})
     outline = {"ordinary": [{"operation": "catalog.read@catalog", "clause": "c1"}, {"operation": "INSPECT", "clause": "c2"}],
-               "onFailure": [{"operation": "NOTICE", "clause": "c3"}], "afterHandling": "propagate"}
+               "onFailure": [{"operation": "NOTICE", "clause": "c3"}]}
     return catalog_draft(d), selection, selected, clauses, outline
 
 
@@ -30,7 +33,7 @@ class ProtectedSequenceTests(unittest.TestCase):
     def test_failure_inventory_is_grounded_before_the_compact_sequence_and_remains_failure_only(self):
         draft, authority, selected, clauses, outline = example()
         selected.remove('NOTICE')
-        model = Mock(side_effect=[{'handler': clauses['c3']}, {'action': 'NOTICE'}, outline,
+        model = Mock(side_effect=[{'handler': clauses['c3']}, {'action': 'NOTICE'}, outline, {'handler1': {'effect': 'unspecified', 'clause': 'none'}},
                                   {'item': 'catalog-east'}, {'source': {'from': 's1.record'}},
                                   {'recipient': 'duty-team'}])
         proposal, observed = source_sequence(draft, authority, selected, clauses, True, model,
@@ -51,7 +54,7 @@ class ProtectedSequenceTests(unittest.TestCase):
     def test_omitted_failure_action_requires_separate_source_confirmation(self):
         draft, authority, selected, clauses, outline = example()
         selected.remove('NOTICE')
-        model = Mock(side_effect=[outline, {'handler': clauses['c3']}, {'action': 'NOTICE'}, {'item': 'catalog-east'},
+        model = Mock(side_effect=[outline, {'handler': clauses['c3']}, {'action': 'NOTICE'}, {'handler1': {'effect': 'unspecified', 'clause': 'none'}}, {'item': 'catalog-east'},
                                   {'source': {'from': 's1.record'}}, {'recipient': 'duty-team'}])
         proposal, observed = source_sequence(draft, authority, selected, clauses, True, model, protected=True)
         self.assertEqual(selected | {'NOTICE'}, observed)
@@ -64,7 +67,7 @@ class ProtectedSequenceTests(unittest.TestCase):
 
     def test_native_data_output_survives_the_scope_and_the_handler_cannot_read_it(self):
         draft, authority, selected, clauses, outline = example()
-        model = Mock(side_effect=[outline, {"item": "catalog-east"}, {"source": {"from": "s1.record"}},
+        model = Mock(side_effect=[outline, {"handler1": {"effect": "unspecified", "clause": "none"}}, {"item": "catalog-east"}, {"source": {"from": "s1.record"}},
                                   {"recipient": "duty-team"}])
         proposal, observed = source_sequence(draft, authority, selected, clauses, True, model, protected=True)
         self.assertEqual(selected, observed)
@@ -76,7 +79,7 @@ class ProtectedSequenceTests(unittest.TestCase):
         self.assertEqual("ref:" + reader["id"] + ".record", inspect["params"]["source"])
         self.assertEqual({"recipient": "duty-team"}, region["onFailure"][0]["params"])
         import json
-        focus = json.loads(model.call_args_list[2].args[0][-1]['content'])
+        focus = json.loads(model.call_args_list[3].args[0][-1]['content'])
         self.assertEqual(clauses['c1'], focus['visibleResults']['s1.record']['instruction'])
         self.assertEqual("MANUAL", intent["triggers"][0]["type"])
 
@@ -84,7 +87,7 @@ class ProtectedSequenceTests(unittest.TestCase):
         draft, authority, selected, clauses, outline = example()
         for value in ("catalog-east", {"from": "s1.record"}):
             with self.subTest(value=value), self.assertRaises(ValueError):
-                replies = [outline, {"item": "catalog-east"}, {"source": {"from": "s1.record"}},
+                replies = [outline, {"handler1": {"effect": "unspecified", "clause": "none"}}, {"item": "catalog-east"}, {"source": {"from": "s1.record"}},
                            {"recipient": value}]
                 source_sequence(draft, authority, selected, clauses, False, Mock(side_effect=replies), protected=True)
 
@@ -105,7 +108,7 @@ class ProtectedSequenceTests(unittest.TestCase):
             "userText": " ".join([*clauses.values(), clause]), "context": {}}, "userAnswers": []})
         clauses["c4"] = clause
         outline["ordinary"].extend([{"operation": "INSPECT", "clause": "c4"}] * 2)
-        model = Mock(side_effect=[outline, {"role": "exclusion or background"}, {"item": "catalog-east"},
+        model = Mock(side_effect=[outline, {"role": "exclusion or background"}, {"handler1": {"effect": "unspecified", "clause": "none"}}, {"item": "catalog-east"},
                                   {"source": {"from": "s1.record"}}, {"recipient": "duty-team"}])
         proposal, _ = source_sequence(draft, authority, selected, clauses, True, model, protected=True)
         self.assertEqual(2, len(proposal["normalizedIntent"]["workflows"][0]["body"][0]["body"]))
@@ -204,10 +207,13 @@ class AnchoredArgumentTests(unittest.TestCase):
         staged.payload["input"]["request"]["userText"] = "Open meter-blue. Check meter-blue after restart."
         dialogue = StagedDialogue(staged.payload)
         draft = catalog_draft(dialogue)
-        proposal = draft.read('CHECK(resource="meter-blue", criteria="after")')
-        review_expected_states(draft, ClauseSelection(dialogue).clauses, proposal, Mock(return_value={"meaning": "order of work"}))
-        op, = proposal["normalizedIntent"]["workflows"][0]["body"]
-        self.assertEqual({"resource": "meter-blue"}, op["params"])
+        for term in ("after", "after restart"):
+            proposal = draft.read(f'CHECK(resource="meter-blue", criteria="{term}")')
+            review = Mock(return_value={"meaning": "order of work"})
+            review_expected_states(draft, ClauseSelection(dialogue).clauses, proposal, review)
+            review.assert_called_once()
+            op, = proposal["normalizedIntent"]["workflows"][0]["body"]
+            self.assertEqual({"resource": "meter-blue"}, op["params"])
 
     def test_approval_wording_from_another_instruction_requires_explicit_support(self):
         staged = examples.StagedProviderTests()
@@ -253,6 +259,49 @@ class AnchoredArgumentTests(unittest.TestCase):
             self.assertEqual("steady", op["params"]["criteria"])
 
 
+    def test_equal_source_terms_keep_their_role_when_objects_and_order_change(self):
+        import json
+        staged = examples.StagedProviderTests()
+        staged.setUp()
+        data = staged.payload["input"]
+        data["capabilityCatalog"].append(
+            {"capability": "MEASURE", "description": "Check the state of a device", "requiredParams": ["item"],
+             "optionalParams": ["filter", "criteria"], "localizableParams": ["criteria"], "bindingOnlyParams": [],
+             "loweringStrategy": "standard", "requiredDesignQuestions": []})
+        def verify(order, choice, *, explicit=False, context=False):
+            records = [("gauge-952", "filter"), ("sensor-173", "criteria")]
+            if order:
+                records.reverse()
+            text = " ".join(f"Inspect {device} for steady" +
+                            (" using filter." if explicit and field == "filter" else ".") for device, field in records)
+            data["request"].update(userText=text, context={"filter": "steady"} if context else {})
+            dialogue = StagedDialogue(staged.payload)
+            draft = catalog_draft(dialogue)
+            proposal = draft.read("\n".join(f'MEASURE(item="{device}", {field}="steady")' for device, field in records))
+            seen = []
+            def answer(messages, schema, limit, phase):
+                if phase == "repeated operand role":
+                    seen.append(json.loads(messages[-1]["content"]))
+                    self.assertEqual(["criteria", "filter", "separate"], schema["properties"]["field"]["enum"])
+                    return {"field": choice}
+                self.assertEqual(phase, "expected state evidence")
+                return {"meaning": "expected condition"}
+            review_expected_states(draft, ClauseSelection(dialogue).clauses, proposal, answer)
+            steps = proposal["normalizedIntent"]["workflows"][0]["body"]
+            self.assertEqual([device for device, _ in records], [step["params"]["item"] for step in steps])
+            self.assertEqual(0 if explicit or context else 1, len(seen))
+            for step, (device, field) in zip(steps, records, strict=True):
+                target = "criteria" if seen and choice == "criteria" else field
+                self.assertEqual({"item": device, target: "steady"}, step["params"])
+            return seen
+        self.assertEqual(verify(False, "criteria"), verify(True, "criteria"))
+        verify(True, "separate")
+        verify(True, "filter")
+        verify(False, "criteria", explicit=True)
+        verify(False, "criteria", context=True)
+        with self.assertRaises(ValueError):
+            verify(True, "invented")
+
     def test_finite_inventory_rejects_repeated_or_colliding_positions(self):
         draft, _, _, clauses, _ = example()
         labels = {k: draft.choices[k] for k in ("READ", "INSPECT")}
@@ -293,6 +342,30 @@ class AnchoredArgumentTests(unittest.TestCase):
         model = Mock(side_effect=[{"item": "meter-31", "criteria": None}, {"expectedState": "full"}, {"expectedState": None}])
         node, = bind_anchored_arguments(draft, plan, model)["normalizedIntent"]["workflows"][0]["body"]
         self.assertEqual({"item": "meter-31"}, node["params"])
+
+    def test_a_translated_state_requires_a_source_span_before_normalization(self):
+        staged = examples.StagedProviderTests()
+        staged.setUp()
+        clause = "Prüfe messer-42 auf einsatzbereit."
+        staged.payload["input"]["request"]["userText"] = clause
+        staged.payload["input"]["capabilityCatalog"].append(
+            {"capability": "CHECK", "description": "Inspect a named device", "requiredParams": ["item"],
+             "optionalParams": ["criteria"], "localizableParams": ["criteria"], "bindingOnlyParams": [],
+             "loweringStrategy": "standard", "requiredDesignQuestions": []})
+        for copy in (None, "einsatzbereit", "another-name"):
+            draft = catalog_draft(StagedDialogue(staged.payload))
+            plan = OperationFields(draft.dialogue, {"manual": False, "body": [{"do": "CHECK", "for": clause}]})
+            model = Mock(side_effect=[{"item": "messer-42", "criteria": None}, {"expectedState": "ready"},
+                                      {"expectedState": copy}, {"expectedState": copy}, {"state": "ready"}])
+            if copy == "another-name":
+                with self.assertRaisesRegex(ValueError, "source span"):
+                    bind_anchored_arguments(draft, plan, model)
+            else:
+                node, = bind_anchored_arguments(draft, plan, model)["normalizedIntent"]["workflows"][0]["body"]
+                expected = {"item": "messer-42"}
+                if copy:
+                    expected["criteria"] = "ready"
+                self.assertEqual(expected, node["params"])
 
     def test_explicit_field_assignment_does_not_also_populate_an_unmentioned_optional_field(self):
         for clause, required, expected in (

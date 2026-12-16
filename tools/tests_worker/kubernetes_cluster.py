@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Disposable loopback-only API server and etcd. No ambient kubeconfig or cloud credentials."""
 from contextlib import ExitStack, contextmanager
 import json

@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Check a saved portable candidate against the caller's operation expectations."""
 from dataclasses import dataclass
 import getpass

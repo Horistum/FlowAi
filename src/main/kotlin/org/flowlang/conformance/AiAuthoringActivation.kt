@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Milan Kucera. All rights reserved.
+// SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 package org.flowlang.conformance
 
 /** A bounded authoring selection; prior certification and recovery closure remain independently checked. */

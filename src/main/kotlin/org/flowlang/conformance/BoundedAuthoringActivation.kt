@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Milan Kucera. All rights reserved.
+// SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 package org.flowlang.conformance
 
 /** Host preparation activates AI-A3 without substituting deterministic fixtures for live evidence. */

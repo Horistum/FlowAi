@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Agent-callable planning, backed exclusively by the canonical CLI.
 
 The agent owns investigation and reasoning. This service fixes the caller's task,

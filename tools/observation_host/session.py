@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Installed-compiler admission and signed snapshot publication for an external observer."""
 from __future__ import annotations
 

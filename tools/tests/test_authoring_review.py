@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Coverage and publication boundaries for independent review of a saved candidate."""
 from contextlib import redirect_stdout
 import fcntl

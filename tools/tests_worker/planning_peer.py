@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Scripted app-server peer for transport tests; never a model or reasoning proof."""
 import hashlib
 import json

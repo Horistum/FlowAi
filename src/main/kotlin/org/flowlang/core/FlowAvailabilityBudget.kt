@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Milan Kucera. All rights reserved.
+// SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 package org.flowlang.core
 
 import org.flowlang.ast.SourceLocation
@@ -76,8 +79,9 @@ internal class FlowAvailabilityBudget {
 
     fun state(state: FlowAvailabilityState) {
         paths(state.paths.size)
-        work(1L + state.paths.size + state.bindings.size)
+        work(1L + state.paths.size + state.bindings.size + state.shadowed.size)
         state.bindings.values.forEach(::binding)
+        state.shadowed.forEach { (_, saved) -> binding(saved) }
     }
 
     private fun check(dimension: String, used: Long, amount: Long, maximum: Long) {

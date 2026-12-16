@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Milan Kucera. All rights reserved.
+// SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 package org.flowlang.core
 
 import org.flowlang.ast.SourceLocation
@@ -317,7 +320,9 @@ data class FlowAvailabilityState(
     val workflow: FlowWorkflowIdentity = FlowWorkflowIdentity.Main,
     val reachable: Boolean = true,
     val paths: Set<FlowPathIdentity> = setOf(FlowPathIdentity.Root),
-    val bindings: Map<String, FlowBindingState> = emptyMap()
+    val bindings: Map<String, FlowBindingState> = emptyMap(),
+    // Hidden bindings follow path splits and refinements without becoming visible to expressions.
+    internal val shadowed: List<Pair<String, FlowBindingState>> = emptyList()
 ) {
     init {
         if (reachable) require(paths.isNotEmpty()) { "Reachable Flow state must carry at least one path identity." }
@@ -326,6 +331,7 @@ data class FlowAvailabilityState(
                 "Binding '$name' carries path evidence outside the owning Flow state."
             }
         }
+        shadowed.forEach { (_, state) -> require(paths.containsAll(state.coveredPaths)) }
     }
 
     fun binding(name: String): FlowBindingState =
@@ -346,8 +352,17 @@ data class FlowAvailabilityState(
     internal fun withExternal(name: String, budget: FlowAvailabilityBudget, valueType: FlowValueType? = null): FlowAvailabilityState =
         if (!reachable) this else withBinding(name, FlowBindingState.external(paths, valueType), budget)
 
-    internal fun restore(name: String, original: FlowBindingState, budget: FlowAvailabilityBudget): FlowAvailabilityState =
-        if (!reachable) this else withBinding(name, original, budget)
+    internal fun enterLocal(name: String, budget: FlowAvailabilityBudget): FlowAvailabilityState {
+        if (!reachable) return this
+        val local = withExternal(name, budget)
+        return local.copy(shadowed = shadowed + (name to binding(name)))
+    }
+
+    internal fun leaveLocal(budget: FlowAvailabilityBudget): FlowAvailabilityState {
+        if (!reachable) return this
+        val (name, original) = shadowed.last()
+        return withBinding(name, original, budget).copy(shadowed = shadowed.dropLast(1))
+    }
 
     internal fun enterAlternative(
         joinPoint: FlowStatementPath,
@@ -363,17 +378,19 @@ data class FlowAvailabilityState(
         val mapping = paths.associateWith { it.child(joinPoint, arm, mergeable) }
         return copy(
             paths = mapping.values.toSet(),
-            bindings = bindings.mapValues { (_, state) -> state.remap(mapping) }
+            bindings = bindings.mapValues { (_, state) -> state.remap(mapping) },
+            shadowed = shadowed.map { (name, state) -> name to state.remap(mapping) }
         )
     }
 
     internal fun restrictTo(selected: Set<FlowPathIdentity>, budget: FlowAvailabilityBudget): FlowAvailabilityState {
         budget.state(this)
         val kept = paths.intersect(selected)
-        if (kept.isEmpty()) return copy(reachable = false, paths = emptySet(), bindings = emptyMap())
+        if (kept.isEmpty()) return copy(reachable = false, paths = emptySet(), bindings = emptyMap(), shadowed = emptyList())
         val next = bindings.mapValues { (_, state) -> state.restrictTo(kept) }
             .filterValues { it.availability != FlowValueAvailability.UNDEFINED }
-        return copy(paths = kept, bindings = next)
+        return copy(paths = kept, bindings = next,
+            shadowed = shadowed.map { (name, state) -> name to state.restrictTo(kept) })
     }
 
     internal fun unreachable(): FlowAvailabilityState = copy(reachable = false)

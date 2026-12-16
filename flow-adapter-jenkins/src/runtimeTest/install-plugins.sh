@@ -1,4 +1,7 @@
 #!/bin/sh
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 set -eu
 
 # Identical public metadata requests intermittently return HTTP 403 in CI.

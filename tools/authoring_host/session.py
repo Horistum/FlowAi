@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Durable, bounded proposal/repair sessions. No workflow execution or automatic retry."""
 from __future__ import annotations
 
@@ -12,7 +15,7 @@ from .contracts import (HostError, INSTRUCTIONS, PROMPT_VERSION, SELECTED_OPERAT
                         integer, keys, loads, nonblank, preserve_requirements, priced_usage, public_contracts, read,
                         require, requirements, reservation, save, validate_config, validate_goal_context, verify_inventory)
 from .transport import capability_catalog, compiler_environment, compiler_fingerprint, credentials, invoke, module_bindings, source_goal_coverage, target_ids
-from . import dialogue, infrastructure, investigation, placement, release_reference
+from . import dialogue, infrastructure, investigation, placement, release_reference, scope_regions
 
 
 def _now():
@@ -223,7 +226,10 @@ def _scope_review(root, state, extra=(), *, refresh_operands=False):
         request = loads(read(root / "request.json"))
         if request.get("context", {}).get("operationScope"):
             source["operandEvidence"] = infrastructure.source_operands(request["userText"])
-            infrastructure.retain_named_fields(source, contracts["moduleBindings"], request["userText"])
+    if "operandEvidence" in source and "operandRows" not in source:
+        # Reconstruct the order from the original text, including for previously captured sessions.
+        request = loads(read(root / "request.json"))
+        infrastructure.retain_named_fields(source, contracts["moduleBindings"], request["userText"])
     decisions = []
     for name in _scope_packets(state):
         decisions.extend(loads(read(root / name))["answers"])
@@ -261,7 +267,9 @@ def _restore_scope(root, request_data, source, contracts):
     if "declarations" in old:
         source["declarations"] = old["declarations"]
     legacy_operands = "operandEvidence" in source and "operandEvidence" not in old
-    unchanged_source = {k: v for k, v in source.items() if not (legacy_operands and k in ("operandEvidence", "fieldEvidence"))}
+    unchanged_source = {k: v for k, v in source.items()
+                        if not (legacy_operands and k in ("operandEvidence", "fieldEvidence"))
+                        and not (k == "operandRows" and k not in old)}
     require(unchanged_source == old, "The original source interpretation or selected target has changed")
     require(_selected_bindings_match(previous["scope"], captured["moduleBindings"], contracts["moduleBindings"]),
             "The selected action changed since clarification")
@@ -800,7 +808,8 @@ def _advance(root, state, config, environment, kind):
             require(reconstructed == state["infrastructureReview"] and reconstructed["status"] == infrastructure.READY,
                     "The saved placement decisions changed before dispatch")
             scope = reconstructed["scope"]
-            payload["input"]["infrastructureScope"] = scope
+            layout = scope_regions.control_layout(scope.get("operations", [scope]))
+            payload["input"]["infrastructureScope"] = dict(scope, controlLayout=layout) if layout else scope
             if "moduleBindings" not in payload["input"]:
                 selected = {step["selectedBinding"] for step in scope.get("operations", [scope])}
                 payload["input"]["moduleBindings"] = [row for row in contracts["moduleBindings"] if row["uses"] in selected]
@@ -811,6 +820,8 @@ def _advance(root, state, config, environment, kind):
         # Conservative byte bound; token caps must additionally be enforced by the configured adapter.
         if len(data) > budget["maxInputTokensPerCall"]:
             return _finish(root, state, "input-reservation-exceeded")
+        # A saved dispatch must fit the same wire limits when reloaded for review or repair.
+        loads(data)
         require(not contains_credential(data, environment), "A credential appears in provider input")
         attempt = {"id": attempt_id, "directory": f"attempt-{number:03d}", "kind": kind,
                    "dispatchedAt": _now(),

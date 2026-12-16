@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Independent handoff review uses the compiler and cannot start another worker."""
 from pathlib import Path
 import os

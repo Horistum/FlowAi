@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Bind the existing outcomes compiler to one retained external dispatch."""
 from __future__ import annotations
 

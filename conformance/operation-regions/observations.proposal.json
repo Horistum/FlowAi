@@ -1,0 +1,46 @@
+{
+  "formatVersion": 1,
+  "providerId": "controlled-observations",
+  "request": {
+    "userText": "If window is true, read /active up to three times, five seconds apart. Otherwise read /queued once. On failure read /incident and propagate the failure.",
+    "mode": "DRAFT",
+    "context": {}
+  },
+  "response": {
+    "normalizedIntent": {
+      "intentVersion": "3.1", "kind": "FlowIntentDocument", "name": "observations",
+      "inputs": [{"name": "window", "type": "boolean", "required": true}],
+      "systems": [{"name": "service", "type": "rest", "config": {}}],
+      "workflows": [{
+        "name": "observe", "kind": "CUSTOM",
+        "body": [{
+          "kind": "attempt", "id": "observation", "disposition": "propagate",
+          "body": [{
+            "kind": "branch", "id": "select", "when": "ref:window",
+            "then": [{
+              "kind": "retry", "id": "repeat", "maxAttempts": 3, "delaySeconds": 5,
+              "body": [{
+                "kind": "operation", "id": "active", "capability": "CALL_API", "uses": "rest.call",
+                "params": {"system": "service", "method": "GET", "path": "/active"}
+              }]
+            }],
+            "otherwise": [{
+              "kind": "operation", "id": "queued", "capability": "CALL_API", "uses": "rest.call",
+              "params": {"system": "service", "method": "GET", "path": "/queued"}
+            }]
+          }],
+          "onFailure": [{
+            "kind": "operation", "id": "incident", "capability": "CALL_API", "uses": "rest.call",
+            "params": {"system": "service", "method": "GET", "path": "/incident"}
+          }]
+        }]
+      }]
+    },
+    "report": {
+      "mode": "DRAFT",
+      "classification": {"type": "controlled-example", "confidence": 0},
+      "confidence": {"overall": 0, "intentType": 0, "entities": 0, "dependencies": 0, "safety": 0},
+      "explanation": ["A controlled proposal for independent verification of nested operations."]
+    }
+  }
+}

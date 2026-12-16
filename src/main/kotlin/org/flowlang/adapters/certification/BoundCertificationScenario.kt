@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Milan Kucera. All rights reserved.
+// SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 package org.flowlang.adapters.certification
 
 import com.fasterxml.jackson.databind.ObjectMapper

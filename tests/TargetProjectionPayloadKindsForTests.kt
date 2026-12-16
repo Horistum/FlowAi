@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Milan Kucera. All rights reserved.
+// SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 import org.flowlang.capabilities.TargetRendererPayloadKind
 
 /** Test fixtures for built-in edge renderer payload identifiers. */

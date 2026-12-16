@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Bounded duplex process transport for one external runtime assessment exchange."""
 from __future__ import annotations
 

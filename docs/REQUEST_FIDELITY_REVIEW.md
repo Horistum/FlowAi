@@ -103,3 +103,18 @@ For example, save the following independent review as `review.json`. The two req
 The example requires a matching installed module and a proposal for that request. Run `flow-author check --run SESSION --requirements review.json --json` or `flow-core proposal proposal.json --requirements review.json --out review`. A third operation consuming a Boolean result could specify `"valueFrom": {"record": {"step": 2, "output": "ok"}}` alongside its other inputs, leaving `record` out of `inputs`. The comparison checks the actual result owner, output name and resolved edge. Changing the reference to step 1 fails even if the operations share every other property.
 
 The check accepts literal strings, booleans and signed 32-bit integers. It rejects implicit arguments, extra inputs or operations, unreviewed system configuration, hidden control nodes and automatic triggers. A confirmed review cannot waive unresolved source clauses or make an unsupported adapter executable. For branch, retry and failure-region checks use the existing independent requirements contracts.
+
+## Operations in control regions
+
+[Requirements v10](../schemas/request-requirements-v10.schema.json) is a confirmed, reviewer-authored inventory of one structured workflow. It extends the occurrence vocabulary with the [control paths](GOAL_AUTHORING.md#declaring-control-regions) used in scope declarations. Use v9 for a linear inventory. The v10 reader requires at least one control, an exact action for every operation, a reviewer ID and contiguous quotes covering the complete original request. The reviewer owns interpretation in any language. These private criteria are separate from the public operator scope and are withheld from the model.
+
+Run the paired [proposal](../conformance/operation-regions/observations.proposal.json) and [review](../conformance/operation-regions/observations.requirements.json) from a checkout.
+
+```sh
+flow-core proposal conformance/operation-regions/observations.proposal.json \
+  --requirements conformance/operation-regions/observations.requirements.json --out observation-review
+```
+
+The example requires one retry inside a conditional arm and a handler that propagates the original failure. A recovered failure changes the result of the entire enclosing attempt. Merely moving the retry around both arms changes which work may be repeated. Either change violates the review, even when the action list and every literal stay identical.
+
+The evaluator walks the compiler's canonical plan and checks exact control membership, required Boolean input names, the absence of defaults, task identity, literal types, dependencies and resolved output fields. Review is structural and bounded by 256 requirements and the existing Intent limits. It does not enumerate runtime paths or establish that a target can execute them. Direct references across joins, computed predicates, parallel generation, unbound approvals and global failure handlers are outside v10. A successful assessment cannot override a partial automatic source reading or replace placement and target checks.

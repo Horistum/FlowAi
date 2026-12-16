@@ -1,11 +1,15 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Author a declarative sketch and check its meaning against the original request."""
 import json
 import re
 from dataclasses import replace
 
 from operations_profile import record
-from operation_graph import check_program, compile_operations
-from source_sequence import atomic_inventory, check_instruction_order, instruction_order, source_sequence
+from operation_graph import bound_program, check_program, compile_operations
+from source_guards import guarded_program
+from source_sequence import atomic_inventory, check_instruction_order, instruction_order, rebind_reconciled, source_sequence
 from source_actions import failure_action_phrase
 from record_inputs import prepare_records
 from record_integrity import occurrences
@@ -147,6 +151,7 @@ class RequestedOperations:
         self.routes = source_requests(dialogue, ClauseSelection(dialogue).clauses.values())
         self.route_coverage = RouteCoverage(self.routes)
         self.expected_program = None
+        self.expected_objects = {}
         self.confirmed_operations = set()
         self.labels = {name: name for name in self.catalog}
         words = set(re.findall(r"[^\W_]+", "\n".join(dialogue.arguments.texts).casefold()))
@@ -237,8 +242,6 @@ class RequestedOperations:
         nodes = [call.node for call in calls]
         systems = {row["name"]: row.get("config", {}) for row in intent.get("systems", [])}
         rows = self.route_coverage.check(calls, systems, self.dialogue)
-        if final:
-            check_program(self.expected_program, intent["workflows"], rows, self.dialogue)
         seen = {node["capability"] for node in nodes}
         wanted = {self.dialogue.choices[name].selector["uses"] for name in self.bindings}
         missing = wanted - {node.get("uses") for node in nodes}
@@ -246,6 +249,11 @@ class RequestedOperations:
             raise ValueError(f"Use the requested installed operations: {sorted(missing)}.")
         if seen != selected:
             raise ValueError(f"Source operations missing: {sorted(selected - seen)}. Extra operations: {sorted(seen - selected)}.")
+        if final:
+            objects = check_program(self.expected_program, intent["workflows"], rows, self.dialogue)
+            if not self.expected_objects.items() <= objects.items():
+                raise ValueError("A repair cannot discard or replace a source-bound object.")
+            self.expected_objects = objects
 
 
 class ControlSelection:
@@ -563,6 +571,17 @@ def catalog_completion(llm, payload, output_tokens):
     description = ""
     decoding = {}
     try:
+        guarded = guarded_program(dialogue, structured)
+        if guarded is not None:
+            program, inputs = guarded
+            proposal = bound_program(dialogue, program, inputs)
+            intent = proposal["normalizedIntent"]
+            check_program(program, intent["workflows"], None, dialogue, systems=intent["systems"])
+            response = complete_full_proposal(proposal, dialogue.inputs["request"])
+            response["report"]["explanation"] = [
+                "The source declared the input conditions and operations. The model selected installed bindings. "
+                "The compiler must check the complete proposal. Confidence is unmeasured."]
+            return response, usage, request_id
         selection = RequestedOperations(dialogue)
         review = SourceReview(dialogue)
         select_grammar = LlamaGrammar.from_json_schema(json.dumps(selection.schema()), verbose=False)
@@ -738,7 +757,13 @@ def catalog_completion(llm, payload, output_tokens):
                     if bindings:
                         proposal = draft.read(program, reviewed_literals=bindings)
                 review_result_descriptions(layout, proposal, review.clauses, structured)
-                proposal = reconcile_occurrences(proposal, dialogue, structured)
+                # A source-bound or row-expanded program already has an exact
+                # occurrence inventory. Only a free sketch needs reconciliation.
+                if selection.expected_program is None and not selection.route_coverage.selected:
+                    original = proposal
+                    proposal = reconcile_occurrences(original, dialogue, structured)
+                    if proposal is not original and any(c.scope for c in occurrences(proposal["normalizedIntent"])):
+                        proposal = rebind_reconciled(draft, proposal, review.clauses, structured)
                 review_control_policy(proposal, draft, review.clauses, structured)
                 return checked(proposal, selected)
             except UnresolvedRecordIdentity as error:
@@ -760,7 +785,7 @@ def catalog_completion(llm, payload, output_tokens):
                     # Widen field and operation suggestions after an unsuccessful repair.
                     roles = {}
                 projected = ControlSelection.project(draft, roles, scope)
-                decoding = {"grammar": LlamaGrammar.from_string(projected.grammar(), verbose=False)}
+                decoding = {"grammar": LlamaGrammar.from_string(projected.grammar(source_literals=True), verbose=False)}
                 messages = dialogue.conversation(instructions(projected) +
                     "\nAssign result1, result2, etc. to returned data. Use item1, item2, etc. in source-record loops. "
                     "The source control selection is: " + json.dumps(scope))

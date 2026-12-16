@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Milan Kucera. All rights reserved.
+// SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 package org.flowlang.frontend.ai
 
 import com.fasterxml.jackson.databind.ObjectMapper
@@ -54,10 +57,12 @@ object RequestRequirementsReader {
         val tree = FlowJson.readTree(BoundedIo.decodeUtf8(bytes), "<request-requirements>")
         val document = mapper.treeToValue(tree, RequestRequirementsDocument::class.java)
         require(tree.path("requirements").all { item ->
+            val path = item.path("check").get("regionPath")
+            require(path == null || document.formatVersion == 10 && path.isArray)
             val field = item.path("check").get("producerPath")
             field == null || (document.formatVersion == 8 && field.isArray && field.all { it.isTextual })
         })
-        if (document.formatVersion == 9) {
+        if (document.formatVersion in 9..10) {
             OperationSequence.validate(document)
             if (document.origin == RequirementOrigin.SOURCE_DECLARED)
                 require(document == SourceGoalContract.parse(document.request)?.requirements)

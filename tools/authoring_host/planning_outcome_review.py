@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Recover a completed dispatch before collecting or assessing independent signed evidence."""
 from dataclasses import dataclass
 from pathlib import Path

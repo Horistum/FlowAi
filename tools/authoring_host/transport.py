@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Bounded one-shot processes. Providers are trusted data-only operator infrastructure."""
 from __future__ import annotations
 

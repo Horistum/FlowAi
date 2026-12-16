@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Commission scoped infrastructure authoring through the installed host and native compiler."""
 import json
 from pathlib import Path
@@ -177,6 +180,9 @@ def verify_external_scope(cli, work, config, sequence, command, template):
               "output": {"ok": {"type": "boolean"}, "delivered": {"type": "boolean"}}, "effects": {"writes": ["notification.record"]}, "safety": {"destructive": False}}
     declaration = {"kind": "FlowModule", "name": module, "version": "1.0", "description": "Receipt service",
                    "systemTypes": {"notify": {"input": {}}}, "actions": {"deliver": action}}
+    declaration["actions"]["inspect"] = dict(kind="action", implements=["VERIFY"], targetTypes=["notify"],
+        input={"resource": {"type": "text", "required": True}, "executionEnvironment": {"type": "text", "required": True}},
+        output={"ok": {"type": "boolean"}}, effects={"reads": ["archive.state"]}, safety={"destructive": False})
     descriptor.write_text(json.dumps(declaration))
     # Forward only commands whose native argument schema accepts --contracts.
     wrapper = work / "external_compiler.py"
@@ -222,6 +228,7 @@ def verify_external_scope(cli, work, config, sequence, command, template):
             any(d["code"] == "PROPOSAL_SOURCE_CLAUSE_UNREVIEWED" for d in report["diagnostics"]),
             "Detaching the free-prose proposal bypassed its native review obligation")
     verify_occurrences(cli, work, cfg_path, sequence, command, contracts, module, proposal)
+    verify_structured_occurrences(cli, work, cfg_path, sequence, command, contracts, module)
     stale = work / "stale-scope"
     command(3, "plan", goal, *options, "--out", stale)
     command(3, "answer", "--run", stale, "--reviewer", "operator", "--answer", "scope-cluster-role", "runner to notify channel Night")
@@ -236,6 +243,16 @@ def verify_external_scope(cli, work, config, sequence, command, template):
                       "runner to notify channel Night")
     require(blocked["status"] == "implementation-unavailable" and not list(changed.glob("attempt-*")),
             "Removing a capability did not change ordinary authoring behavior")
+
+    # Unscoped authors cannot choose an execution environment. Give the public profile an
+    # independently installed module with no placement requirement, keeping the scoped tests intact.
+    public = copy.deepcopy(declaration)
+    public["name"] = "station" + uuid.uuid4().hex[:8]
+    public["actions"]["deliver"]["implements"] = ["NOTIFY"]
+    for operation in public["actions"].values():
+        del operation["input"]["executionEnvironment"]
+    descriptor.write_text(json.dumps(public))
+    verify_unscoped_occurrences(work, cfg_path, sequence, command, public["name"])
 
 
 def verify_scoped_sequence(work, config, sequence, command, template):
@@ -343,6 +360,21 @@ def verify_scoped_branches(root, cli, work, cfg, sequence, command):
         scope.append({"uses": "rest.call", "capability": "CALL_API", "inputs": inputs,
                       "regionPath": [{"node": 1, "kind": "condition", "condition": "window", "arm": arm}]})
     declaration = work / "conditional-scope.json"
+    deep = work / "too-deep"
+    deep_path = [dict(scope[0]["regionPath"][0], condition=f"flag{i}") for i in range(29)]
+    declaration.write_bytes(canonical([dict(scope[0], regionPath=deep_path)]))
+    command(2, "plan", "Read the active record.", "--subject", "Night", "--using", "rest",
+            "--scope-file", declaration, "--config", cfg, "--out", deep)
+    require(not deep.exists(), "A workflow outside the host depth budget opened a session")
+    crossed = work / "crossed-records"
+    declaration.write_bytes(canonical([dict(scope[0], inputs=dict(method="POST", path="/deferred")),
+                                       dict(scope[1], inputs=dict(method="GET", path="/active"))]))
+    command(3, "plan", "Use method=POST path=/active. Otherwise use method=GET path=/deferred.",
+            "--subject", "Night", "--using", "rest", "--scope-file", declaration,
+            "--target", "jenkins", "--config", cfg, "--out", crossed)
+    refused = command(4, "answer", "--run", crossed, "--reviewer", "ops", "--answer", "scope-cluster-role", "runner")
+    require(refused["status"] == "implementation-unavailable" and not list(crossed.glob("attempt-*")),
+            "A candidate with fields crossed between records reached the provider")
     declaration.write_bytes(canonical(scope))
     folder = work / "scoped-window"
     command(3, "plan", "Read /active during the maintenance window and /deferred otherwise.",
@@ -350,8 +382,14 @@ def verify_scoped_branches(root, cli, work, cfg, sequence, command):
             "--target", "jenkins", "--out", folder)
     captured = command(3, "answer", "--run", folder, "--reviewer", "ops", "--answer", "scope-cluster-role", "runner")
     require(captured["status"] == "scope-ready", "Conditional operation scope was lost")
-    for name, code in (("matched", 3), ("wrong-condition", 4), ("swapped", 4)):
-        conditional["when"] = "ref:extra" if name == "wrong-condition" else "ref:window"
+    for name, code in (("matched", 3), ("wrong-condition", 4), ("scheduled", 4), ("swapped", 4)):
+        predicate = "extra" if name == "wrong-condition" else "window"
+        intent["inputs"] = [dict(name=predicate, type="boolean", required=True)]
+        conditional["when"] = "ref:" + predicate
+        intent.pop("triggers", None)
+        if name == "scheduled":
+            intent["triggers"] = [dict(id="launch", type="SCHEDULE", workflows=["main"],
+                                       schedule=dict(kind="CRON", expression="0 5 * * *"))]
         if name == "swapped":
             conditional["then"], conditional["otherwise"] = conditional["otherwise"], conditional["then"]
         sequence([source])
@@ -508,3 +546,147 @@ def verify_occurrences(cli, work, cfg, sequence, command, contracts, module, tem
     rejected = work / "truncated-sequence"
     command(2, "plan", request["userText"], "--config", cfg, "--requirements", path, "--out", rejected)
     require(not rejected.exists(), "A truncated review was sent to the provider")
+
+
+def verify_unscoped_occurrences(work, cfg, sequence, command, module):
+    """Commission a fresh installed contract with neither region paths nor reviewer criteria in the model input."""
+    clauses = [
+        f"Wenn bereit wahr ist, {module}.inspect resource=West höchstens 4 Mal, 7 Sekunden Abstand. ",
+        f"Sonst {module}.deliver channel=East receipt=false. ",
+        f"Bei Fehler {module}.deliver channel=Ops receipt=true und fahre fort.",
+    ]
+    goal = "".join(clauses)
+    outer = dict(node=1, kind="try", arm="body", propagate=False)
+    choice = dict(node=1, kind="condition", arm="then", condition="bereit")
+    retry = dict(node=1, kind="retry", arm="body", max=4, delay="7s", backoff="fixed")
+    checks = [
+        ("inspect", "VERIFY", dict(resource="West"), [outer, choice, retry]),
+        ("deliver", "NOTIFY", dict(channel="East", receipt=False), [outer, dict(choice, arm="otherwise")]),
+        ("deliver", "NOTIFY", dict(channel="Ops", receipt=True), [dict(outer, arm="errorHandler")]),
+    ]
+    rules = []
+    for index, (action, capability, params, regions) in enumerate(checks, 1):
+        check = dict(kind="operation-at", position=index, implementation=module, action=action, capability=capability,
+                     regionPath=regions, inputs=params, valueFrom={})
+        rules.append(dict(id=f"unseen-{index}", sourceQuote=clauses[index-1], check=check))
+    criteria = work / "separate-criteria.json"
+    criteria.write_bytes(canonical(dict(formatVersion=10, request=dict(mode="DRAFT", userText=goal, context={}),
+                                        origin="REVIEWER_AUTHORED", confirmation="CONFIRMED",
+                                        reviewerId="separate-reviewer", requirements=rules)))
+    folder = work / "unscoped-conditions"
+    profile = loads(read(cfg))
+    profile["provider"]["includeModuleBindings"] = True
+    settings = work / "free-text-provider.json"
+    settings.write_bytes(canonical(profile))
+    selections = dict(then1=module + ".inspect", otherwise1=module + ".deliver", handler1=module + ".deliver")
+    sequence([{"response": {"catalogSelections": selections}}])
+    view = command(0, "plan", goal, "--config", settings, "--requirements", criteria, "--out", folder)
+    public = read(folder / "attempt-000/provider-request.json")
+    require(view["requestFidelity"] == "requirements-satisfied" and
+            all(marker not in public for marker in (b"unseen-", b"separate-reviewer", b"controlLayout", b"regionPath")),
+            "The public request did not independently produce the required control tree")
+
+
+def verify_structured_occurrences(cli, work, cfg, sequence, command, contracts, module):
+    """Use actual profile binding selections, then independently review the compiled result."""
+    import copy
+
+    protected = dict(node=1, kind="try", arm="body", propagate=True)
+    choice = dict(node=1, kind="condition", condition="step_1", arm="then")
+    handler = dict(protected, arm="errorHandler")
+    fallback = dict(protected, propagate=False)
+    alternative = dict(choice, condition="system_s1")
+    retry = dict(node=1, kind="retry", arm="body", max=3, delay="5s", backoff="fixed")
+    dispatch = dict(uses=module + ".deliver", capability="NOTIFY", inputs=dict(channel="Night", receipt=False))
+    steps = [
+        dict(dispatch, regionPath=[protected, choice]),
+        dict(dispatch, regionPath=[protected, choice], inputs=dict(channel="Audit"),
+             valueFrom={"receipt": dict(step=1, output="ok")}),
+        dict(uses=module + ".inspect", capability="VERIFY", inputs=dict(resource="Archive"),
+             regionPath=[protected, dict(choice, arm="otherwise"), retry]),
+        dict(dispatch, regionPath=[handler, fallback], inputs=dict(channel="Failure", receipt=False)),
+        dict(dispatch, regionPath=[handler, dict(fallback, arm="errorHandler"), alternative],
+             inputs=dict(channel="Backup", receipt=False)),
+        dict(dispatch, regionPath=[handler, dict(fallback, arm="errorHandler"), dict(alternative, arm="otherwise")],
+             inputs=dict(channel="Duty", receipt=False)),
+    ]
+    quotes = ["V okně odešli hlášení. ", "Předej výsledek auditu. ",
+              "Jinak třikrát ověř archiv s odstupem pěti sekund. ", "Při chybě upozorni obsluhu. ",
+              "Pokud upozornění selže a je dostupná záloha, informuj ji. ",
+              "Jinak informuj službu. Po náhradním upozornění předej původní chybu dál."]
+    goal = "".join(quotes)
+    declaration = work / "nested-scope.json"
+    args = [goal, "--config", cfg, "--subject", "Ledger room", "--using", module, "--scope-file", declaration]
+    invalid = copy.deepcopy(steps)
+    invalid[-1].update(inputs=dict(channel="Failure"), valueFrom=steps[1]["valueFrom"])
+    declaration.write_bytes(canonical(invalid))
+    rejected = work / "unavailable-in-handler"
+    command(2, "plan", *args, "--out", rejected)
+    require(not rejected.exists(), "A failure handler with an unavailable input reached the provider")
+
+    declaration.write_bytes(canonical(steps))
+    selections = {f"step{i}": dict(uses=row["uses"], systemType="notify") for i, row in enumerate(steps, 1)}
+    sequence([{"response": {"sourceSelections": selections}}])
+    folder = work / "nested-draft"
+    command(3, "plan", *args, "--out", folder)
+    command(3, "answer", "--run", folder, "--reviewer", "ops", "--answer", "scope-cluster-role", "runner")
+    view = command(3, "answer", "--run", folder, "--reviewer", "ops", "--answer", "step-1-scope-target", "portable")
+    require(view["status"] == "plan-ready-for-review" and not view.get("renderAuthorized")
+            and len(view["placementReview"]["roles"]) == len(steps), "A complete nested scope was not preserved")
+    proposal = loads(read(view["proposalFile"]))
+    body = proposal["response"]["normalizedIntent"]["workflows"][0]["body"]
+    branch = body[0]["body"][0]
+    producer, consumer = branch["then"]
+    output = producer["id"].replace("-", "_")
+    inner, = body[0]["onFailure"]
+    backup, = inner["onFailure"]
+    require(branch["when"] == "ref:step_1" and output != "step_1"
+            and consumer["params"]["receipt"] == f"ref:{output}.ok" and producer["id"] in consumer["requires"]
+            and not branch["otherwise"][0]["body"][0].get("requires")
+            and inner["disposition"] == "recover" and body[0]["disposition"] == "propagate"
+            and backup["when"] == "ref:system_s1" and producer["params"]["system"] != "system_s1"
+            and not any(op.get("requires") for op in [*inner["body"], *backup["then"], *backup["otherwise"]]),
+            "The nested handler changed a binding, disposition or dependency")
+
+    # The independent review has neither the operator scope nor its draft approval.
+    request = dict(userText=goal, context={}, mode="DRAFT")
+    criteria = dict(formatVersion=10, request=request, origin="REVIEWER_AUTHORED", confirmation="CONFIRMED",
+                    reviewerId="separate-reviewer", requirements=[])
+    for n, (quote, row) in enumerate(zip(quotes, steps), 1):
+        check = dict(kind="operation-at", position=n, implementation=module, action=row["uses"].split(".")[1],
+                     capability=row["capability"], regionPath=row["regionPath"],
+                     inputs=dict(row["inputs"], executionEnvironment="Ledger room"), valueFrom=row.get("valueFrom", {}))
+        criteria["requirements"].append(dict(id=f"private-step-{n}", sourceQuote=quote, check=check))
+    path, reviewed = work / "nested-requirements.json", work / "nested-reviewed"
+    path.write_bytes(canonical(criteria))
+    sequence([proposal])
+    result = command(0, "plan", goal, "--config", cfg, "--requirements", path, "--out", reviewed)
+    public = read(reviewed / "attempt-000/provider-request.json")
+    require(result["requestFidelity"] == "requirements-satisfied" and "sourceGoalReview" not in result
+            and b"private-step" not in public and b"separate-reviewer" not in public and b"controlLayout" not in public,
+            "The reviewed control criteria were exposed to the provider or mistaken for a source reading")
+
+    for label in ("propagation", "predicate", "attempts", "delay", "arms"):
+        mutant = loads(read(result["proposalFile"]))
+        intent = mutant["response"]["normalizedIntent"]
+        attempt = intent["workflows"][0]["body"][0]
+        branch = attempt["body"][0]
+        if label == "propagation":
+            attempt["disposition"] = "recover"
+        elif label == "predicate":
+            intent["inputs"][0]["name"] = "override"
+            branch["when"] = "ref:override"
+        elif label == "attempts":
+            branch["otherwise"][0]["maxAttempts"] = 2
+        elif label == "delay":
+            branch["otherwise"][0]["delaySeconds"] = 6
+        else:
+            branch["then"], branch["otherwise"] = branch["otherwise"], branch["then"]
+        candidate, out = work / f"changed-{label}.json", work / f"changed-{label}"
+        candidate.write_bytes(canonical(mutant))
+        checked = subprocess.run([cli, "proposal", candidate, "--contracts", contracts, "--requirements", path, "--out", out],
+                                 capture_output=True, timeout=120)
+        report = loads(read(out / "request-fidelity-review.json"))
+        require(checked.returncode == 4 and report["state"] == "VIOLATED" and
+                any(item["code"] == "FIDELITY_OPERATION_REGION" for item in report["requirements"]),
+                f"Expected a compiled region mismatch for {label}, got {report}")

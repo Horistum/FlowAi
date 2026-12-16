@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Regression tests for evidence isolation and the installed compiler handoff."""
 import base64
 from pathlib import Path

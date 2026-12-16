@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Re-export a recorded model candidate and challenge its observable checkout behavior."""
 import argparse
 import json

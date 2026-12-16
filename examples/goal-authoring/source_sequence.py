@@ -1,17 +1,101 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Compile sequential work, optionally inside a shared failure boundary, from source clauses."""
 from collections import Counter
+from dataclasses import replace
 from itertools import groupby
 import json
 import re
 
 from operations_profile import GroundedArguments, record
-from operation_graph import Call, ForEach, Region, compile_operations, supported_handlers
+from operation_graph import Call, ForEach, Region, compile_operations, declared_program, supported_handlers
+from record_integrity import occurrences
 from record_inputs import bind_record_call, prepare_records
 from source_outline import Block, read_blocks
+from source_control_review import QUALIFIER, resolve_outcomes
 from source_actions import requested_actions
+from source_identity import object_roles
+from source_slots import align_instructions
 
 
-def single_occurrences(draft, labels, clauses, manual, ask):
+_WHEN = re.compile(r"\s+(?P<direction>after|before|po|před|nach|vor|después de|antes de)\s+"
+                   r"(?P<other>[^\W\d_]+)[.!;]?\s*$", re.I)
+
+
+def temporal_order(calls):
+    """Resolve unambiguous cross-references between imperative clauses before assigning result IDs.
+
+    Only a trailing timing phrase naming a unique command in this sequence is
+    considered. A partial ordering must not silently order independent work.
+    """
+    heads = {}
+    for call in calls:
+        verb = re.match(r"([^\W\d_]+)\s+", call.evidence)
+        if (not verb or verb[1].casefold() in heads or QUALIFIER.search(call.evidence)
+                or call.arguments is not None or call.system is not None):
+            return None
+        heads[verb[1].casefold()] = call
+    edges = {key: set() for key in heads}
+    for key, call in heads.items():
+        match = _WHEN.search(call.evidence)
+        if not match:
+            continue
+        target = match["other"].casefold()
+        operands = call.evidence[:match.start()].rstrip()
+        if (key == target or target not in heads or len(operands.split()) < 2
+                or _WHEN.search(operands) or any(c in operands for c in '"«»„“”‘’' + "'" + chr(96))):
+            return None
+        earlier, later = (key, target) if match["direction"].casefold() in {
+            "before", "před", "vor", "antes de"} else (target, key)
+        edges[later].add(earlier)
+        # The complete sentence remains available to the independent review.
+        # Only pass its operand-bearing prefix to the data extractor.
+        heads[key] = replace(call, evidence=operands)
+    if not any(edges.values()):
+        return None
+    ordered = []
+    while edges:
+        ready = [key for key, dependencies in edges.items() if not dependencies]
+        if not ready:
+            raise ValueError("The requested operation order contains a cycle.")
+        if len(ready) > 1:
+            return None
+        key, = ready
+        ordered.append(heads[key])
+        del edges[key]
+        for dependencies in edges.values():
+            dependencies.discard(key)
+    return tuple(ordered)
+
+
+def rebind_reconciled(draft, proposal, clauses, ask):
+    """Bind a corrected portable layout again without trusting the discarded sketch's arguments."""
+    intent = proposal["normalizedIntent"]
+    ordered = list(occurrences(intent))
+    if (intent.get("systems") or intent.get("inputs") or draft.dialogue.arguments.context or
+            draft.dialogue.inputs["userAnswers"] or any("uses" in c.node or
+            any(not isinstance(v, str) or v.startswith("ref:") for v in c.node["params"].values())
+            for c in ordered)):
+        return proposal  # Do not rebuild explicit data dependencies or external bindings.
+    names = {c.node["id"]: c.node["capability"] for c in ordered}
+    evidence = align_instructions(draft.dialogue, names, clauses, {}, ask)
+    calls = [Call(name, evidence[key]) for key, name in names.items()]
+    if len(set((call.label, call.evidence) for call in calls)) != len(calls):
+        raise ValueError("Each retained occurrence needs its own source instruction.")
+    positions = {key: index for index, key in enumerate(names, 1)}
+
+    def layout(group):
+        return [positions[node["id"]] if node["kind"] == "operation" else
+                {**node, **{arm: layout(node[arm]) for arm in ("body", "onFailure") if arm in node}}
+                for node in group]
+
+    program = declared_program({"body": layout(intent["workflows"][0]["body"])}, calls)
+    draft.terms.clear()
+    return compile_operations(draft, program, manual=bool(intent.get("triggers")), ask=ask)
+
+
+def single_occurrences(draft, labels, clauses, manual, ask, *, selection=None):
     """Try a finite sequence in which each selected operation occurs once."""
     positions = list(range(1, len(labels) + 1))
     cell = record({"clause": {"enum": [*clauses, "repeated", "unresolved"]}, "position": {"enum": positions}})
@@ -49,6 +133,9 @@ def single_occurrences(draft, labels, clauses, manual, ask):
                 return None
             group.sort(key=lambda step: step.label != order["first"])
         steps.extend(group)
+    steps = temporal_order(steps) or steps
+    if selection is not None:
+        selection.pin_program(tuple(steps), {labels[step.label].selector["capability"] for step in steps})
     return compile_operations(draft, steps, manual=manual, ask=ask)
 
 
@@ -104,6 +191,51 @@ def pin_record_layout(coverage, block, routes, policies):
     coverage.expected_layout = tuple(layout)
 
 
+def resolve_blocks(dialogue, blocks, clauses, ask):
+    """Keep each handler with its source occurrences before expanding records or pinning a repair."""
+    focus = {}
+    for index, block in enumerate(blocks, 1):
+        key = f"handler{index}"
+        focus[key] = {arm: [{"operation": step.label, "clause": step.clause} for step in rows]
+                      for arm, rows in (("protected", block.ordinary), ("onFailure", block.handlers))}
+    outcomes = resolve_outcomes(dialogue, clauses, focus, ask)
+    return [replace(block, disposition=outcomes[key]) for key, block in zip(focus, blocks, strict=True)]
+
+
+def review_terminal_action(dialogue, block, portable, clauses, ask):
+    """Distinguish a path-specific action from a common final action in an independent procedure."""
+    for arm, other in (("ordinary", "handlers"), ("handlers", "ordinary")):
+        steps = getattr(block, arm)
+        if not steps:
+            continue
+        step = steps[-1]
+        if (step.label not in portable or any(item.label == step.label for item in getattr(block, other))
+                or step.policy != "once"):
+            continue
+        options = ["success only", "failure only", "after either outcome", "not a final action"]
+        prompt = ("For one record, when must the selected operation occur? Consider the end of successful "
+                  "processing separately from the end of failed processing. An instruction to perform this "
+                  "action for every outcome belongs to both. Identify the source clause requiring it. "
+                  "Choose not a final action for ordinary work, exclusions or missing instructions.")
+        goal = json.dumps({"source": clauses, "operation": portable[step.label]}, ensure_ascii=False)
+        schema = record({"when": {"enum": options}, "clause": {"enum": [*clauses, "none"]}})
+        answer = ask(dialogue.conversation(prompt, goal=goal), schema, 56, "terminal action scope")
+        if (not isinstance(answer, dict) or answer.keys() != {"when", "clause"} or answer["when"] not in options
+                or not isinstance(answer["clause"], str) or answer["clause"] not in (*clauses, "none")):
+            raise ValueError("Invalid source evidence for a terminal operation.")
+        if answer["when"] == ("success only" if arm == "handlers" else "failure only"):
+            raise ValueError("A terminal operation is on the wrong path.")
+        if answer["when"] != "after either outcome":
+            continue
+        if answer["clause"] not in clauses:
+            raise ValueError("A common final action requires a source instruction.")
+        if not getattr(block, other) or getattr(block, other)[-1].label in portable:
+            raise ValueError("The order of the final actions is ambiguous.")
+        copied = replace(step, clause=answer["clause"])
+        block = replace(block, **{other: (*getattr(block, other), copied)})
+    return block
+
+
 def source_sequence(draft, selection, selected, clauses, manual, ask, *, protected,
                     failure_clause=None, failure_action=None, policies=None):
     """Resolve the vocabulary, read a single outline, then supply either clause or row bindings."""
@@ -130,7 +262,7 @@ def source_sequence(draft, selection, selected, clauses, manual, ask, *, protect
         choices = {name: draft.choices[name] for name, cap in selection.labels.items()
                    if (cap in selected | recovered or protected and failure_clause is None) and name in draft.choices}
         if not protected and not policies and len(choices) == len(selected) and 2 <= len(choices) <= 8:
-            proposal = single_occurrences(draft, choices, clauses, manual, ask)
+            proposal = single_occurrences(draft, choices, clauses, manual, ask, selection=selection)
             return (proposal, selected) if proposal is not None else None
         labels = {name: choice.row() for name, choice in choices.items()}
         ordinary = {name: row for name, row in labels.items() if selection.labels[name] in selected}
@@ -167,15 +299,21 @@ def source_sequence(draft, selection, selected, clauses, manual, ask, *, protect
             names = [s.label for b in blocks for s in getattr(b, arm)]
             if len(names) != len(set(names)):
                 return None
+    else:
+        handlers = (Call(s.label, clauses[s.clause]) for b in blocks for s in b.handlers)
+        if not supported_handlers(draft, handlers, selected, observed, ask, reviewed={failure_clause: recovered}):
+            return None
+    if protected:
+        blocks = resolve_blocks(draft.dialogue, blocks, clauses, ask)
+    if routes:
+        if protected:
+            blocks[0] = review_terminal_action(draft.dialogue, blocks[0],
+                {name: labels[name] for name in portable}, clauses, ask)
         pin_record_layout(coverage, blocks[0], routes, policies)
         table = prepare_records(draft, coverage, ask)
         if table is None:
             return None
         columns, rows = table
-    else:
-        handlers = (Call(s.label, clauses[s.clause]) for b in blocks for s in b.handlers)
-        if not supported_handlers(draft, handlers, selected, observed, ask, reviewed={failure_clause: recovered}):
-            return None
 
     def bind(step, arm):
         if routes:
@@ -229,7 +367,7 @@ def instruction_order(draft, selected, clauses, confirmed, ask):
     None means this decoder is inapplicable. An empty tuple means the evidence
     was inconclusive and the general sketch must resolve the dependencies.
     """
-    if (not 2 <= len(selected) == len(clauses) <= 8 or not selected <= draft.choices.keys()
+    if (not 2 <= len(selected) <= len(clauses) <= 8 or not selected <= draft.choices.keys()
             or draft.dialogue.inputs["userAnswers"]):
         return None
     names = sorted(selected)
@@ -237,16 +375,31 @@ def instruction_order(draft, selected, clauses, confirmed, ask):
     prompt = ("Identify the single action commanded in each sentence. Choose other or compound for "
               "background, exclusions, or multiple actions. Are these simple commands to be executed "
               "in the order written? Use explicit reordering if a temporal dependency changes this order.")
+    surplus = len(clauses) > len(selected)
+    if surplus:
+        # A separate prohibition does not make the positive commands unordered.
+        # Never discard background, shared operands, or a compound instruction.
+        options.append("prohibition only")
+        prompt += (" Use prohibition only for a sentence that solely forbids an operation. "
+                   "Choose other or compound for a qualification, a repeated command or a mixture "
+                   "of requested and forbidden work. Compare the order of the positive instructions.")
     focus = {"sentences": clauses, "definitions": {k: draft.dialogue.capabilities[k]["description"] for k in names}}
     modes = ["listed order", "explicit reordering", "uncertain"]
     schema = record({"actions": record(dict.fromkeys(clauses, {"enum": options})), "sequence": {"enum": modes}})
     answer = ask(draft.dialogue.conversation(prompt, goal=json.dumps(focus, ensure_ascii=False)),
-                 schema, 56 + 18 * len(names), "source instruction order")
+                 schema, 56 + 18 * len(clauses), "source instruction order")
     actions = answer.get("actions") if isinstance(answer, dict) else None
-    if (isinstance(actions, dict) and actions.keys() == clauses.keys() and answer.get("sequence") == modes[0]
-            and all(isinstance(name, str) for name in actions.values()) and set(actions.values()) == selected
+    if (isinstance(actions, dict) and actions.keys() == clauses.keys() and answer.get("sequence") in modes
+            and all(isinstance(name, str) for name in actions.values())
+            and Counter(actions.values()) == Counter(names + ["prohibition only"] * (len(clauses) - len(names)))
             and all(actions.get(key) == name for name, key in confirmed.items())):
-        return tuple(Call(actions[key], clause) for key, clause in clauses.items())
+        calls = tuple(Call(actions[key], clause) for key, clause in clauses.items() if actions[key] in selected)
+        if ordered := temporal_order(calls):
+            return ordered
+        if answer["sequence"] == modes[0]:
+            return calls
+    if surplus:
+        return None  # The general occurrence reader handles more complex procedures.
     return independent_commands(draft, selected, clauses, confirmed, ask)
 
 
@@ -283,24 +436,12 @@ def independent_commands(draft, selected, clauses, confirmed, ask):
     return tuple(Call(anchored[key], text) for key, text in clauses.items())
 
 
-def object_roles(draft, name):
-    """Use a catalog alias or a communication recipient for a bare named object."""
-    entry = draft.dialogue.capabilities[name]
-    roles = entry.get("authoringAliases", {})
-    choice = draft.choices[name]
-    if not roles and entry.get("category") == "communication" and "to" in choice.fields:
-        return {"to": []}
-    if not roles and len(choice.required) == 1 and entry.get("loweringStrategy") != "approval-gate":
-        return {choice.required[0]: []}
-    return roles
-
-
 def direct_operand(draft, name, instruction):
     """Recognize the narrow command form 'verb identifier' after source alignment."""
     choice = draft.choices.get(name)
     if choice is None or choice.selector.get("uses"):
         return None
-    primary = object_roles(draft, name)
+    primary = object_roles(draft.dialogue, name)
     if len(primary) != 1:
         return None
     field, = primary
@@ -310,6 +451,33 @@ def direct_operand(draft, name, instruction):
     if not identifier or identifier not in draft.dialogue.arguments.atoms:
         return None
     return field, identifier
+
+
+def check_directional_pair(choice, primary, instruction, local, params):
+    """Keep the grammatical object and a named destination in separate input slots.
+
+    Punctuation in just one name is no evidence for its role. This narrow form
+    only corroborates complete, already bound pairs in the installed signature.
+    """
+    if primary not in choice.required or local.quoted or QUALIFIER.search(instruction):
+        return False
+    match = re.match(r"[^\W\d_]+\s+([\w./:@-]+)\s+(?i:into|to|do|na|nach|in|a|hacia)\s+"
+                     r"([\w./:@-]+?)(?=\s|[.!;,]?$)", instruction)
+    if not match:
+        return False
+    subject, destination = match.groups()
+    if subject == destination or not {subject, destination} <= local.atoms:
+        return False
+    targets = (choice.fields.keys() & {"destination", "to", "target", "recipient"}) - {primary}
+    assigned = targets & params.keys()
+    if len(assigned) != 1:
+        return False
+    target, = assigned
+    if subject not in (params.get(primary), params[target]) or destination not in (params.get(primary), params[target]):
+        return False  # A role name, an anaphora or an incomplete pair still needs full review.
+    if params.get(primary) != subject or params[target] != destination:
+        raise ValueError(f"Preserve the source relation between {primary} and {target}.")
+    return True
 
 
 def check_instruction_order(draft, intent, commands, ask):
@@ -324,7 +492,7 @@ def check_instruction_order(draft, intent, commands, ask):
         if node.get("uses"):
             continue
         entry = draft.dialogue.capabilities[cmd.label]
-        primary = object_roles(draft, cmd.label)
+        primary = object_roles(draft.dialogue, cmd.label)
         if len(primary) != 1:
             continue
         field, = primary
@@ -332,11 +500,13 @@ def check_instruction_order(draft, intent, commands, ask):
         if field not in choice.fields:
             continue
         local = GroundedArguments({"request": {"userText": cmd.evidence, "context": {}}, "userAnswers": []})
+        params = node["params"]
+        if check_directional_pair(choice, field, cmd.evidence, local, params):
+            continue
         identifiers = local.quoted | {word for word in local.atoms if re.search(r"\w[-_./:@]\w", word)}
         if len(identifiers) != 1:
             continue
         value, = identifiers
-        params = node["params"]
         direct = direct_operand(draft, cmd.label, cmd.evidence)
         if (direct and not draft.dialogue.arguments.context and not draft.dialogue.inputs["userAnswers"]
                 and set(choice.required) <= {field}):

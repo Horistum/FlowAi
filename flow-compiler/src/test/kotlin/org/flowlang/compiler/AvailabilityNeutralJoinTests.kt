@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Milan Kucera. All rights reserved.
+// SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 package org.flowlang.compiler
 
 import kotlin.test.*
@@ -90,6 +93,48 @@ class AvailabilityNeutralJoinTests {
         assertEquals(2, analysis.normalExitState.paths.size)
         assertEquals(FlowAvailabilityReason.AMBIGUOUS_PRODUCERS, value.reason)
         assertEquals(listOf("VALUE_PRODUCER_AMBIGUOUS"), analysis.issues.map { it.code })
+    }
+
+    @Test fun shadowedNamesFollowNewPathsThroughNestedHandlersAndLoops() {
+        val split = IfNode(condition = ref("enabled"), then = listOf(define("local")))
+        val nested = TryNode(steps = listOf(define("protected")),
+            errorHandler = ErrorHandlerNode(steps = listOf(split, read("error"))))
+        val controls = listOf(
+            TryNode(steps = listOf(define("body")),
+                errorHandler = ErrorHandlerNode(steps = listOf(nested, read("error")))),
+            MatchNode(source = ref("enabled"), cases = listOf(WhenNode(condition = ref("enabled"), steps = emptyList())),
+                errorCase = listOf(nested, read("error"))),
+            ForNode(item = "error", source = ListLiteralNode(items = listOf(text("x"))),
+                body = listOf(nested, read("error")))
+        )
+        for (control in controls) {
+            val analysis = FlowAvailabilityAnalyzer().analyze(flow(listOf(define("error"), control, read("error"))))
+            val before = analysis.stateBefore(FlowStatementPath.flowStep(1)).binding("error")
+            val after = analysis.normalExitState
+            assertTrue(after.paths.size > 2)
+            assertEquals(before.uniqueProducer, after.binding("error").uniqueProducer)
+            assertEquals(after.paths, after.binding("error").producerPaths.getValue(before.uniqueProducer!!))
+            assertEquals(FlowValueAvailability.MAYBE_DEFINED, after.binding("local").availability)
+            assertTrue(after.shadowed.isEmpty())
+            assertTrue(analysis.issues.isEmpty(), analysis.issues.toString())
+        }
+    }
+
+    @Test fun restoringAnOuterBindingCannotInventCoverageOrExposeTheCaughtError() {
+        val optional = IfNode(condition = ref("enabled"), then = listOf(define("error")))
+        val split = IfNode(condition = ref("enabled"), then = listOf(define("evidence")))
+        val handler = TryNode(steps = listOf(define("done")), errorHandler = ErrorHandlerNode(steps = listOf(split)))
+        val analysis = FlowAvailabilityAnalyzer().analyze(flow(listOf(optional, handler, read("error"))))
+        val exit = analysis.normalExitState
+        val restored = exit.binding("error")
+        assertEquals(FlowAvailabilityReason.PARTIAL_PATHS, restored.reason)
+        assertTrue(restored.externalPaths.isEmpty())
+        assertEquals(3, restored.coveredPaths.size)
+        assertEquals(6, exit.paths.size)
+        assertEquals(listOf("VALUE_MAY_BE_UNDEFINED"), analysis.issues.map { it.code })
+        val absent = FlowAvailabilityAnalyzer().analyze(flow(listOf(handler, read("error"))))
+        assertEquals(FlowValueAvailability.UNDEFINED, absent.normalExitState.binding("error").availability)
+        assertEquals(listOf("UNRESOLVED_REFERENCE"), absent.issues.map { it.code })
     }
 
     @Test fun explicitMergeRetainsExactIncomingContractAcrossNeutralControl() {

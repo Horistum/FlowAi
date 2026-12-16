@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Milan Kucera. All rights reserved.
+// SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 package org.flowlang.standard
 
 import java.io.File
@@ -86,6 +89,7 @@ object PublishedSchemaContracts {
         interchange("request-requirements-v7.schema.json", "org.flowlang.frontend.ai.RequestRequirementsReader"),
         interchange("request-requirements-v8.schema.json", "org.flowlang.frontend.ai.RequestRequirementsReader"),
         interchange("request-requirements-v9.schema.json", "org.flowlang.frontend.ai.RequestRequirementsReader"),
+        interchange("request-requirements-v10.schema.json", "org.flowlang.frontend.ai.RequestRequirementsReader"),
         interchange("intent-v3.schema.json", "org.flowlang.intent.IntentDocument + org.flowlang.intent.IntentYamlLoader"),
         interchange("intent.schema.json", "org.flowlang.intent.IntentDocument + org.flowlang.intent.IntentYamlLoader"),
         interchange("module.schema.json", "org.flowlang.modules.CanonicalModuleLoader"),

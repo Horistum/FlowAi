@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Test isolation orchestration and fail-closed evidence, not mock compilation."""
 import importlib.util
 import json

@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Author operation graphs using compiler declarations and user-supplied literals."""
 from dataclasses import dataclass
 from decimal import Decimal
@@ -138,6 +141,12 @@ class GroundedArguments:
             raise ValueError("Interpolation requires the literal separators of a complete supplied template.")
         return matches.pop()
 
+    def contains_phrase(self, quote):
+        """Match complete source spans, including phrases crossing word boundaries."""
+        return isinstance(quote, str) and bool(quote.strip()) and (
+            quote in self.atoms or any(i + len(quote) in ends and text.startswith(quote, i)
+                                       for text, starts, ends in self.spans for i in starts))
+
     def resolve(self, ref):
         if isinstance(ref, dict) and ref.keys() == {"parts", "cells"}:
             return self.interpolated(ref["parts"], ref["cells"])
@@ -157,16 +166,32 @@ class GroundedArguments:
             return literal_value(ref)
         if isinstance(ref, dict) and set(ref) == {"quote"}:
             quote = ref["quote"]
-            if isinstance(quote, str) and quote.strip():
-                if quote in self.atoms:
-                    return literal_value(quote)
-                for text, starts, ends in self.spans:
-                    if any(i + len(quote) in ends and text.startswith(quote, i) for i in starts):
-                        return literal_value(quote)
+            if self.contains_phrase(quote):
+                return literal_value(quote)
         if isinstance(ref, dict) and set(ref) == {"context"} and isinstance(ref["context"], str):
             if ref["context"] in self.context:
                 return literal_value(self.context[ref["context"]])
         raise ValueError("The generated argument does not reference a supplied literal.")
+
+
+def clause_literal_schema(arguments):
+    """Use exact source spans for a small clause, retaining open extraction for long or compound inputs."""
+    spans = set(arguments.atoms)
+    size = sum(len(span) for span in spans)
+    for sentence, starts, ends in arguments.spans:
+        if len(starts) * len(ends) > 512 or size > 8192:
+            return {"type": "string", "minLength": 1}
+        for start in starts:
+            for end in ends:
+                if end <= start:
+                    continue
+                span = sentence[start:end]
+                if span not in spans:
+                    spans.add(span)
+                    size += len(span)
+                    if size > 8192:
+                        return {"type": "string", "minLength": 1}
+    return {"enum": sorted(spans)} if spans else {"type": "string", "minLength": 1}
 
 
 @dataclass
@@ -481,10 +506,14 @@ class OperationDialogue:
         return {"normalizedIntent": {"intentVersion": "2.0", "kind": "FlowIntentDocument", "name": "goal", "description": summary,
                                      **({"systems": systems} if systems else {}),
                                      "workflows": [{"name": "goal", "kind": "CUSTOM", "steps": steps}]},
-                "report": {"mode": "DRAFT", "classification": {"type": "operation-graph", "confidence": 0},
-                           "confidence": {k: 0 for k in ("overall", "intentType", "entities", "dependencies", "safety")},
-                           "explanation": ["The model selected catalog operations, supplied literals and dependency edges. "
-                                           "The local profile supplies the proposal envelope. Confidence is unmeasured."]}}
+                "report": operation_report()}
+
+
+def operation_report():
+    return {"mode": "DRAFT", "classification": {"type": "operation-graph", "confidence": 0},
+            "confidence": {k: 0 for k in ("overall", "intentType", "entities", "dependencies", "safety")},
+            "explanation": ["The model selected catalog operations, supplied literals and dependency edges. "
+                            "The local profile supplies the proposal envelope. Confidence is unmeasured."]}
 
 
 class SourceOperationDialogue(OperationDialogue):
@@ -493,10 +522,12 @@ class SourceOperationDialogue(OperationDialogue):
     def __init__(self, payload):
         super().__init__(payload, bindings=True)
         self.sequence = "sourceSequence" in self.inputs
+        self.layout = None
         self.needs_regions = False
         if scope := self.inputs.get("infrastructureScope"):
             self.sequence = "operations" in scope
-            self.needs_regions = any(step.get("regionPath") for step in scope.get("operations", [scope]))
+            self.layout = scope.get("controlLayout")
+            self.needs_regions = not self.layout and any(step.get("regionPath") for step in scope.get("operations", [scope]))
             operations = [{"capability": step["requiredCapability"], "parameters": step["parameters"],
                            "uses": step["selectedBinding"], "valueFrom": step.get("valueFrom", {})} for step in scope.get("operations", [scope])]
         else:
@@ -513,6 +544,7 @@ class SourceOperationDialogue(OperationDialogue):
         if "infrastructureScope" in self.inputs:
             # reply() constructs these inputs solely from retained, checked operator decisions.
             if "valueFrom" in ref:
+                # The legacy flat Intent 2.0 format has fixed step names and no workflow inputs.
                 edge = ref["valueFrom"]
                 return f"ref:step_{edge['step']}.{edge['output']}"
             return self.validate_value(choice, key, literal_value(ref["quote"]))
@@ -553,6 +585,9 @@ class SourceOperationDialogue(OperationDialogue):
         selections = result if self.sequence else {"step1": result}
         if not isinstance(selections, dict) or selections.keys() != self.steps.keys():
             raise ValueError("Expected one implementation selection per source operation")
+        if self.layout:
+            from operation_graph import Call, bound_program, declared_program
+            self.choices = {}
         steps = []
         for key, (operation, choices) in self.steps.items():
             selection = selections[key]
@@ -563,10 +598,21 @@ class SourceOperationDialogue(OperationDialogue):
                 raise ValueError("Unknown implementation selection for the source operation")
             params = {name: {"quote": value} for name, value in operation["parameters"].items()}
             references = operation.get("valueFrom", {})
-            params.update({field: {"valueFrom": source} for field, source in references.items()})
-            after = sorted({len(steps), *(source["step"] for source in references.values())}) if steps else []
-            steps.append({**choice.selector, "params": params, "after": after})
-        reply = super().reply({"summary": self.inputs["request"]["userText"], "questions": [], "steps": steps})
+            if self.layout:
+                self.choices[key] = choice
+                params.update({field: {"from": f"s{ref['step']}.{ref['output']}"} for field, ref in references.items()})
+                steps.append(Call(key, arguments=params))
+            else:
+                params.update({field: {"valueFrom": source} for field, source in references.items()})
+                after = sorted({len(steps), *(source["step"] for source in references.values())}) if steps else []
+                steps.append({**choice.selector, "params": params, "after": after})
+        if self.layout:
+            program = declared_program(self.layout, steps)
+            reply = bound_program(self, program, self.layout["inputs"])
+            reply["normalizedIntent"]["description"] = self.inputs["request"]["userText"]
+            reply["report"] = operation_report()
+        else:
+            reply = super().reply({"summary": self.inputs["request"]["userText"], "questions": [], "steps": steps})
         if "report" in reply:
             reply["report"]["explanation"] = ["The captured source and operator decisions supplied the operations, literal arguments and order. "
                                               "The model selected the module action and system type for each operation."]

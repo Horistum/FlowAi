@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Milan Kucera. All rights reserved.
+// SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 plugins { kotlin("jvm"); `java-library`; distribution }
 
 group = rootProject.group

@@ -1,0 +1,362 @@
+{
+  "type": "object",
+  "properties": {
+    "formatVersion": {
+      "const": 10
+    },
+    "request": {
+      "type": "object",
+      "required": [
+        "userText"
+      ],
+      "properties": {
+        "userText": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "context": {
+          "type": "object",
+          "required": [],
+          "properties": {
+            "target": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "defaultApplication": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "defaultEnvironment": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "repositoryUrl": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "notificationChannel": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "operationScope": {
+              "type": "object",
+              "required": [
+                "subject",
+                "implementation"
+              ],
+              "properties": {
+                "subject": {
+                  "type": "string",
+                  "pattern": "^(?=.*\\S)[^\\u0000-\\u001f\\u007f-\\u009f]{1,160}$"
+                },
+                "implementation": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,79}$"
+                }
+              },
+              "additionalProperties": false
+            },
+            "knownSystems": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "mode": {
+          "const": "DRAFT"
+        }
+      },
+      "additionalProperties": false
+    },
+    "origin": {
+      "const": "REVIEWER_AUTHORED"
+    },
+    "confirmation": {
+      "const": "CONFIRMED"
+    },
+    "reviewerId": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "requirements": {
+      "type": "array",
+      "minItems": 1,
+      "not": {
+        "minItems": 257
+      },
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]{0,63}$"
+          },
+          "sourceQuote": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "check": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "const": "operation-at"
+              },
+              "position": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 256
+              },
+              "implementation": {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,79}$"
+              },
+              "action": {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,79}$"
+              },
+              "capability": {
+                "enum": [
+                  "CHECKOUT",
+                  "BUILD",
+                  "TEST",
+                  "PACKAGE",
+                  "BUILD_IMAGE",
+                  "PUSH_IMAGE",
+                  "DEPLOY",
+                  "VERIFY",
+                  "APPROVE",
+                  "ROLLBACK",
+                  "NOTIFY",
+                  "SYNC",
+                  "DATA_SYNC",
+                  "DATA_TRANSFORM",
+                  "TRANSFORM",
+                  "VALIDATE",
+                  "BACKUP",
+                  "RESTORE",
+                  "CLEANUP",
+                  "PROVISION",
+                  "DEPROVISION",
+                  "DATABASE_MIGRATE",
+                  "CERTIFICATE_RENEW",
+                  "CLUSTER_MAINTENANCE",
+                  "RUNBOOK",
+                  "INCIDENT",
+                  "SECRET_ROTATE",
+                  "POLICY_CHECK",
+                  "RUN_COMMAND",
+                  "CALL_API",
+                  "CUSTOM"
+                ]
+              },
+              "inputs": {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,63}$"
+                },
+                "not": {
+                  "minProperties": 65
+                },
+                "additionalProperties": {
+                  "oneOf": [
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "type": "integer",
+                      "minimum": -2147483648,
+                      "maximum": 2147483647
+                    },
+                    {
+                      "type": "string",
+                      "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]{1,1000}$"
+                    }
+                  ]
+                }
+              },
+              "valueFrom": {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,63}$"
+                },
+                "not": {
+                  "minProperties": 65
+                },
+                "additionalProperties": {
+                  "type": "object",
+                  "properties": {
+                    "step": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 256
+                    },
+                    "output": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,63}$"
+                    }
+                  },
+                  "required": [
+                    "step",
+                    "output"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "regionPath": {
+                "type": "array",
+                "not": {
+                  "minItems": 65
+                },
+                "items": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "const": "condition"
+                        },
+                        "node": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 2000
+                        },
+                        "arm": {
+                          "enum": [
+                            "then",
+                            "otherwise"
+                          ]
+                        },
+                        "condition": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,63}$"
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "node",
+                        "arm",
+                        "condition"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "const": "try"
+                        },
+                        "node": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 2000
+                        },
+                        "arm": {
+                          "enum": [
+                            "body",
+                            "errorHandler"
+                          ]
+                        },
+                        "propagate": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "node",
+                        "arm",
+                        "propagate"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "const": "retry"
+                        },
+                        "node": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 2000
+                        },
+                        "arm": {
+                          "enum": [
+                            "body"
+                          ]
+                        },
+                        "max": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 100
+                        },
+                        "delay": {
+                          "type": "string",
+                          "pattern": "^(0|[1-9][0-9]{0,2}|[12][0-9]{3}|3[0-5][0-9]{2}|3600)s$"
+                        },
+                        "backoff": {
+                          "const": "fixed"
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "node",
+                        "arm",
+                        "max",
+                        "delay",
+                        "backoff"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                }
+              }
+            },
+            "required": [
+              "kind",
+              "position",
+              "implementation",
+              "inputs",
+              "capability",
+              "action"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "id",
+          "sourceQuote",
+          "check"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "formatVersion",
+    "request",
+    "origin",
+    "confirmation",
+    "requirements",
+    "reviewerId"
+  ],
+  "additionalProperties": false,
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://flowlang.org/schemas/request-requirements-v10.schema.json",
+  "title": "Operations in explicit control regions",
+  "description": "Confirmed reviewer criteria. The reader checks the full request, preorder, sibling positions, arm membership and availability of earlier outputs."
+}

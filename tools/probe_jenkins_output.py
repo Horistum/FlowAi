@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Run an unchanged exported regression pipeline in a disposable Jenkins controller with real Helm and Git."""
 import argparse
 import json

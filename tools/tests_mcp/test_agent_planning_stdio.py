@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Real stdio MCP transport with a deterministic compiler process peer."""
 import asyncio
 from pathlib import Path

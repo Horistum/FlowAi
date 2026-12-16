@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Contract and literal grounding for the optional local operation-graph profile."""
 import importlib.util
 from pathlib import Path

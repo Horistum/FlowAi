@@ -7,6 +7,7 @@ org/flowlang/frontend/FrontendCompilerComposition.kt
 org/flowlang/frontend/ai/ConditionalFidelityEvaluator.kt
 org/flowlang/frontend/ai/ExternalAiProposalReader.kt
 org/flowlang/frontend/ai/InfrastructureGoal.kt
+org/flowlang/frontend/ai/OperationRegions.kt
 org/flowlang/frontend/ai/OperationSequence.kt
 org/flowlang/frontend/ai/RecoveryFidelityEvaluator.kt
 org/flowlang/frontend/ai/RequestFidelityEvaluator.kt

@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Actual post-planning allocation and provider instance capture through retained observers."""
 import argparse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer

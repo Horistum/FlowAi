@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Read provider-owned audit evidence and current resource state under a separate identity."""
 import os
 from pathlib import Path

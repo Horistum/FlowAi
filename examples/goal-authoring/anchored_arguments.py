@@ -1,11 +1,16 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Bind a source-aligned outline using the installed input and output contracts."""
+from collections import Counter
 from dataclasses import replace
 import json
 import re
 
-from operations_profile import GroundedArguments, record
+from operations_profile import GroundedArguments, clause_literal_schema, record
 from source_slots import shared_result_inputs
 from source_result_roles import review_literal_roles, review_result_roles
+from source_identity import review_object
 
 
 def operand_instructions(plan, ask):
@@ -48,26 +53,6 @@ def operand_instructions(plan, ask):
     return scoped
 
 
-def clause_literal_schema(arguments):
-    """Use exact source spans for a small clause, retaining open extraction for long or compound inputs."""
-    spans = set(arguments.atoms)
-    size = sum(len(span) for span in spans)
-    for sentence, starts, ends in arguments.spans:
-        if len(starts) * len(ends) > 512 or size > 8192:
-            return {"type": "string", "minLength": 1}
-        for start in starts:
-            for end in ends:
-                if end <= start:
-                    continue
-                span = sentence[start:end]
-                if span not in spans:
-                    spans.add(span)
-                    size += len(span)
-                    if size > 8192:
-                        return {"type": "string", "minLength": 1}
-    return {"enum": sorted(spans)} if spans else {"type": "string", "minLength": 1}
-
-
 def recover_empty_inputs(draft, slot, local, localizable, ask):
     """Reverse the extraction question when a model discarded every field of a named operation."""
     choice = slot.choice
@@ -104,9 +89,12 @@ def recover_condition(draft, slot, args, local, ask):
                 "\nWhat particular condition or expected state should the check establish? "
                 "Copy the exact word or phrase in its original language. If no expected state is given, "
                 "return null. Do not copy timing or the name of the object.")
-    answer = ask(draft.dialogue.conversation("Answer the extraction question about the quoted sentence. Return JSON.", goal=question),
-                 record({"expectedState": {"oneOf": [{"type": "null"}, {"type": "string", "minLength": 1}]}}), 56,
-                 "omitted condition evidence")
+    # An optional property can be absent. Enumerating every possible phrase on
+    # the first pass can turn an ordering instruction into a proposed state.
+    schema = record({"expectedState": {"oneOf": [{"type": "null"}, {"type": "string", "minLength": 1}]}})
+    messages = draft.dialogue.conversation("Answer the extraction question about the quoted sentence. Return JSON.",
+                                           goal=question)
+    answer = ask(messages, schema, 56, "omitted condition evidence")
     if not isinstance(answer, dict) or answer.keys() != {"expectedState"}:
         raise ValueError("Invalid evidence for an omitted condition.")
     state = answer["expectedState"]
@@ -114,6 +102,18 @@ def recover_condition(draft, slot, args, local, ask):
         return
     if not isinstance(state, str) or not 1 <= len(state) <= 2048:
         raise ValueError("Invalid source term for the expected condition.")
+    if not local.contains_phrase(state):
+        spans = clause_literal_schema(local)
+        if "enum" not in spans:
+            raise ValueError("The expected condition is absent from this source instruction.")
+        constrained = record({"expectedState": {"oneOf": [{"type": "null"}, spans]}})
+        copy = ask(messages, constrained, 56, "expected condition source span")
+        if copy == {"expectedState": None}:
+            return
+        if (not isinstance(copy, dict) or copy.keys() != {"expectedState"} or
+                copy["expectedState"] not in spans["enum"] or len(copy["expectedState"]) > 2048):
+            raise ValueError("Invalid source span for the expected condition.")
+        state = copy["expectedState"]
     local.resolve({"quote": state})
     choice = slot.choice
     entry = draft.dialogue.capabilities[choice.selector["capability"]]
@@ -133,7 +133,6 @@ def recover_condition(draft, slot, args, local, ask):
                     "return null. Ignore when to act and observations about other objects.")
         messages = draft.dialogue.conversation("Extract a stated test condition for the named object in its source language. Return JSON.",
                                                goal=question)
-        schema = record({"expectedState": {"oneOf": [{"type": "null"}, {"type": "string", "minLength": 1}]}})
         if ask(messages, schema, 56, "condition on the named object") != {"expectedState": state}:
             return
     # The request may explicitly use equal literals in distinct roles. Only a
@@ -157,6 +156,7 @@ def bind_anchored_arguments(draft, plan, ask):
     inputs = draft.dialogue.inputs
     context = draft.dialogue.arguments.context
     focused = operand_instructions(plan, ask)
+    sharing = Counter(slot.evidence for slot in plan.slots.values())
     for slot in plan.slots.values():
         slot.choice = choices[tuple(sorted(slot.choice.selector.items()))]
     fields.update(shared_result_inputs(plan, ask))
@@ -246,6 +246,8 @@ def bind_anchored_arguments(draft, plan, ask):
                 raise ValueError(f"{key}.{field} repeats the instruction as display text.")
             args[field] = {"quote": value}
         args = args or recover_empty_inputs(draft, slot, local, localizable, ask)
+        if (args or draft.source_retries) and (sharing[slot.evidence] == 1 or key in focused):
+            review_object(draft.dialogue, choice, slot.evidence, local, args, ask)
         if args and "criteria" in localizable and "criteria" not in args and any("quote" in v for v in args.values()):
             recover_condition(draft, slot, args, local, ask)
         bind_described_results(draft, plan, slot, args, local, ask, slot_key=key)

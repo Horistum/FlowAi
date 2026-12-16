@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Agent-proposed interpretation, subject to separate caller review and compiler checks.
 
 Observed bytes establish values. They cannot establish that a model's interpretation

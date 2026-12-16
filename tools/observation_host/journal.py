@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Bounded transactional event journal; the compiler remains the semantic authority."""
 from __future__ import annotations
 

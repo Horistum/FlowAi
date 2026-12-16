@@ -1,10 +1,13 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Author a workflow outline, then bind the arguments of exactly those operations."""
 from collections import Counter
 from dataclasses import dataclass
 import json
 import re
 
-from operations_profile import GroundedArguments, OperationDialogue, StepChoice, bound_choices, record
+from operations_profile import GroundedArguments, OperationDialogue, StepChoice, bound_choices, literal_value, record
 
 
 # Bounds enforced by the structured Intent frontend as well as the provider.
@@ -73,6 +76,12 @@ def block():
     return {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/statement"}}
 
 
+@dataclass(frozen=True)
+class SourceLiteral:
+    """A value decoded locally from a complete instruction. No model JSON can construct this type."""
+    value: str
+
+
 class StagedDialogue(OperationDialogue):
     def __init__(self, payload):
         super().__init__(payload)
@@ -96,6 +105,8 @@ class StagedDialogue(OperationDialogue):
             raise ValueError("The staged profile needs the compiler's typed action inventory.")
 
     def argument_value(self, choice, key, ref):
+        if isinstance(ref, SourceLiteral):
+            return self.validate_value(choice, key, literal_value(ref.value))
         if isinstance(ref, dict) and ref.keys() == {"sourceTerm"}:
             entry = self.capabilities[choice.selector["capability"]]
             if key not in entry.get("localizableParams", ()) or choice.selector.get("uses"):
@@ -159,16 +170,37 @@ class Slot:
         return bool(self.choice.fields) and not self.choice.required
 
 
+def reserve_name(used, name):
+    """Reserve the compiler's result spelling as well as the external ID."""
+    candidate = name
+    suffix = 0
+    while candidate.replace("-", "_") in used:
+        suffix += 1
+        candidate = f"{name}-{suffix}"
+    used.add(candidate.replace("-", "_"))
+    return candidate
+
+
 class OperationFields:
-    def __init__(self, dialogue, outline, *, bound=False):
+    def __init__(self, dialogue, outline, *, bound=False, inputs=None):
         if (not isinstance(outline, dict) or set(outline) != {"manual", "body"}
                 or type(outline["manual"]) is not bool):
             raise ValueError("Expected a workflow outline and manual trigger decision.")
         self.dialogue = dialogue
         self.bound = bound
         self.manual = outline["manual"]
+        self.inputs = inputs
+        self.predicates = set()
+        for field in inputs or ():
+            name = field["name"]
+            if (not isinstance(name, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", name)
+                    or field != {"name": name, "type": "boolean", "required": True} or field["required"] is not True
+                    or name in self.predicates or name in ("true", "false", "null", "not")):
+                raise ValueError("Invalid or duplicate Boolean input.")
+            self.predicates.add(name)
         self.slots = {}
         self.controls = 0
+        self.control_names = set(self.predicates)
         self.body = self._walk(outline["body"], {}, None)
 
     def _walk(self, group, available, previous, *, retrying=False, depth=0):
@@ -204,19 +236,26 @@ class OperationFields:
             if retrying and ("retry" in item or "attempt" in item):
                 raise ValueError("Nested retry and recovery controls are unsupported inside retry.")
             self.controls += 1
-            control = {"id": f"region{self.controls}"}
+            control = {"id": reserve_name(self.control_names, f"region{self.controls}")}
+            if self.inputs is not None:
+                # Only a declared data reference may cross a control boundary.
+                previous = None
             if set(item) == {"attempt", "onFailure", "disposition"} and item["disposition"] in ("propagate", "recover"):
                 control.update(kind="attempt", disposition=item["disposition"],
                                body=self._walk(item["attempt"], available, previous, depth=depth + 1),
                                onFailure=self._walk(item["onFailure"], available, previous, depth=depth + 1))
             elif set(item) == {"if", "then", "otherwise"}:
                 ref = item["if"]
-                if not isinstance(ref, str) or available.get(ref) != "boolean":
-                    raise ValueError("The condition requires a visible earlier Boolean output.")
-                producer, _, field = ref.partition(".")
-                action = self.dialogue.actions[self.slots[producer].choice.selector["uses"]]
-                if field not in action.get("requiredOutputs", []):
-                    raise ValueError("An optional output cannot determine a Boolean branch.")
+                if self.inputs is not None:
+                    if not isinstance(ref, str) or ref not in self.predicates:
+                        raise ValueError("The condition requires a declared Boolean input.")
+                else:
+                    if not isinstance(ref, str) or available.get(ref) != "boolean":
+                        raise ValueError("The condition requires a visible earlier Boolean output.")
+                    producer, _, field = ref.partition(".")
+                    action = self.dialogue.actions[self.slots[producer].choice.selector["uses"]]
+                    if field not in action.get("requiredOutputs", []):
+                        raise ValueError("An optional output cannot determine a Boolean branch.")
                 control.update(kind="branch", when="ref:" + ref,
                                then=self._walk(item["then"], available, previous, retrying=retrying, depth=depth + 1),
                                otherwise=[] if item["otherwise"] == [] else
@@ -321,6 +360,10 @@ class OperationFields:
         if not isinstance(fields, dict) or fields.keys() != self.slots.keys():
             raise ValueError("Expected the arguments of every outlined operation.")
         systems, materialized = [], {}
+        # Slots stay stable across binding decisions. Flow replaces '-' with '_' in result symbols.
+        used = set(self.control_names)
+        ids = {key: reserve_name(used, key if self.inputs is None else f"step-{n}")
+               for n, key in enumerate(self.slots, 1)}
         for key, slot in self.slots.items():
             choice = slot.choice
             args = fields[key]
@@ -342,18 +385,18 @@ class OperationFields:
                     producer = ref.partition(".")[0]
                     if producer not in prerequisites:
                         prerequisites.append(producer)
-                    params[field] = "ref:" + ref
+                    params[field] = "ref:" + ids[producer].replace("-", "_") + ref[len(producer):]
                 elif isinstance(value, dict) and set(value) == {"missing"} and value["missing"] is True:
                     operation = choice.selector.get("uses", choice.selector["capability"])
                     return OperationDialogue.clarification([f"What value should {operation} use for '{field}'?"])
                 else:
                     params[field] = self.dialogue.argument_value(choice, field, value)
-            node = {"kind": "operation", "id": key, "capability": choice.selector["capability"], "params": params}
-            if prerequisites:
-                node["requires"] = prerequisites
+            node = {"kind": "operation", "id": ids[key], "capability": choice.selector["capability"], "params": params}
+            if prerequisites or self.inputs is not None:
+                node["requires"] = [ids[source] for source in prerequisites]
             if "uses" in choice.selector:
                 node["uses"] = choice.selector["uses"]
-                params["system"] = "system_" + key
+                params["system"] = reserve_name(used, "system_" + key)
                 system = {"name": params["system"], "type": choice.selector["systemType"]}
                 if system_config and key in system_config:
                     system["config"] = system_config[key]
@@ -375,6 +418,8 @@ class OperationFields:
                   "workflows": [{"name": workflow, "kind": "CUSTOM", "body": populate(self.body)}]}
         if systems:
             intent["systems"] = systems
+        if self.inputs is not None:
+            intent["inputs"] = self.inputs
         if self.manual:
             intent["triggers"] = [{"id": "start", "type": "MANUAL", "workflows": [workflow]}]
         return {"normalizedIntent": intent}

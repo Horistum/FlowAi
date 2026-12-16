@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Configure or run a data-only local model for the installed Horistum authoring host."""
 import argparse
 import hashlib
@@ -392,6 +395,8 @@ def authored_profile(profile, inputs):
         return profile
     scope = inputs.get("infrastructureScope")
     if scope:
+        if scope.get("controlLayout"):
+            return "source"
         if profile in ("operations", "staged", "composed", "composed-v2") and any(step.get("regionPath") for step in scope.get("operations", [scope])):
             return "full"
         return "source"

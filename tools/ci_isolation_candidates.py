@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Select one physical source-deletion proof per exact Git tree in this run.
 
 Only isolation builds may be shared. Full tests and conformance still execute

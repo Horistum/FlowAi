@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Milan Kucera. All rights reserved.
+// SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 import java.io.File
 import org.flowlang.ast.BinaryExpressionNode
 import org.flowlang.modules.ModuleYamlLoader

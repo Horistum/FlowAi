@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Independently reject incomplete or contradictory Jenkins observations."""
 from pathlib import Path
 import sys

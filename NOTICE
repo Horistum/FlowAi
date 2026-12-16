@@ -1,2 +1,17 @@
 Horistum (Flow Core)
+Copyright (c) 2026 Milan Kucera. All rights reserved.
+
+The project terms in LICENSE apply from the revision introducing them.
+Earlier grants and third-party terms remain in effect.
+
+Attribution retained from the Apache-licensed core
+Horistum (Flow Core)
 Copyright 2026 Flow AI contributors
+
+The Gradle wrapper and separately licensed examples, excerpts and
+workflows in conformance/corpus retain their upstream terms. Source
+provenance and license identifiers accompany the individual cases.
+Dependencies retain their own licenses and notices.
+
+LICENSES/Apache-2.0.txt preserves the Apache terms for applicable material.
+Its inclusion grants no Apache license to new proprietary material.

@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Recognize explicit total-attempt and interval quantities without guessing whether a retry is wanted."""
 import re
 
@@ -5,15 +8,17 @@ from staged_profile import ATTEMPT_WORDS
 
 
 NUMBERS = {**ATTEMPT_WORDS, "jednu": 1, "jedna": 1, "dva": 2, "dvě": 2, "tři": 3, "čtyři": 4,
-           "pět": 5, "šest": 6, "sedm": 7, "osm": 8, "devět": 9, "deset": 10}
+           "pět": 5, "šest": 6, "sedm": 7, "osm": 8, "devět": 9, "deset": 10,
+           "ein": 1, "eine": 1, "zwei": 2, "drei": 3, "vier": 4, "fünf": 5, "sechs": 6,
+           "sieben": 7, "acht": 8, "neun": 9, "zehn": 10}
 NUMBER = r"(?:[0-9]{1,4}|" + "|".join(NUMBERS) + ")"
 TIMES = dict(zip("jednou dvakrát třikrát čtyřikrát pětkrát šestkrát sedmkrát osmkrát devětkrát desetkrát".split(), range(1, 11)))
-BOUND = re.compile(r"\b(?:at most|up to|no more than|maximum of)\s+(" + NUMBER + r")\s+(?:attempts?|tries|times)\b"
+BOUND = re.compile(r"\b(?:at most|up to|no more than|maximum of|höchstens|bis zu)\s+(" + NUMBER + r")\s+(?:attempts?|tries|times|mal|versuche?)\b"
                    r"|\b(?:nejvýš(?:e)?|maximálně|celkem)\s+(?:(" + "|".join(TIMES) + r")|(" + NUMBER +
                    r")\s*(?:krát|pokus(?:y|ů)?))\b"
                    r"|(?<![\w.,+-])(" + NUMBER + r")\s+(?:times|attempts|tries)\s+in total\b", re.IGNORECASE)
-UNIT = r"(?:seconds?|secs?|s|sekund(?:u|y)?|vteřin(?:u|y)?)"
-INTERVAL = re.compile(r"(?<![\w.,+-])(" + NUMBER + r")\s+" + UNIT + r"\s+(?:apart|between\s+(?:the\s+)?attempts)\b|"
+UNIT = r"(?:seconds?|secs?|s|sekund(?:u|y|en|e)?|vteřin(?:u|y)?)"
+INTERVAL = re.compile(r"(?<![\w.,+-])(" + NUMBER + r")\s+" + UNIT + r"\s+(?:apart|between\s+(?:the\s+)?attempts|abstand)\b|"
                       r"\b(?:interval of|s odstupem|mezi pokusy(?:\s+počkej)?)\s+(" + NUMBER + r")\s+" + UNIT + r"\b",
                       re.IGNORECASE)
 
@@ -30,7 +35,8 @@ def only_retry_policy(text):
     residual = INTERVAL.sub(" ", BOUND.sub(" ", text))
     words = re.findall(r"[\w-]+", residual.casefold())
     connectors = {"try", "retry", "repeat", "make", "allow", "waiting", "with", "and", "it",
-                  "zkus", "zkoušej", "opakuj", "to", "a", "s", "se"}
+                  "zkus", "zkoušej", "opakuj", "to", "a", "s", "se",
+                  "versuche", "wiederhole", "es", "mit", "und", "jeweils"}
     return all(word in connectors for word in words)
 
 

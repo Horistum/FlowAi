@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """One ordered, scoped operation tree for source evidence and pre-bound arguments.
 
 OperationFields owns ID allocation, predecessor and data edges, signatures, control
@@ -8,6 +11,7 @@ from dataclasses import dataclass, replace
 from anchored_arguments import bind_anchored_arguments
 from staged_profile import OperationFields
 from source_actions import requested_actions
+from source_identity import occurrence_objects
 
 
 @dataclass(frozen=True)
@@ -57,7 +61,7 @@ def substitute(value, row):
     return value
 
 
-def operation_plan(draft, operations, *, manual=False):
+def _outline(dialogue, operations, manual, inputs):
     """Lower in lexical order. A handler is outside the retry it protects."""
     bound = []
 
@@ -77,7 +81,7 @@ def operation_plan(draft, operations, *, manual=False):
         if isinstance(item, Branch):
             return {"if": item.condition, "then": group(item.then, row), "otherwise": group(item.otherwise, row)}
         if isinstance(item, Call):
-            if item.label not in draft.dialogue.choices:
+            if item.label not in dialogue.choices:
                 raise ValueError("Unknown catalog operation.")
             if item.arguments is None:
                 if not item.evidence or item.system is not None:
@@ -101,7 +105,11 @@ def operation_plan(draft, operations, *, manual=False):
         return body[0]
 
     outline = {"manual": manual, "body": group(operations)}
-    plan = OperationFields(draft.dialogue, outline, bound=bool(bound))
+    return OperationFields(dialogue, outline, bound=bool(bound), inputs=inputs), bound
+
+
+def operation_plan(draft, operations, *, manual=False):
+    plan, bound = _outline(draft.dialogue, operations, manual, None)
     if not bound:
         return plan, None, {}
     if len(bound) != len(plan.slots):
@@ -113,6 +121,45 @@ def operation_plan(draft, operations, *, manual=False):
             choice = plan.slots[key].choice
             systems[key] = draft.validated_config(choice, call.system)
     return plan, fields, systems
+
+
+def bound_program(dialogue, operations, inputs):
+    """Lower a closed operation inventory with declared Boolean inputs through the usual slot checks."""
+    plan, bound = _outline(dialogue, operations, False, inputs)
+    if not bound or len(bound) != len(plan.slots) or any(call.system is not None for call in bound):
+        raise ValueError("A declared workflow needs one complete binding per occurrence.")
+    return plan.reply({key: call.arguments for key, call in zip(plan.slots, bound, strict=True)})
+
+
+def declared_program(layout, calls):
+    """Decode public positions into the same Call, Region and Branch tree as source-driven outlines."""
+    cursor = 0
+
+    def decode(items):
+        nonlocal cursor
+        decoded = []
+        for item in items:
+            if type(item) is int:
+                if cursor >= len(calls) or item != cursor + 1:
+                    raise ValueError("Invalid reviewed operation position")
+                decoded.append(calls[cursor])
+                cursor += 1
+            elif item["kind"] == "branch" and item["when"].startswith("ref:"):
+                decoded.append(Branch(item["when"][4:], decode(item["then"]), decode(item.get("otherwise", []))))
+            elif item["kind"] == "retry":
+                decoded.append(Region(decode(item["body"]), retry=(item["maxAttempts"], item["delaySeconds"])))
+            elif item["kind"] == "attempt":
+                if not item["onFailure"]:
+                    raise ValueError("A declared handler cannot be empty.")
+                decoded.append(Region(decode(item["body"]), decode(item["onFailure"]), item["disposition"]))
+            else:
+                raise ValueError("Unknown reviewed control")
+        return tuple(decoded)
+
+    program = decode(layout["body"])
+    if cursor != len(calls):
+        raise ValueError("Incomplete reviewed operation inventory")
+    return program
 
 
 def compile_operations(draft, operations, *, manual=False, ask=None):
@@ -138,28 +185,36 @@ def supported_handlers(draft, handlers, selected, observed, ask, *, reviewed=Non
     return True
 
 
-def check_program(program, workflows, rows, dialogue):
+def check_program(program, workflows, rows, dialogue, *, systems=()):
     """Keep control regions and row expressions intact across sketch repairs.
 
     Route association and membership have already been checked. Use the resulting
     row order for portable steps too, without relying on generated operation IDs.
     """
     if not program:
-        return
+        return {}
     if rows is None:
         rows = (None,)  # A non-iterated source outline is executed once.
+    allocated = iter(systems)
+    aligned = []
 
     def check_group(expected, actual, row):
         if len(expected) != len(actual):
             raise ValueError("Changed the number of source operations.")
         for item, node in zip(expected, actual, strict=True):
+            if isinstance(item, Branch):
+                if node["kind"] != "branch" or node.get("when") != "ref:" + item.condition:
+                    raise ValueError("Changed the source branch predicate.")
+                check_group(item.then, node["then"], row)
+                check_group(item.otherwise, node.get("otherwise", ()), row)
+                continue
             if isinstance(item, Region):
                 if item.failure:
                     if node["kind"] != "attempt" or node["disposition"] != item.disposition:
                         raise ValueError("Changed the source failure boundary or disposition.")
-                    check_group(item.failure, node["onFailure"], row)
                     body = (Region(item.body, retry=item.retry),) if item.retry else item.body
                     check_group(body, node["body"], row)
+                    check_group(item.failure, node["onFailure"], row)
                 else:
                     if node["kind"] != "retry" or (node["maxAttempts"], node["delaySeconds"]) != item.retry:
                         raise ValueError("Changed the source retry boundary or policy.")
@@ -171,9 +226,16 @@ def check_program(program, workflows, rows, dialogue):
             if (node.get("uses") != choice.selector.get("uses") or
                     node["capability"] != choice.selector["capability"]):
                 raise ValueError("Changed the selected source operation.")
-            if item.arguments is not None and item.system is None:
+            if item.arguments is None:
+                aligned.append((item, node))
+            elif item.system is None:
                 expected_inputs = {field: dialogue.argument_value(choice, field, substitute(value, row))
                                    for field, value in item.arguments.items()}
+                if choice.selector.get("uses") and systems:
+                    system = next(allocated, None)
+                    if not system or system.get("type") != choice.selector["systemType"]:
+                        raise ValueError("Missing or incompatible system for a source operation.")
+                    expected_inputs["system"] = system["name"]
                 if node["params"] != expected_inputs:
                     raise ValueError("The operation must use its own record's input values.")
 
@@ -183,3 +245,6 @@ def check_program(program, workflows, rows, dialogue):
     for index, row in enumerate(rows):
         offset = index * len(program)
         check_group(program, body[offset:offset + len(program)], row)
+    if next(allocated, None) is not None:
+        raise ValueError("Unclaimed system in a source program.")
+    return occurrence_objects(dialogue, aligned)

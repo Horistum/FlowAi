@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """One independently assessed handoff to an explicitly configured external runtime.
 
 This module does not implement operations, authorization or resource locks. The

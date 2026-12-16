@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Verification-only fork/join obligations derived from source, never executable actions."""
 import json
 from condition_composition_oracle import require

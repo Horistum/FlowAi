@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Plan from source obligations and an installed catalog, with independent argument and scope checks."""
 import json
 import re

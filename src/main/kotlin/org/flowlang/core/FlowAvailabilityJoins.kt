@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Milan Kucera. All rights reserved.
+// SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 package org.flowlang.core
 
 import org.flowlang.ast.SourceLocation
@@ -106,7 +109,19 @@ internal fun joinAlternatives(states: List<FlowAvailabilityState>, budget: FlowA
     val joined = names.associateWith { name ->
         joinAlternativeBinding(reachable.map { it.binding(name) }, paths)
     }.filterValues { it.availability != FlowValueAvailability.UNDEFINED }
-    return FlowAvailabilityState(workflow = workflow, reachable = true, paths = paths, bindings = joined)
+    // A shadowed producer can cover only a subset of the original paths. Join its surviving
+    // descendants just like a visible binding, retaining distinct slots for nested shadows.
+    val locals = reachable.first().shadowed
+    budget.work(locals.size.toLong() * reachable.size)
+    require(reachable.all { it.shadowed.size == locals.size }) { "Unbalanced local scopes at a join." }
+    val shadowed = locals.mapIndexed { index, (name, _) ->
+        name to joinAlternativeBinding(reachable.map { state ->
+            val saved = state.shadowed[index]
+            require(saved.first == name) { "Different local bindings at a join." }
+            saved.second
+        }, paths)
+    }
+    return FlowAvailabilityState(workflow = workflow, reachable = true, paths = paths, bindings = joined, shadowed = shadowed)
 }
 
 internal fun joinAlternativeBinding(

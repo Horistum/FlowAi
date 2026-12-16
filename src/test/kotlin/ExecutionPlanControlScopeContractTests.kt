@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Milan Kucera. All rights reserved.
+// SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 import com.fasterxml.jackson.databind.JsonMappingException
 import java.io.File
 import kotlin.test.Test

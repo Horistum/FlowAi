@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Native exclusive branch evidence using the existing disposable composition runner."""
 import json
 from condition_composition_oracle import bind_graph, bind_manifest, jenkins_envelope, require

@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Milan Kucera. All rights reserved.
+// SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 package org.flowlang.conformance
 
 /** Binds module closure to reviewed, immutable PR and actual-main evidence, not a future candidate run. */

@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Milan Kucera. All rights reserved.
+// SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 import kotlin.test.*
 import org.flowlang.ai.normalization.*
 import org.flowlang.scenarios.KubernetesMaintenanceScenarioPack

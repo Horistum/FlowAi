@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Independent test collector for committed SQLite copies. Opens the provider read-only."""
 import argparse
 import base64

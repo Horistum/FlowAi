@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Mutation checks for source membership, multiplicity and local failure ownership."""
 from itertools import permutations
 import random

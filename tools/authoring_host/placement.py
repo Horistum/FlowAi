@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Placement evidence for scoped drafts. Only the compiler may authorize rendering."""
 from collections import defaultdict
 

@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Deterministic protocol fixture interpreting caller-declared JSON selectors.
 
 This is not unfamiliar-format AI reasoning. It knows no domain names, source file

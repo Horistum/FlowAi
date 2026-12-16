@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Exercise both actual distribution forms with only installed resources and authored inputs."""
 from __future__ import annotations
 

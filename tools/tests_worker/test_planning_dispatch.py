@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Dispatch boundary falsification; actual effects are exercised by the installed proof."""
 from datetime import timedelta
 from pathlib import Path

@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 FROM alpine/helm:3.19.0 AS helm
 FROM flow-jenkins-runtime:local
 COPY --from=helm /usr/bin/helm /usr/local/bin/helm

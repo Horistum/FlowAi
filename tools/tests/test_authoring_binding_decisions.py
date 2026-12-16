@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Model decisions must remain grounded in the user's text and installed module contracts."""
 import copy
 from pathlib import Path

@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Classification and trust boundaries for independent review of a complete planning matrix."""
 from copy import deepcopy
 from pathlib import Path

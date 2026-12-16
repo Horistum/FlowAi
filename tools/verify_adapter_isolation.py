@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Compile and test generic adapter contracts, materialization and evidence after
 physically removing all concrete adapters, reference composition and root code.
 

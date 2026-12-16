@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Deterministic process peers for host control-flow tests; never live model evidence."""
 import hashlib
 import json
@@ -124,7 +127,26 @@ def provider():
     result = value.get("response", {"normalizedIntent": value, "report": {"openQuestions": []}})
     if "response" in value:
         result = from_input(result, request["input"])
-    if set(result) == {"semanticBindingDraft"}:
+    if set(result) == {"sourceSelections"}:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "examples/goal-authoring"))
+        from operations_profile import SourceOperationDialogue
+        result = SourceOperationDialogue(request).reply(result["sourceSelections"])
+    elif set(result) == {"catalogSelections"}:
+        # Only the constrained model reply is synthetic. Parse the actual public request and installed catalog.
+        import types
+        sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "examples/goal-authoring"))
+        from catalog_author import catalog_completion
+        assert not request["input"].get("infrastructureScope")
+        sys.modules["llama_cpp"] = types.SimpleNamespace(LlamaGrammar=types.SimpleNamespace(
+            from_json_schema=lambda schema, **options: json.loads(schema)))
+        def complete(**options):
+            selected = result["catalogSelections"]
+            fields = options["grammar"]["properties"]
+            assert selected.keys() == fields.keys() and all(v in fields[k]["enum"] for k, v in selected.items())
+            return {"id": "test", "usage": {"prompt_tokens": 1, "completion_tokens": 1},
+                    "choices": [{"finish_reason": "stop", "message": {"content": json.dumps(selected)}}]}
+        result, _, _ = catalog_completion(types.SimpleNamespace(create_chat_completion=complete), request, 2048)
+    elif set(result) == {"semanticBindingDraft"}:
         sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "examples/goal-authoring"))
         from binding_profile import BindingDialogue
         result = BindingDialogue(request).reply(result["semanticBindingDraft"])

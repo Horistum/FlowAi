@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Exercise local GGUF setup and prompting without downloading model weights."""
 import importlib.util
 import io

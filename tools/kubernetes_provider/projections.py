@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Built-in compatibility projections and operator-owned, content-addressed field declarations."""
 from dataclasses import dataclass
 import re

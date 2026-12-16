@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Source-declared service operations stay tied to their address, route, method, and public binding."""
 import sys
 import unittest

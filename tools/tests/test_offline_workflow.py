@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Offline workflow contracts and real shell entry-point regression tests.
 
 Workflow helpers inspect this file's explicit indentation, not arbitrary YAML.

@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Verification-only finite iteration model; expectations never execute actions.
 
 Collection order/multiplicity, lexical bindings and failure routing come from source.

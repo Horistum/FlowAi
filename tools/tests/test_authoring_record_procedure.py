@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """One independently authored procedure applies the same service contract to every source record."""
 import unittest
 from unittest.mock import Mock
@@ -25,7 +28,8 @@ class RecordProcedureTests(unittest.TestCase):
         self.selection = RequestedOperations(session)
         self.chosen = self.selection.read({"operations": ["route1", "route2", "DELIVER"]})
         self.selection.route_coverage.read({"route1": "for each record", "route2": "for each record"})
-        self.layout = {"ordinary": ["route1", "route2", "DELIVER"], "onFailure": ["DELIVER"], "disposition": "recover"}
+        self.layout = {"ordinary": ["route1", "route2", "DELIVER"], "onFailure": ["DELIVER"]}
+        self.outcome = [{"handler1": {"effect": "continue", "clause": "c1"}}, {"effect": "independent items", "quote": "independently"}]
         self.message_sources = {"destination": "c3", "heading": "c3"}
         self.rows = [{"station": "reef-9", "sensor": "43"}, {"station": "reef-3", "sensor": "77"}]
 
@@ -40,7 +44,7 @@ class RecordProcedureTests(unittest.TestCase):
                 {'destination': 'absent', 'heading': 'absent'}, {'shared': True}, {'shared': True}]
             return [*sources, {'kind': 'constant'}, {'value': 'field-office'},
                     {'kind': 'composition'}, {'columns': 1, 'literals': 1}, {'column': 'station', 'literal': state}, {'part1': 1, 'part2': 2}]
-        model = Mock(side_effect=[self.layout, {"rows": self.rows}, {"table": "exact"}, *message("success"), *message("failure")])
+        model = Mock(side_effect=[self.layout, *self.outcome, {"rows": self.rows}, {"table": "exact"}, *message("success"), *message("failure")])
         proposal = self.compile(model)
         self.selection.check(proposal["normalizedIntent"], self.chosen)
         records = proposal["normalizedIntent"]["workflows"][0]["body"]
@@ -68,19 +72,20 @@ class RecordProcedureTests(unittest.TestCase):
         sources = {"destination": "c3", "heading": "absent"}
         relation = {'source': '43', 'destination': '77', 'stated': False}
         columns = {key: [row[key] for row in self.rows] for key in self.rows[0]}
-        ask = Mock(side_effect=[self.layout, {"rows": bad}, facts, relation, columns, {"table": "exact"}, sources, {'kind': 'constant'}, notice, sources, {'kind': 'constant'}, notice])
+        ask = Mock(side_effect=[self.layout, *self.outcome, {"rows": bad}, facts, relation, columns, {"table": "exact"}, sources, {'kind': 'constant'}, notice, sources, {'kind': 'constant'}, notice])
         proposal = self.compile(ask)
         self.selection.check(proposal["normalizedIntent"], self.chosen)
         self.assertEqual(2, len(proposal["normalizedIntent"]["workflows"][0]["body"]))
         self.assertEqual("recover", proposal["normalizedIntent"]["workflows"][0]["body"][0]["disposition"])
-        self.assertEqual(12, ask.call_count)
+        self.assertEqual(14, ask.call_count)
+        self.assertEqual(1, sum(call.args[-1] == "recovery evidence review" for call in ask.call_args_list))
 
         from source_http import UnresolvedRecordIdentity
-        unchanged = Mock(side_effect=[self.layout, {"rows": bad}, facts, relation,
+        unchanged = Mock(side_effect=[self.layout, *self.outcome, {"rows": bad}, facts, relation,
                                       {key: [row[key] for row in bad] for key in bad[0]}])
         with self.assertRaises(UnresolvedRecordIdentity):
             self.compile(unchanged)
-        self.assertEqual(5, unchanged.call_count)
+        self.assertEqual(7, unchanged.call_count)
 
     def test_record_input_fields_are_explicit_and_literals_remain_source_bound(self):
         model = Mock(side_effect=[self.message_sources, {'kind': 'constant'}, {'value': 'field-office'},
@@ -262,11 +267,67 @@ class RecordProcedureTests(unittest.TestCase):
                 self.assertIsNone(result)
                 self.assertEqual({}, shared)
 
+    def test_a_valid_literal_from_the_wrong_endpoint_is_corrected_before_table_review(self):
+        from record_inputs import source_rows
+        relation = {"source": "cedar-18", "destination": "elm-48", "stated": True}
+        for order in (["path-9", "path-2"], ["path-2", "path-9"]):
+            for role in ("source", "destination"):
+                d = dialogue(f"Process {order[0]} and {order[1]} independently. Both move cedar-18 into elm-48. "
+                             f"Inspect the {role} pool. The service https://survey.example.test accepts "
+                             "GET /trails/{trail}/pools/{pool}.")
+                draft, selection = catalog_draft(d), RequestedOperations(d)
+                selection.route_coverage.read({"route1": "for each record"})
+                wrong = "destination" if role == "source" else "source"
+                rows = [{"trail": name, "pool": relation[wrong]} for name in order]
+                expected = [{"trail": name, "pool": relation[role]} for name in order]
+                replies = [{"rows": rows}, {"c2": [relation[role]]}, relation,
+                           {"records": ["record1", "record2"]}, {"role": role}]
+                for verdict in ("exact", "wrong or missing data"):
+                    shared = {}
+                    ask = Mock(side_effect=[*replies, {"table": verdict}])
+                    result = source_rows(draft, selection.routes, shared, ask)
+                    self.assertNotIn('"pool":', ask.call_args_list[3].args[0][-1]["content"])
+                    if verdict == "exact":
+                        self.assertEqual(expected, result[1])
+                        self.assertEqual({"pool": relation[role]}, shared)
+                    else:
+                        self.assertIsNone(result)
+                        self.assertEqual({}, shared)
+
+    def test_record_order_uses_the_common_outline_and_does_not_invent_steps(self):
+        for invalid in ("unresolved", "unavailable", {"operation": "route1"}):
+            packet = dict(self.layout, ordinary=[invalid, *self.layout["ordinary"][1:]])
+            model = Mock(return_value=packet)
+            self.assertIsNone(self.compile(model))
+            self.assertEqual("source sequence", model.call_args.args[-1])
+            self.assertEqual(1, model.call_count)
+
+    def test_terminal_scope_requires_evidence_and_never_duplicates_a_route(self):
+        from source_outline import Block, Step
+        from source_sequence import review_terminal_action
+        d = self.draft.dialogue
+        clauses = ClauseSelection(d).clauses
+        work, end = Step("route1", None), Step("DELIVER", None)
+        block = Block((work,), (end,), "recover")
+        def verify(when, source="c3", original=block):
+            ask = Mock(return_value={"when": when, "clause": source})
+            return review_terminal_action(d, original, {"DELIVER": "Report status"}, clauses, ask)
+        both = verify("after either outcome")
+        self.assertEqual((work, Step("DELIVER", "c3")), both.ordinary)
+        self.assertEqual((end,), both.handlers)
+        self.assertEqual("recover", both.disposition)
+        self.assertEqual(both, verify("invalid", original=both))
+        self.assertEqual(block, verify("failure only"))
+        for when, source in (("after either outcome", "none"), ("after either outcome", "c7"),
+                             ("success only", "c3"), ("invented", "c3")):
+            with self.assertRaises(ValueError):
+                verify(when, source)
+
     def test_missing_route_swapped_records_or_fabricated_cells_cannot_be_authorized(self):
         for replies in ([{**self.layout, "ordinary": self.layout["ordinary"][1:]}],
-                        [self.layout, {"rows": self.rows}, {"table": "wrong or missing data"}],
-                        [self.layout, {"rows": [self.rows[0], self.rows[0]]}],
-                        [self.layout, {"rows": [self.rows[0], {"station": "reef-7", "sensor": "77"}]}]):
+                        [self.layout, *self.outcome, {"rows": self.rows}, {"table": "wrong or missing data"}],
+                        [self.layout, *self.outcome, {"rows": [self.rows[0], self.rows[0]]}],
+                        [self.layout, *self.outcome, {"rows": [self.rows[0], {"station": "reef-7", "sensor": "77"}]}]):
             with self.subTest(replies=replies):
                 self.assertIsNone(self.compile(Mock(side_effect=replies)))
 

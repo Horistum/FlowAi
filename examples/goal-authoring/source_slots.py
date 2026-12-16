@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Rebind competing portable operands to the source occurrence while preserving the checked control graph."""
 from copy import copy
 from dataclasses import replace
@@ -229,6 +232,23 @@ def apply_results(slot, key, packet, bindings, *, dialogue, ask):
     return {key: combined}
 
 
+def align_instructions(dialogue, names, clauses, known, ask):
+    """Locate each materialized call without using its generated operands as evidence."""
+    remaining = {key: name for key, name in names.items() if key not in known}
+    schema = record({key: {"enum": [*clauses, "unresolved"]} for key in remaining})
+    anchor_messages = dialogue.conversation(
+        "Identify the exact source clause that requests each operation occurrence in this sequence. A later "
+        "reference to an action is not its instruction. Use unresolved when there is no such clause. "
+        "Operation occurrences: " + json.dumps(remaining) + "; clauses: " + json.dumps(clauses, ensure_ascii=False))
+    anchors = ask(anchor_messages, schema, 32 + 12 * len(remaining), "operation source alignment") if remaining else {}
+    if (not isinstance(anchors, dict) or anchors.keys() != remaining.keys()
+            or any(not isinstance(value, str) or value not in {*clauses, "unresolved"} for value in anchors.values())):
+        raise ValueError("Invalid source alignment for workflow operations.")
+    if "unresolved" in anchors.values():
+        raise ValueError("An operation in the workflow lacks a source instruction.")
+    return {key: clauses[clause] for key, clause in (known | anchors).items()}
+
+
 def bind_source_slots(draft, layout, clauses, ask, *, known_clauses=None):
     names = {key: slot.choice.selector["capability"] for key, slot in layout.slots.items()}
     if all(slot.evidence for slot in layout.slots.values()):
@@ -237,19 +257,7 @@ def bind_source_slots(draft, layout, clauses, ask, *, known_clauses=None):
     else:
         known = {key: known_clauses[name] for key, name in names.items()
                  if known_clauses and name in known_clauses and list(names.values()).count(name) == 1}
-        remaining = {key: name for key, name in names.items() if key not in known}
-        schema = record({key: {"enum": [*clauses, "unresolved"]} for key in remaining})
-        anchor_messages = draft.dialogue.conversation(
-            "Identify the exact source clause that requests each operation occurrence in this sequence. A later "
-            "reference to an action is not its instruction. Use unresolved when there is no such clause. "
-            "Operation occurrences: " + json.dumps(remaining) + "; clauses: " + json.dumps(clauses, ensure_ascii=False))
-        anchors = ask(anchor_messages, schema, 32 + 12 * len(remaining), "operation source alignment") if remaining else {}
-        if (not isinstance(anchors, dict) or anchors.keys() != remaining.keys()
-                or any(not isinstance(value, str) or value not in {*clauses, "unresolved"} for value in anchors.values())):
-            raise ValueError("Invalid source alignment for workflow operations.")
-        if "unresolved" in anchors.values():
-            raise ValueError("An operation in the workflow lacks a source instruction.")
-        evidence = {key: clauses[clause] for key, clause in (known | anchors).items()}
+        evidence = align_instructions(draft.dialogue, names, clauses, known, ask)
     if len({(names[key], clause) for key, clause in evidence.items()}) != len(names):
         return None  # Multiple occurrences in the same clause need finer source anchors.
     plan = copy(layout)

@@ -1,0 +1,27 @@
+version: AI-A3-S4.11
+name: Review operation occurrences in explicit control regions
+status: candidate
+stream: architecture-recovery
+roadmapReference: .flow-agent/roadmap-architecture-recovery.yaml#AI-A3
+baseline: 1918ae659aa4c11ee151a5ac594b50b82ee138a7
+predecessorPullRequest: 290
+predecessorWorkPackage: .flow-agent/work-packages/scoped-operation-coverage.yaml
+objective: Keep repeated operations, producer identity and failure behavior intact across nested paths.
+architecturePurpose: Reuse the structured and recovery Intent models, their compiler and the installed action inventory. No runtime or adapter owns request meaning.
+finding: Two mutually exclusive arms with a cross-arm value reference reach scope-ready on the baseline.
+invariants:
+  - Validate operation positions, contiguous arms and available producers before dispatch and during replay.
+  - Preserve the selected branches, fixed retries, recovery disposition and operation bindings in the local profile.
+  - Compare private confirmed criteria to actual canonical controls, predicate inputs and resolved value edges.
+  - Preserve version 9 linear contracts and prevent a scoped draft from granting render authority.
+  - Preserve ordered literal groups, reject unexpected triggers and reserve result names and wire depth before dispatch.
+  - Lower explicit named Boolean instructions and operator declarations through the same structured operation tree.
+  - Restore shadowed loop and error bindings on the surviving descendant paths without extending producer coverage.
+verification:
+  - Use generated trees, fresh module names, multilingual review and control and value mutations.
+  - Exercise public scope files, interactive continuation, local profile construction and installed compiler review.
+  - Keep live regression cases separate from deterministic verification.
+limits:
+  - Structured authoring covers explicit Boolean predicates, local attempts with handlers and fixed retries.
+  - Value joins, arbitrary natural language control inference and new execution support are outside this slice.
+  - No architecture or live-model closure.

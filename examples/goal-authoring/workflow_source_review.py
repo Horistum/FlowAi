@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Check source meaning independently of the proposed runnable workflow."""
 import json
 import re
@@ -109,12 +112,66 @@ def review_literal_assignments(dialogue, intent):
                 remove_unstated_duplicates(evidence, node["params"], choice.required)
 
 
+def review_repeated_roles(draft, proposal, evidence, supplied, ask):
+    """Resolve a repeated literal assigned to competing optional roles without moving it between rows."""
+    from source_control_review import walk
+
+    for workflow in proposal.get("normalizedIntent", {}).get("workflows", ()):
+        grouped = {}
+        for node in walk(workflow["body"]):
+            if node["kind"] != "operation" or "uses" in node:
+                continue
+            cap, params = node["capability"], node.get("params", {})
+            choice = draft.dialogue.choices.get(cap)
+            entry = draft.dialogue.capabilities.get(cap, {})
+            if not choice or not entry.get("localizableParams"):
+                continue
+            aliases = entry.get("authoringAliases", {})
+            primary = {*choice.required, *aliases, *(alias for names in aliases.values() for alias in names)}
+            identities = {v for k, v in params.items() if k in primary and isinstance(v, str)}
+            for name, value in params.items():
+                if (name in primary or name not in choice.fields or (cap, name) in draft.display_roles
+                        or not isinstance(value, str) or value.startswith("ref:") or value in supplied
+                        or value in identities or list(params.values()).count(value) != 1):
+                    continue
+                matches = [clause for clause, words in evidence.items() if identities & words.atoms
+                           and value in words.atoms and value not in words.quoted and clause.count(value) == 1]
+                if len(matches) == 1:
+                    grouped.setdefault((cap, value), []).append((matches[0], params, name))
+        for (cap, value), rows in grouped.items():
+            fields = sorted({name for _, _, name in rows})
+            sources = sorted({s for s, _, _ in rows})
+            choice = draft.dialogue.choices[cap]
+            entry = draft.dialogue.capabilities[cap]
+            if (len(fields) < 2 or len(sources) != len(rows) or not set(fields).intersection(entry["localizableParams"])
+                    or len({choice.fields[k] for k in fields}) != 1
+                    or any(sum(k in params for k in fields) != 1 for _, params, _ in rows)
+                    or any(re.search(r"(?<!\w)" + re.escape(k) + r"(?!\w)", s, re.I) for k in fields for s in sources)):
+                continue
+            # Do not expose the candidate assignments or let the answer introduce a new field.
+            prompt = ("Which single input does the marked phrase supply in every instruction? Read the operation "
+                      "definition. If the role differs or is unclear, choose separate. Ignore timing and order.")
+            goal = json.dumps({"definition": entry["description"], "phrase": value, "instructions": sources},
+                              ensure_ascii=False)
+            options = [*fields, "separate"]
+            answer = ask(draft.dialogue.conversation(prompt, goal=goal), record({"field": {"enum": options}}),
+                         32, "repeated operand role")
+            if not isinstance(answer, dict) or answer.keys() != {"field"} or answer["field"] not in options:
+                raise ValueError("Invalid source decision about the repeated operand.")
+            # Only move to a declared localizable input that will still receive its own source review.
+            if answer["field"] in entry["localizableParams"] and answer["field"] in fields:
+                for _, params, name in rows:
+                    if name != answer["field"]:
+                        params[answer["field"]] = params.pop(name)
+
+
 def review_expected_states(draft, clauses, proposal, ask):
     """Review proposed check conditions and approval wording against the user's instructions."""
     evidence = {clause: GroundedArguments({"request": {"userText": clause, "context": {}}, "userAnswers": []})
                 for clause in clauses.values()}
     supplied = {turn["answer"] for turn in draft.dialogue.inputs["userAnswers"]}
     supplied.update(x for x in draft.dialogue.arguments.context.values() if isinstance(x, str))
+    review_repeated_roles(draft, proposal, evidence, supplied, ask)
     for params, field, choice, _, _ in draft.optional_text(proposal):
         cap = choice.selector["capability"]
         if draft.display_roles.get((cap, field)) == "approvalWording":
@@ -134,7 +191,7 @@ def review_expected_states(draft, clauses, proposal, ask):
         value = params[field]
         spellings = {value, *(term for term, meaning in draft.terms.items() if meaning == value)}
         matches = [(clause, words, term) for clause, words in evidence.items()
-                   for term in spellings if term in words.atoms]
+                   for term in spellings if words.contains_phrase(term)]
         others = {v for k, v in params.items() if k != field and isinstance(v, str)}
         if len(matches) > 1:
             matches = [match for match in matches if others & match[1].atoms]

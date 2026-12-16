@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Result role review removes unsolicited duplicates and preserves explicitly shared data."""
 from copy import deepcopy
 import unittest

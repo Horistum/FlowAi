@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Build, test and install the actual product with no verification sources.
 
 This complements kernel/compiler/adapter deletion proofs. It uses the original
@@ -40,7 +43,10 @@ MODULES = {
 }
 TEST_MODULES = ("flow-standard-artifacts", "flow-cli")
 AUTHORING_MANIFEST = Path("gradle/authoring-host-sources.txt")
-CORE_NOTICES = (Path("LICENSE"), Path("NOTICE"))
+CORE_NOTICES = (
+    Path("LICENSE"), Path("NOTICE"),
+    Path("LICENSES/Apache-2.0.txt"), Path("LICENSES/LicenseRef-Horistum-Proprietary.txt"),
+)
 BUILD_INPUTS = CORE_NOTICES + (
     Path("build.gradle.kts"), Path("settings.gradle.kts"), Path("gradle.properties"),
     Path("gradlew"), Path("gradle/wrapper/gradle-wrapper.jar"),
@@ -195,7 +201,7 @@ def inspect_distribution(isolated: Path) -> dict:
                 raise ValueError(f"Corrupt distribution JAR: {jar.name}")
             if jar in flow_jars:
                 for path, data in notices.items():
-                    entry = f"META-INF/{path}"
+                    entry = f"META-INF/{path.as_posix()}"
                     if archive.namelist().count(entry) != 1 or archive.read(entry) != data:
                         raise ValueError(f"Missing or changed {entry} in {jar.name}.")
             classes = [name for name in archive.namelist() if name.startswith("org/flowlang/") and name.endswith(".class")]

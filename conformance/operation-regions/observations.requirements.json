@@ -1,0 +1,52 @@
+{
+  "formatVersion": 10,
+  "origin": "REVIEWER_AUTHORED",
+  "confirmation": "CONFIRMED",
+  "reviewerId": "independent-observer",
+  "request": {
+    "userText": "If window is true, read /active up to three times, five seconds apart. Otherwise read /queued once. On failure read /incident and propagate the failure.",
+    "mode": "DRAFT",
+    "context": {}
+  },
+  "requirements": [
+    {
+      "id": "during",
+      "sourceQuote": "If window is true, read /active up to three times, five seconds apart. ",
+      "check": {
+        "kind": "operation-at", "position": 1,
+        "implementation": "rest", "action": "call", "capability": "CALL_API",
+        "inputs": {"method": "GET", "path": "/active"},
+        "regionPath": [
+          {"kind": "try", "node": 1, "arm": "body", "propagate": true},
+          {"kind": "condition", "node": 1, "arm": "then", "condition": "window"},
+          {"kind": "retry", "node": 1, "arm": "body", "max": 3, "delay": "5s", "backoff": "fixed"}
+        ]
+      }
+    },
+    {
+      "id": "outside",
+      "sourceQuote": "Otherwise read /queued once. ",
+      "check": {
+        "kind": "operation-at", "position": 2,
+        "implementation": "rest", "action": "call", "capability": "CALL_API",
+        "inputs": {"method": "GET", "path": "/queued"},
+        "regionPath": [
+          {"kind": "try", "node": 1, "arm": "body", "propagate": true},
+          {"kind": "condition", "node": 1, "arm": "otherwise", "condition": "window"}
+        ]
+      }
+    },
+    {
+      "id": "failed",
+      "sourceQuote": "On failure read /incident and propagate the failure.",
+      "check": {
+        "kind": "operation-at", "position": 3,
+        "implementation": "rest", "action": "call", "capability": "CALL_API",
+        "inputs": {"method": "GET", "path": "/incident"},
+        "regionPath": [
+          {"kind": "try", "node": 1, "arm": "errorHandler", "propagate": true}
+        ]
+      }
+    }
+  ]
+}

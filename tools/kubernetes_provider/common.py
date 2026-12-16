@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Operator-owned transport and evidence encoding for the commissioned resource profiles."""
 import base64
 from datetime import datetime, timedelta, timezone

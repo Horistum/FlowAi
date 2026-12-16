@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Cost controls must not remove either final PR validation boundary.
 
 The structural checks target the workflows' explicit YAML layout. Shell tests

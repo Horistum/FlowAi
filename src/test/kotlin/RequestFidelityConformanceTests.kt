@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Milan Kucera. All rights reserved.
+// SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 package org.flowlang.conformance
 
 import java.io.File
@@ -5,6 +8,24 @@ import kotlin.io.path.createTempDirectory
 import kotlin.test.*
 
 class RequestFidelityConformanceTests {
+    @Test fun regionRequirementsHaveASeparateVersionAndTypedControlFields() {
+        val json = org.flowlang.serialization.FlowJson
+        val doc = json.readTree(File("conformance/operation-regions/observations.requirements.json")) as com.fasterxml.jackson.databind.node.ObjectNode
+        val schema = json.readTree(File("schemas/request-requirements-v10.schema.json"))
+        val validator = org.flowlang.artifacts.ArtifactSchemaValidator
+        validator.validate(doc, schema)
+        doc.put("formatVersion", 9)
+        assertFailsWith<IllegalArgumentException> { validator.validate(doc, json.readTree(File("schemas/request-requirements-v9.schema.json"))) }
+        doc.put("formatVersion", 10)
+        val path = doc["requirements"][0]["check"]["regionPath"]
+        val retry = path[2] as com.fasterxml.jackson.databind.node.ObjectNode
+        retry.put("max", 101)
+        assertFailsWith<IllegalArgumentException> { validator.validate(doc, schema) }
+        retry.put("max", 3)
+        (path[0] as com.fasterxml.jackson.databind.node.ObjectNode).put("propagate", "true")
+        assertFailsWith<IllegalArgumentException> { validator.validate(doc, schema) }
+    }
+
     @Test fun emittedOccurrenceRequirementsHaveAPublishedSchemaWithoutBroadeningEarlierVersions() {
         val goal = "Run Meter on the existing Lab to notify channel=Rail receipt=false count=7, " +
             "then run Beacon on the existing Pool to notify channel=Rail receipt=@1.ok. Never deploy."

@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Independent, verification-only sequential retry model. It does not run actions.
 
 Fault budgets are test inputs, never inferred from adapter output or observations.

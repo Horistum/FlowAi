@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Verification-only Boolean/ordering oracle. It never executes authored actions.
 
 Expected selections come from the source AST, not either adapter's guards.
