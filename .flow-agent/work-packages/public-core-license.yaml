@@ -1,0 +1,17 @@
+name: Public core licensing and distribution
+status: candidate
+authorization:
+  source: Maintainer request to clarify licensing of the public core.
+  baseline: 1918ae659aa4c11ee151a5ac594b50b82ee138a7
+architecturePurpose: Keep the licensing information with the public sources and packaged outputs.
+scope:
+- Restore the standard Apache License 2.0 text and preserve attribution.
+- Explain the effect on future distributions and the separate scope of external extensions.
+- Package LICENSE and NOTICE and check their contents in isolated product builds.
+nonGoals:
+- No changes to earlier grants, upstream terms, product semantics or release state.
+- No changes to the active roadmap or implementation of external extensions.
+validation:
+- Compare LICENSE with the Apache Software Foundation text.
+- Test missing and altered notices in the installed distribution and project JARs.
+- Run the product isolation tests and repository checks.
