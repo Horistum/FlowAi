@@ -133,3 +133,25 @@ class InstructionInventoryTests(unittest.TestCase):
             del node["params"][field]
             review_source_operands(dialogue, intent, {"a": text.replace(role, "not " + role)}, Mock())
             self.assertNotIn(field, node["params"])
+
+    def test_punctuation_does_not_decide_the_direction_of_a_transfer(self):
+        from operation_graph import Call
+        for verb, preposition in (("Move", "into"), ("Přesuň", "do"), ("Verschiebe", "nach")):
+            for primary, destination in (("pump", "station-east"), ("valve-23", "store"),
+                                         ("asset", "outbox"), ("valve-03", "vault-west")):
+                data = inputs()
+                entry = data["input"]["capabilityCatalog"][0]
+                entry.update(capability="RELOCATE", optionalParams=["destination", "target"])
+                text = f"{verb} {primary} {preposition} {destination}."
+                data["input"]["request"]["userText"] = text
+                draft = catalog_draft(StagedDialogue(data))
+                commands = [Call("RELOCATE", text)]
+                params = {"resource": primary, "destination": destination}
+                node = {"capability": "RELOCATE", "params": params}
+                intent = {"workflows": [{"body": [node]}]}
+                ask = Mock(side_effect=AssertionError("A distinct destination is already accounted for."))
+                check_instruction_order(draft, intent, commands, ask)
+                self.assertEqual({"resource": primary, "destination": destination}, params)
+                node["params"] = {"resource": destination, "destination": primary}
+                with self.assertRaisesRegex(ValueError, "source relation"):
+                    check_instruction_order(draft, intent, commands, ask)
