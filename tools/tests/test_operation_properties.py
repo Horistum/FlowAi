@@ -1,4 +1,5 @@
-# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# Copyright (c) 2026 Milan Kucera.
+# Horistum — All rights reserved.
 # SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
 
 """Generate source contracts independently of the author and mutate the resulting plans."""

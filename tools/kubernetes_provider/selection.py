@@ -1,4 +1,5 @@
-# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# Copyright (c) 2026 Milan Kucera.
+# Horistum — All rights reserved.
 # SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
 
 """Bind the approved one-write provider to the installed compiler's selected plan."""

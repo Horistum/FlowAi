@@ -1,3 +1,7 @@
+# Copyright (c) 2026 Milan Kucera.
+# Horistum — All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 name: Adapter Runtime Certification
 
 on:
@@ -1060,7 +1064,8 @@ jobs:
         id: observe
         shell: python
         run: |
-          # Copyright (c) 2026 Milan Kucera. All rights reserved.
+          # Copyright (c) 2026 Milan Kucera.
+          # Horistum — All rights reserved.
           # SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
 
           import hashlib
@@ -1105,7 +1110,8 @@ jobs:
         id: observe
         shell: python
         run: |
-          # Copyright (c) 2026 Milan Kucera. All rights reserved.
+          # Copyright (c) 2026 Milan Kucera.
+          # Horistum — All rights reserved.
           # SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
 
           import hashlib
@@ -1156,7 +1162,8 @@ jobs:
         id: observe
         shell: python
         run: |
-          # Copyright (c) 2026 Milan Kucera. All rights reserved.
+          # Copyright (c) 2026 Milan Kucera.
+          # Horistum — All rights reserved.
           # SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
 
           import hashlib
@@ -1207,7 +1214,8 @@ jobs:
         id: observe
         shell: python
         run: |
-          # Copyright (c) 2026 Milan Kucera. All rights reserved.
+          # Copyright (c) 2026 Milan Kucera.
+          # Horistum — All rights reserved.
           # SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
 
           import hashlib
@@ -1257,7 +1265,8 @@ jobs:
         id: observe
         shell: python
         run: |
-          # Copyright (c) 2026 Milan Kucera. All rights reserved.
+          # Copyright (c) 2026 Milan Kucera.
+          # Horistum — All rights reserved.
           # SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
 
           import hashlib
@@ -1308,7 +1317,8 @@ jobs:
         id: observe
         shell: python
         run: |
-          # Copyright (c) 2026 Milan Kucera. All rights reserved.
+          # Copyright (c) 2026 Milan Kucera.
+          # Horistum — All rights reserved.
           # SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
 
           import hashlib

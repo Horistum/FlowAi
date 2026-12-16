@@ -1,3 +1,7 @@
+# Copyright (c) 2026 Milan Kucera.
+# Horistum — All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 name: GitHub workspace composition
 on:
   workflow_call:
