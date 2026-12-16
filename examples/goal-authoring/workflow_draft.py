@@ -6,7 +6,7 @@ import json
 import re
 from urllib.parse import urlsplit
 
-from operations_profile import record
+from operations_profile import clause_literal_schema, record
 from source_http import grounded_request_path
 from workflow_iteration import Substitution, records, source_cell, source_declarations
 from operation_graph import Branch, Call, Region, operation_plan
@@ -269,7 +269,7 @@ class WorkflowDraft:
             "A simple sequence is result1 = FIRST(item='input') followed by SECOND(value=result1). No wrapper is needed. "
             "Use only the following actual catalog and the user's actual values and policy:\n" + "\n".join(rows))
 
-    def grammar(self):
+    def grammar(self, *, source_literals=False):
         # Constrain available names and copied tokens while the model writes the
         # sketch. The reader separately establishes valid nesting and result scope.
         def literal(value):
@@ -330,11 +330,19 @@ class WorkflowDraft:
         reference = 'variable ("." identifier)?'
         if self.composed:
             reference = 'variable' + (' ("." (' + alternatives(sorted(outputs)) + '))?' if outputs else '')
-        copied = "(string | column)" if self.iterate else "string"
-        forms = (["column"] if self.iterate else []) + [reference, '"quote(" string ")"']
+        # A repair can narrow copied values without restricting the prose used
+        # for clarification, refusal or translation. Keep large inputs open and
+        # let the ordinary reader check every expression against the request.
+        source = "string"
+        spans = clause_literal_schema(self.dialogue.arguments).get("enum") if source_literals else None
+        if spans:
+            source = "copied"
+            rules.append("copied ::= " + alternatives(literal(x) for x in spans))
+        copied = f"({source} | column)" if self.iterate else source
+        forms = (["column"] if self.iterate else []) + [reference, f'"quote(" {source} ")"']
         atoms = sorted(self.dialogue.arguments.atoms)
         # With a long request the checked quote form still accepts every source span.
-        if atoms and sum(len(x) + 1 for x in atoms) <= 12000:
+        if not spans and atoms and sum(len(x) + 1 for x in atoms) <= 12000:
             forms.append("atom")
             rules.append("atom ::= " + alternatives(literal(x) for x in atoms))
         if self.dialogue.arguments.context:
@@ -342,10 +350,10 @@ class WorkflowDraft:
         if self.composed and any(re.search(r"\{[A-Za-z][A-Za-z0-9_]*\}", text) for text in self.dialogue.arguments.texts):
             forms.append('"fill(" string (", " identifier "=" ' + copied + ')+ ")"')
         if self.composed:
-            forms.append("string")
+            forms.append(source)
             forms.append('"words(" ' + copied + ' (", " ' + copied + ')+ ")"')
             if self.source_review:
-                forms.append('"term(" string ", " string ")"')
+                forms.append(f'"term(" {source} ", " string ")"')
             if self.terms:
                 forms.append('"term(" (' + alternatives(literal(k) for k in sorted(self.terms)) + ') ")"')
         rules.append("value ::= " + " | ".join(forms))

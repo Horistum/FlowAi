@@ -782,7 +782,7 @@ def catalog_completion(llm, payload, output_tokens):
                     # Widen field and operation suggestions after an unsuccessful repair.
                     roles = {}
                 projected = ControlSelection.project(draft, roles, scope)
-                decoding = {"grammar": LlamaGrammar.from_string(projected.grammar(), verbose=False)}
+                decoding = {"grammar": LlamaGrammar.from_string(projected.grammar(source_literals=True), verbose=False)}
                 messages = dialogue.conversation(instructions(projected) +
                     "\nAssign result1, result2, etc. to returned data. Use item1, item2, etc. in source-record loops. "
                     "The source control selection is: " + json.dumps(scope))

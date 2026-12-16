@@ -313,7 +313,7 @@ def instruction_order(draft, selected, clauses, confirmed, ask):
     None means this decoder is inapplicable. An empty tuple means the evidence
     was inconclusive and the general sketch must resolve the dependencies.
     """
-    if (not 2 <= len(selected) == len(clauses) <= 8 or not selected <= draft.choices.keys()
+    if (not 2 <= len(selected) <= len(clauses) <= 8 or not selected <= draft.choices.keys()
             or draft.dialogue.inputs["userAnswers"]):
         return None
     names = sorted(selected)
@@ -321,16 +321,27 @@ def instruction_order(draft, selected, clauses, confirmed, ask):
     prompt = ("Identify the single action commanded in each sentence. Choose other or compound for "
               "background, exclusions, or multiple actions. Are these simple commands to be executed "
               "in the order written? Use explicit reordering if a temporal dependency changes this order.")
+    surplus = len(clauses) > len(selected)
+    if surplus:
+        # A separate prohibition does not make the positive commands unordered.
+        # Never discard background, shared operands, or a compound instruction.
+        options.append("prohibition only")
+        prompt += (" Use prohibition only for a sentence that solely forbids an operation. "
+                   "Choose other or compound for a qualification, a repeated command or a mixture "
+                   "of requested and forbidden work. Compare the order of the positive instructions.")
     focus = {"sentences": clauses, "definitions": {k: draft.dialogue.capabilities[k]["description"] for k in names}}
     modes = ["listed order", "explicit reordering", "uncertain"]
     schema = record({"actions": record(dict.fromkeys(clauses, {"enum": options})), "sequence": {"enum": modes}})
     answer = ask(draft.dialogue.conversation(prompt, goal=json.dumps(focus, ensure_ascii=False)),
-                 schema, 56 + 18 * len(names), "source instruction order")
+                 schema, 56 + 18 * len(clauses), "source instruction order")
     actions = answer.get("actions") if isinstance(answer, dict) else None
     if (isinstance(actions, dict) and actions.keys() == clauses.keys() and answer.get("sequence") == modes[0]
-            and all(isinstance(name, str) for name in actions.values()) and set(actions.values()) == selected
+            and all(isinstance(name, str) for name in actions.values())
+            and Counter(actions.values()) == Counter(names + ["prohibition only"] * (len(clauses) - len(names)))
             and all(actions.get(key) == name for name, key in confirmed.items())):
-        return tuple(Call(actions[key], clause) for key, clause in clauses.items())
+        return tuple(Call(actions[key], clause) for key, clause in clauses.items() if actions[key] in selected)
+    if surplus:
+        return None  # The general occurrence reader handles more complex procedures.
     return independent_commands(draft, selected, clauses, confirmed, ask)
 
 

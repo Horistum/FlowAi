@@ -40,7 +40,8 @@ MODULES = {
 }
 TEST_MODULES = ("flow-standard-artifacts", "flow-cli")
 AUTHORING_MANIFEST = Path("gradle/authoring-host-sources.txt")
-BUILD_INPUTS = (
+CORE_NOTICES = (Path("LICENSE"), Path("NOTICE"))
+BUILD_INPUTS = CORE_NOTICES + (
     Path("build.gradle.kts"), Path("settings.gradle.kts"), Path("gradle.properties"),
     Path("gradlew"), Path("gradle/wrapper/gradle-wrapper.jar"),
     Path("gradle/wrapper/gradle-wrapper.properties"),
@@ -180,6 +181,10 @@ def inspect_distribution(isolated: Path) -> dict:
         for module in MODULES
     ):
         raise ValueError("Product distribution must contain exactly one JAR for each product module, and no kit.")
+    notices = {path: regular_source(isolated, path).read_bytes() for path in CORE_NOTICES}
+    for path, data in notices.items():
+        if not data.strip() or regular_source(isolated, INSTALL / path).read_bytes() != data:
+            raise ValueError(f"Missing or changed {path} in installed product.")
     identities = set()
     digests = {}
     for jar in jars:
@@ -188,6 +193,11 @@ def inspect_distribution(isolated: Path) -> dict:
         with zipfile.ZipFile(jar) as archive:
             if archive.testzip() is not None:
                 raise ValueError(f"Corrupt distribution JAR: {jar.name}")
+            if jar in flow_jars:
+                for path, data in notices.items():
+                    entry = f"META-INF/{path}"
+                    if archive.namelist().count(entry) != 1 or archive.read(entry) != data:
+                        raise ValueError(f"Missing or changed {entry} in {jar.name}.")
             classes = [name for name in archive.namelist() if name.startswith("org/flowlang/") and name.endswith(".class")]
             for name in classes:
                 if name.startswith(FORBIDDEN_CLASS_PREFIXES) or "/fixtures/" in name or "/testfixtures/" in name.lower():

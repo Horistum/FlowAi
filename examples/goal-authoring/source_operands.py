@@ -2,7 +2,7 @@
 import json
 import re
 
-from operations_profile import GroundedArguments, record
+from operations_profile import GroundedArguments, clause_literal_schema, record
 from source_control_review import walk
 
 
@@ -58,7 +58,7 @@ def review_channel(dialogue, params, source, words, ask):
         return
     question = (f"Destination: {destination}\nSentence: {source}\nWhich source word explicitly says that this "
                 "destination is a channel? Copy that word in its original language. If the text just says who to notify, return null.")
-    schema = record({"channelWording": {"oneOf": [{"type": "null"}, {"type": "string", "minLength": 1}]}})
+    schema = record({"channelWording": {"oneOf": [{"type": "null"}, clause_literal_schema(words)]}})
     answer = ask(dialogue.conversation("Identify an explicitly named delivery channel type. "
                                        "The recipient name itself is not evidence of a channel.", goal=question),
                  schema, 40, "channel evidence")
@@ -98,7 +98,7 @@ def review_fixed_operands(dialogue, node, source, words, ask):
     note = (f"Operation: {node['capability']}\nSentence: {source}\nWhich additional FIXED values does the user "
             "supply alongside the runtime result? Copy exact values only. Words describing the producing action "
             "or its returned data are not separate fixed inputs. If the result is the entire input, return an empty list.")
-    schema = record({"fixed": {"type": "array", "items": {"type": "string"}, "maxItems": 8}})
+    schema = record({"fixed": {"type": "array", "items": clause_literal_schema(words), "maxItems": 8}})
     answer = ask(dialogue.conversation("Extract fixed input values independently of data computed during execution. "
                                       "Return JSON.", goal=note), schema, 80, "fixed inputs alongside returned data")
     if not isinstance(answer, dict) or answer.keys() != {"fixed"} or not isinstance(answer["fixed"], list):
