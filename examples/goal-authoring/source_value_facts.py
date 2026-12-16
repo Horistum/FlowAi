@@ -1,4 +1,5 @@
-# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# Copyright (c) 2026 Milan Kucera.
+# Horistum — All rights reserved.
 # SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
 
 """Copy source data and resolve directional roles before repairing a confused record table."""

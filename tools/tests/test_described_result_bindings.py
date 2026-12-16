@@ -1,4 +1,5 @@
-# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# Copyright (c) 2026 Milan Kucera.
+# Horistum — All rights reserved.
 # SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
 
 """Runtime descriptions cannot erase quoted constants or invent out-of-scope producers."""

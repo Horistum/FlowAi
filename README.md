@@ -299,7 +299,11 @@ Recommended workflow:
 
 ## License
 
-Copyright (c) 2026 Milan Kucera. All rights reserved.
+```text
+Copyright (c) 2026 Milan Kucera.
+Horistum — All rights reserved.
+SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+```
 
 The [project terms](LICENSE) apply to original Horistum material from the
 revision introducing this notice. Obtain written permission for uses you

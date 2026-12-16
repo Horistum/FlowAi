@@ -1,3 +1,7 @@
+# Copyright (c) 2026 Milan Kucera.
+# Horistum — All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 name: Flow Offline Proof
 
 # A deliberate portability proof, not another build on every PR or a timer.
