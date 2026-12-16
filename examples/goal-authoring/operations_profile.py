@@ -138,6 +138,12 @@ class GroundedArguments:
             raise ValueError("Interpolation requires the literal separators of a complete supplied template.")
         return matches.pop()
 
+    def contains_phrase(self, quote):
+        """Match complete source spans, including phrases crossing word boundaries."""
+        return isinstance(quote, str) and bool(quote.strip()) and (
+            quote in self.atoms or any(i + len(quote) in ends and text.startswith(quote, i)
+                                       for text, starts, ends in self.spans for i in starts))
+
     def resolve(self, ref):
         if isinstance(ref, dict) and ref.keys() == {"parts", "cells"}:
             return self.interpolated(ref["parts"], ref["cells"])
@@ -157,12 +163,8 @@ class GroundedArguments:
             return literal_value(ref)
         if isinstance(ref, dict) and set(ref) == {"quote"}:
             quote = ref["quote"]
-            if isinstance(quote, str) and quote.strip():
-                if quote in self.atoms:
-                    return literal_value(quote)
-                for text, starts, ends in self.spans:
-                    if any(i + len(quote) in ends and text.startswith(quote, i) for i in starts):
-                        return literal_value(quote)
+            if self.contains_phrase(quote):
+                return literal_value(quote)
         if isinstance(ref, dict) and set(ref) == {"context"} and isinstance(ref["context"], str):
             if ref["context"] in self.context:
                 return literal_value(self.context[ref["context"]])

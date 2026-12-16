@@ -52,6 +52,30 @@ class Model:
 
 
 class CatalogAuthorTests(unittest.TestCase):
+    def test_a_free_sketch_cannot_expand_attempts_into_extra_declarations(self):
+        data = inputs()
+        data["input"]["request"]["userText"] = (
+            "Sample bus-z at most 3 times 5 seconds apart. On failure deliver to key-55 and propagate the failure.")
+        scope = dict(SCOPE, **{"bounded retry": "c1", "failure-only work": "c2"})
+        # Force the general sketch path. Include spurious copies on the ordinary
+        # path, within the retry, after it and in the error handler.
+        replies = [scope, {"retry_c1": {"workClause": "unresolved"}}, {"ordinary": [], "onFailure": []}]
+        sketch = ('SAMPLE("bus-z")\ntry:\n    with retry_c1():\n'
+                  '        SAMPLE("bus-z")\n        SAMPLE("bus-z")\n    SAMPLE("bus-z")\n'
+                  'except Failure:\n    SAMPLE("bus-z")\n    DELIVER("key-55")\n    raise')
+        decisions = [{"placement": "single retried operation"}, {"s2": "c1", "s6": "c2"},
+                     {"resource": "bus-z"}, {"destination": "key-55", "content": None}, {"retry_c1": "region2"},
+                     {"c1": "satisfied", "c2": "satisfied"}]
+        model = Model([*map(json.dumps, replies), sketch, *map(json.dumps, decisions)])
+        proposal, _, _ = self.complete(model, 4096, data)
+        attempt, = proposal["normalizedIntent"]["workflows"][0]["body"]
+        retry, = attempt["body"]
+        work, = retry["body"]
+        handler, = attempt["onFailure"]
+        self.assertEqual(("propagate", 3, 5), (attempt["disposition"], retry["maxAttempts"], retry["delaySeconds"]))
+        self.assertEqual(("SAMPLE", {"resource": "bus-z"}), (work["capability"], work["params"]))
+        self.assertEqual(("DELIVER", {"destination": "key-55"}), (handler["capability"], handler["params"]))
+
     def test_single_explicit_retry_uses_its_own_region_despite_a_record_scope_hint(self):
         data = inputs()
         data['input']['request']['userText'] = ('node-red is nearby. Sample node-blue up to 3 attempts 5 seconds apart. '

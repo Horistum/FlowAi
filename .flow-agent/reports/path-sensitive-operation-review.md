@@ -38,9 +38,19 @@ On `23859e44`, replacing the second protected object's name with the first objec
 
 The program check now collects source-local portable objects in traversal order after validating the control structure. Repairs must retain the previously grounded objects, including optional recipients. The installed catalog supplies spelling alternatives. A named object from another occurrence cannot establish local ownership. Context, external module arguments and record columns keep their separate binding rules.
 
-The compact retry projection rejects overlapping groups and references to other local policies. The full sequence reader can still represent shared work. During model extraction, the handler phrase and expected state use the same bounded source spans as ordinary arguments. A single named operand in a competing optional role requires a separate source decision before reassignment. These controls do not establish that the initial interpretation is correct. The independent compiler review remains necessary.
+The compact retry projection rejects overlapping groups and references to other local policies. The full sequence reader can still represent shared work. A single named operand in a competing optional role requires a separate source decision before reassignment. These controls do not establish that the initial interpretation is correct. The independent compiler review remains necessary.
+
+## Repeated work in a proposed sketch
+
+The earlier occurrence check returned immediately when a workflow contained a control. In a development example with one bounded sample and one failure delivery, six calls survived. An independent decision now distinguishes separate instructions from duplicated declarations of the same retried operation. For the latter, the provider considers the existing retry positions, with at most 64 combinations. A candidate must retain each consumed result, keep both sides of every surviving handler and preserve ordering dependencies. Two distinct surviving layouts require correction. The check never combines calls across a Boolean decision or edits an already confirmed procedure.
+
+Removing copies by itself did not establish input fidelity. The provider therefore realigns a corrected portable layout with its source clauses and sends those calls through the ordinary argument binder and operation tree. A workflow with existing references, context or external bindings keeps its original data edges. An explicit source sequence now constrains subsequent repairs even on a straight path.
+
+The public archive example exposed an ordering phrase copied into a state field. The source review now checks complete phrases. Optional condition extraction first allows an absent state, then offers a constrained source-span selection if the returned wording is absent from that instruction. The handler phrase uses the same bounded spans as ordinary arguments.
 
 ## Verification
+
+- Run `python3 -m unittest discover -s tools/tests -p 'test_authoring_source_occurrences.py'` for 24 combinations of extra declarations, independent repetitions, blocked deletions and the search bound. The catalog completion regression forces sketch fallback and checks the final control paths and operands.
 
 - Run `python3 -m unittest discover -s tools/tests -p 'test_authoring_source_identity.py'`. A deterministic peer exercises 18 permutations of three independent procedures across English, Czech and German with identical limits. The 108 mutations substitute, remove or redirect an object or recipient. Positive controls repeat an explicitly named object and change an allocated ID and a catalog spelling.
 

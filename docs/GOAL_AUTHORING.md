@@ -285,6 +285,8 @@ For independent retries, give each operation its own object, limit and handler. 
 
 During a single provider request, a corrected sketch must preserve the objects already bound to the corresponding source occurrences. The check follows the position within the control structure and the catalog role, so changing generated step IDs cannot transfer a recipient between handlers. The same object may be named explicitly in several instructions. For an ambiguous reference across sentences, repeat the name or supply the inputs in the operator declaration.
 
+If a generated sketch repeats identical portable calls around a retry, the provider checks whether the request calls for one retried action or multiple independent actions. It can remove redundant copies only when the surviving retry is unambiguous and no consumer loses its input. Specify separate instructions for independent invocations, even when their arguments are identical.
+
 ### Reviewing continuation after failure
 
 The composed profile separates the operation order from the decision to continue after handling a failure. For example, a request to alert someone on failure does not by itself authorize continuing. State whether the original failure should propagate or processing should continue with the next item. When two handlers use the same action, give each handler its own instruction.

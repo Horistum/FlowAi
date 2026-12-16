@@ -204,10 +204,13 @@ class AnchoredArgumentTests(unittest.TestCase):
         staged.payload["input"]["request"]["userText"] = "Open meter-blue. Check meter-blue after restart."
         dialogue = StagedDialogue(staged.payload)
         draft = catalog_draft(dialogue)
-        proposal = draft.read('CHECK(resource="meter-blue", criteria="after")')
-        review_expected_states(draft, ClauseSelection(dialogue).clauses, proposal, Mock(return_value={"meaning": "order of work"}))
-        op, = proposal["normalizedIntent"]["workflows"][0]["body"]
-        self.assertEqual({"resource": "meter-blue"}, op["params"])
+        for term in ("after", "after restart"):
+            proposal = draft.read(f'CHECK(resource="meter-blue", criteria="{term}")')
+            review = Mock(return_value={"meaning": "order of work"})
+            review_expected_states(draft, ClauseSelection(dialogue).clauses, proposal, review)
+            review.assert_called_once()
+            op, = proposal["normalizedIntent"]["workflows"][0]["body"]
+            self.assertEqual({"resource": "meter-blue"}, op["params"])
 
     def test_approval_wording_from_another_instruction_requires_explicit_support(self):
         staged = examples.StagedProviderTests()
@@ -336,6 +339,30 @@ class AnchoredArgumentTests(unittest.TestCase):
         model = Mock(side_effect=[{"item": "meter-31", "criteria": None}, {"expectedState": "full"}, {"expectedState": None}])
         node, = bind_anchored_arguments(draft, plan, model)["normalizedIntent"]["workflows"][0]["body"]
         self.assertEqual({"item": "meter-31"}, node["params"])
+
+    def test_a_translated_state_requires_a_source_span_before_normalization(self):
+        staged = examples.StagedProviderTests()
+        staged.setUp()
+        clause = "Prüfe messer-42 auf einsatzbereit."
+        staged.payload["input"]["request"]["userText"] = clause
+        staged.payload["input"]["capabilityCatalog"].append(
+            {"capability": "CHECK", "description": "Inspect a named device", "requiredParams": ["item"],
+             "optionalParams": ["criteria"], "localizableParams": ["criteria"], "bindingOnlyParams": [],
+             "loweringStrategy": "standard", "requiredDesignQuestions": []})
+        for copy in (None, "einsatzbereit", "another-name"):
+            draft = catalog_draft(StagedDialogue(staged.payload))
+            plan = OperationFields(draft.dialogue, {"manual": False, "body": [{"do": "CHECK", "for": clause}]})
+            model = Mock(side_effect=[{"item": "messer-42", "criteria": None}, {"expectedState": "ready"},
+                                      {"expectedState": copy}, {"expectedState": copy}, {"state": "ready"}])
+            if copy == "another-name":
+                with self.assertRaisesRegex(ValueError, "source span"):
+                    bind_anchored_arguments(draft, plan, model)
+            else:
+                node, = bind_anchored_arguments(draft, plan, model)["normalizedIntent"]["workflows"][0]["body"]
+                expected = {"item": "messer-42"}
+                if copy:
+                    expected["criteria"] = "ready"
+                self.assertEqual(expected, node["params"])
 
     def test_explicit_field_assignment_does_not_also_populate_an_unmentioned_optional_field(self):
         for clause, required, expected in (

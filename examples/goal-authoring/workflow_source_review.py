@@ -188,7 +188,7 @@ def review_expected_states(draft, clauses, proposal, ask):
         value = params[field]
         spellings = {value, *(term for term, meaning in draft.terms.items() if meaning == value)}
         matches = [(clause, words, term) for clause, words in evidence.items()
-                   for term in spellings if term in words.atoms]
+                   for term in spellings if words.contains_phrase(term)]
         others = {v for k, v in params.items() if k != field and isinstance(v, str)}
         if len(matches) > 1:
             matches = [match for match in matches if others & match[1].atoms]

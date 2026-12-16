@@ -6,15 +6,43 @@ import json
 import re
 
 from operations_profile import GroundedArguments, record
-from operation_graph import Call, ForEach, Region, compile_operations, supported_handlers
+from operation_graph import Call, ForEach, Region, compile_operations, declared_program, supported_handlers
+from record_integrity import occurrences
 from record_inputs import bind_record_call, prepare_records
 from source_outline import Block, read_blocks
 from source_control_review import resolve_outcomes
 from source_actions import requested_actions
 from source_identity import object_roles
+from source_slots import align_instructions
 
 
-def single_occurrences(draft, labels, clauses, manual, ask):
+def rebind_reconciled(draft, proposal, clauses, ask):
+    """Bind a corrected portable layout again without trusting the discarded sketch's arguments."""
+    intent = proposal["normalizedIntent"]
+    ordered = list(occurrences(intent))
+    if (intent.get("systems") or intent.get("inputs") or draft.dialogue.arguments.context or
+            draft.dialogue.inputs["userAnswers"] or any("uses" in c.node or
+            any(not isinstance(v, str) or v.startswith("ref:") for v in c.node["params"].values())
+            for c in ordered)):
+        return proposal  # Do not rebuild explicit data dependencies or external bindings.
+    names = {c.node["id"]: c.node["capability"] for c in ordered}
+    evidence = align_instructions(draft.dialogue, names, clauses, {}, ask)
+    calls = [Call(name, evidence[key]) for key, name in names.items()]
+    if len(set((call.label, call.evidence) for call in calls)) != len(calls):
+        raise ValueError("Each retained occurrence needs its own source instruction.")
+    positions = {key: index for index, key in enumerate(names, 1)}
+
+    def layout(group):
+        return [positions[node["id"]] if node["kind"] == "operation" else
+                {**node, **{arm: layout(node[arm]) for arm in ("body", "onFailure") if arm in node}}
+                for node in group]
+
+    program = declared_program({"body": layout(intent["workflows"][0]["body"])}, calls)
+    draft.terms.clear()
+    return compile_operations(draft, program, manual=bool(intent.get("triggers")), ask=ask)
+
+
+def single_occurrences(draft, labels, clauses, manual, ask, *, selection=None):
     """Try a finite sequence in which each selected operation occurs once."""
     positions = list(range(1, len(labels) + 1))
     cell = record({"clause": {"enum": [*clauses, "repeated", "unresolved"]}, "position": {"enum": positions}})
@@ -52,6 +80,8 @@ def single_occurrences(draft, labels, clauses, manual, ask):
                 return None
             group.sort(key=lambda step: step.label != order["first"])
         steps.extend(group)
+    if selection is not None:
+        selection.pin_program(tuple(steps), {labels[step.label].selector["capability"] for step in steps})
     return compile_operations(draft, steps, manual=manual, ask=ask)
 
 
@@ -178,7 +208,7 @@ def source_sequence(draft, selection, selected, clauses, manual, ask, *, protect
         choices = {name: draft.choices[name] for name, cap in selection.labels.items()
                    if (cap in selected | recovered or protected and failure_clause is None) and name in draft.choices}
         if not protected and not policies and len(choices) == len(selected) and 2 <= len(choices) <= 8:
-            proposal = single_occurrences(draft, choices, clauses, manual, ask)
+            proposal = single_occurrences(draft, choices, clauses, manual, ask, selection=selection)
             return (proposal, selected) if proposal is not None else None
         labels = {name: choice.row() for name, choice in choices.items()}
         ordinary = {name: row for name, row in labels.items() if selection.labels[name] in selected}

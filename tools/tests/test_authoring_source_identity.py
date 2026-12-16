@@ -26,6 +26,21 @@ def catalog(text):
 
 
 class SourceIdentityTests(TestCase):
+    def test_a_corrected_flat_sketch_cannot_reverse_the_bound_order(self):
+        draft = catalog("Sample area-09. Deliver to group-85 after sampling.")
+        dialogue = draft.dialogue
+        selection = RequestedOperations(dialogue)
+        clauses = ClauseSelection(dialogue).clauses
+        inventory = {"SAMPLE": {"clause": "c1", "position": 1}, "DELIVER": {"clause": "c2", "position": 2}}
+        answers = [inventory, {"object": "area-09", "filter": None},
+                   {"subject": None, "to": "group-85", "channel": None}]
+        result, observed = source_sequence(draft, selection, set(inventory), clauses, False,
+                                            Mock(side_effect=answers), protected=False)
+        selection.check(result["normalizedIntent"], observed)
+        changed = draft.read('DELIVER(to="group-85")\nSAMPLE(object="area-09")')
+        with self.assertRaisesRegex(ValueError, "selected source operation"):
+            selection.check(changed["normalizedIntent"], observed)
+
     def test_equal_budgets_do_not_make_occurrences_interchangeable(self):
         rng = Random(231)
         forms = [

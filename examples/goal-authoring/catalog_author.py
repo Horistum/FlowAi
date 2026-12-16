@@ -6,7 +6,7 @@ from dataclasses import replace
 from operations_profile import record
 from operation_graph import bound_program, check_program, compile_operations
 from source_guards import guarded_program
-from source_sequence import atomic_inventory, check_instruction_order, instruction_order, source_sequence
+from source_sequence import atomic_inventory, check_instruction_order, instruction_order, rebind_reconciled, source_sequence
 from source_actions import failure_action_phrase
 from record_inputs import prepare_records
 from record_integrity import occurrences
@@ -754,7 +754,13 @@ def catalog_completion(llm, payload, output_tokens):
                     if bindings:
                         proposal = draft.read(program, reviewed_literals=bindings)
                 review_result_descriptions(layout, proposal, review.clauses, structured)
-                proposal = reconcile_occurrences(proposal, dialogue, structured)
+                # A source-bound or row-expanded program already has an exact
+                # occurrence inventory. Only a free sketch needs reconciliation.
+                if selection.expected_program is None and not selection.route_coverage.selected:
+                    original = proposal
+                    proposal = reconcile_occurrences(original, dialogue, structured)
+                    if proposal is not original and any(c.scope for c in occurrences(proposal["normalizedIntent"])):
+                        proposal = rebind_reconciled(draft, proposal, review.clauses, structured)
                 review_control_policy(proposal, draft, review.clauses, structured)
                 return checked(proposal, selected)
             except UnresolvedRecordIdentity as error:
