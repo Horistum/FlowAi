@@ -70,3 +70,69 @@ class InstructionInventoryTests(unittest.TestCase):
         data["input"]["request"]["userText"] = " ".join(f"parameter-{i}" for i in range(75))
         long = catalog_draft(StagedDialogue(data))
         self.assertEqual(long.grammar(), long.grammar(source_literals=True))
+
+    def test_explicit_temporal_edges_override_position_guesses_before_binding(self):
+        from source_sequence import single_occurrences
+        from source_operands import review_source_operands
+        from catalog_author import RequestedOperations
+        for first, last in (("Measure sensor-31", "Forward to team-88 after measure"),
+                            ("Forward to team-88 before measure", "Measure sensor-31")):
+            for clauses in ((first, last), (last, first)):
+                data = inputs()
+                data["input"]["request"]["userText"] = ". ".join(clauses) + "."
+                draft = catalog_draft(StagedDialogue(data))
+                evidence = ClauseSelection(draft.dialogue).clauses
+                authority = RequestedOperations(draft.dialogue)
+                by_name = {"SAMPLE": "Measure sensor-31", "DELIVER": next(s for s in clauses if "Forward" in s)}
+                labels = {name: draft.choices[name] for name in by_name}
+                cells = {"SAMPLE": {"resource": "sensor-31"}, "DELIVER": {"destination": "team-88", "content": None}}
+                expected = ["SAMPLE", "DELIVER"] if first.startswith("Measure") else ["DELIVER", "SAMPLE"]
+                inventory = {name: {"clause": f"c{clauses.index(sentence) + 1}", "position": 2 - expected.index(name)}
+                             for name, sentence in by_name.items()}
+                model = Mock(side_effect=[inventory, *(cells[name] for name in expected)])
+                result = single_occurrences(draft, labels, evidence, False, model, selection=authority)
+                intent = result["normalizedIntent"]
+                nodes = intent["workflows"][0]["body"]
+                self.assertEqual(expected, [node["capability"] for node in nodes])
+                self.assertEqual([nodes[0]["id"]], nodes[1]["requires"])
+                self.assertNotIn(" after ", authority.expected_program[1].evidence)
+                self.assertNotIn(" before ", authority.expected_program[0].evidence)
+                evidence["extra"] = "Do not delete sensor-31 after forward."
+                review_source_operands(draft.dialogue, intent, evidence, Mock())
+                nodes.reverse()
+                with self.assertRaisesRegex(ValueError, "source dependencies"):
+                    review_source_operands(draft.dialogue, intent, evidence, Mock())
+
+    def test_order_references_are_complete_unique_and_acyclic(self):
+        from operation_graph import Call
+        from source_sequence import temporal_order
+        a = Call("A", "Label ticket-12.")
+        b = Call("B", "Index marker-39 after label.")
+        c = Call("C", "Ship artifact-22 after index.")
+        self.assertEqual(["A", "B", "C"], [step.label for step in temporal_order([c, b, a])])
+        for tail in ("Index ‘after label’.", "Index 4 after labels.", "Index 4 not after label.",
+                     "Index 4 after label-extra.", "Label another after label."):
+            self.assertIsNone(temporal_order([a, Call("B", tail)]))
+        self.assertIsNone(temporal_order([a, b, Call("D", "Sweep unrelated.")]))
+        with self.assertRaisesRegex(ValueError, "cycle"):
+            temporal_order([Call("A", "Label ticket-12 after index."), b])
+
+    def test_explicit_intervals_disallow_invented_runtime_edges(self):
+        from source_operands import review_source_operands
+        for field, role, amount in (("ttl", "TTL = ", "90s"), ("duration", "duration ", "3h"),
+                                    ("retention", "retaining ", "11d"), ("window", "window: ", "PT2M")):
+            data = inputs()
+            data["input"]["capabilityCatalog"][0]["optionalParams"] = [field]
+            text = f"Sample device-92 {role}{amount}."
+            data["input"]["request"]["userText"] = text
+            dialogue = StagedDialogue(data)
+            node = {"kind": "operation", "id": "test", "capability": "SAMPLE", "params": {"resource": "device-92"}}
+            intent = {"workflows": [{"body": [node]}]}
+            review_source_operands(dialogue, intent, {"a": text}, Mock())
+            self.assertEqual(amount, node["params"][field])
+            node["params"][field] = "ref:other"
+            with self.assertRaisesRegex(ValueError, "explicitly supplied interval"):
+                review_source_operands(dialogue, intent, {"a": text}, Mock())
+            del node["params"][field]
+            review_source_operands(dialogue, intent, {"a": text.replace(role, "not " + role)}, Mock())
+            self.assertNotIn(field, node["params"])

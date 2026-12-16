@@ -6,7 +6,9 @@ import json
 import re
 
 from operations_profile import GroundedArguments, clause_literal_schema, record
-from source_control_review import walk
+from source_control_review import QUALIFIER, walk
+from source_sequence import temporal_order
+from operation_graph import Call
 
 
 def instruction_for(params, clauses):
@@ -15,6 +17,22 @@ def instruction_for(params, clauses):
     best = max((score for score, _, _ in ranked), default=0)
     matches = [(source, words) for score, source, words in ranked if score == best and best]
     return matches[0] if len(matches) == 1 else None
+
+
+def check_temporal_edges(body, evidence):
+    """Recheck straight-line repairs independently of the model's occurrence labels."""
+    if len(body) < 2 or any(n["kind"] != "operation" or "uses" in n for n in body):
+        return
+    unqualified = [(source, words) for source, words in evidence if not QUALIFIER.search(source)]
+    anchored = []
+    for node in body:
+        instruction = instruction_for(node.get("params", {}), unqualified)
+        if not instruction:
+            return
+        anchored.append(Call(node["id"], instruction[0]))
+    ordered = temporal_order(anchored)
+    if ordered and [call.label for call in ordered] != [call.label for call in anchored]:
+        raise ValueError(f"Preserve the explicit source dependencies in order {[call.label for call in ordered]}.")
 
 
 def review_result(dialogue, node, field, field_type, reference, producer, source, words, ask):
@@ -226,20 +244,33 @@ def review_additional_inputs(dialogue, node, evidence, nodes, ask):
 
 DURATION = re.compile(r"P(?:\d+W|(?=\d|T\d)(?:\d+Y)?(?:\d+M)?(?:\d+D)?"
                       r"(?:T(?=\d)(?:\d+H)?(?:\d+M)?(?:\d+(?:\.\d+)?S)?)?)")
+SHORT_DURATION = re.compile(r"\d+(?:\.\d+)?(?:ms|s|m|h|d|w)")
+INTERVALS = {"retention", "duration", "ttl", "window"}
 
 
 def review_duration(dialogue, node, source, words):
-    """Recognize unquoted ISO intervals copied into an optional generic target."""
+    """Recognize an explicit interval or an interval copied into an optional generic target."""
     name, params = node["capability"], node["params"]
     choice = dialogue.choices[name]
-    intervals = set(choice.fields) & {"retention", "duration", "ttl", "window"}
-    value = params.get("target")
-    if (len(intervals) != 1 or "target" in choice.required or not isinstance(value, str)
-            or not DURATION.fullmatch(value) or value not in words.atoms or value in words.quoted
-            or value in dialogue.arguments.context.values() or dialogue.inputs["userAnswers"]
-            or re.search(r"\btarget\b", source, re.I)):
+    intervals = choice.fields.keys() & INTERVALS
+    if len(intervals) != 1 or dialogue.inputs["userAnswers"]:
         return
     field, = intervals
+    amounts = {v for v in words.atoms if DURATION.fullmatch(v) or SHORT_DURATION.fullmatch(v)}
+    if (len(amounts) == 1 and not dialogue.arguments.context and not words.quoted
+            and not re.search(r"\b(?:not|never|instead|except|unless|if)\b", source, re.I)):
+        fixed, = amounts
+        label = "retention|retain(?:ing)?" if field == "retention" else field
+        if re.search(rf"(?i:\b(?:{label})\b)(?:\s*[:=]\s*|\s+){re.escape(fixed)}[.!;,]?\s*$", source):
+            if field in params and params[field] != fixed:
+                raise ValueError(f"{name}.{field} requires its explicitly supplied interval.")
+            params[field] = dialogue.argument_value(choice, field, {"quote": fixed})
+    value = params.get("target")
+    if ("target" in choice.required or not isinstance(value, str)
+            or not (DURATION.fullmatch(value) or value == params.get(field) and SHORT_DURATION.fullmatch(value))
+            or value not in words.atoms or value in words.quoted or value in dialogue.arguments.context.values()
+            or re.search(r"\btarget\b", source, re.I)):
+        return
     if field in params and params[field] != value:
         raise ValueError(f"Conflicting source durations for {name}.{field}.")
     params[field] = dialogue.argument_value(choice, field, {"quote": value})
@@ -250,11 +281,13 @@ def review_source_operands(dialogue, intent, sentences, ask):
     evidence = [(s, GroundedArguments({"request": {"userText": s, "context": {}}, "userAnswers": []}))
                 for s in [*sentences.values(), *(t["answer"] for t in dialogue.inputs["userAnswers"])]]
     for workflow in intent["workflows"]:
+        check_temporal_edges(workflow["body"], evidence)
         nodes = {node["id"]: node for node in walk(workflow["body"]) if node["kind"] == "operation"}
         for node in nodes.values():
             params = node.get("params", {})
             if params and "uses" not in node:
-                if "target" in params and (instruction := instruction_for(params, evidence)):
+                if (dialogue.choices[node["capability"]].fields.keys() & INTERVALS
+                        and (instruction := instruction_for(params, evidence))):
                     review_duration(dialogue, node, *instruction)
                 review_additional_inputs(dialogue, node, sentences, nodes, ask)
             references = {key: value[4:] for key, value in params.items() if isinstance(value, str) and value.startswith("ref:")}

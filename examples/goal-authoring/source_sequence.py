@@ -13,10 +13,60 @@ from operation_graph import Call, ForEach, Region, compile_operations, declared_
 from record_integrity import occurrences
 from record_inputs import bind_record_call, prepare_records
 from source_outline import Block, read_blocks
-from source_control_review import resolve_outcomes
+from source_control_review import QUALIFIER, resolve_outcomes
 from source_actions import requested_actions
 from source_identity import object_roles
 from source_slots import align_instructions
+
+
+_WHEN = re.compile(r"\s+(?P<direction>after|before|po|před|nach|vor|después de|antes de)\s+"
+                   r"(?P<other>[^\W\d_]+)[.!;]?\s*$", re.I)
+
+
+def temporal_order(calls):
+    """Resolve unambiguous cross-references between imperative clauses before assigning result IDs.
+
+    Only a trailing timing phrase naming a unique command in this sequence is
+    considered. A partial ordering must not silently order independent work.
+    """
+    heads = {}
+    for call in calls:
+        verb = re.match(r"([^\W\d_]+)\s+", call.evidence)
+        if (not verb or verb[1].casefold() in heads or QUALIFIER.search(call.evidence)
+                or call.arguments is not None or call.system is not None):
+            return None
+        heads[verb[1].casefold()] = call
+    edges = {key: set() for key in heads}
+    for key, call in heads.items():
+        match = _WHEN.search(call.evidence)
+        if not match:
+            continue
+        target = match["other"].casefold()
+        operands = call.evidence[:match.start()].rstrip()
+        if (key == target or target not in heads or len(operands.split()) < 2
+                or _WHEN.search(operands) or any(c in operands for c in '"«»„“”‘’' + "'" + chr(96))):
+            return None
+        earlier, later = (key, target) if match["direction"].casefold() in {
+            "before", "před", "vor", "antes de"} else (target, key)
+        edges[later].add(earlier)
+        # The complete sentence remains available to the independent review.
+        # Only pass its operand-bearing prefix to the data extractor.
+        heads[key] = replace(call, evidence=operands)
+    if not any(edges.values()):
+        return None
+    ordered = []
+    while edges:
+        ready = [key for key, dependencies in edges.items() if not dependencies]
+        if not ready:
+            raise ValueError("The requested operation order contains a cycle.")
+        if len(ready) > 1:
+            return None
+        key, = ready
+        ordered.append(heads[key])
+        del edges[key]
+        for dependencies in edges.values():
+            dependencies.discard(key)
+    return tuple(ordered)
 
 
 def rebind_reconciled(draft, proposal, clauses, ask):
@@ -83,6 +133,7 @@ def single_occurrences(draft, labels, clauses, manual, ask, *, selection=None):
                 return None
             group.sort(key=lambda step: step.label != order["first"])
         steps.extend(group)
+    steps = temporal_order(steps) or steps
     if selection is not None:
         selection.pin_program(tuple(steps), {labels[step.label].selector["capability"] for step in steps})
     return compile_operations(draft, steps, manual=manual, ask=ask)
@@ -338,11 +389,15 @@ def instruction_order(draft, selected, clauses, confirmed, ask):
     answer = ask(draft.dialogue.conversation(prompt, goal=json.dumps(focus, ensure_ascii=False)),
                  schema, 56 + 18 * len(clauses), "source instruction order")
     actions = answer.get("actions") if isinstance(answer, dict) else None
-    if (isinstance(actions, dict) and actions.keys() == clauses.keys() and answer.get("sequence") == modes[0]
+    if (isinstance(actions, dict) and actions.keys() == clauses.keys() and answer.get("sequence") in modes
             and all(isinstance(name, str) for name in actions.values())
             and Counter(actions.values()) == Counter(names + ["prohibition only"] * (len(clauses) - len(names)))
             and all(actions.get(key) == name for name, key in confirmed.items())):
-        return tuple(Call(actions[key], clause) for key, clause in clauses.items() if actions[key] in selected)
+        calls = tuple(Call(actions[key], clause) for key, clause in clauses.items() if actions[key] in selected)
+        if ordered := temporal_order(calls):
+            return ordered
+        if answer["sequence"] == modes[0]:
+            return calls
     if surplus:
         return None  # The general occurrence reader handles more complex procedures.
     return independent_commands(draft, selected, clauses, confirmed, ask)
