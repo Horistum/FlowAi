@@ -1,6 +1,7 @@
 import org.gradle.api.attributes.Category
 import org.gradle.api.attributes.LibraryElements
 import org.gradle.api.attributes.Usage
+import org.gradle.api.distribution.DistributionContainer
 import org.gradle.jvm.application.tasks.CreateStartScripts
 
 plugins {
@@ -23,6 +24,18 @@ sourceSets.test {
 }
 sourceSets.main { resources.setSrcDirs(emptyList<String>()) }
 tasks.jar { enabled = false }
+
+val coreNotices = files("LICENSE", "NOTICE")
+allprojects {
+    pluginManager.withPlugin("distribution") {
+        extensions.configure<DistributionContainer> {
+            named("main") { contents { from(coreNotices) } }
+        }
+    }
+    tasks.withType<Jar>().configureEach {
+        from(coreNotices) { into("META-INF") }
+    }
+}
 
 fun org.gradle.api.artifacts.Configuration.applicationRuntime() {
     isCanBeConsumed = false

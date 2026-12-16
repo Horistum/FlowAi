@@ -55,6 +55,8 @@ class ProductIsolationTests(unittest.TestCase):
             self.write(Path(relative), "excluded")
         digests = isolation.prepare_isolated_project(self.root, self.destination)
         self.assertIn("gradle/cli-application.gradle.kts", digests)
+        self.assertIn("LICENSE", digests)
+        self.assertIn("NOTICE", digests)
         self.assertEqual(len(isolation.BUILD_INPUTS) + len(isolation.MODULES) + len(isolation.TEST_MODULES) + 3, len(digests))
         self.assertIn("tools/authoring_host/session.py", digests)
         for relative in digests:
@@ -125,9 +127,14 @@ class ProductIsolationTests(unittest.TestCase):
         report.write_text(json.dumps({"version": 1, "completePartition": True, "modules": owners}))
         lib = destination / isolation.INSTALL / "lib"
         lib.mkdir(parents=True, exist_ok=True)
+        for name in ("LICENSE", "NOTICE"):
+            (destination / name).write_text(f"fixture {name}\n")
+            (lib.parent / name).write_bytes((destination / name).read_bytes())
         for index, module in enumerate(isolation.MODULES):
             with zipfile.ZipFile(lib / f"{module}-0.9.5.jar", "w") as jar:
                 jar.writestr(f"org/flowlang/boundary/Source{index}.class", b"fixture, not bytecode")
+                for name in ("LICENSE", "NOTICE"):
+                    jar.write(destination / name, f"META-INF/{name}")
 
     def runner(self, command, *, cwd, check, timeout):
         self.assertFalse(check)
@@ -223,6 +230,33 @@ class ProductIsolationTests(unittest.TestCase):
         (lib / "flow-cli-0.9.5.jar").unlink()
         with self.assertRaises(ValueError):
             isolation.inspect_distribution(self.destination)
+
+    def test_product_distribution_requires_original_license_and_notice(self):
+        install = self.destination / isolation.INSTALL
+        for name in ("LICENSE", "NOTICE"):
+            with self.subTest(name=name):
+                self.compiled_evidence(self.destination)
+                (install / name).write_text("altered")
+                with self.assertRaisesRegex(ValueError, name):
+                    isolation.inspect_distribution(self.destination)
+                (install / name).unlink()
+                with self.assertRaisesRegex(ValueError, name):
+                    isolation.inspect_distribution(self.destination)
+
+    def test_project_jar_requires_attribution_but_dependency_keeps_its_own_terms(self):
+        self.compiled_evidence(self.destination)
+        lib = self.destination / isolation.INSTALL / "lib"
+        with zipfile.ZipFile(lib / "dependency.jar", "w") as jar:
+            jar.writestr("META-INF/LICENSE", b"upstream terms")
+        isolation.inspect_distribution(self.destination)
+        for bad_notice in (None, b"altered"):
+            with self.subTest(notice=bad_notice):
+                with zipfile.ZipFile(lib / "flow-cli-0.9.5.jar", "w") as jar:
+                    jar.write(self.destination / "LICENSE", "META-INF/LICENSE")
+                    if bad_notice is not None:
+                        jar.writestr("META-INF/NOTICE", bad_notice)
+                with self.assertRaisesRegex(ValueError, "META-INF/NOTICE"):
+                    isolation.inspect_distribution(self.destination)
 
     def test_verification_or_duplicate_class_cannot_hide_in_product_named_jar(self):
         for name in ("org/flowlang/conformance/Runner.class", "org/flowlang/verification/Commands.class",

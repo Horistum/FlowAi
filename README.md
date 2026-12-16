@@ -299,4 +299,17 @@ Recommended workflow:
 
 ## License
 
-Horistum is licensed under the Apache License, Version 2.0. See `LICENSE`.
+The public Horistum core in this repository is licensed under the [Apache License 2.0](LICENSE).
+See [NOTICE](NOTICE) for attribution. Third-party materials retain their own terms.
+Contributions to the core follow section 5 of the license unless explicitly stated otherwise
+or covered by a separate agreement.
+
+Commercial use is permitted. Independently developed extensions kept in separate repositories
+may use different terms, including proprietary licenses. When redistributing the core or a
+derivative, follow section 4, including the requirements for attribution and modified files.
+
+The [previous license file](https://github.com/Horistum/FlowAi/blob/1918ae659aa4c11ee151a5ac594b50b82ee138a7/LICENSE)
+omitted the example reference in the definition of “Work” and the explicit exception to
+irrevocability in section 3. It also used “Contribution” in place of “Contribution(s)”.
+The patent litigation termination provision was already present. This correction restores
+the standard Apache text from this revision forward and does not revoke earlier grants.
