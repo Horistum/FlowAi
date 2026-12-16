@@ -1060,6 +1060,9 @@ jobs:
         id: observe
         shell: python
         run: |
+          # Copyright (c) 2026 Milan Kucera. All rights reserved.
+          # SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
           import hashlib
           import json
           import os
@@ -1102,6 +1105,9 @@ jobs:
         id: observe
         shell: python
         run: |
+          # Copyright (c) 2026 Milan Kucera. All rights reserved.
+          # SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
           import hashlib
           import json
           import os
@@ -1150,6 +1156,9 @@ jobs:
         id: observe
         shell: python
         run: |
+          # Copyright (c) 2026 Milan Kucera. All rights reserved.
+          # SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
           import hashlib
           import json
           import os
@@ -1198,6 +1207,9 @@ jobs:
         id: observe
         shell: python
         run: |
+          # Copyright (c) 2026 Milan Kucera. All rights reserved.
+          # SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
           import hashlib
           import json
           import os
@@ -1245,6 +1257,9 @@ jobs:
         id: observe
         shell: python
         run: |
+          # Copyright (c) 2026 Milan Kucera. All rights reserved.
+          # SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
           import hashlib
           import json
           import os
@@ -1293,6 +1308,9 @@ jobs:
         id: observe
         shell: python
         run: |
+          # Copyright (c) 2026 Milan Kucera. All rights reserved.
+          # SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
           import hashlib
           import json
           import os
