@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Public scope commissioning, private criteria and deterministic provider assembly."""
 from copy import deepcopy
 from pathlib import Path

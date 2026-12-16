@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Milan Kucera. All rights reserved.
+// SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 import org.gradle.api.file.ConfigurableFileCollection
 import org.gradle.api.provider.MapProperty
 import org.gradle.api.file.RegularFileProperty

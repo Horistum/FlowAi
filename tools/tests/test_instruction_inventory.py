@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Preserve positive work when an independent prohibition occupies a source clause."""
 import unittest
 from unittest.mock import Mock

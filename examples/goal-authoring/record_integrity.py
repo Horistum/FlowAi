@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Reconcile expanded operation occurrences with independent source records."""
 from collections import Counter, defaultdict
 from dataclasses import dataclass

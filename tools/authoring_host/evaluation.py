@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Frozen-corpus capture and descriptive metrics; never a model-quality attestation."""
 from __future__ import annotations
 

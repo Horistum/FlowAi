@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """One independently approved conditional update. EOF after submission is indeterminate."""
 from datetime import timedelta
 import os

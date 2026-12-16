@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 set -euo pipefail
 # The official Gradle wrapper (gradle/wrapper/gradle-wrapper.jar + gradlew) ships
 # with this repository, so no bootstrap is required. To regenerate/upgrade the

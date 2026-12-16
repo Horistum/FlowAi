@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 # Exercise the exported Jenkinsfile against real Deployments without an Azure tenant.
 set -euo pipefail
 work=$(mktemp -d)

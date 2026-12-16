@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Bounded workspace discovery. Extracted source values are not provider truth."""
 from __future__ import annotations
 

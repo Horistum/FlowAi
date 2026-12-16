@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Planning tool boundaries; compiler peers here prove protocol, not semantics."""
 import copy
 from pathlib import Path

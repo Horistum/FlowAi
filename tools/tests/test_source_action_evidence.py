@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """An omitted failure action needs source evidence from the installed catalog."""
 from unittest.mock import Mock
 import unittest

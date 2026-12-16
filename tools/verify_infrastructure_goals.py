@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Commission scoped infrastructure authoring through the installed host and native compiler."""
 import json
 from pathlib import Path

@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Acquire source facts without generating calls, allocating IDs or binding arguments."""
 from dataclasses import dataclass
 import json

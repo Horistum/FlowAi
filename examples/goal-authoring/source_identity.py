@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Keep a portable operation's object attached to its own occurrence across repairs."""
 from collections import Counter
 import json

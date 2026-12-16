@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Recognize explicit total-attempt and interval quantities without guessing whether a retry is wanted."""
 import re
 

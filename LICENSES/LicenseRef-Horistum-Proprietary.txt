@@ -1,0 +1,21 @@
+Horistum (Flow Core)
+Copyright (c) 2026 Milan Kucera. All rights reserved.
+SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
+This notice applies from the revision that introduces it to original
+project material for which Milan Kucera controls the relevant rights,
+including source code, documentation and compiled software.
+
+This notice grants no permission to use, reproduce, modify, distribute,
+sublicense or sell that material. Obtain prior written permission from
+Milan Kucera unless applicable law, an existing license or a separate
+agreement already permits the activity.
+
+Earlier grants remain in effect under their original terms. In particular,
+this notice does not revoke or restrict any rights previously granted
+under the Apache License, Version 2.0. Those grants cover the material
+licensed under them and do not automatically extend to later additions.
+
+Third-party and separately licensed materials remain subject to their own
+terms. See NOTICE for attribution and LICENSES/Apache-2.0.txt for the
+retained Apache license text.

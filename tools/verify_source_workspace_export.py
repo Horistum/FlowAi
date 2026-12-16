@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Export a reviewed build ticket for comparison with the native workspace jobs in CI."""
 import argparse
 import json

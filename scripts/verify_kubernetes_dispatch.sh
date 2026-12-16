@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 # Run from the repository root with the planning-worker Python and installed CLI.
 set -euo pipefail
 worker_python=${1:?pass the planning-worker Python executable}

@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Runtime descriptions cannot erase quoted constants or invent out-of-scope producers."""
 import sys
 from pathlib import Path

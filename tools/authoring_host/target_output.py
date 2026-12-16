@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Publish only a rendered executable identified by the installed adapter's receipt."""
 import os
 from pathlib import Path

@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Real process framing, I/O bounds and termination; no runtime effects."""
 from pathlib import Path
 import sys

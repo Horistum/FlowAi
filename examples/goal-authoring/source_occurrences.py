@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Verify repeated declarations separately from the runtime attempts of a retry."""
 from collections import defaultdict
 from copy import deepcopy

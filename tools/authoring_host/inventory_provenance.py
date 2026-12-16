@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Authenticated collection receipts, not an authority on remote system truth."""
 from __future__ import annotations
 

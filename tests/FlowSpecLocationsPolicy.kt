@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Milan Kucera. All rights reserved.
+// SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 fun policySourceLocationTests() {
     secretPolicyLocationTest()
     retryPolicyLocationTest()

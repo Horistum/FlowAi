@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Prepare trusted SCM jobs, drive Jenkins decisions and independently observe Kubernetes."""
 import argparse
 import hashlib

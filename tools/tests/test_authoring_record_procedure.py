@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """One independently authored procedure applies the same service contract to every source record."""
 import unittest
 from unittest.mock import Mock

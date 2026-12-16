@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Catalog calls backed by explicit HTTP method and path templates with unambiguous service ownership."""
 import ast
 from dataclasses import dataclass

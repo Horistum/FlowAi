@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Repeated worker planning with private expectations and durable turn reservations.
 
 This orchestrates existing boundaries; the compiler alone evaluates requirements.

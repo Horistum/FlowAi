@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Read a model's declarative sketch without evaluating Python or loading user code."""
 import ast
 from collections import Counter

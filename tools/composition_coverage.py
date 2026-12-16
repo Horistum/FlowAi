@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Replay CI-bound composition observations and reconcile them with signed coverage.
 
 This verification-only consumer starts no target runtime. Successful producer job

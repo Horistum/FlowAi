@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Policy decisions align to the protected work while ordinary errors retain a failed outcome."""
 import sys
 import unittest

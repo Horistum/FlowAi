@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Test-only external SQLite runtime, independently authorized and transactional.
 
 The runtime owns the implementation of its preapproved data copy. It keeps an

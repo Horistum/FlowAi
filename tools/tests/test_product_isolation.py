@@ -1,7 +1,12 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Orchestration and evidence rejection tests. These fixtures do not prove compilation."""
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
+import re
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -47,6 +52,16 @@ class ProductIsolationTests(unittest.TestCase):
         target.write_text(contents)
         return target
 
+    def test_project_terms_match_spdx_copy_and_preserve_apache_text(self):
+        project = TOOLS.parent
+        terms = (project / "LICENSE").read_bytes()
+        self.assertIn(b"SPDX-License-Identifier: LicenseRef-Horistum-Proprietary", terms)
+        self.assertEqual(terms, (project / "LICENSES/LicenseRef-Horistum-Proprietary.txt").read_bytes())
+        apache = (project / "LICENSES/Apache-2.0.txt").read_text(encoding="utf-8")
+        self.assertEqual("cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+                         hashlib.sha256(apache.encode()).hexdigest())
+        self.assertIn("Copyright 2026 Flow AI contributors", (project / "NOTICE").read_text())
+
     def test_actual_product_inputs_copied_without_verification_fixtures_or_outputs(self):
         excluded = ["flow-conformance-kit/src/test/kotlin/Kit.kt", "src/main/kotlin/org/flowlang/conformance/Runner.kt",
                     "src/test/kotlin/Old.kt", "tests/Old.kt", "flow-compiler/src/testFixtures/kotlin/Fixture.kt",
@@ -57,6 +72,8 @@ class ProductIsolationTests(unittest.TestCase):
         self.assertIn("gradle/cli-application.gradle.kts", digests)
         self.assertIn("LICENSE", digests)
         self.assertIn("NOTICE", digests)
+        self.assertIn("LICENSES/Apache-2.0.txt", digests)
+        self.assertIn("LICENSES/LicenseRef-Horistum-Proprietary.txt", digests)
         self.assertEqual(len(isolation.BUILD_INPUTS) + len(isolation.MODULES) + len(isolation.TEST_MODULES) + 3, len(digests))
         self.assertIn("tools/authoring_host/session.py", digests)
         for relative in digests:
@@ -127,14 +144,16 @@ class ProductIsolationTests(unittest.TestCase):
         report.write_text(json.dumps({"version": 1, "completePartition": True, "modules": owners}))
         lib = destination / isolation.INSTALL / "lib"
         lib.mkdir(parents=True, exist_ok=True)
-        for name in ("LICENSE", "NOTICE"):
+        for name in isolation.CORE_NOTICES:
+            (destination / name).parent.mkdir(parents=True, exist_ok=True)
+            (lib.parent / name).parent.mkdir(parents=True, exist_ok=True)
             (destination / name).write_text(f"fixture {name}\n")
             (lib.parent / name).write_bytes((destination / name).read_bytes())
         for index, module in enumerate(isolation.MODULES):
             with zipfile.ZipFile(lib / f"{module}-0.9.5.jar", "w") as jar:
                 jar.writestr(f"org/flowlang/boundary/Source{index}.class", b"fixture, not bytecode")
-                for name in ("LICENSE", "NOTICE"):
-                    jar.write(destination / name, f"META-INF/{name}")
+                for name in isolation.CORE_NOTICES:
+                    jar.write(destination / name, f"META-INF/{name.as_posix()}")
 
     def runner(self, command, *, cwd, check, timeout):
         self.assertFalse(check)
@@ -233,14 +252,14 @@ class ProductIsolationTests(unittest.TestCase):
 
     def test_product_distribution_requires_original_license_and_notice(self):
         install = self.destination / isolation.INSTALL
-        for name in ("LICENSE", "NOTICE"):
-            with self.subTest(name=name):
+        for path in isolation.CORE_NOTICES:
+            with self.subTest(path=path):
                 self.compiled_evidence(self.destination)
-                (install / name).write_text("altered")
-                with self.assertRaisesRegex(ValueError, name):
+                (install / path).write_text("altered")
+                with self.assertRaisesRegex(ValueError, re.escape(str(path))):
                     isolation.inspect_distribution(self.destination)
-                (install / name).unlink()
-                with self.assertRaisesRegex(ValueError, name):
+                (install / path).unlink()
+                with self.assertRaisesRegex(ValueError, re.escape(str(path))):
                     isolation.inspect_distribution(self.destination)
 
     def test_project_jar_requires_attribution_but_dependency_keeps_its_own_terms(self):
@@ -249,14 +268,18 @@ class ProductIsolationTests(unittest.TestCase):
         with zipfile.ZipFile(lib / "dependency.jar", "w") as jar:
             jar.writestr("META-INF/LICENSE", b"upstream terms")
         isolation.inspect_distribution(self.destination)
-        for bad_notice in (None, b"altered"):
-            with self.subTest(notice=bad_notice):
-                with zipfile.ZipFile(lib / "flow-cli-0.9.5.jar", "w") as jar:
-                    jar.write(self.destination / "LICENSE", "META-INF/LICENSE")
-                    if bad_notice is not None:
-                        jar.writestr("META-INF/NOTICE", bad_notice)
-                with self.assertRaisesRegex(ValueError, "META-INF/NOTICE"):
-                    isolation.inspect_distribution(self.destination)
+        for path in isolation.CORE_NOTICES:
+            for bad_notice in (None, b"altered"):
+                with self.subTest(path=path, notice=bad_notice):
+                    with zipfile.ZipFile(lib / "flow-cli-0.9.5.jar", "w") as jar:
+                        for item in isolation.CORE_NOTICES:
+                            entry = f"META-INF/{item.as_posix()}"
+                            if item != path:
+                                jar.write(self.destination / item, entry)
+                            elif bad_notice is not None:
+                                jar.writestr(entry, bad_notice)
+                    with self.assertRaisesRegex(ValueError, f"META-INF/{path.as_posix()}"):
+                        isolation.inspect_distribution(self.destination)
 
     def test_verification_or_duplicate_class_cannot_hide_in_product_named_jar(self):
         for name in ("org/flowlang/conformance/Runner.class", "org/flowlang/verification/Commands.class",

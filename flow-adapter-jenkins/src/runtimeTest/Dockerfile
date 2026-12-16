@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 FROM jenkins/jenkins:2.580.1-jdk25
 COPY install-plugins.sh /usr/local/bin/flow-install-plugins.sh
 RUN sh /usr/local/bin/flow-install-plugins.sh --latest=false --plugins \

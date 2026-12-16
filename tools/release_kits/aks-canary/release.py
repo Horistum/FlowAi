@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Release one immutable image to two existing Deployments using a signed build SBOM."""
 import argparse
 from contextlib import contextmanager

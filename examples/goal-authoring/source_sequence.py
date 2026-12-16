@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Compile sequential work, optionally inside a shared failure boundary, from source clauses."""
 from collections import Counter
 from dataclasses import replace

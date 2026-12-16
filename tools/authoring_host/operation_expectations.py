@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Translate a reviewer's CLI operation list into independent compiler requirements."""
 from collections import Counter
 

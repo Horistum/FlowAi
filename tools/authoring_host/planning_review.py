@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Independent review of one retained worker selection, without any model call.
 
 The canonical compiler owns requirements semantics. This boundary only preserves

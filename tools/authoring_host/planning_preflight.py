@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Fresh resource assessment of an independently reviewed worker selection.
 
 The compiler owns effect coverage and snapshot semantics. A trusted operator

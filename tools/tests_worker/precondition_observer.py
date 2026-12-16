@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Test-only process observer: read actual local state and sign fresh snapshots.
 
 This peer receives addresses and assessment pins, never expected facts, owners or

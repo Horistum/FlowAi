@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Durable, bounded proposal/repair sessions. No workflow execution or automatic retry."""
 from __future__ import annotations
 

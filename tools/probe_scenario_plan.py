@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Exercise a restricted compiled plan against local, deterministic service models.
 
 These experiments observe the plan's task calls and failure control. They never

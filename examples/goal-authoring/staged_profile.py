@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Author a workflow outline, then bind the arguments of exactly those operations."""
 from collections import Counter
 from dataclasses import dataclass

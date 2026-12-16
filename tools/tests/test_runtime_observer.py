@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Versioned allocated-instance capture keeps the existing durable event semantics."""
 import base64
 from pathlib import Path

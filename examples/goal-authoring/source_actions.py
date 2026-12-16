@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Bind omitted failure work to an exact source phrase and an installed action."""
 from operations_profile import GroundedArguments, clause_literal_schema, record
 

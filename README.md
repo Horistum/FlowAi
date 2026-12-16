@@ -299,17 +299,17 @@ Recommended workflow:
 
 ## License
 
-The public Horistum core in this repository is licensed under the [Apache License 2.0](LICENSE).
-See [NOTICE](NOTICE) for attribution. Third-party materials retain their own terms.
-Contributions to the core follow section 5 of the license unless explicitly stated otherwise
-or covered by a separate agreement.
+Copyright (c) 2026 Milan Kucera. All rights reserved.
 
-Commercial use is permitted. Independently developed extensions kept in separate repositories
-may use different terms, including proprietary licenses. When redistributing the core or a
-derivative, follow section 4, including the requirements for attribution and modified files.
+The [project terms](LICENSE) apply to original Horistum material from the
+revision introducing this notice. Obtain written permission for uses you
+are not already entitled to under applicable law or an existing agreement.
 
-The [previous license file](https://github.com/Horistum/FlowAi/blob/1918ae659aa4c11ee151a5ac594b50b82ee138a7/LICENSE)
-omitted the example reference in the definition of “Work” and the explicit exception to
-irrevocability in section 3. It also used “Contribution” in place of “Contribution(s)”.
-The patent litigation termination provision was already present. This correction restores
-the standard Apache text from this revision forward and does not revoke earlier grants.
+Earlier grants remain in effect. The [preceding revision](https://github.com/Horistum/FlowAi/blob/733032e51f0c0fb007cb35f826025179c06baa10/LICENSE)
+used the Apache License 2.0. The [licensing history](https://github.com/Horistum/FlowAi/blob/733032e51f0c0fb007cb35f826025179c06baa10/README.md#license)
+records differences in older versions. Consult the terms supplied with the
+revision you received.
+
+The Gradle wrapper, external [conformance material](conformance/corpus) and
+dependencies retain their own terms. See [NOTICE](NOTICE) for attribution
+and the [retained Apache license](LICENSES/Apache-2.0.txt) where applicable.

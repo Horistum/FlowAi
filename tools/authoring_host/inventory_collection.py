@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """One explicitly configured inventory collection; never a model-selected command."""
 from __future__ import annotations
 

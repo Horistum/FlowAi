@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Run the shared compiled composition on disposable Jenkins and compare native evidence.
 
 This external CI harness owns execution. Nothing in the product depends on it.

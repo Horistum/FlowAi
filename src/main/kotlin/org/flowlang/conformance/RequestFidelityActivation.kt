@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Milan Kucera. All rights reserved.
+// SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 package org.flowlang.conformance
 
 /** Advances the bounded authoring route while replaying all prior recovery acceptance checks. */

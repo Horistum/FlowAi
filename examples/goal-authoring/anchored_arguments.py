@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Bind a source-aligned outline using the installed input and output contracts."""
 from collections import Counter
 from dataclasses import replace

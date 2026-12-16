@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Generate source contracts independently of the author and mutate the resulting plans."""
 from copy import deepcopy
 from itertools import permutations

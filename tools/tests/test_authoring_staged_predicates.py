@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """A staged decision must use the named, non-null Boolean producer in its actual scope."""
 from pathlib import Path
 import sys

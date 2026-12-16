@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Constrain inference to compatible catalog actions and mutate the compiled source tree."""
 from copy import deepcopy
 import json

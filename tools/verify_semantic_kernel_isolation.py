@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Compile the real kernel build after physically omitting all residual product sources.
 
 This is a build proof, not an import scanner. The copied Gradle files and kernel

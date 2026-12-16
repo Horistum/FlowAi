@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Author operation graphs using compiler declarations and user-supplied literals."""
 from dataclasses import dataclass
 from decimal import Decimal

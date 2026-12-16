@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Generate fresh evaluation data after the provider revision has been fixed.
 
 Only the evaluator consumes this output. No provider, prompt builder or

@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Collector/witness coordination over the unchanged, compiler-admitted event journal."""
 import base64
 from pathlib import Path

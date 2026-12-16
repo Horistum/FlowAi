@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Verification-only workspace oracle; never executes authored tasks.
 
 Source dependencies determine expected producers. Graph and manifest are checked

@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Milan Kucera. All rights reserved.
+// SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 package org.flowlang.conformance
 
 internal enum class WorkflowTargetScenario { EXPLICIT_MERGE, MULTI_WORKFLOW, WORKFLOW_FAILURE }

@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Deterministic process peers for host control-flow tests; never live model evidence."""
 import hashlib
 import json

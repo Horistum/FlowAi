@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Verification-only exclusive selection model; never executes product actions.
 
 Source AST owns expected selection, membership and order. Native artifacts and

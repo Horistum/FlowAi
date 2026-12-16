@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """One ordered, scoped operation tree for source evidence and pre-bound arguments.
 
 OperationFields owns ID allocation, predecessor and data edges, signatures, control

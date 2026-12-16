@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Operator inputs, independent expected values and server fixtures for the installed commissioning gate."""
 from dataclasses import dataclass
 

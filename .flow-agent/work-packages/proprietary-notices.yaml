@@ -1,0 +1,17 @@
+name: Proprietary terms for original Horistum material
+status: candidate
+authorization:
+  source: Maintainer request to reserve rights in original project material going forward.
+  baseline: 733032e51f0c0fb007cb35f826025179c06baa10
+architecturePurpose: Carry project terms and existing notices together in distributions.
+scope:
+- Identify the revision boundary, prior grants and separately licensed inputs.
+- Keep the Apache text and historical attribution with the new project notice.
+- Check installed files and project JARs for missing or modified notices.
+nonGoals:
+- No changes to upstream materials, existing permissions or dependencies.
+- No changes to the compiler, public contracts, roadmap or release state.
+validation:
+- Compare the retained Apache text with the baseline.
+- Exercise product isolation and package verification with negative cases.
+- Run the repository validator and check for whitespace errors.

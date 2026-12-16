@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Strict host inputs and immutable, digest-addressed evidence files (stdlib only)."""
 from __future__ import annotations
 

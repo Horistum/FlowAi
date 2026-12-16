@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Installed-product proof with actual collector/witness processes and worker creations."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor

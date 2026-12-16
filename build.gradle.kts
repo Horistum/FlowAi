@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Milan Kucera. All rights reserved.
+// SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 import org.gradle.api.attributes.Category
 import org.gradle.api.attributes.LibraryElements
 import org.gradle.api.attributes.Usage
@@ -25,7 +28,9 @@ sourceSets.test {
 sourceSets.main { resources.setSrcDirs(emptyList<String>()) }
 tasks.jar { enabled = false }
 
-val coreNotices = files("LICENSE", "NOTICE")
+val coreNotices = fileTree(rootDir) {
+    include("LICENSE", "NOTICE", "LICENSES/Apache-2.0.txt", "LICENSES/LicenseRef-Horistum-Proprietary.txt")
+}
 allprojects {
     pluginManager.withPlugin("distribution") {
         extensions.configure<DistributionContainer> {

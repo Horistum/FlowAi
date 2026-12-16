@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Caller-owned observation obligations, resolved into existing compiler requirements.
 
 No operation traversal or second semantic evaluator lives here. The compiler checks

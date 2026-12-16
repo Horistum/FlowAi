@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Flow planning adapter for the existing, separately packaged brokered worker.
 
 No model protocol or semantic evaluator lives here. The worker owns transport and

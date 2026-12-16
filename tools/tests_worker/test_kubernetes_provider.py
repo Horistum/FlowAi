@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Focused regressions for commissioning boundaries common to both resource profiles."""
 from copy import deepcopy
 from datetime import timedelta

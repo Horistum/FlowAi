@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Clarify the scope of an infrastructure request before choosing any module action."""
 import re
 from dataclasses import dataclass

@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Bounded single-request Unix socket transport for trusted local observer services."""
 from contextlib import contextmanager
 import fcntl

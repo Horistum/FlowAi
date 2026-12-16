@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Model and compiler boundaries for catalog-based authoring across unrelated source requests."""
 import json
 from pathlib import Path

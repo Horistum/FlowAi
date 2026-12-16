@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Milan Kucera. All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
 """Field labels and declared result types disambiguate named inputs on a checked workflow."""
 from pathlib import Path
 import sys
