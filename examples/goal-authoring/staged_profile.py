@@ -8,7 +8,8 @@ from dataclasses import dataclass
 import json
 import re
 
-from operations_profile import GroundedArguments, OperationDialogue, StepChoice, bound_choices, literal_value, record
+from operations_profile import (GroundedArguments, OperationDialogue, StepChoice, bound_choices,
+                                clause_literal_schema, literal_value, record)
 
 
 # Bounds enforced by the structured Intent frontend as well as the provider.
@@ -279,12 +280,12 @@ class OperationFields:
         kind = slot.choice.fields[field]
         return [name for name, produced in slot.sources.items() if kind in (produced, "any")]
 
-    def schema(self, key):
+    def schema(self, key, *, source_only=False):
         slot = self.slots[key]
         missing = record({"missing": {"const": True}})
         original = self.dialogue.inputs
         arguments = GroundedArguments({**original, "request": {**original["request"], "userText": slot.evidence}})
-        definitions = arguments.definitions(missing)
+        definitions = arguments.definitions(missing, source_only=source_only)
         # A later sentence or a typed context pointer can supply a Boolean.
         definitions["booleanArgument"] = self.dialogue.arguments.boolean_definition(missing)
         if not slot.optional_only:
@@ -447,12 +448,17 @@ class SlotArguments:
                     and not inputs.get("previousResponse") and not inputs.get("compilerFeedback")):
                 self.display_gate = key
 
-    def schema(self):
+    def schema(self, *, source_only=False):
         if self.key == self.display_gate:
             if self.check_message_required:
                 return record({"requiresCustomMessage": {"type": "boolean"}})
-            return record({"message": {"oneOf": [{"type": "null"}, TEXT]}})
-        return self.plan.schema(self.key)
+            wording = TEXT
+            if source_only:
+                sentence = self.plan.slots[self.key].evidence
+                wording = clause_literal_schema(GroundedArguments(
+                    {"request": {"userText": sentence, "context": {}}, "userAnswers": []}))
+            return record({"message": {"oneOf": [{"type": "null"}, wording]}})
+        return self.plan.schema(self.key, source_only=source_only)
 
     def messages(self):
         if self.key == self.display_gate:

@@ -7,7 +7,8 @@ import json
 import re
 
 from operations_profile import GroundedArguments
-from staged_profile import TEXT, record
+from source_operands import identity_fields, local_translation, source_spelling
+from staged_profile import ClauseSelection, TEXT, record
 
 
 def request_fields(llm, usage, budget, messages, fields, limit):
@@ -99,6 +100,11 @@ def remove_unstated_duplicates(evidence, args, required):
                     del args[key]
 
 
+def clause_evidence(clauses):
+    return {clause: GroundedArguments({"request": {"userText": clause, "context": {}}, "userAnswers": []})
+            for clause in clauses}
+
+
 def review_literal_assignments(dialogue, intent):
     """Apply the same literal rule to compact, repaired and freely drafted portable operations."""
     from source_control_review import walk
@@ -106,11 +112,23 @@ def review_literal_assignments(dialogue, intent):
     request = dialogue.inputs["request"]
     evidence = "\n".join([request["userText"], json.dumps(request["context"], ensure_ascii=False),
                           *(turn["answer"] for turn in dialogue.inputs["userAnswers"])])
+    instructions = None
     for workflow in intent["workflows"]:
         for node in walk(workflow["body"]):
-            if node["kind"] == "operation" and "uses" not in node and node.get("params"):
-                choice = dialogue.choices[node["capability"]]
-                remove_unstated_duplicates(evidence, node["params"], choice.required)
+            if node["kind"] != "operation" or "uses" in node or not node.get("params"):
+                continue
+            cap, params = node["capability"], node["params"]
+            protected = set(dialogue.choices[cap].required)
+            if dialogue.localized_terms:
+                entry = dialogue.capabilities[cap]
+                for field in params.keys() & set(entry.get("localizableParams", ())):
+                    if list(params.values()).count(params[field]) < 2:
+                        continue
+                    if instructions is None:
+                        instructions = clause_evidence(ClauseSelection(dialogue).clauses.values())
+                    if local_translation(dialogue, entry, params, field, instructions.items()):
+                        protected.add(field)
+            remove_unstated_duplicates(evidence, params, protected)
 
 
 def review_repeated_roles(draft, proposal, evidence, supplied, ask):
@@ -125,15 +143,25 @@ def review_repeated_roles(draft, proposal, evidence, supplied, ask):
             cap, params = node["capability"], node.get("params", {})
             choice = draft.dialogue.choices.get(cap)
             entry = draft.dialogue.capabilities.get(cap, {})
-            if not choice or not entry.get("localizableParams"):
+            if not choice or not draft.translatable_fields(choice):
                 continue
-            aliases = entry.get("authoringAliases", {})
-            primary = {*choice.required, *aliases, *(alias for names in aliases.values() for alias in names)}
+            primary = set(choice.required) | identity_fields(entry)
             identities = {v for k, v in params.items() if k in primary and isinstance(v, str)}
             for name, value in params.items():
                 if (name in primary or name not in choice.fields or (cap, name) in draft.display_roles
                         or not isinstance(value, str) or value.startswith("ref:") or value in supplied
                         or value in identities or list(params.values()).count(value) != 1):
+                    continue
+                translated = local_translation(draft.dialogue, entry, params, name, evidence.items())
+                if translated:
+                    clause, _, term = translated
+                    if term not in supplied and term not in params.values():
+                        grouped.setdefault((cap, term), []).append((clause, params, name))
+                    continue
+                if value in draft.terms and draft.terms[value] != value:
+                    source = source_spelling(entry, params, name, evidence.items(), {value}, draft.terms[value])
+                    if source:
+                        grouped.setdefault((cap, value), []).append((source[0], params, name))
                     continue
                 matches = [clause for clause, words in evidence.items() if identities & words.atoms
                            and value in words.atoms and value not in words.quoted and clause.count(value) == 1]
@@ -160,19 +188,60 @@ def review_repeated_roles(draft, proposal, evidence, supplied, ask):
             if not isinstance(answer, dict) or answer.keys() != {"field"} or answer["field"] not in options:
                 raise ValueError("Invalid source decision about the repeated operand.")
             # Only move to a declared localizable input that will still receive its own source review.
-            if answer["field"] in entry["localizableParams"] and answer["field"] in fields:
+            target = answer["field"]
+            if target in draft.translatable_fields(choice) and target in fields:
+                meanings = {params[name] for _, params, name in rows if name == target}
+                if len(meanings) != 1:
+                    continue
+                resolved = value
+                if value not in meanings:
+                    resolved = draft.dialogue.argument_value(choice, target, {"sourceTerm": value})
                 for _, params, name in rows:
-                    if name != answer["field"]:
-                        params[answer["field"]] = params.pop(name)
+                    if name != target:
+                        del params[name]
+                        params[target] = resolved
+
+
+def check_translation_owners(draft, proposal, evidence):
+    """Reject a proven permutation without guessing the owners of shared or implicit states."""
+    from source_control_review import walk
+
+    if not draft.terms or draft.dialogue.arguments.context or draft.dialogue.inputs["userAnswers"]:
+        return
+    for workflow in proposal.get("normalizedIntent", {}).get("workflows", ()):
+        groups = {}
+        for node in walk(workflow["body"]):
+            if node["kind"] != "operation" or "uses" in node:
+                continue
+            cap, params = node["capability"], node["params"]
+            for field in draft.translatable_fields(draft.dialogue.choices[cap]) & params.keys():
+                if params[field] in draft.terms.values():
+                    groups.setdefault((cap, field), []).append(params)
+        for (cap, field), rows in groups.items():
+            values = [row[field] for row in rows]
+            if not 2 <= len(rows) <= 16 or len(set(values)) != len(rows):
+                continue
+            entry = draft.dialogue.capabilities[cap]
+            assigned = []
+            for row in rows:
+                # Test all supplied meanings against this object's own clause.
+                # A shared or ambiguous reading cannot establish an exchange.
+                owners = [value for value in values if local_translation(
+                    draft.dialogue, entry, {**row, field: value}, field, evidence.items())]
+                if len(owners) != 1:
+                    break
+                assigned.append(owners[0])
+            if set(assigned) == set(values) and assigned != values:
+                raise ValueError(f"{cap}.{field} was copied from a different source occurrence.")
 
 
 def review_expected_states(draft, clauses, proposal, ask):
     """Review proposed check conditions and approval wording against the user's instructions."""
-    evidence = {clause: GroundedArguments({"request": {"userText": clause, "context": {}}, "userAnswers": []})
-                for clause in clauses.values()}
+    evidence = clause_evidence(clauses.values())
     supplied = {turn["answer"] for turn in draft.dialogue.inputs["userAnswers"]}
     supplied.update(x for x in draft.dialogue.arguments.context.values() if isinstance(x, str))
     review_repeated_roles(draft, proposal, evidence, supplied, ask)
+    check_translation_owners(draft, proposal, evidence)
     for params, field, choice, _, _ in draft.optional_text(proposal):
         cap = choice.selector["capability"]
         if draft.display_roles.get((cap, field)) == "approvalWording":
@@ -187,21 +256,24 @@ def review_expected_states(draft, clauses, proposal, ask):
                 elif decision != {"requiresCustomMessage": True}:
                     raise ValueError("Invalid approval wording evidence.")
             continue
-        if field != "criteria" or field not in draft.dialogue.capabilities[cap].get("localizableParams", ()):
+        if field != "criteria" or field not in draft.translatable_fields(choice):
             continue
         value = params[field]
         spellings = {value, *(term for term, meaning in draft.terms.items() if meaning == value)}
         matches = [(clause, words, term) for clause, words in evidence.items()
                    for term in spellings if words.contains_phrase(term)]
         others = {v for k, v in params.items() if k != field and isinstance(v, str)}
-        if len(matches) > 1:
+        translated = local_translation(draft.dialogue, draft.dialogue.capabilities[cap], params, field, evidence.items())
+        if translated:
+            matches = [translated]
+        elif len(matches) > 1:
             matches = [match for match in matches if others & match[1].atoms]
         if len(matches) == 1:
             clause, words, term = matches[0]
             if term not in words.quoted and not check_state_operand(draft.dialogue, clause, term, others, ask):
                 del params[field]
             elif clause.count(term) == 1 and not {term, value}.intersection(supplied):
-                primary = set(choice.required) | draft.dialogue.capabilities[cap].get("authoringAliases", {}).keys()
+                primary = set(choice.required) | identity_fields(draft.dialogue.capabilities[cap])
                 for other in list(params):
                     if (other != field and other not in primary and (cap, other) not in draft.display_roles
                             and params[other] in (term, value)

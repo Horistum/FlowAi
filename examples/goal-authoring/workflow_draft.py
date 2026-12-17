@@ -10,11 +10,73 @@ import json
 import re
 from urllib.parse import urlsplit
 
-from operations_profile import clause_literal_schema, record
+from operations_profile import GroundedArguments, clause_literal_schema, literal_value, record
 from source_http import grounded_request_path
 from workflow_iteration import Substitution, records, source_cell, source_declarations
 from operation_graph import Branch, Call, Region, operation_plan
-from staged_profile import MAX_DEPTH, MAX_STATEMENTS, terminal
+from staged_profile import ClauseSelection, MAX_DEPTH, MAX_STATEMENTS, terminal
+
+
+def repair_literals(dialogue):
+    """Bound a long request by complete instructions before falling back to open extraction."""
+    spans = clause_literal_schema(dialogue.arguments).get("enum")
+    if spans or dialogue.arguments.context or dialogue.inputs["userAnswers"]:
+        return spans
+    clauses = ClauseSelection(dialogue).clauses
+    if not 2 <= len(clauses) <= 64:
+        return None
+    values = set(dialogue.arguments.atoms)
+    for text in clauses.values():
+        local = GroundedArguments({"request": {"userText": text, "context": {}}, "userAnswers": []})
+        choices = clause_literal_schema(local).get("enum")
+        if not choices:
+            return None
+        values.update(choices)
+        if len(values) > 1024 or sum(map(len, values)) > 24000:
+            return None
+    return sorted(values)
+
+
+def confirmed_body(program, invocations, manual):
+    """Project a confirmed portable tree into the existing grammar for input repair.
+
+    Nothing from a generated sketch or user text is inserted as syntax. Programs
+    that bind records or implementations retain their respective readers.
+    """
+    lines = []
+
+    def emit(nodes, depth):
+        if not nodes or depth > MAX_DEPTH:
+            return False
+        indent = "    " * depth
+        for node in nodes:
+            if isinstance(node, Call):
+                if node.arguments is not None or node.system is not None or node.label not in invocations:
+                    return False
+                prefix = json.dumps(indent) + " " if indent else ""
+                lines.append(prefix + '(variable " = ")? ' + invocations[node.label])
+            elif isinstance(node, Region) and node.retry and not node.failure:
+                attempts, delay = node.retry
+                lines.append(json.dumps(indent + f"with retry(attempts={attempts}, delay={delay}):"))
+                if not emit(node.body, depth + 1):
+                    return False
+            elif (isinstance(node, Region) and node.failure and not node.retry
+                  and node.disposition in {"recover", "propagate"}):
+                lines.append(json.dumps(indent + "try:"))
+                if not emit(node.body, depth + 1):
+                    return False
+                lines.append(json.dumps(indent + "except Failure:"))
+                if not emit(node.failure, depth + 1):
+                    return False
+                if node.disposition == "propagate":
+                    lines.append(json.dumps(indent + "    raise"))
+            else:
+                return False
+        return True
+
+    if manual:
+        lines.append(json.dumps("with on_demand_start():"))
+    return ' "\\n" '.join(lines) if emit(program, int(manual)) else None
 
 
 class ConflictingUnaryOperand(ValueError):
@@ -273,7 +335,14 @@ class WorkflowDraft:
             "A simple sequence is result1 = FIRST(item='input') followed by SECOND(value=result1). No wrapper is needed. "
             "Use only the following actual catalog and the user's actual values and policy:\n" + "\n".join(rows))
 
-    def grammar(self, *, source_literals=False):
+    def translatable_fields(self, choice):
+        """Only the portable catalog can authorize the translation of an input."""
+        if choice.selector.get("uses"):
+            return set()
+        entry = self.dialogue.capabilities[choice.selector["capability"]]
+        return choice.fields.keys() & set(entry.get("localizableParams", ()))
+
+    def grammar(self, *, source_literals=False, program=None):
         # Constrain available names and copied tokens while the model writes the
         # sketch. The reader separately establishes valid nesting and result scope.
         def literal(value):
@@ -327,8 +396,6 @@ class WorkflowDraft:
 
         generated = set()
         launch = "with on_demand_start():\n" if self.source_review else "with manual():\n"
-        body = literal(launch) + " " + block(1) if "manualLaunch" in self.controls else block(0)
-        rules.append('root ::= (' + body + ' | decision) "\\n"?')
         outputs = {key for choice in self.choices.values() if choice.selector.get("uses")
                    for key in self.dialogue.actions[choice.selector["uses"]]["outputs"]}
         reference = 'variable ("." identifier)?'
@@ -338,7 +405,7 @@ class WorkflowDraft:
         # for clarification, refusal or translation. Keep large inputs open and
         # let the ordinary reader check every expression against the request.
         source = "string"
-        spans = clause_literal_schema(self.dialogue.arguments).get("enum") if source_literals else None
+        spans = repair_literals(self.dialogue) if source_literals else None
         if spans:
             source = "copied"
             rules.append("copied ::= " + alternatives(literal(x) for x in spans))
@@ -356,17 +423,23 @@ class WorkflowDraft:
         if self.composed:
             forms.append(source)
             forms.append('"words(" ' + copied + ' (", " ' + copied + ')+ ")"')
+            rules.append("operand ::= " + " | ".join(forms))
             if self.source_review:
                 forms.append(f'"term(" {source} ", " string ")"')
-            if self.terms:
+            elif self.terms:
+                # Only an independent inventory supplies terms before drafting.
+                # The vocabulary of a rejected sketch is never pre-approved.
                 forms.append('"term(" (' + alternatives(literal(k) for k in sorted(self.terms)) + ') ")"')
         rules.append("value ::= " + " | ".join(forms))
         calls = []
+        portable = {}
         for i, (handle, (name, choice, number, fixed)) in enumerate(self.author_calls().items()):
             bound = "uses" in choice.selector and number is None
             start = "action(" + literal(name) if bound else handle + "("
             if self.composed:
-                fields = [literal(key + "=") + " value" for key in sorted(choice.fields.keys() - fixed.keys())]
+                translatable = self.translatable_fields(choice)
+                fields = [literal(key + "=") + (" value" if key in translatable else " operand")
+                          for key in sorted(choice.fields.keys() - fixed.keys())]
                 if choice.selector.get("uses"):
                     types = self.public_system_inputs(choice)
                     if types:
@@ -384,6 +457,8 @@ class WorkflowDraft:
                     calls.append(literal(start) + " (" + prefix + rule + ' (", " ' + rule + ')*)? ")"')
                 else:
                     calls.append(literal(start + ")"))
+                if not choice.selector.get("uses") and number is None:
+                    portable[name] = calls[-1]
                 continue
             if choice.fields:
                 field = f"arg-{i}"
@@ -404,9 +479,26 @@ class WorkflowDraft:
             argument = "(" + alternatives(route.slots) + ') "=" ' + copied
             calls.append(literal(name + "(") + " " + argument + ' (", " ' + argument + ')* ")"')
         rules.append("invocation ::= " + " | ".join(calls))
+        manual = "manualLaunch" in self.controls
+        body = confirmed_body(program, portable, manual) if program and self.source_review else None
+        if body is None:
+            body = literal(launch) + " " + block(1) if manual else block(0)
+        rules.append('root ::= (' + body + ' | decision) "\\n"?')
         return "\n".join(rules)
 
     def read(self, text, *, optional_literals=None, reviewed_literals=None, capture_layout=None):
+        # The registry is shared with the dialogue. Roll it back in place if
+        # any later field, operation or control invalidates the entire sketch.
+        previous = dict(self.terms)
+        try:
+            return self._read(text, optional_literals=optional_literals, reviewed_literals=reviewed_literals,
+                              capture_layout=capture_layout)
+        except (ValueError, KeyError):
+            self.terms.clear()
+            self.terms.update(previous)
+            raise
+
+    def _read(self, text, *, optional_literals, reviewed_literals, capture_layout):
         # Fences are a presentation choice. Never extract a program from surrounding prose.
         text = text.strip()
         fence = re.fullmatch(r'```(?:python)?\s*\n(.*?)\n```', text, re.DOTALL)
@@ -541,21 +633,22 @@ class WorkflowDraft:
                     params = {}
                     actual = self.keywords(call)
                     config = self.system_arguments(choice, actual) if self.composed and choice.selector.get("uses") else {}
+                    localizable = self.translatable_fields(choice)
                     for field, expr in actual.items():
                         if field not in choice.fields:
                             errors.append(f"{name} has no field {field!r}.")
                             continue
+                        reviewing = field not in choice.required and (
+                            optional_literals is not None or (key, field) in (reviewed_literals or {}))
                         try:
-                            value = self.value(expr, aliases)
+                            value = self.value(expr, aliases, allow_term=field in localizable, review_term=reviewing)
                         except ValueError:
                             simple_ref = isinstance(expr, ast.Name) or (isinstance(expr, ast.Attribute)
                                                                         and isinstance(expr.value, ast.Name))
-                            reviewing = optional_literals is not None or (key, field) in (reviewed_literals or {})
-                            if not simple_ref or field in choice.required or not reviewing:
+                            if not simple_ref or not reviewing:
                                 raise
                             value = {"from": None}
-                        if ("from" in value and field not in choice.required
-                                and (optional_literals is not None or (key, field) in (reviewed_literals or {}))):
+                        if "from" in value and reviewing:
                             optional_references.add((key, field))
                         if field == "path" and self.source_calls:
                             value = grounded_request_path(self.source_calls, name, actual.get("method"),
@@ -571,9 +664,8 @@ class WorkflowDraft:
                                 {"notificationSubject", "notificationBody"}):
                             value = self.display_interpolation(value)
                         if "term" in value:
-                            entry = self.dialogue.capabilities[choice.selector["capability"]]
                             source = value["term"]
-                            if field not in entry.get("localizableParams", []) or source not in self.terms:
+                            if field not in localizable or source not in self.terms:
                                 raise ValueError("A translated term can only describe a declared semantic operand.")
                             value = {"sourceTerm": source}
                         if "from" not in value:
@@ -809,7 +901,7 @@ class WorkflowDraft:
             return {"words": [{"quote": word} for word in words]}
         return value
 
-    def value(self, expr, aliases):
+    def value(self, expr, aliases, *, allow_term=False, review_term=False):
         if self.composed and isinstance(expr, ast.JoinedStr):
             parts, cells = [""], []
             for part in expr.values:
@@ -826,11 +918,17 @@ class WorkflowDraft:
             return {"template": self.text(expr.func.value), "bindings": {
                 key: {"quote": source_cell(node, self.dialogue.arguments).value} for key, node in self.keywords(expr).items()}}
         if self.composed and isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name):
+            if expr.func.id == "term" and not allow_term:
+                raise ValueError("A translated term can only describe a declared semantic operand.")
             if self.source_review and expr.func.id == "term" and len(expr.args) == 2 and not expr.keywords:
                 source, state = map(self.text, expr.args)
-                self.dialogue.arguments.resolve({"quote": source})
                 if not re.fullmatch(r"[a-zA-Z]+(?:[ -][a-zA-Z]+){0,4}", state):
                     raise ValueError("A translated expected state requires a short English term.")
+                if review_term and not self.dialogue.arguments.contains_phrase(source):
+                    # An unsupported translation contributes no meaning. The ordinary
+                    # optional literal review must resolve the missing source independently.
+                    return {"quote": literal_value(source)}
+                self.dialogue.arguments.resolve({"quote": source})
                 if source in self.terms and self.terms[source] != state:
                     raise ValueError("Conflicting translations of the same semantic state.")
                 self.terms[source] = state

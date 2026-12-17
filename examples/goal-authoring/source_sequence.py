@@ -13,8 +13,8 @@ from operations_profile import GroundedArguments, record
 from operation_graph import Call, ForEach, Region, compile_operations, declared_program, supported_handlers
 from record_integrity import occurrences
 from record_inputs import bind_record_call, prepare_records
-from source_outline import Block, read_blocks
-from source_control_review import QUALIFIER, resolve_outcomes
+from source_outline import Block, incomplete_outline, indexed_blocks, read_blocks
+from source_control_review import QUALIFIER, check_handler_ownership, local_handlers, resolve_outcomes
 from source_actions import requested_actions
 from source_identity import object_roles
 from source_slots import align_instructions
@@ -81,9 +81,9 @@ def rebind_reconciled(draft, proposal, clauses, ask):
         return proposal  # Do not rebuild explicit data dependencies or external bindings.
     names = {c.node["id"]: c.node["capability"] for c in ordered}
     evidence = align_instructions(draft.dialogue, names, clauses, {}, ask)
-    calls = [Call(name, evidence[key]) for key, name in names.items()]
-    if len(set((call.label, call.evidence) for call in calls)) != len(calls):
+    if evidence is None:
         raise ValueError("Each retained occurrence needs its own source instruction.")
+    calls = [Call(name, evidence[key]) for key, name in names.items()]
     positions = {key: index for index, key in enumerate(names, 1)}
 
     def layout(group):
@@ -192,13 +192,14 @@ def pin_record_layout(coverage, block, routes, policies):
     coverage.expected_layout = tuple(layout)
 
 
-def resolve_blocks(dialogue, blocks, clauses, ask):
+def resolve_blocks(dialogue, blocks, clauses, ask, *, policies=None):
     """Keep each handler with its source occurrences before expanding records or pinning a repair."""
     focus = {}
     for index, block in enumerate(blocks, 1):
         key = f"handler{index}"
         focus[key] = {arm: [{"operation": step.label, "clause": step.clause} for step in rows]
                       for arm, rows in (("protected", block.ordinary), ("onFailure", block.handlers))}
+    check_handler_ownership(local_handlers(clauses, policies or {}), focus)
     outcomes = resolve_outcomes(dialogue, clauses, focus, ask)
     return [replace(block, disposition=outcomes[key]) for key, block in zip(focus, blocks, strict=True)]
 
@@ -238,7 +239,7 @@ def review_terminal_action(dialogue, block, portable, clauses, ask):
 
 
 def source_sequence(draft, selection, selected, clauses, manual, ask, *, protected,
-                    failure_clause=None, failure_action=None, policies=None):
+                    failure_clause=None, failure_action=None, policies=None, indexed=False):
     """Resolve the vocabulary, read a single outline, then supply either clause or row bindings."""
     policies = policies or {}
     if len(policies) > 8 or any(draft.source_retries.get(k) != v for k, v in policies.items()):
@@ -269,20 +270,37 @@ def source_sequence(draft, selection, selected, clauses, manual, ask, *, protect
         ordinary = {name: row for name, row in labels.items() if selection.labels[name] in selected}
     if not ordinary:
         return None
-    blocks = read_blocks(draft, clauses, ordinary, labels, protected, policies, bool(routes), manual, ask)
+    if indexed:
+        if routes or not policies or not ordinary.keys() <= draft.dialogue.capabilities.keys():
+            return None
+        blocks = indexed_blocks(draft, clauses, ordinary, protected, policies, ask)
+    else:
+        blocks = read_blocks(draft, clauses, ordinary, labels, protected, policies, bool(routes), manual, ask)
     if not blocks:
         return None
     if policies:
+        local_owners = set()
+        attached = set()
         for block in blocks:
             for step in block.ordinary:
                 local = "retry_" + step.clause
-                if local in policies and step.policy not in (local, "once"):
-                    return None
+                if local in policies:
+                    local_owners.add(local)
+                    if step.policy == local:
+                        attached.add(local)
+                    elif step.policy != "once":
+                        return None
+        # A limit in an action-bearing clause must protect at least one of
+        # those actions. Other actions in the same clause may still run once.
+        if local_owners != attached:
+            return None
     if not routes:
         blocks = distinct_occurrences(draft, blocks, clauses, ask)
         if not blocks or any(not b.ordinary or protected and not b.handlers for b in blocks):
             return None
     steps = [step for block in blocks for step in (*block.ordinary, *block.handlers)]
+    if policies and not routes and incomplete_outline(clauses, {step.clause for step in steps}):
+        return None
     counts = Counter(step.label for step in steps)
     observed = {selection.labels[name] for name in counts}
     bindings = {routes[name].binding if name in routes else name for name in counts}
@@ -305,7 +323,7 @@ def source_sequence(draft, selection, selected, clauses, manual, ask, *, protect
         if not supported_handlers(draft, handlers, selected, observed, ask, reviewed={failure_clause: recovered}):
             return None
     if protected:
-        blocks = resolve_blocks(draft.dialogue, blocks, clauses, ask)
+        blocks = resolve_blocks(draft.dialogue, blocks, clauses, ask, policies=None if routes else policies)
     if routes:
         if protected:
             blocks[0] = review_terminal_action(draft.dialogue, blocks[0],
@@ -322,7 +340,7 @@ def source_sequence(draft, selection, selected, clauses, manual, ask, *, protect
         return Call(step.label, clauses[step.clause])
 
     program = build_program(blocks, policies, bind)
-    if routes or policies:
+    if protected or routes or policies:
         selection.pin_program(tuple(program), observed)
     if routes:
         program = [ForEach(tuple(rows), tuple(program))]

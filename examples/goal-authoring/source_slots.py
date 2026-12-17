@@ -8,9 +8,9 @@ from dataclasses import replace
 import json
 import re
 
-from operations_profile import GroundedArguments, record
+from operations_profile import GroundedArguments, literal_value, record
 from source_control_review import walk
-from staged_profile import SlotArguments
+from staged_profile import ClauseSelection, SlotArguments
 
 
 def named_values(arguments):
@@ -107,6 +107,7 @@ def review_result_descriptions(layout, proposal, clauses, ask):
         raise ValueError("Result review requires the original operation occurrences.")
     plan = copy(original)
     plan.slots = {key: replace(slot, evidence="") for key, slot in original.slots.items()}
+    preserve = {}
     for sentence in sentences:
         words = GroundedArguments({"request": {"userText": sentence, "context": {}}, "userAnswers": []})
         identifiers = named_values(words)
@@ -118,12 +119,31 @@ def review_result_descriptions(layout, proposal, clauses, ask):
             entry = dialogue.capabilities[slot.choice.selector["capability"]]
             primary = set(slot.choice.required) | set(entry.get("authoringAliases", {}))
             params = nodes[key]["params"]
+            copied = {field for field, value in params.items()
+                      if field not in primary and isinstance(value, str) and " " in value
+                      and value in sentence and RESULT_MENTION.search(value)}
             if not any(params.get(role) == identifier for role in primary):
-                continue
+                # The object slot may itself be occupied by the prior result,
+                # with prose in the slot that should consume it. The data edge
+                # invites review only. Preserve the producer, its inputs and
+                # the visible result while correcting the two competing roles.
+                if len(primary) != 1 or len(copied) != 1 or params.keys() != primary | copied:
+                    continue
+                role, = primary
+                target, = copied
+                ref = params[role]
+                if not isinstance(ref, str) or not ref.startswith("ref:"):
+                    continue
+                parent = ref[4:]
+                if (parent not in consumers or parent not in original.sources(slot, target)
+                        or len(nodes[parent]["params"]) != 2
+                        or not any(isinstance(v, str) and v.startswith("ref:")
+                                   for v in nodes[parent]["params"].values())):
+                    continue
+                preserve[parent] = nodes[parent]["params"]
+                preserve[key] = {role: identifier, target: ref}
             consumers.append(key)
-            descriptions.extend(value for field, value in params.items()
-                                if field not in primary and isinstance(value, str) and " " in value
-                                and value in sentence and RESULT_MENTION.search(value))
+            descriptions.extend(copied)
         if len(consumers) < 2 or not descriptions:
             continue
         for key in consumers:
@@ -139,8 +159,18 @@ def review_result_descriptions(layout, proposal, clauses, ask):
     rebuilt = plan.reply(layout["fields"] | reviewed)["normalizedIntent"]
     checked = {node["id"]: node for flow in rebuilt["workflows"]
                for node in walk(flow["body"]) if node["kind"] == "operation" and node["id"] in reviewed}
+    if any(checked[key]["params"] != expected for key, expected in preserve.items()):
+        raise ValueError("A returned value must keep its producer and the named object it describes.")
     for key in reviewed:
         nodes[key].update(checked[key])
+
+
+def review_bound_results(plan, fields, proposal, ask):
+    """Apply the same description check to a source-bound plan and a free sketch."""
+    if "normalizedIntent" in proposal and len(plan.slots) > 1:
+        review_result_descriptions({"plan": plan, "fields": fields}, proposal,
+                                   ClauseSelection(plan.dialogue).clauses, ask)
+    return proposal
 
 
 def needs_source_binding(plan, fields, optional):
@@ -234,7 +264,10 @@ def apply_results(slot, key, packet, bindings, *, dialogue, ask):
 
 
 def align_instructions(dialogue, names, clauses, known, ask):
-    """Locate each materialized call without using its generated operands as evidence."""
+    """Resolve each call to a source position. Return None if a finer anchor is needed."""
+    if not known.keys() <= names.keys() or any(not isinstance(key, str) or key not in clauses
+                                              for key in known.values()):
+        raise ValueError("Invalid confirmed source alignment for workflow operations.")
     remaining = {key: name for key, name in names.items() if key not in known}
     schema = record({key: {"enum": [*clauses, "unresolved"]} for key in remaining})
     anchor_messages = dialogue.conversation(
@@ -247,20 +280,27 @@ def align_instructions(dialogue, names, clauses, known, ask):
         raise ValueError("Invalid source alignment for workflow operations.")
     if "unresolved" in anchors.values():
         raise ValueError("An operation in the workflow lacks a source instruction.")
-    return {key: clauses[clause] for key, clause in (known | anchors).items()}
+    # Equal wording can occur at distinct positions. Different operations can
+    # also share a clause. Check identity before projecting IDs to text.
+    aligned = known | anchors
+    if len({(name, aligned[key]) for key, name in names.items()}) != len(names):
+        return None
+    return {key: clauses[aligned[key]] for key in names}
 
 
 def bind_source_slots(draft, layout, clauses, ask, *, known_clauses=None):
     names = {key: slot.choice.selector["capability"] for key, slot in layout.slots.items()}
     if all(slot.evidence for slot in layout.slots.values()):
-        # A structured outline has already chosen the source clause for every occurrence.
+        # A pre-bound outline carries text alone, so equal wording cannot prove distinct positions.
         evidence = {key: slot.evidence for key, slot in layout.slots.items()}
+        if len({(names[key], clause) for key, clause in evidence.items()}) != len(names):
+            return None
     else:
         known = {key: known_clauses[name] for key, name in names.items()
                  if known_clauses and name in known_clauses and list(names.values()).count(name) == 1}
         evidence = align_instructions(draft.dialogue, names, clauses, known, ask)
-    if len({(names[key], clause) for key, clause in evidence.items()}) != len(names):
-        return None  # Multiple occurrences in the same clause need finer source anchors.
+        if evidence is None:
+            return None
     plan = copy(layout)
     choices = {tuple(sorted(choice.selector.items())): choice for choice in draft.choices.values()}
     plan.slots = {key: replace(slot, choice=choices[tuple(sorted(slot.choice.selector.items()))], evidence=evidence[key])
@@ -315,7 +355,7 @@ def bind_source_slots(draft, layout, clauses, ask, *, known_clauses=None):
         if key in shared:
             response = binder.store(shared[key])
             if response is not None:
-                return response
+                return review_bound_results(plan, binder.fields, response, ask)
             continue
         if key in result_only:
             packet = {key: {"bindings": []} if slot.optional_only else {}}
@@ -326,12 +366,31 @@ def bind_source_slots(draft, layout, clauses, ask, *, known_clauses=None):
             try:
                 if key in result_roles:
                     slot.sources = {}
-                packet = ask(binder.messages(), binder.schema(), 200, "source argument binding")
+                packet = ask(binder.messages(), binder.schema(source_only=True), 200, "source argument binding")
             finally:
                 slot.sources = sources
         if key in result_roles:
             packet = apply_results(slot, key, packet, result_roles[key], dialogue=plan.dialogue, ask=ask)
+        inputs = plan.dialogue.inputs
+        local = GroundedArguments({**inputs, "request": {**inputs["request"], "userText": slot.evidence}})
+        if (key == binder.display_gate and not binder.check_message_required
+                and isinstance(packet, dict) and packet.keys() == {"message"}):
+            message = packet["message"]
+            if (isinstance(message, str) and message.strip() and not local.quoted
+                    and (not plan.dialogue.arguments.contains_phrase(message)
+                         or message.rstrip(".!?").casefold() == slot.evidence.rstrip(".!?").casefold())):
+                # For an open decoder, discard fabricated wording and ask separately
+                # whether wording is required. A sibling's actual wording stays invalid.
+                literal_value(message)
+                packet = {"message": None}
         response = binder.accept(packet)
+        # Recheck source ownership independently of grammar enforcement, also
+        # when the instruction was too long for a bounded literal enumeration.
+        if key in binder.fields:
+            for field, value in binder.fields[key].items():
+                if slot.choice.fields[field] != "boolean" and (isinstance(value, str) or
+                        isinstance(value, dict) and value.keys() == {"quote"}):
+                    local.resolve(value)
         if key in literal_evidence and key in binder.fields:
             named = {v if isinstance(v, str) else v.get("quote") for v in binder.fields[key].values()
                      if isinstance(v, str) or isinstance(v, dict) and isinstance(v.get("quote"), str)}
@@ -340,5 +399,5 @@ def bind_source_slots(draft, layout, clauses, ask, *, known_clauses=None):
         if response is not None:
             if "normalizedIntent" not in response:
                 raise ValueError("The source instruction does not supply a required operation input.")
-            return response
+            return review_bound_results(plan, binder.fields, response, ask)
     raise ValueError("The source-bound workflow could not be completed.")

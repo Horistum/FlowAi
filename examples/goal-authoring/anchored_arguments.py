@@ -9,9 +9,10 @@ import json
 import re
 
 from operations_profile import GroundedArguments, clause_literal_schema, record
-from source_slots import shared_result_inputs
+from source_slots import review_bound_results, shared_result_inputs
 from source_result_roles import review_literal_roles, review_result_roles
 from source_identity import review_object
+from source_control_review import QUALIFIER, mask_data
 
 
 def operand_instructions(plan, ask):
@@ -68,8 +69,17 @@ def recover_empty_inputs(draft, slot, local, localizable, ask):
     if not 1 <= len(terms) <= 8:
         return {}
     args = {}
-    options = [*choice.fields, "unused"]
     for term in terms:
+        options = []
+        for field in choice.fields:
+            try:
+                draft.dialogue.argument_value(choice, field, {"quote": term})
+            except ValueError:
+                continue
+            options.append(field)
+        if not options:
+            continue
+        options.append("unused")
         question = (f"Sentence: {slot.evidence}\nTerm: {term}\n"
                     f"Which {operation} field does this term supply?")
         answer = ask(draft.dialogue.conversation("Identify the argument supplied by the specified term.", goal=question),
@@ -82,6 +92,30 @@ def recover_empty_inputs(draft, slot, local, localizable, ask):
                 raise ValueError(f"Distinct operands compete for {capability}.{field}.")
             args[field] = {"quote": term}
     return args
+
+
+def recover_unbound_action(draft, plan, proposal, ask):
+    """Check named data lost from an entirely optional installed action.
+
+    A single invocation provides an unambiguous owner. Preserve any supplied
+    configuration, references, iteration, scope or a partly filled call intact.
+    """
+    dialogue = draft.dialogue
+    intent = proposal["normalizedIntent"]
+    if (len(plan.slots) != 1 or plan.controls or dialogue.arguments.context or dialogue.inputs["userAnswers"]
+            or any(system.get("config") for system in intent.get("systems", ()))):
+        return proposal
+    (key, slot), = plan.slots.items()
+    if not slot.optional_only or not slot.choice.selector.get("uses"):
+        return proposal
+    body = intent["workflows"][0]["body"]
+    if len(body) != 1 or body[0].get("uses") != slot.choice.selector["uses"] or body[0]["params"].keys() != {"system"}:
+        return proposal
+    instruction = dialogue.inputs["request"]["userText"]
+    if QUALIFIER.search(mask_data(instruction)):
+        return proposal
+    args = recover_empty_inputs(draft, replace(slot, evidence=instruction), dialogue.arguments, (), ask)
+    return plan.reply({key: args}) if args else proposal
 
 
 def recover_condition(draft, slot, args, local, ask):
@@ -255,7 +289,7 @@ def bind_anchored_arguments(draft, plan, ask):
         review_result_roles(draft.dialogue, plan, slot, args, ask)
         review_literal_roles(draft.dialogue, slot, args, ask)
         fields[key] = args
-    return plan.reply(fields)
+    return review_bound_results(plan, fields, plan.reply(fields), ask)
 
 
 def described_consumers(dialogue, instruction, peers, value, ask):

@@ -8,6 +8,7 @@ import re
 
 from operations_profile import GroundedArguments, clause_literal_schema, record
 from source_control_review import QUALIFIER, walk
+from source_identity import object_fields, standalone, supplied_role
 from source_sequence import temporal_order
 from operation_graph import Call
 
@@ -132,33 +133,6 @@ def review_fixed_operands(dialogue, node, source, words, ask):
             del params[field]
 
 
-def object_fields(entry):
-    fields = set(entry.get("requiredParams", ())) | set(entry.get("authoringAliases", {}))
-    if entry.get("category") == "communication":
-        fields.update(("to", "channel"))
-    return fields
-
-
-def standalone(value, flags=0):
-    """Keep punctuation at sentence boundaries, exclude longer identifiers and URL segments."""
-    return re.compile(r"(?<![\w./@-])" + re.escape(value) + r"(?![\w/@-]|[.:][\w/])", flags)
-
-
-def supplied_role(dialogue, field, value):
-    """An unrelated answer or context entry is never evidence for a new role."""
-    for path, item in dialogue.arguments.context.items():
-        if path.rsplit("/", 1)[-1] == field and item == value:
-            return True
-    label = standalone(field, re.I)
-    for reply in dialogue.inputs["userAnswers"]:
-        answer = reply["answer"].strip()
-        if answer == value and label.search(reply.get("question", "")):
-            return True
-        if label.search(answer) and standalone(value).search(answer):
-            return True
-    return False
-
-
 def remaining_mentions(dialogue, node, value, nodes, evidence):
     """Count complete source tokens after independent object assignments.
 
@@ -177,7 +151,42 @@ def remaining_mentions(dialogue, node, value, nodes, evidence):
     return count
 
 
-def review_additional_inputs(dialogue, node, evidence, nodes, ask):
+def local_translation(dialogue, entry, params, field, evidence):
+    """Find the original spelling of an authorized translated field."""
+    value = params[field]
+    if (field not in entry.get("localizableParams", ()) or not isinstance(value, str)
+            or value.startswith("ref:")):
+        return None
+    spellings = {term for term, meaning in dialogue.localized_terms.items() if meaning == value and term != value}
+    if spellings:
+        return source_spelling(entry, params, field, evidence, spellings, value)
+
+
+def identity_fields(entry):
+    return object_fields(entry) | {alias for names in entry.get("authoringAliases", {}).values() for alias in names}
+
+
+def source_spelling(entry, params, field, evidence, spellings, meaning):
+    """Require the same unique object and term evidence for a translation or a proposed role change."""
+    primary = identity_fields(entry)
+    identities = {v for k, v in params.items() if k in primary and isinstance(v, str) and not v.startswith("ref:")}
+    if not identities or field in primary:
+        return None
+    owners = [(source, words) for source, words in evidence if all(words.contains_phrase(v) for v in identities)]
+    if len(owners) != 1:
+        return None
+    source, words = owners[0]
+    matches = [term for term in spellings if words.contains_phrase(term)]
+    if len(matches) != 1 or len(standalone(meaning).findall(source)) > int(meaning in identities):
+        return None
+    term, = matches
+    if (len(standalone(term).findall(source)) != 1
+            or any(standalone(term).search(text) for text in identities | words.quoted)):
+        return None
+    return source, words, term
+
+
+def review_additional_inputs(dialogue, node, evidence, nodes, ask, instructions):
     """Check optional duplicate names and references competing with a named object."""
     name, params = node["capability"], node["params"]
     entry = dialogue.capabilities[name]
@@ -200,6 +209,9 @@ def review_additional_inputs(dialogue, node, evidence, nodes, ask):
                                for parent in node.get("requires", ()) if parent in nodes)
         if reused and not value.startswith("ref:"):
             # A name reused from another role needs separate evidence.
+            if local_translation(dialogue, entry, params, field, instructions):
+                # This occurrence has its own term. Its meaning is checked in the source language.
+                continue
             if field.casefold() != value.casefold() and any(
                     standalone(field, re.I).search(text) for text in evidence.values()):
                 continue
@@ -290,7 +302,7 @@ def review_source_operands(dialogue, intent, sentences, ask):
                 if (dialogue.choices[node["capability"]].fields.keys() & INTERVALS
                         and (instruction := instruction_for(params, evidence))):
                     review_duration(dialogue, node, *instruction)
-                review_additional_inputs(dialogue, node, sentences, nodes, ask)
+                review_additional_inputs(dialogue, node, sentences, nodes, ask, evidence)
             references = {key: value[4:] for key, value in params.items() if isinstance(value, str) and value.startswith("ref:")}
             name = node["capability"]
             channel = ("uses" not in node and dialogue.capabilities[name].get("category") == "communication"

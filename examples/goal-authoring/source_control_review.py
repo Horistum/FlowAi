@@ -6,7 +6,8 @@
 import json
 import re
 
-from operations_profile import record
+from operations_profile import GroundedArguments, record
+from source_identity import object_fields
 
 
 # A launch mechanism can be an adjective on the whole workflow, with no
@@ -59,12 +60,16 @@ OUTCOME = re.compile(
 
 
 _DATA = re.compile(
-    r'''(?<!\w)(?:"[^"\n]*"|'[^'\n]*'|\x60[^\x60\n]*\x60|«[^»\n]*»|„[^“\n]*“|“[^”\n]*”|‘[^’\n]*’)'''
+    r'''(?<!\w)(?:"[^"\n]*"|'[^'\n]*'|\x60[^\x60\n]*\x60|«[^»\n]*»|„[^“\n]*“|“[^”\n]*”|‘[^’\n]*’|‹[^›\n]*›|‚[^‘\n]*‘|「[^」\n]*」|『[^』\n]*』)'''
     r"|(?<!\S)\S*[/=@]\S*?(?=[.,;]?(?:\s|$))")
 
 
+def mask_data(text, *, keep_offsets=False):
+    return _DATA.sub((lambda m: "…" * len(m[0])) if keep_offsets else "…", text)
+
+
 def explicit_outcome(text):
-    text = _DATA.sub("…", text)
+    text = mask_data(text)
     match = OUTCOME.search(text)
     if match and not re.search(r"\b(?:if|when|unless|except|pokud|jestliže|když|wenn|falls|nebo|or|oder|not|never|ne|nicht|kein\w*)\b",
                                text[:match.start()], re.I):
@@ -87,6 +92,79 @@ def failure_marker(text):
         if not QUALIFIER.search(subject) and not re.search(r"\b(?:or|oder|nebo|when|když|wenn|falls|niemals)\b", subject, re.I):
             marker = conditional
     return marker
+
+
+def local_handlers(clauses, policies):
+    """Recognize independent, directly attached failure clauses only as a complete set.
+
+    A shared handler, named condition, separate policy or delayed instruction
+    requires independent alignment. Adjacency alone never creates an operation.
+    """
+    if len(policies) < 2:
+        return {}
+    from source_retry import only_retry_policy
+
+    pairs = {}
+    keys = list(clauses)
+    for work, handler in zip(keys, keys[1:]):
+        if "retry_" + work not in policies or "retry_" + handler in policies:
+            continue
+        marker = FAILURE.match(clauses[handler])
+        if (marker and not failure_marker(clauses[work]) and not only_retry_policy(clauses[work])
+                and not re.match(r"(?:of|for|in|during|while|if|to|after|before|bei|von|pro)\b", clauses[handler][marker.end():], re.I)):
+            pairs[work] = handler
+    if len(pairs) != len(policies) or set(pairs.values()) != {k for k in keys if failure_marker(clauses[k])}:
+        return {}
+    return pairs
+
+
+def check_handler_ownership(pairs, focus):
+    """A local handler belongs to the block containing its protected instruction."""
+    if not pairs:
+        return
+    assigned = set()
+    for handler in focus.values():
+        protected = {op.get("clause") for op in handler["protected"]}
+        on_failure = {op.get("clause") for op in handler["onFailure"]}
+        claimed = protected & pairs.keys()
+        if (len(claimed) > 1 or claimed & assigned
+                or {pairs[work] for work in claimed} != on_failure.intersection(pairs.values())):
+            raise ValueError("A local failure action cannot move to another source operation.")
+        assigned.update(claimed)
+    if assigned != pairs.keys():
+        raise ValueError("Every local failure action needs its own protected operation.")
+
+
+def locate_operation(dialogue, words, operation):
+    """Return a position only if the operation's primary literals identify one instruction."""
+    entry = dialogue.capabilities[operation["capability"]]
+    primary = object_fields(entry)
+    primary.update(alias for aliases in entry.get("authoringAliases", {}).values() for alias in aliases)
+    values = [value for field, value in operation["inputs"].items() if field in primary
+              and isinstance(value, str) and not value.startswith("ref:")]
+    if not values:
+        return None
+    matches = [key for key, local in words.items() if all(local.contains_phrase(v) for v in values)]
+    return matches[0] if len(matches) == 1 else None
+
+
+def locate_handler_inputs(dialogue, words, focus, pairs):
+    """Recover lost sketch anchors only when every object has a unique source position."""
+    if not pairs:
+        return
+    if len(focus) < len(pairs):
+        raise ValueError("Each independent source retry requires its own local failure action.")
+    located = []
+    for handler in focus.values():
+        for arm in handler.values():
+            for operation in arm:
+                key = locate_operation(dialogue, words, operation)
+                if key is None:
+                    return
+                located.append((operation, key))
+    for operation, key in located:
+        operation["clause"] = key
+    check_handler_ownership(pairs, focus)
 
 
 def handler_outcome(clauses, owned=()):
@@ -182,7 +260,7 @@ CONDITIONAL_RESUME = re.compile(
 
 def confirm_recovery(dialogue, evidence, handler, ask):
     """A selected clause names a candidate. Verify its effect without disclosing the first decision."""
-    masked = _DATA.sub("…", evidence)
+    masked = mask_data(evidence)
     marker = failure_marker(masked)
     instruction = masked[marker.end():] if marker else masked
     if (explicit_outcome(instruction) == "propagate" or FORBID_RESUME.search(instruction)
@@ -206,10 +284,17 @@ def confirm_recovery(dialogue, evidence, handler, ask):
         raise ValueError("Recovery requires an exact instruction outside parameter values.")
 
 
-def review_control_policy(proposal, draft, clauses, ask):
+def review_control_policy(proposal, draft, clauses, ask, *, expanded_records=False):
     nodes = [node for flow in proposal["normalizedIntent"]["workflows"] for node in walk(flow["body"])]
     retries = {node["id"]: node for node in nodes if node["kind"] == "retry"}
+    if retries and not draft.source_retries:
+        raise ValueError("Every retry region needs its own source policy.")
     failures = {node["id"]: node for node in nodes if node["kind"] == "attempt"}
+    words, assigned, outcomes = {}, {}, {}
+    if (len(draft.source_retries) > 1 and not expanded_records
+            and not draft.dialogue.arguments.context and not draft.dialogue.inputs["userAnswers"]):
+        words = {key: GroundedArguments({"request": {"userText": text, "context": {}}, "userAnswers": []})
+                 for key, text in clauses.items()}
     if draft.source_retries:
         policies = {name: clauses[name.removeprefix("retry_")] for name in draft.source_retries}
         choices = [*retries, "missing or wrong region", "available only"]
@@ -223,7 +308,6 @@ def review_control_policy(proposal, draft, clauses, ask):
         answer = ask(draft.dialogue.conversation(prompt, goal=goal), schema, 32 + 14 * len(policies), "retry policy alignment")
         if not isinstance(answer, dict) or answer.keys() != policies.keys() or any(v not in choices for v in answer.values()):
             raise ValueError("Invalid source alignment for a retry policy.")
-        assigned = {}
         for policy, region in answer.items():
             if region == "missing or wrong region":
                 raise ValueError("The workflow needs the retry around the work requested in: " + policies[policy])
@@ -232,11 +316,30 @@ def review_control_policy(proposal, draft, clauses, ask):
             bounds = draft.source_retries[policy]
             if region in assigned:
                 raise ValueError("Two active source policies cannot claim the same retry region.")
+            if words and len(regions[region]) == 1:
+                position = locate_operation(draft.dialogue, words, regions[region][0])
+                if position and "retry_" + position in policies and policy != "retry_" + position:
+                    raise ValueError("Preserve the policy attached to the named source operand.")
             assigned[region] = bounds
-        for key, (attempts, delay) in assigned.items():
-            retries[key].update(maxAttempts=attempts, delaySeconds=delay)
+        # A confirmed record procedure can expand one policy over several rows.
+        # Its layout is checked against every row by the record authority.
+        if not expanded_records and assigned.keys() != retries.keys():
+            raise ValueError("Every retry region needs its own source policy.")
+        # The alignment question only shows operations and inputs. It cannot
+        # justify swapping different policies between indistinguishable bodies.
+        for key, bounds in assigned.items():
+            current = retries[key]["maxAttempts"], retries[key]["delaySeconds"]
+            if current != bounds and any(regions[key] == regions[other] and bounds != assigned[other]
+                                         for other in assigned):
+                raise ValueError("Identical retry bodies need unambiguous source policy positions.")
     if failures:
         focus = {key: {"protected": operations(node["body"]), "onFailure": operations(node["onFailure"])}
                  for key, node in failures.items()}
-        for key, outcome in resolve_outcomes(draft.dialogue, clauses, focus, ask).items():
-            failures[key]["disposition"] = outcome
+        if not expanded_records:
+            locate_handler_inputs(draft.dialogue, words, focus, local_handlers(clauses, draft.source_retries))
+        outcomes = resolve_outcomes(draft.dialogue, clauses, focus, ask)
+    # Apply the confirmed policy and its outcome together.
+    for key, (attempts, delay) in assigned.items():
+        retries[key].update(maxAttempts=attempts, delaySeconds=delay)
+    for key, outcome in outcomes.items():
+        failures[key]["disposition"] = outcome

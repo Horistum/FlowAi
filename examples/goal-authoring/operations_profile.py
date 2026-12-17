@@ -74,23 +74,25 @@ class GroundedArguments:
                 segment = str(key).replace("~", "~0").replace("/", "~1")
                 self._index(item, path + "/" + segment)
 
-    def schema(self, missing=None):
+    def schema(self, missing=None, *, source_only=False):
         text = {"type": "string", "minLength": 1}
-        # Exact phrases can always be copied, including when a long source makes
-        # an enumeration too expensive for the native decoder.
+        # Focused extraction can constrain both forms. Whole-request callers
+        # may still need a later clause to complete an earlier argument.
         forms = []
         if self.atoms and sum(len(s) + 1 for s in self.atoms) <= 12000:
             forms.append({"enum": sorted(self.atoms)})
-        forms.extend([record({"quote": text}), missing if missing is not None else record({"ask": text})])
+        copied = clause_literal_schema(self) if source_only else text
+        forms.extend([record({"quote": copied}), missing if missing is not None else record({"ask": text})])
         if self.context:
-            forms.append(record({"context": text}))
+            pointers = {"enum": sorted(self.context)} if source_only and sum(map(len, self.context)) <= 8192 else text
+            forms.append(record({"context": pointers}))
         return {"oneOf": forms}
 
-    def definitions(self, missing=None):
+    def definitions(self, missing=None, *, source_only=False):
         # Constrain the decoder before asking the model for a value. A word
         # such as "local" can be a text argument but cannot be a Boolean.
         missing = missing or record({"ask": {"type": "string", "minLength": 1}})
-        return {"argument": self.schema(missing), "booleanArgument": self.boolean_definition(missing)}
+        return {"argument": self.schema(missing, source_only=source_only), "booleanArgument": self.boolean_definition(missing)}
 
     def boolean_definition(self, missing):
         forms = []
