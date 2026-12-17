@@ -30,6 +30,16 @@ An unresolved limit or delay cannot authorize arbitrary numbers in a free sketch
 
 A separate public live failure exposed an empty installed action after an optional parameter correction. For a single unconfigured invocation with only optional arguments, the existing named-operand review can recover directly supplied inputs. It uses only type-compatible fields from that action, leaves configured or partially filled actions intact and validates the resulting values with the ordinary plan reader.
 
+## Semantic inputs and binding recovery
+
+The grammar offers translation only for fields declared localizable on a portable operation. Names, public configuration, installed action parameters and ordinary message text remain literal or use an allowed reference. A rejected sketch cannot leave an interpretation in the next sketch's vocabulary. In particular, an interpretation produced while reading a sketch is unavailable when decoding its replacement.
+
+Two objects can require the same condition in the source language. Comparing their English interpretations with the original words can erase an independently requested condition as a duplicate. The operand review now looks for the original spelling and the object together in a unique instruction before accepting that evidence. It preserves the separate review of the role of that phrase.
+
+When source positions establish a complete procedure but a subsequent input extraction fails, both sequence readers can rebind the same positions once. Both use the original limit of eight input slots for this recovery. A failed review of the alternate procedure cannot freeze that procedure or its inferred terms into the next correction.
+
+For a previously confirmed portable procedure, the repair grammar projects the existing operation tree. The decoder can supply arguments and visible references, ask a question or decline. The order, retry quantities, handler boundaries and terminal outcomes remain fixed. The ordinary control checks also run on the decoded proposal. When the same clause is marked as both a condition and a handler, a separate decision distinguishes failure of the protected work from testing the value of a returned flag.
+
 ## Verification
 
 Run the Python suite with `python3 -m unittest discover -s tools/tests`. The new ownership, declaration and clause tests use generated and synthetic identifiers, controlled model responses and adversarial mutations. Their results demonstrate provider behavior under those responses. The PR records the actual hosted checks.

@@ -69,7 +69,11 @@ def instructions(draft, roles=None):
             description = draft.dialogue.capabilities[name]["description"]
             primary = draft.shorthand_field(choice)
             shorthand = f" One positional value denotes {primary}." if primary else ""
-            rows.append(f"{name}({', '.join(fields)}) -> {result}. {description}{shorthand}")
+            translated = sorted(draft.translatable_fields(choice).intersection(selected))
+            semantic = (f" Use term(source, state) only for {', '.join(translated)}. Copy the exact source phrase "
+                        "and give its English meaning in one to five words. Preserve English values as literals."
+                        if translated else "")
+            rows.append(f"{name}({', '.join(fields)}) -> {result}. {description}{shorthand}{semantic}")
     routes = [route.describe(name) for name, route in draft.source_calls.items() if route.binding in draft.choices]
     if routes:
         rows.extend(["Source-declared requests: use these calls with named template slots to invoke the listed endpoints.", *routes])
@@ -359,11 +363,17 @@ class ControlSelection:
         prompt = ("What determines whether the next operation executes? Completion of a preceding operation "
                   "uses its success or failure. Testing a named flag or business value uses returned data. "
                   "Classify the condition in this sentence.")
+        same_handler = failure in scope["controls"] and packet[failure] == packet[control]
+        if same_handler:
+            roles.append("previous operation failed")
+            prompt += (" Choose failure only for the error or exhaustion of the protected work itself. "
+                       "A further test on a returned value still requires a data condition.")
         messages = dialogue.conversation(prompt, goal=clauses[packet[control]])
         answer = ask(messages, record({"condition": {"enum": roles}}), 40, "branch condition evidence")
         if not isinstance(answer, dict) or answer.keys() != {"condition"} or answer["condition"] not in roles:
             raise ValueError("Invalid source decision about a conditional branch.")
-        if answer["condition"] == "previous operation succeeded":
+        if answer["condition"] == "previous operation succeeded" or (
+                same_handler and answer["condition"] == "previous operation failed"):
             scope["controls"].remove(control)
         return scope
 
@@ -722,6 +732,16 @@ def catalog_completion(llm, payload, output_tokens):
                 "its source meaning. The provider validated its operands and result scope. Confidence is unmeasured."]
             return response, usage, request_id
 
+        def rebind_outline(authority):
+            """Revisit only the inputs of a bounded source tree, keeping its original control and data scope."""
+            if not authority.expected_program or authority.bindings or authority.route_coverage.selected:
+                return None
+            draft.terms.clear()
+            layout, fields, _ = operation_plan(draft, authority.expected_program, manual=manual)
+            if fields is not None or len(layout.slots) > 8:
+                return None
+            return bind_source_slots(draft, layout, review.clauses, structured)
+
         if not selection.bindings and not draft.source_calls and not draft.source_retries:
             selected = atomic_inventory(draft, selected, review.clauses, confirmed_gates, structured)
         if (draft.source_calls or draft.source_retries or len(selected) >= 2 and len(review.clauses) >= 2
@@ -759,18 +779,11 @@ def catalog_completion(llm, payload, output_tokens):
             compact_error = str(error)
         if selection.confirmed_operations:
             selected = selection.confirmed_operations
-            if ((compact is None or retry) and not selection.bindings and not selection.route_coverage.selected
-                    and selection.expected_program):
-                # For a binding failure or a disputed retry, recheck the confirmed
-                # program once before asking for a completely new sketch. Keep
-                # the same identities, visible results, scope and output budget.
+            if compact is None or retry:
                 try:
-                    draft.terms.clear()
-                    layout, fields, _ = operation_plan(draft, selection.expected_program, manual=manual)
-                    if fields is None and len(layout.slots) <= 8:
-                        rebound = bind_source_slots(draft, layout, review.clauses, structured)
-                        if rebound is not None:
-                            return checked(rebound, selected)
+                    rebound = rebind_outline(selection)
+                    if rebound is not None:
+                        return checked(rebound, selected)
                 except ValueError as error:
                     compact_error = str(error)
         if "for each record" in selection.route_coverage.selected.values():
@@ -781,10 +794,17 @@ def catalog_completion(llm, payload, output_tokens):
                 return dialogue.clarification([error.question]), usage, request_id
         draft.choices = {name: choice for name, choice in draft.choices.items()
                          if name in selection.labels and choice.selector["capability"] in selected}
+        program_to_repair = (None if selection.bindings or selection.route_coverage.selected
+                             else selection.expected_program)
+
+        def sketch_grammar(projected, *, source_literals):
+            grammar = projected.grammar(source_literals=source_literals, program=program_to_repair)
+            return {"grammar": LlamaGrammar.from_string(grammar, verbose=False)}
+
         initial = draft
         if scope is not None:
             initial = ControlSelection.project(draft, {}, scope)
-            decoding = {"grammar": LlamaGrammar.from_string(initial.grammar(source_literals=retry), verbose=False)}
+            decoding = sketch_grammar(initial, source_literals=retry)
         messages = dialogue.conversation(instructions(initial))
         if compact_error:
             messages[-1]["content"] += "\nA source-checked outline was rejected: " + compact_error
@@ -855,9 +875,17 @@ def catalog_completion(llm, payload, output_tokens):
                         # passes independent review. A rejected one must not
                         # constrain a subsequent sketch or supply translations.
                         provisional = copy(selection)
-                        recovered = source_sequence(
-                            draft, provisional, selected, review.clauses, manual, structured,
-                            protected=protected, policies=draft.source_retries, indexed=True)
+                        try:
+                            recovered = source_sequence(
+                                draft, provisional, selected, review.clauses, manual, structured,
+                                protected=protected, policies=draft.source_retries, indexed=True)
+                        except ValueError:
+                            # The indexed reader can establish all positions before
+                            # a field fails. Retry binding once, never a rejected review.
+                            rebound = rebind_outline(provisional)
+                            if rebound is None:
+                                raise
+                            recovered = rebound, provisional.confirmed_operations
                         if recovered is not None:
                             return checked(*recovered, authority=provisional)
                     except ValueError as recovery_error:
@@ -876,7 +904,7 @@ def catalog_completion(llm, payload, output_tokens):
                     # Widen field and operation suggestions after an unsuccessful repair.
                     roles = {}
                 projected = ControlSelection.project(draft, roles, scope)
-                decoding = {"grammar": LlamaGrammar.from_string(projected.grammar(source_literals=True), verbose=False)}
+                decoding = sketch_grammar(projected, source_literals=True)
                 messages = dialogue.conversation(instructions(projected) +
                     "\nAssign result1, result2, etc. to returned data. Use item1, item2, etc. in source-record loops. "
                     "The source control selection is: " + json.dumps(scope))

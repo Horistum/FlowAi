@@ -36,6 +36,31 @@ UNCLEAR = {"placement": "unclear"}
 
 
 class DeclarationEvidenceTests(TestCase):
+    def test_disputed_count_uses_a_localized_word_only_for_its_declared_role(self):
+        import json
+        for source, word in (("Prüfe funk-25 auf bereit höchstens 4 Versuche mit 7 Sekunden Abstand.", "bereit"),
+                             ("Ověř funk-25 na stav připraven nejvýše čtyřikrát s odstupem 7 sekund.", "připraven")):
+            data = inputs()
+            data["input"]["request"]["userText"] = source
+            data["input"]["capabilityCatalog"][0].update(optionalParams=["meaning", "note"],
+                                                         localizableParams=["meaning"])
+            draft = catalog_draft(StagedDialogue(data))
+            body = f'    SAMPLE(resource="funk-25", meaning=term("{word}", "ready"))\n'
+            plan = draft.read('with retry_c1():\n' + body * 2)
+            with self.subTest(source=source):
+                ask = Mock(side_effect=[UNCLEAR, {"c1": "retry_c1"}])
+                revised = reconcile_occurrences(plan, draft.dialogue, ask)
+                op, = occurrences(revised["normalizedIntent"])
+                self.assertEqual({"resource": "funk-25", "meaning": "ready"}, op.node["params"])
+                evidence = json.loads(ask.call_args.args[0][-1]["content"])
+                self.assertEqual({"resource": "funk-25", "meaning": word}, evidence["inputs"])
+                wrong = deepcopy(plan)
+                for op in occurrences(wrong["normalizedIntent"]):
+                    params = op.node["params"]
+                    params["note"] = params.pop("meaning")
+                with self.assertRaises(ValueError):
+                    reconcile_occurrences(wrong, draft.dialogue, Mock(side_effect=[UNCLEAR, {"c1": "retry_c1"}]))
+
     def test_one_declared_call_in_different_retry_regions_still_requires_placement_evidence(self):
         for first in (True, False):
             for other_limit, other_delay in ((4, 8), (3, 11), (3, 8)):

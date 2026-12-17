@@ -10,7 +10,8 @@ from unittest import TestCase
 from unittest.mock import Mock, patch
 
 from test_catalog_author import inputs, Model, grammar_stub, SCOPE
-from catalog_author import RequestedOperations, catalog_completion, catalog_draft
+from catalog_author import ControlSelection, RequestedOperations, catalog_completion, catalog_draft
+from operation_graph import Call, Region
 from source_control_review import review_control_policy
 from source_sequence import source_sequence
 from staged_profile import ClauseSelection, StagedDialogue
@@ -35,6 +36,81 @@ class ScopePreservationTests(TestCase):
                      "Sample reader-5 up to 2 attempts 5 seconds apart. On failure deliver to relay-4 and fail the run.")
         self.draft = fixture(self.text)
         self.clauses = ClauseSelection(self.draft.dialogue).clauses
+
+    def test_only_a_failure_attached_to_the_same_handler_can_resolve_an_overlapping_branch(self):
+        dialogue = self.draft.dialogue
+        selection = RequestedOperations(dialogue)
+        branch, failure = "returned boolean branch", "failure-only work"
+        packet = dict(SCOPE, **{"bounded retry": "c1", failure: "c2", branch: "c2"})
+        for choice in ("previous operation failed", "value returned by an operation", "unclear"):
+            ask = Mock(return_value={"condition": choice})
+            result = ControlSelection.resolve_controls(packet, self.clauses, dialogue, selection, ask)
+            self.assertIn(failure, result["controls"])
+            self.assertIn("bounded retry", result["controls"])
+            self.assertEqual(choice != "previous operation failed", branch in result["controls"])
+        for owner in ("absent", "c4"):
+            ask = Mock(return_value={"condition": "previous operation failed"})
+            with self.assertRaises(ValueError):
+                ControlSelection.resolve_controls({**packet, failure: owner}, self.clauses, dialogue, selection, ask)
+
+    def test_repair_grammar_keeps_the_confirmed_order_limits_and_handler_exits(self):
+        from operation_graph import ForEach
+        blocks = tuple(Region((Region((Call("SAMPLE", self.clauses[work]),), retry=bounds),),
+                              (Call("DELIVER", self.clauses[handler]),), disposition)
+                       for work, handler, bounds, disposition in (
+                           ("c1", "c2", (3, 8), "recover"), ("c3", "c4", (2, 5), "propagate")))
+        for manual in (False, True):
+            active = ["bounded retry", "failure-only work"] + (["on-demand workflow start"] if manual else [])
+            narrowed = ControlSelection.project(self.draft, {}, {"controls": active})
+            def root(program):
+                rules = dict(line.split(" ::= ", 1) for line in narrowed.grammar(
+                    program=program, source_literals=True).splitlines())
+                return rules["root"]
+            self.assertIn("block-", root(None))
+            self.assertEqual(root(None), root((ForEach((), blocks),)))
+            for order in (blocks, blocks[::-1]):
+                rule = root(order)
+                self.assertEqual(manual, "on_demand_start" in rule)
+                self.assertNotIn("block-", rule)
+                self.assertIn("| decision", rule)
+                self.assertNotIn("reader-9", rule)
+                self.assertEqual(2, rule.count('"SAMPLE("'))
+                self.assertEqual(2, rule.count('"DELIVER("'))
+                self.assertEqual(1, rule.count("raise"))
+                self.assertEqual(2, rule.count("except Failure:"))
+                self.assertEqual(4, rule.count('(variable " = ")?'))
+                first = order[0].disposition == "recover"
+                self.assertEqual(first, rule.index("delay=8") < rule.index("delay=5"))
+                self.assertEqual(first, rule.index("raise") > rule.index("delay=8"))
+
+    def test_binding_failure_keeps_actual_repair_decoder_and_postcheck_on_the_same_tree(self):
+        data = inputs()
+        data["input"]["request"]["userText"] = (
+            "Sample isle-98 for at most 5 attempts 7 seconds apart. On failure deliver to pier-41 and recover.")
+        scope = dict(SCOPE, **{"bounded retry": "c1", "failure-only work": "c2"})
+        selected = {"retry_c1": {"work": "SAMPLE", "workClause": "c1",
+                                 "onExhaustion": "DELIVER", "exhaustionClause": "c2"}}
+        correct = ('try:\n    with retry(attempts=5, delay=7):\n        SAMPLE(resource="isle-98")\n'
+                   'except Failure:\n    DELIVER(destination="pier-41")')
+        rejected = 'SAMPLE(resource="isle-98")\nDELIVER(destination="pier-41")'
+        replies = [scope, selected, {"resource": "invented"}, {"s1": {"resource": {"quote": "invented"}}},
+                   rejected, "SAMPLE(resource)\nDELIVER(destination)", correct, {"retry_c1": "region2"},
+                   {"c1": "satisfied", "c2": "satisfied"}]
+        model = Model([v if isinstance(v, str) else json.dumps(v) for v in replies])
+        grammar = grammar_stub()
+        grammar.from_string = lambda text, verbose: text
+        with patch.dict(sys.modules, {"llama_cpp": SimpleNamespace(LlamaGrammar=grammar)}):
+            result, _, _ = catalog_completion(model, data, 4096)
+        repairs = [call["grammar"] for call in model.calls if isinstance(call.get("grammar"), str)]
+        self.assertEqual(2, len(repairs))
+        for grammar in repairs:
+            root = dict(line.split(" ::= ", 1) for line in grammar.splitlines())["root"]
+            self.assertIn("with retry(attempts=5, delay=7)", root)
+            self.assertIn("except Failure:", root)
+            self.assertNotIn("raise", root)
+        region, = result["normalizedIntent"]["workflows"][0]["body"]
+        self.assertEqual("recover", region["disposition"])
+        self.assertEqual("pier-41", region["onFailure"][0]["params"]["destination"])
 
     def test_partial_projection_must_leave_room_for_an_earlier_independent_command(self):
         draft = fixture("Sample plaza-9. Sample pulse-7 up to 3 attempts 8 seconds apart. "
@@ -345,6 +421,46 @@ class ScopePreservationTests(TestCase):
                                                  policies=draft.source_retries, indexed=True))
                 self.assertIsNone(selection.expected_program)
 
+    def test_indexed_positions_survive_a_failed_work_or_handler_binding(self):
+        scope = dict(SCOPE, **{"bounded retry": "c1", "failure-only work": "c2"})
+        narrow = {"retry_c1": {"work": "SAMPLE", "workClause": "unresolved",
+                               "onExhaustion": "DELIVER", "exhaustionClause": "c2"}}
+        full = {"ordinary": [{"operation": "SAMPLE", "clause": "unresolved", "policy": "retry_c1"}],
+                "onFailure": [{"operation": "DELIVER", "clause": "c2"}]}
+        positions = {"c1": {"placement": "repeat retry_c1", "operation": "SAMPLE"},
+                     "c2": {"placement": "failure retry_c1", "operation": "DELIVER"}}
+        for target, recipient, attempts, delay, outcome in (
+                ("aurora-91", "basin-124", 6, 9, "recover"),
+                ("turbine-701", "operator-128", 4, 15, "propagate")):
+            data = inputs()
+            terminal = "recover" if outcome == "recover" else "fail the run"
+            data["input"]["request"]["userText"] = (
+                f"Sample {target} at most {attempts} times, {delay} seconds apart. "
+                f"On failure deliver to {recipient} and {terminal}.")
+            work = f'        SAMPLE(resource="{target}")\n'
+            handler = f'except Failure:\n    DELIVER(destination="{recipient}")\n'
+            opening = "try:\n    with retry_c1():\n"
+            if outcome == "recover":
+                # Removing either copy of the work would strand its handler.
+                sketch = [(opening + work + handler) * 2, {"placement": "single retried operation"}]
+                failed_binding = [{"resource": None}]
+            else:
+                sketch = [opening + work * 2 + handler + "    raise", {"placement": "unclear"},
+                          {"c1": "unclear", "c2": "other"}]
+                failed_binding = [{"resource": target}, {"destination": None, "content": None}]
+            replies = [scope, narrow, full, *sketch, positions, *failed_binding,
+                       {"s1": {"resource": {"quote": target}}}, {"s2": {"destination": {"quote": recipient}}},
+                       dict.fromkeys(positions, "satisfied")]
+            with self.subTest(outcome=outcome):
+                region, = complete(data, replies)
+                retry, = region["body"]
+                action, = retry["body"]
+                fallback, = region["onFailure"]
+                self.assertEqual((attempts, delay, outcome),
+                                 (retry["maxAttempts"], retry["delaySeconds"], region["disposition"]))
+                self.assertEqual(("SAMPLE", {"resource": target}), (action["capability"], action["params"]))
+                self.assertEqual(("DELIVER", {"destination": recipient}), (fallback["capability"], fallback["params"]))
+
     def test_a_rejected_interpretation_cannot_freeze_extra_work_in_a_later_repair(self):
         data = inputs()
         data["input"]["request"]["userText"] = (
@@ -355,15 +471,24 @@ class ScopePreservationTests(TestCase):
                      "c3": {"placement": "failure retry_c1", "operation": "DELIVER"}}
         corrected = ('try:\n    with retry_c1():\n        SAMPLE("river-82")\n'
                      'except Failure:\n    DELIVER("relay-3")\n    raise')
-        replies = [dict(SCOPE, **{"bounded retry": "c1", "failure-only work": "c2"}), {}, {},
-                   'SAMPLE("river-82")', positions, {"resource": "river-82"},
-                   {"destination": "relay-3", "content": None}, {"destination": "relay-4", "content": None},
-                   dict.fromkeys(positions, "satisfied") | {"c3": "extra operation or argument"},
-                   "SAMPLE(resource)\nDELIVER(destination)", corrected, {"retry_c1": "region2"},
-                   dict.fromkeys(positions, "satisfied")]
-        region, = complete(data, replies)
-        action, = region["onFailure"]
-        self.assertEqual({"destination": "relay-3"}, action["params"])
+        rejected = dict.fromkeys(positions, "satisfied") | {"c3": "extra operation or argument"}
+        rebind = [{"resource": None}, {"source": "supplied operands"}, {"s1": {"resource": "river-82"}}]
+        failures = {
+            "original review": [{"resource": "river-82"}, {"destination": "relay-3", "content": None},
+                                {"destination": "relay-4", "content": None}, rejected],
+            "rebound review": [*rebind, {"s2": {"destination": "relay-3"}},
+                               {"s3": {"destination": "relay-4"}}, rejected],
+            "foreign operand": [*rebind, {"s2": {"destination": "relay-4"}}],
+        }
+        for reason, steps in failures.items():
+            replies = [dict(SCOPE, **{"bounded retry": "c1", "failure-only work": "c2"}), {}, {},
+                       'SAMPLE("river-82")', positions, *steps,
+                       "SAMPLE(resource)\nDELIVER(destination)", corrected, {"retry_c1": "region2"},
+                       dict.fromkeys(positions, "satisfied")]
+            with self.subTest(reason=reason):
+                region, = complete(data, replies)
+                action, = region["onFailure"]
+                self.assertEqual({"destination": "relay-3"}, action["params"])
 
     def test_disputed_inputs_can_be_rechecked_without_regenerating_an_accepted_retry_boundary(self):
         data = inputs()

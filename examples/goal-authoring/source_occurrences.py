@@ -12,6 +12,7 @@ import json
 from operations_profile import GroundedArguments, record
 from record_integrity import occurrences
 from source_control_review import QUALIFIER, failure_marker, mask_data, walk
+from source_operands import local_translation
 from source_retry import only_retry_policy, operand_text, source_retries, without_quantities
 from staged_profile import ClauseSelection
 
@@ -35,27 +36,32 @@ def action_text(text):
     return operand_text(text[marker.end():] if marker else text)
 
 
-def matching_positions(clauses, values, policies):
+def declaration_evidence(dialogue, operation, clauses, policies):
     """Match complete operands at original positions, independent of proposal IDs."""
-    matches = set()
+    evidence = {}
     for key, text in clauses.items():
         content = action_text(text)
         if "retry_" + key in policies and not source_retries({key: text}):
             content = without_quantities(content)
         local = GroundedArguments({"request": {"userText": content, "context": {}}, "userAnswers": []})
-        if values and all(local.contains_phrase(v) for v in values.values()):
-            matches.add(key)
-    return matches
+        evidence[key] = content, local
+    values = dict(operation.get("params", {}))
+    entry = dialogue.capabilities[operation["capability"]]
+    for field in values.keys() & set(entry.get("localizableParams", ())):
+        if translated := local_translation(dialogue, entry, values, field, evidence.values()):
+            values[field] = translated[2]
+    matches = {key for key, (_, local) in evidence.items()
+               if values and all(local.contains_phrase(v) for v in values.values())}
+    return values, matches
 
 
-def declaration_options(dialogue, group, clauses, matches, policies, ask, *, expected=None):
+def declaration_options(dialogue, group, clauses, values, matches, policies, ask, *, expected=None):
     """Resolve a disputed count using source positions, independently of sketch IDs and order.
 
     This narrower check only recognizes fully literal work, with explicit policy
     quantities. Missing operands, shared or implicit declarations need correction.
     """
     operation = group[0].node
-    values = operation.get("params", {})
     if (not policies or len(policies) > 8 or len(clauses) > 16 or not values
             or dialogue.inputs["userAnswers"] or dialogue.arguments.context
             or any(not isinstance(v, str) or v.startswith("ref:") for v in values.values())):
@@ -147,12 +153,14 @@ def repeated_calls(proposal, dialogue, ask, policies):
     clauses = ClauseSelection(dialogue).clauses
     if policies is None:
         policies = source_retries(clauses)
-    for (name, params), group in groups.items():
+    for (name, _), group in groups.items():
         if len(group) < 2:
             continue
         retried = [call for call in group if call.scope and call.scope[-1][0] == "retry"]
         if not retried:
             continue
+        values, matches = declaration_evidence(dialogue, group[0].node, clauses, policies)
+        params = json.dumps(values, sort_keys=True, ensure_ascii=False)
         options = ["single retried operation", "independent operations", "unclear"]
         prompt = ("Read the request alone. Is this exact operation on these inputs requested once with "
                   "automatic retries, or does the user separately request the same work more than once? "
@@ -165,7 +173,6 @@ def repeated_calls(proposal, dialogue, ask, policies):
         messages[-1] = dict(messages[-1], content=messages[-1]["content"] + "\nCandidate inputs: " + params)
         result = ask(messages, record({"placement": {"enum": options}}),
                      32, "retry occurrence evidence")
-        matches = matching_positions(clauses, group[0].node.get("params", {}), policies)
         # A single declaration can still have several candidate limits or
         # intervals. Use the same independent source reading as for a disputed
         # count. Equal limits alone provide no evidence to break an order tie.
@@ -185,14 +192,14 @@ def repeated_calls(proposal, dialogue, ask, policies):
             expected = int(count["occurrences"]) if count["occurrences"] in counts[:-1] else None
             if expected == len(group) and not (matches and policies):
                 continue
-            options = declaration_options(dialogue, group, clauses, matches, policies, ask, expected=expected)
+            options = declaration_options(dialogue, group, clauses, values, matches, policies, ask, expected=expected)
             if not options:
                 raise ValueError("The sketch must preserve the independent source declarations.")
         elif result == {"placement": "unclear"} or (
                 result == {"placement": "single retried operation"} and
                 (len(matches) > 1 or competing_bounds and matches and policies)):
             # A count alone cannot erase a second instruction on the same inputs.
-            options = declaration_options(dialogue, group, clauses, matches, policies, ask)
+            options = declaration_options(dialogue, group, clauses, values, matches, policies, ask)
         elif result == {"placement": "single retried operation"}:
             options = [{call.node["id"] for call in group if call is not survivor} for survivor in retried]
         else:

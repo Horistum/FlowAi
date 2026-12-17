@@ -27,6 +27,89 @@ def inventory(text, *, gate=False):
 
 
 class LiteralRecoveryTests(TestCase):
+    def test_translation_is_an_option_only_on_declared_semantic_operands(self):
+        from catalog_author import instructions
+
+        for field in ("statusWord", "desired", "marker"):
+            data = inventory("Probe meter-82 for fertig.")
+            data["input"]["capabilityCatalog"][0].update(optionalParams=[field, "note"], localizableParams=[field])
+            draft = catalog_draft(StagedDialogue(data))
+            for focused in (False, True):
+                rules = dict(line.split(" ::= ", 1) for line in draft.grammar(source_literals=focused).splitlines())
+                arguments = next(value for key, value in rules.items() if key.startswith("field-") and '"resource="' in value)
+                self.assertIn(f'"{field}=" value', arguments)
+                self.assertIn('"note=" operand', arguments)
+                self.assertIn('"resource=" operand', arguments)
+                self.assertNotIn('"term("', rules["operand"])
+                self.assertIn('"term("', rules["value"])
+                self.assertIn('"quote("', rules["operand"])
+                self.assertIn(f"term(source, state) only for {field}.", instructions(draft))
+            plan = draft.read(f'PROBE(resource="meter-82", {field}=term("fertig", "ready"))')
+            op, = plan["normalizedIntent"]["workflows"][0]["body"]
+            self.assertEqual({"resource": "meter-82", field: "ready"}, op["params"])
+
+    def test_failed_translation_does_not_supply_vocabulary_to_a_later_sketch(self):
+        draft = catalog_draft(StagedDialogue(inventory("Probe meter-82 for fertig. Probe meter-61 for fertig.")))
+        for rejected in ('PROBE(resource=term("meter-82", "sensor"))',
+                         'PROBE(resource="meter-82", note=term("fertig", "incorrect"))',
+                         'PROBE(resource="meter-82", criteria=term("fertig", "incorrect"))\n'
+                         'PROBE(resource="meter-61", criteria=term("fertig", "ready"))'):
+            with self.subTest(rejected=rejected):
+                with self.assertRaises(ValueError):
+                    draft.read(rejected)
+                self.assertEqual({}, draft.terms)
+                with self.assertRaises(ValueError):
+                    draft.read('PROBE(resource="meter-82", criteria=term("fertig"))')
+        plan = draft.read('PROBE(resource="meter-82", criteria=term("fertig", "ready"))')
+        op, = plan["normalizedIntent"]["workflows"][0]["body"]
+        self.assertEqual({"resource": "meter-82", "criteria": "ready"}, op["params"])
+        rule = next(line for line in draft.grammar().splitlines() if line.startswith("value ::="))
+        self.assertEqual(1, rule.count('"term("'))
+
+    def test_installed_action_and_public_configuration_never_inherit_portable_translations(self):
+        data = inventory("Probe meter-82 for fertig.")
+        data["input"]["moduleBindings"] = [{
+            "uses": "field.measure", "capabilities": ["PROBE"], "inputs": {"criteria": "text", "resource": "text"},
+            "requiredInputs": [], "outputs": {}, "requiredOutputs": [], "literalKinds": {"text": ["text"]},
+            "requiredSystemConfig": {"field": []}, "additionalParams": False, "sensitiveInputs": [],
+            "publicSystemInputs": {"field": {"criteria": "text"}},
+            "continuity": {"requires": [], "provides": []}}]
+        draft = catalog_draft(StagedDialogue(data))
+        rules = draft.grammar(source_literals=True)
+        self.assertIn('"criteria=" value', rules)
+        self.assertIn('"criteria=" operand', rules)
+        for field in ('criteria="fertig"', 'system=using(criteria="fertig")'):
+            valid = f'action("field.measure", resource="meter-82", {field})'
+            self.assertIn("normalizedIntent", draft.read(valid))
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "semantic operand"):
+                draft.read(valid.replace('"fertig"', 'term("fertig", "ready")'))
+            self.assertEqual({}, draft.terms)
+
+    def test_source_spelling_must_stay_with_its_object_across_permutations(self):
+        from itertools import permutations
+        from workflow_source_review import review_expected_states
+        from source_operands import review_source_operands
+
+        pairs = (("bereit", "ready"), ("offen", "open"), ("belegt", "occupied"))
+        labels = ("Anlage-23", "Anlage-74", "Anlage-12")
+        text = " ".join(f"Prüfe {name} auf {pair[0]}." for name, pair in zip(labels, pairs, strict=True))
+        for order in permutations(pairs):
+            data = inventory(text)
+            draft = catalog_draft(StagedDialogue(data))
+            clauses = ClauseSelection(draft.dialogue).clauses
+            plan = draft.read("\n".join(f'PROBE(resource="{name}", criteria=term("{source}", "{state}"))'
+                                        for name, (source, state) in zip(labels, order, strict=True)))
+            ask = Mock(return_value={"meaning": "expected condition"})
+            review_source_operands(draft.dialogue, plan["normalizedIntent"], clauses, ask)
+            with self.subTest(order=order):
+                if order != pairs:
+                    with self.assertRaisesRegex(ValueError, "different source occurrence"):
+                        review_expected_states(draft, clauses, plan, ask)
+                else:
+                    review_expected_states(draft, clauses, plan, ask)
+                    nodes = plan["normalizedIntent"]["workflows"][0]["body"]
+                    self.assertEqual([n["params"]["criteria"] for n in nodes], [state for _, state in pairs])
+
     def test_an_invented_translation_is_absent_from_review_and_the_proposal(self):
         data = inventory("Probe meter-82.")
         sketch = 'PROBE(resource="meter-82", criteria=term("presumed", "ready"))'
