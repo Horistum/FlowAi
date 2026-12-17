@@ -1,0 +1,89 @@
+# Copyright (c) 2026 Milan Kucera.
+# Horistum — All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
+name: Archived goal authoring
+on:
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  archives:
+    if: >-
+      github.event.label.name == 'live-authoring' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      !github.event.pull_request.draft &&
+      contains(github.event.pull_request.body, 'Replay-Archive:')
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      pins: ${{ steps.select.outputs.pins }}
+    steps:
+      - name: Read explicit archive IDs and digests
+        id: select
+        run: |
+          python3 -I - <<'PY'
+          import json, os, re
+          with open(os.environ["GITHUB_EVENT_PATH"]) as event:
+              lines = json.load(event)["pull_request"]["body"].splitlines()
+          pins = []
+          for line in lines:
+              if not line.startswith("Replay-Archive:"):
+                  continue
+              match = re.fullmatch(r"Replay-Archive: ([1-9][0-9]{0,18}) sha256:([a-f0-9]{64})", line)
+              if not match:
+                  raise SystemExit("Malformed archive pin")
+              pins.append(dict(id=match[1], digest=match[2]))
+          if not 1 <= len(pins) <= 4 or len({p["id"] for p in pins}) != len(pins):
+              raise SystemExit("Supply one to four distinct archive pins")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              print("pins=" + json.dumps(pins), file=out)
+          PY
+
+  replay:
+    needs: archives
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        archive: ${{ fromJSON(needs.archives.outputs.pins) }}
+    steps:
+      - name: Fetch pinned evidence from this repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT: ${{ matrix.archive.id }}
+          DIGEST: ${{ matrix.archive.digest }}
+        run: |
+          url="repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT"
+          gh api "$url" | jq -e --arg digest "sha256:$DIGEST" \
+            '.name == "live-heldout-1" and .expired == false and .size_in_bytes <= 8388608 and .digest == $digest' >/dev/null
+          gh api "$url/zip" > "$RUNNER_TEMP/archive.zip"
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: gradle/actions/setup-gradle@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Install compiler and local inference
+        run: |
+          ./gradlew --no-daemon :flow-cli:installDist
+          python -m pip install --retries 5 --only-binary=llama-cpp-python --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu llama-cpp-python==0.3.38 PyYAML==6.0.3
+          python examples/goal-authoring/local_gguf.py configure --download-example qwen3.5-9b --profile composed --out "$RUNNER_TEMP/author.json"
+      - name: Compare one new dispatch per historical failure
+        env:
+          OPENBLAS_NUM_THREADS: 1
+          DIGEST: ${{ matrix.archive.digest }}
+        run: |
+          python tools/replay_authoring_failures.py --archive "$RUNNER_TEMP/archive.zip" --sha256 "$DIGEST" \
+            --config "$RUNNER_TEMP/author.json" --author flow-cli/build/install/flow-core/bin/flow-author

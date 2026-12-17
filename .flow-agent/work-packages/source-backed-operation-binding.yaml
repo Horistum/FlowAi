@@ -1,0 +1,22 @@
+version: AI-A3-S4.12
+name: Bind repeated work and its inputs to source occurrences
+status: candidate
+stream: architecture-recovery
+roadmapReference: .flow-agent/roadmap-architecture-recovery.yaml#AI-A3
+baseline: 8be7300c97036f649f71f0718d385acbd44e6beb
+predecessorPullRequest: 291
+predecessorWorkPackage: .flow-agent/work-packages/path-sensitive-operation-review.yaml
+objective: Distinguish declared work from automatic attempts and preserve locally supplied operands through review.
+architecturePurpose: Reuse the provider's source evidence and control tree. The installed compiler and independent review remain authoritative.
+invariants:
+  - Preserve distinct source occurrences, their failure actions, retry policies, references and prerequisite edges.
+  - Require evidence for each inferred operand and for any removal of repeated work.
+  - Decline unresolved interpretations and keep confirmed scopes intact.
+verification:
+  - Vary operation identities, declaration order, input ownership and control placement in fresh synthetic examples.
+  - Compare with the merged baseline and retain negative controls for ambiguous or absent evidence.
+  - Report hosted live measurements separately from controlled model responses and historic replays.
+  - Allow a separate opt-in CI check to replay failed sessions by pinned archive digest with aggregate output only.
+limits:
+  - No changes to private cases, their generator, scoring, model, existing workflows or execution permissions.
+  - No architecture or live-model closure.
