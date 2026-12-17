@@ -30,6 +30,19 @@ REFUSALS = {
     "The workflow sketch contains an invalid statement.": "refusal-sketch-syntax",
     "Expected named parameters.": "refusal-sketch-syntax",
     "Only catalog calls and declared workflow controls are supported.": "refusal-sketch-syntax",
+    "The workflow must preserve the complete source procedure.": "refusal-outline",
+    "Changed the selected source operation.": "refusal-outline",
+    "Unexpected operation in the source outline.": "refusal-outline",
+    "The source-bound workflow could not be completed.": "refusal-binding",
+    "A translated term can only describe a declared semantic operand.": "refusal-translation",
+    "A translated expected state requires a short English term.": "refusal-translation",
+    "Conflicting translations of the same semantic state.": "refusal-translation",
+    "The request supplies the essential information. Omit unnecessary optional fields.": "refusal-terminal",
+    "No supported operation was identified in the request.": "refusal-inventory",
+    "A retained operation consumes a result from a duplicate occurrence. Correct its producer explicitly.": "refusal-reference",
+    "An input needs a compatible visible source result.": "refusal-reference",
+    "Ambiguous instruction for a returned value.": "refusal-reference",
+    "Conflicting input bindings for a requested result.": "refusal-reference",
     "The source instruction does not supply a required operation input.": "refusal-binding",
     "The source does not establish an unambiguous object for this operation.": "refusal-binding",
     "A source input has no unambiguous binding.": "refusal-binding",
@@ -77,6 +90,16 @@ def refusal_category(reason):
         return "refusal-output-budget"
     if reason.startswith("The workflow needs the retry around the work requested in: "):
         return "refusal-retry-policy"
+    if reason.startswith(("Source operations missing: ", "Use the requested installed operations: ")):
+        return "refusal-inventory"
+    if reason.startswith(("Source controls missing: ", "Expected controls ")):
+        return "refusal-controls"
+    if reason.startswith(("Use an earlier result assigned in this scope.", "Resolve the returned values as references")):
+        return "refusal-reference"
+    if re.match(r"\w+\.\w+ needs an exact supplied value\.", reason):
+        return "refusal-missing-literal"
+    if re.match(r"\w+ (?:requires |has no field |occurrence [0-9]+\.)", reason):
+        return "refusal-signature"
     if reason.startswith(("The source clause does not supply ", "Use source-supported values or producing results for: ",
                           "The request does not resolve the literal and returned value for ", "Resolve the source identifier for ")):
         return "refusal-binding"

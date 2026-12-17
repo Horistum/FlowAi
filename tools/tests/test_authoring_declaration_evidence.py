@@ -36,6 +36,32 @@ UNCLEAR = {"placement": "unclear"}
 
 
 class DeclarationEvidenceTests(TestCase):
+    def test_one_declared_call_in_different_retry_regions_still_requires_placement_evidence(self):
+        for first in (True, False):
+            for other_limit, other_delay in ((4, 8), (3, 11), (3, 8)):
+                a = "Probe well-25 at most 3 times, 8 seconds apart."
+                b = f"Probe rock-51 at most {other_limit} times, {other_delay} seconds apart."
+                draft = fixture(" ".join((a, b) if first else (b, a)))
+                local = loop("well-25", copies=2)
+                other = loop("rock-51", other_limit, other_delay) + '    PROBE("well-25")\n'
+                original = draft.read(local + other if first else other + local)
+                source = "c1" if first else "c2"
+                roles = {"c1": "other", "c2": "other", source: "retry_" + source}
+                for placement in (UNCLEAR, {"placement": "single retried operation"}):
+                    model = Mock(side_effect=[placement, roles])
+                    with self.subTest(first=first, bounds=(other_limit, other_delay), placement=placement):
+                        if (other_limit, other_delay) == (3, 8):
+                            with self.assertRaisesRegex(ValueError, "retry placement"):
+                                reconcile_occurrences(original, draft.dialogue, model)
+                            continue
+                        result = reconcile_occurrences(original, draft.dialogue, model)
+                        readings = [(c.node["params"]["resource"], c.scope[-1][3:])
+                                    for c in occurrences(result["normalizedIntent"])]
+                        expected = [("well-25", (3, 8)), ("rock-51", (other_limit, other_delay))]
+                        self.assertEqual(expected if first else expected[::-1], readings)
+                        self.assertEqual(2, model.call_count)
+                        self.assertEqual(4, len(list(occurrences(original["normalizedIntent"]))))
+
     def test_clause_evidence_can_resolve_a_disputed_count_without_guessing_from_attempts(self):
         forms = ("Probe {} at most 3 times, 8 seconds apart.",
                  "Probe {} no more than 3 times, 8 seconds apart.",

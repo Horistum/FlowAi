@@ -131,6 +131,22 @@ class ReplayTests(unittest.TestCase):
             "refusal-binding": 3, "refusal-retry-policy": 2, "refusal-handler": 1, "refusal-recovery": 1,
             "refusal-other": 3})
 
+    def test_draft_errors_do_not_export_operation_names_literals_or_control_lists(self):
+        findings = [
+            "PRIVATE.value needs an exact supplied value. Omit an unspecified optional field.",
+            "PRIVATE requires one, two.", "PRIVATE occurrence 2.input has source evidence PRIVATE.",
+            "Source controls missing: ['PRIVATE']. Unexpected: [].", "Expected controls PRIVATE",
+            "Use an earlier result assigned in this scope. PRIVATE", "Source operations missing: ['PRIVATE'].",
+            "The request supplies the essential information. Omit unnecessary optional fields.",
+            "Changed the selected source operation.", "Conflicting translations of the same semantic state.",
+            "PRIVATE: Source operations missing: something.",
+        ]
+        rows = [dict(status="provider-cannot-plan", reason=reason) for reason in findings]
+        self.assertEqual(failure_counts(rows, self.root), {
+            "refusal-missing-literal": 1, "refusal-signature": 2, "refusal-controls": 2,
+            "refusal-reference": 1, "refusal-inventory": 1, "refusal-terminal": 1,
+            "refusal-outline": 1, "refusal-translation": 1, "refusal-other": 1})
+
     def test_source_discrepancies_count_only_the_leading_verdict(self):
         findings = ["missing operation", "extra operation or argument", "wrong operand or result",
                     "wrong order or control", "changed display text", "used excluded resource", "PRIVATE"]

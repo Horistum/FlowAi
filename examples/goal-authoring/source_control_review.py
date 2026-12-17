@@ -287,6 +287,8 @@ def confirm_recovery(dialogue, evidence, handler, ask):
 def review_control_policy(proposal, draft, clauses, ask, *, expanded_records=False):
     nodes = [node for flow in proposal["normalizedIntent"]["workflows"] for node in walk(flow["body"])]
     retries = {node["id"]: node for node in nodes if node["kind"] == "retry"}
+    if retries and not draft.source_retries:
+        raise ValueError("Every retry region needs its own source policy.")
     failures = {node["id"]: node for node in nodes if node["kind"] == "attempt"}
     words, assigned, outcomes = {}, {}, {}
     if (len(draft.source_retries) > 1 and not expanded_records

@@ -166,6 +166,10 @@ def repeated_calls(proposal, dialogue, ask, policies):
         result = ask(messages, record({"placement": {"enum": options}}),
                      32, "retry occurrence evidence")
         matches = matching_positions(clauses, group[0].node.get("params", {}), policies)
+        # A single declaration can still have several candidate limits or
+        # intervals. Use the same independent source reading as for a disputed
+        # count. Equal limits alone provide no evidence to break an order tie.
+        competing_bounds = len({call.scope[-1][3:] for call in retried}) > 1
         if result == {"placement": "independent operations"}:
             counts = [str(i) for i in range(1, len(group) + 1)] + ["different or unclear"]
             check = ("Count the independent declarations of this exact operation with these inputs. "
@@ -185,7 +189,8 @@ def repeated_calls(proposal, dialogue, ask, policies):
             if not options:
                 raise ValueError("The sketch must preserve the independent source declarations.")
         elif result == {"placement": "unclear"} or (
-                result == {"placement": "single retried operation"} and len(matches) > 1):
+                result == {"placement": "single retried operation"} and
+                (len(matches) > 1 or competing_bounds and matches and policies)):
             # A count alone cannot erase a second instruction on the same inputs.
             options = declaration_options(dialogue, group, clauses, matches, policies, ask)
         elif result == {"placement": "single retried operation"}:

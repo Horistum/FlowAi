@@ -9,7 +9,7 @@ A protected procedure without a retry could lose its original layout during repa
 ## Changes
 
 - Confirm the protected tree before argument binding. Check each local object role and its aliases by structural position. Preserve distinct source positions until association checks finish.
-- When counts conflict, classify source clauses without giving the model generated positions or counts. Keep only placements consistent with complete literal operands and explicit bounds. Reject ambiguous layouts, unclaimed policies and deletions that would strand a reference or handler. A verified row expansion retains its separate row and layout checks.
+- When counts conflict or one declaration appears under competing bounds, classify source clauses without giving the model generated positions or counts. Keep only placements consistent with complete literal operands and explicit bounds. Reject ambiguous layouts, unclaimed policies and deletions that would strand a reference or handler. A verified row expansion retains its separate row and layout checks.
 - Restrict copied input choices during focused repair. Split long requests into complete clauses when their bounded phrase sets fit. Leave the existing unresolved, reference and clarification paths available.
 
 ## Follow-up verification paths
@@ -26,7 +26,9 @@ A copied protected group can leave two complete handlers. Deleting a call from e
 
 The position-based correction handles up to sixteen clauses with at most one action per clause and one repeated action per explicit policy. A compound retry body still needs the ordinary sequence reader. A single total and one duration stated in separate clauses require independent confirmation of both positions. A service timeout, extra retries and an unclear association cannot confirm a total and delay.
 
-A separate public live refusal exposed an empty installed action after an optional parameter correction. For a single unconfigured invocation with only optional arguments, the existing named-operand review can recover directly supplied inputs. It uses only type-compatible fields from that action, leaves configured or partially filled actions intact and validates the resulting values with the ordinary plan reader.
+An unresolved limit or delay cannot authorize arbitrary numbers in a free sketch. The same check applies when conflicting quantities prevented the source reader from finding a unique pair. An explicit answer can complete the evidence for an earlier instruction. The final sketch review also rejects a retry when no source policy was found.
+
+A separate public live failure exposed an empty installed action after an optional parameter correction. For a single unconfigured invocation with only optional arguments, the existing named-operand review can recover directly supplied inputs. It uses only type-compatible fields from that action, leaves configured or partially filled actions intact and validates the resulting values with the ordinary plan reader.
 
 ## Verification
 

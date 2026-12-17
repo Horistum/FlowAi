@@ -674,13 +674,13 @@ def catalog_completion(llm, payload, output_tokens):
             resolved = ControlSelection.resolve_controls(packet, review.clauses, dialogue, selection, structured,
                                                          confirmed_gates.values())
             if "bounded retry" in resolved["controls"] and not draft.source_retries:
-                source = ClauseSelection(dialogue).clauses
+                source = review.clauses
                 anchor = packet["bounded retry"]
-                draft.source_retries = confirm_quantities(dialogue, source, anchor, structured)
-                split = split_quantities(source) if not draft.source_retries else None
-                if split:
-                    draft.source_retries = distributed_policy(dialogue, source, structured)
-                if not draft.source_retries and (split or anchor in source and number_pair(source[anchor])):
+                # The decision to repeat is separate from evidence of its
+                # bounds. Failed extraction cannot authorize arbitrary numbers.
+                draft.source_retries = (source_retries(source) or confirm_quantities(dialogue, source, anchor, structured)
+                                        or distributed_policy(dialogue, source, structured))
+                if not draft.source_retries:
                     raise ValueError("Confirm the total attempts and interval before repeating the operation.")
             failure_clause = None
             if 'failure-only work' in resolved['controls']:
@@ -726,7 +726,7 @@ def catalog_completion(llm, payload, output_tokens):
             selected = atomic_inventory(draft, selected, review.clauses, confirmed_gates, structured)
         if (draft.source_calls or draft.source_retries or len(selected) >= 2 and len(review.clauses) >= 2
                 or selected and (any(number_pair(text) for text in review.clauses.values())
-                                 or split_quantities(ClauseSelection(dialogue).clauses))):
+                                 or split_quantities(review.clauses))):
             scope = read_scope()
         controls = set(scope["controls"]) if scope else set()
         compact, operations = None, selected

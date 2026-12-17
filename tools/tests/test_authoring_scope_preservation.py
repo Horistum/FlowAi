@@ -289,6 +289,47 @@ class ScopePreservationTests(TestCase):
                     self.assertEqual("cannot-plan", proposal["kind"])
                     self.assertEqual(3, len(model.calls))
 
+    def test_explicit_followup_can_supply_the_missing_quantity(self):
+        data = inputs()
+        data["input"]["request"]["userText"] = "Sample cargo-14 for at most 5 attempts."
+        data["input"]["userAnswers"] = [{"question": "How long between attempts?",
+                                         "answer": "Wait 11 seconds between attempts."}]
+        scope = dict(SCOPE, **{"bounded retry": "c1"})
+        sketch = 'with retry(attempts=9, delay=127):\n    SAMPLE("cargo-14")'
+        model = Model([json.dumps(scope), '{"limit":"c1","interval":"answer1"}', "{}", sketch,
+                       '{"retry_c1":"region1"}', '{"c1":"satisfied","answer1":"satisfied"}'], selected=("SAMPLE",))
+        with patch.dict(sys.modules, {"llama_cpp": SimpleNamespace(LlamaGrammar=grammar_stub())}):
+            proposal, _, _ = catalog_completion(model, data, 4096)
+        repeat, = proposal["normalizedIntent"]["workflows"][0]["body"]
+        self.assertEqual((5, 11), (repeat["maxAttempts"], repeat["delaySeconds"]))
+
+    def test_contradictory_quantities_cannot_delegate_the_policy_to_the_sketch(self):
+        scope = dict(SCOPE, **{"bounded retry": "c1", "failure-only work": "c3"})
+        sketch = ('try:\n    with retry(attempts=9, delay=127):\n        SAMPLE("water-78")\n'
+                  'except Failure:\n    DELIVER("relay-3")\n    raise')
+        for conflict in ("Wait 10 seconds instead.", "Wait -9 seconds instead.", "Wait 5.5 seconds instead.",
+                         "Make 18 attempts instead."):
+            data = inputs()
+            data["input"]["request"]["userText"] = (
+                "Sample water-78 for at most 5 attempts. Wait 11 seconds between attempts. "
+                "After exhaustion deliver to relay-3 and fail the run. " + conflict)
+            verdict = dict.fromkeys(("c1", "c2", "c3", "c4"), "satisfied")
+            model = Model([json.dumps(scope), sketch, json.dumps(verdict)])
+            with self.subTest(conflict=conflict), patch.dict(
+                    sys.modules, {"llama_cpp": SimpleNamespace(LlamaGrammar=grammar_stub())}):
+                result, _, _ = catalog_completion(model, data, 4096)
+                self.assertNotIn("normalizedIntent", result)
+                self.assertEqual("cannot-plan", result["kind"])
+                self.assertIn("total attempts and interval", result["reason"])
+                self.assertEqual(2, len(model.calls))
+
+    def test_an_unscoped_sketch_cannot_supply_its_own_policy(self):
+        draft = fixture("Sample cargo-14.")
+        proposal = draft.read('with retry(attempts=7, delay=53):\n    SAMPLE("cargo-14")')
+        source = ClauseSelection(draft.dialogue).clauses
+        with self.assertRaisesRegex(ValueError, "source policy"):
+            review_control_policy(proposal, draft, source, Mock(side_effect=[]))
+
     def test_inverse_mapping_cannot_add_an_exclusion_or_a_once_only_action_to_a_retry(self):
         for prefix in ("Never sample parcel-1.", "Sample parcel-1 once only."):
             draft = fixture(prefix + " Sample mint-12 up to 3 attempts 8 seconds apart. "
