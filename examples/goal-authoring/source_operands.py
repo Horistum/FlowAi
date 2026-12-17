@@ -8,6 +8,7 @@ import re
 
 from operations_profile import GroundedArguments, clause_literal_schema, record
 from source_control_review import QUALIFIER, walk
+from source_identity import object_fields, standalone, supplied_role
 from source_sequence import temporal_order
 from operation_graph import Call
 
@@ -130,33 +131,6 @@ def review_fixed_operands(dialogue, node, source, words, ask):
     for field, value in uncertain.items():
         if value not in answer["fixed"]:
             del params[field]
-
-
-def object_fields(entry):
-    fields = set(entry.get("requiredParams", ())) | set(entry.get("authoringAliases", {}))
-    if entry.get("category") == "communication":
-        fields.update(("to", "channel"))
-    return fields
-
-
-def standalone(value, flags=0):
-    """Keep punctuation at sentence boundaries, exclude longer identifiers and URL segments."""
-    return re.compile(r"(?<![\w./@-])" + re.escape(value) + r"(?![\w/@-]|[.:][\w/])", flags)
-
-
-def supplied_role(dialogue, field, value):
-    """An unrelated answer or context entry is never evidence for a new role."""
-    for path, item in dialogue.arguments.context.items():
-        if path.rsplit("/", 1)[-1] == field and item == value:
-            return True
-    label = standalone(field, re.I)
-    for reply in dialogue.inputs["userAnswers"]:
-        answer = reply["answer"].strip()
-        if answer == value and label.search(reply.get("question", "")):
-            return True
-        if label.search(answer) and standalone(value).search(answer):
-            return True
-    return False
 
 
 def remaining_mentions(dialogue, node, value, nodes, evidence):

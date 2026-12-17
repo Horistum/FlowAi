@@ -81,9 +81,9 @@ def rebind_reconciled(draft, proposal, clauses, ask):
         return proposal  # Do not rebuild explicit data dependencies or external bindings.
     names = {c.node["id"]: c.node["capability"] for c in ordered}
     evidence = align_instructions(draft.dialogue, names, clauses, {}, ask)
-    calls = [Call(name, evidence[key]) for key, name in names.items()]
-    if len(set((call.label, call.evidence) for call in calls)) != len(calls):
+    if evidence is None:
         raise ValueError("Each retained occurrence needs its own source instruction.")
+    calls = [Call(name, evidence[key]) for key, name in names.items()]
     positions = {key: index for index, key in enumerate(names, 1)}
 
     def layout(group):
@@ -322,7 +322,7 @@ def source_sequence(draft, selection, selected, clauses, manual, ask, *, protect
         return Call(step.label, clauses[step.clause])
 
     program = build_program(blocks, policies, bind)
-    if routes or policies:
+    if protected or routes or policies:
         selection.pin_program(tuple(program), observed)
     if routes:
         program = [ForEach(tuple(rows), tuple(program))]

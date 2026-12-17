@@ -287,6 +287,10 @@ During a single provider request, a corrected sketch must preserve the objects a
 
 If a generated sketch repeats identical portable calls around a retry, the provider checks whether the request calls for one retried action or multiple independent actions. It can remove redundant copies only when the surviving retry is unambiguous and no consumer loses its input. Specify separate instructions for independent invocations, even when their arguments are identical.
 
+Two identical sentences can describe separate operations. Each position can support one occurrence of the same capability. Repairs preserve all required object fields, catalog aliases and explicit communication channels, including in handlers without a retry. The provider checks literal phrases at word boundaries.
+
+If the number of declarations is disputed, the provider can compare the source clauses with the existing placements of identical portable calls. This check requires explicit retry quantities and complete local operands. It examines up to 16 clauses, eight policies and 64 layouts. An unassigned retry, an ambiguous layout or a missing producer requires correction. Separate declarations on one line may need finer scope information.
+
 ### Reviewing continuation after failure
 
 The composed profile separates the operation order from the decision to continue after handling a failure. For example, a request to alert someone on failure does not by itself authorize continuing. State whether the original failure should propagate or processing should continue with the next item. When two handlers use the same action, give each handler its own instruction.

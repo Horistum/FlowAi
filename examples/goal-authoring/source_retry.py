@@ -6,6 +6,7 @@
 import re
 
 from staged_profile import ATTEMPT_WORDS
+from source_control_review import mask_data
 
 
 NUMBERS = {**ATTEMPT_WORDS, "jednu": 1, "jedna": 1, "dva": 2, "dvě": 2, "tři": 3, "čtyři": 4,
@@ -29,9 +30,19 @@ def number(value):
     return int(value) if value.isascii() and value.isdigit() else NUMBERS[value]
 
 
+def operand_text(text):
+    """Exclude policy quantities from literal evidence while retaining quoted data verbatim."""
+    masked = mask_data(text, keep_offsets=True)
+    for pattern in (BOUND, INTERVAL):
+        for match in pattern.finditer(masked):
+            text = text[:match.start()] + " " * len(match[0]) + text[match.end():]
+    return text
+
+
 def only_retry_policy(text):
     """Identify a standalone bound and interval that cannot identify the work operand."""
-    if not BOUND.search(text) or not INTERVAL.search(text):
+    masked = mask_data(text)
+    if not BOUND.search(masked) or not INTERVAL.search(masked):
         return False
     residual = INTERVAL.sub(" ", BOUND.sub(" ", text))
     words = re.findall(r"[\w-]+", residual.casefold())
@@ -44,6 +55,7 @@ def only_retry_policy(text):
 def source_retries(clauses):
     policies = {}
     for key, text in clauses.items():
+        text = mask_data(text)
         bounds, intervals = list(BOUND.finditer(text)), list(INTERVAL.finditer(text))
         if len(bounds) != 1 or len(intervals) != 1:
             continue

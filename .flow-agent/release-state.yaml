@@ -1,5 +1,5 @@
 project: Flow
-stateVersion: 164
+stateVersion: 165
 
 currentVersion: "0.9.5"
 currentPackage: "flow-core-prod-v0_9_5_universal_model_completion.zip"
@@ -912,11 +912,11 @@ recoveryBoundedAuthoring:
   workPackage: .flow-agent/work-packages/bounded-authoring-host.yaml
   report: .flow-agent/reports/bounded-authoring-host.md
   sourceGoalFidelity:
-    selectedSlice: AI-A3-S4.11
-    baselineMain: 1918ae659aa4c11ee151a5ac594b50b82ee138a7
-    predecessorPullRequest: 290
-    workPackage: .flow-agent/work-packages/path-sensitive-operation-review.yaml
-    report: .flow-agent/reports/path-sensitive-operation-review.md
+    selectedSlice: AI-A3-S4.12
+    baselineMain: 8be7300c97036f649f71f0718d385acbd44e6beb
+    predecessorPullRequest: 291
+    workPackage: .flow-agent/work-packages/source-backed-operation-binding.yaml
+    report: .flow-agent/reports/source-backed-operation-binding.md
     nextSlice: S4 explicit joins with independently verified output origins for every incoming branch
     recoveryClosure: false
   goalAuthoringBindings:

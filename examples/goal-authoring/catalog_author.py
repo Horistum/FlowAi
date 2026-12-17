@@ -765,7 +765,8 @@ def catalog_completion(llm, payload, output_tokens):
                     proposal = reconcile_occurrences(original, dialogue, structured)
                     if proposal is not original and any(c.scope for c in occurrences(proposal["normalizedIntent"])):
                         proposal = rebind_reconciled(draft, proposal, review.clauses, structured)
-                review_control_policy(proposal, draft, review.clauses, structured)
+                expanded = selection.expected_program is not None and selection.route_coverage.expected_layout is not None
+                review_control_policy(proposal, draft, review.clauses, structured, expanded_records=expanded)
                 return checked(proposal, selected)
             except UnresolvedRecordIdentity as error:
                 return dialogue.clarification([error.question]), usage, request_id

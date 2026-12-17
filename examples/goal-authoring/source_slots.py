@@ -234,7 +234,10 @@ def apply_results(slot, key, packet, bindings, *, dialogue, ask):
 
 
 def align_instructions(dialogue, names, clauses, known, ask):
-    """Locate each materialized call without using its generated operands as evidence."""
+    """Resolve each call to a source position. Return None if a finer anchor is needed."""
+    if not known.keys() <= names.keys() or any(not isinstance(key, str) or key not in clauses
+                                              for key in known.values()):
+        raise ValueError("Invalid confirmed source alignment for workflow operations.")
     remaining = {key: name for key, name in names.items() if key not in known}
     schema = record({key: {"enum": [*clauses, "unresolved"]} for key in remaining})
     anchor_messages = dialogue.conversation(
@@ -247,20 +250,27 @@ def align_instructions(dialogue, names, clauses, known, ask):
         raise ValueError("Invalid source alignment for workflow operations.")
     if "unresolved" in anchors.values():
         raise ValueError("An operation in the workflow lacks a source instruction.")
-    return {key: clauses[clause] for key, clause in (known | anchors).items()}
+    # Equal wording can occur at distinct positions. Different operations can
+    # also share a clause. Check identity before projecting IDs to text.
+    aligned = known | anchors
+    if len({(name, aligned[key]) for key, name in names.items()}) != len(names):
+        return None
+    return {key: clauses[aligned[key]] for key in names}
 
 
 def bind_source_slots(draft, layout, clauses, ask, *, known_clauses=None):
     names = {key: slot.choice.selector["capability"] for key, slot in layout.slots.items()}
     if all(slot.evidence for slot in layout.slots.values()):
-        # A structured outline has already chosen the source clause for every occurrence.
+        # A pre-bound outline carries text alone, so equal wording cannot prove distinct positions.
         evidence = {key: slot.evidence for key, slot in layout.slots.items()}
+        if len({(names[key], clause) for key, clause in evidence.items()}) != len(names):
+            return None
     else:
         known = {key: known_clauses[name] for key, name in names.items()
                  if known_clauses and name in known_clauses and list(names.values()).count(name) == 1}
         evidence = align_instructions(draft.dialogue, names, clauses, known, ask)
-    if len({(names[key], clause) for key, clause in evidence.items()}) != len(names):
-        return None  # Multiple occurrences in the same clause need finer source anchors.
+        if evidence is None:
+            return None
     plan = copy(layout)
     choices = {tuple(sorted(choice.selector.items())): choice for choice in draft.choices.values()}
     plan.slots = {key: replace(slot, choice=choices[tuple(sorted(slot.choice.selector.items()))], evidence=evidence[key])
@@ -326,12 +336,21 @@ def bind_source_slots(draft, layout, clauses, ask, *, known_clauses=None):
             try:
                 if key in result_roles:
                     slot.sources = {}
-                packet = ask(binder.messages(), binder.schema(), 200, "source argument binding")
+                packet = ask(binder.messages(), binder.schema(source_only=True), 200, "source argument binding")
             finally:
                 slot.sources = sources
         if key in result_roles:
             packet = apply_results(slot, key, packet, result_roles[key], dialogue=plan.dialogue, ask=ask)
         response = binder.accept(packet)
+        # Recheck source ownership independently of grammar enforcement, also
+        # when the instruction was too long for a bounded literal enumeration.
+        if key in binder.fields:
+            inputs = plan.dialogue.inputs
+            local = GroundedArguments({**inputs, "request": {**inputs["request"], "userText": slot.evidence}})
+            for field, value in binder.fields[key].items():
+                if slot.choice.fields[field] != "boolean" and (isinstance(value, str) or
+                        isinstance(value, dict) and value.keys() == {"quote"}):
+                    local.resolve(value)
         if key in literal_evidence and key in binder.fields:
             named = {v if isinstance(v, str) else v.get("quote") for v in binder.fields[key].values()
                      if isinstance(v, str) or isinstance(v, dict) and isinstance(v.get("quote"), str)}

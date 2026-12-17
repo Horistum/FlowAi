@@ -59,12 +59,16 @@ OUTCOME = re.compile(
 
 
 _DATA = re.compile(
-    r'''(?<!\w)(?:"[^"\n]*"|'[^'\n]*'|\x60[^\x60\n]*\x60|«[^»\n]*»|„[^“\n]*“|“[^”\n]*”|‘[^’\n]*’)'''
+    r'''(?<!\w)(?:"[^"\n]*"|'[^'\n]*'|\x60[^\x60\n]*\x60|«[^»\n]*»|„[^“\n]*“|“[^”\n]*”|‘[^’\n]*’|‹[^›\n]*›|‚[^‘\n]*‘|「[^」\n]*」|『[^』\n]*』)'''
     r"|(?<!\S)\S*[/=@]\S*?(?=[.,;]?(?:\s|$))")
 
 
+def mask_data(text, *, keep_offsets=False):
+    return _DATA.sub((lambda m: "…" * len(m[0])) if keep_offsets else "…", text)
+
+
 def explicit_outcome(text):
-    text = _DATA.sub("…", text)
+    text = mask_data(text)
     match = OUTCOME.search(text)
     if match and not re.search(r"\b(?:if|when|unless|except|pokud|jestliže|když|wenn|falls|nebo|or|oder|not|never|ne|nicht|kein\w*)\b",
                                text[:match.start()], re.I):
@@ -182,7 +186,7 @@ CONDITIONAL_RESUME = re.compile(
 
 def confirm_recovery(dialogue, evidence, handler, ask):
     """A selected clause names a candidate. Verify its effect without disclosing the first decision."""
-    masked = _DATA.sub("…", evidence)
+    masked = mask_data(evidence)
     marker = failure_marker(masked)
     instruction = masked[marker.end():] if marker else masked
     if (explicit_outcome(instruction) == "propagate" or FORBID_RESUME.search(instruction)
@@ -206,7 +210,7 @@ def confirm_recovery(dialogue, evidence, handler, ask):
         raise ValueError("Recovery requires an exact instruction outside parameter values.")
 
 
-def review_control_policy(proposal, draft, clauses, ask):
+def review_control_policy(proposal, draft, clauses, ask, *, expanded_records=False):
     nodes = [node for flow in proposal["normalizedIntent"]["workflows"] for node in walk(flow["body"])]
     retries = {node["id"]: node for node in nodes if node["kind"] == "retry"}
     failures = {node["id"]: node for node in nodes if node["kind"] == "attempt"}
@@ -233,6 +237,10 @@ def review_control_policy(proposal, draft, clauses, ask):
             if region in assigned:
                 raise ValueError("Two active source policies cannot claim the same retry region.")
             assigned[region] = bounds
+        # A confirmed record procedure can expand one policy over several rows.
+        # Its layout is checked against every row by the record authority.
+        if not expanded_records and assigned.keys() != retries.keys():
+            raise ValueError("Every retry region needs its own source policy.")
         for key, (attempts, delay) in assigned.items():
             retries[key].update(maxAttempts=attempts, delaySeconds=delay)
     if failures:

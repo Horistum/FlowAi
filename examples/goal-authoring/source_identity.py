@@ -10,8 +10,35 @@ import re
 from operations_profile import GroundedArguments, record
 
 
+def object_fields(entry):
+    fields = set(entry.get("requiredParams", ())) | set(entry.get("authoringAliases", {}))
+    if entry.get("category") == "communication":
+        fields.update(("to", "channel"))
+    return fields
+
+
+def standalone(value, flags=0):
+    """Keep punctuation at sentence boundaries, exclude longer identifiers and URL segments."""
+    return re.compile(r"(?<![\w./@-])" + re.escape(value) + r"(?![\w/@-]|[.:][\w/])", flags)
+
+
+def supplied_role(dialogue, field, value):
+    """An unrelated answer or context entry is never evidence for a new role."""
+    for path, item in dialogue.arguments.context.items():
+        if path.rsplit("/", 1)[-1] == field and item == value:
+            return True
+    label = standalone(field, re.I)
+    for reply in dialogue.inputs["userAnswers"]:
+        answer = reply["answer"].strip()
+        if answer == value and label.search(reply.get("question", "")):
+            return True
+        if label.search(answer) and standalone(value).search(answer):
+            return True
+    return False
+
+
 def object_roles(dialogue, name):
-    """Return canonical object inputs and their installed spelling alternatives."""
+    """Select a role for single-object inference. A confirmed call can own more fields."""
     choice = dialogue.choices[name]
     if choice.selector.get("uses"):
         return {}
@@ -80,9 +107,16 @@ def occurrence_objects(dialogue, aligned):
     objects = {}
     for index, (call, node) in enumerate(aligned):
         source = sources[call.evidence]
+        choice = dialogue.choices[call.label]
+        if choice.selector.get("uses"):
+            continue
+        entry = dialogue.capabilities[call.label]
         params = node.get("params", {})
-        for field, aliases in object_roles(dialogue, call.label).items():
-            values = [params[key] for key in (field, *aliases) if key in params]
+        # Each required operand and each destination has a separate identity.
+        # Leave optional descriptions and localized conditions to role review.
+        for field in sorted(object_fields(entry) & choice.fields.keys()):
+            spellings = (field, *entry.get("authoringAliases", {}).get(field, ()))
+            values = [params[key] for key in spellings if key in params]
             if not values:
                 continue
             value = values[0]
@@ -90,11 +124,11 @@ def occurrence_objects(dialogue, aligned):
                 raise ValueError("Conflicting names for the same source input.")
             if not isinstance(value, str) or value.startswith("ref:"):
                 continue
-            if value in source.atoms:
+            if source.contains_phrase(value):
                 objects[index, field] = value
-            elif (counts[call.label] > 1 and value not in dialogue.arguments.context.values()
-                  and not dialogue.inputs["userAnswers"] and any(
-                      sibling.label == call.label and value in sources[sibling.evidence].atoms
-                      for sibling, _ in aligned)):
+            elif (counts[call.label] > 1 and any(
+                    sibling.label == call.label and sources[sibling.evidence].contains_phrase(value)
+                    for sibling, _ in aligned)
+                  and not any(supplied_role(dialogue, key, value) for key in spellings)):
                 raise ValueError(f"{call.label}.{field} was copied from a different source occurrence.")
     return objects

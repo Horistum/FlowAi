@@ -10,11 +10,31 @@ import json
 import re
 from urllib.parse import urlsplit
 
-from operations_profile import clause_literal_schema, record
+from operations_profile import GroundedArguments, clause_literal_schema, record
 from source_http import grounded_request_path
 from workflow_iteration import Substitution, records, source_cell, source_declarations
 from operation_graph import Branch, Call, Region, operation_plan
-from staged_profile import MAX_DEPTH, MAX_STATEMENTS, terminal
+from staged_profile import ClauseSelection, MAX_DEPTH, MAX_STATEMENTS, terminal
+
+
+def repair_literals(dialogue):
+    """Bound a long request by complete instructions before falling back to open extraction."""
+    spans = clause_literal_schema(dialogue.arguments).get("enum")
+    if spans or dialogue.arguments.context or dialogue.inputs["userAnswers"]:
+        return spans
+    clauses = ClauseSelection(dialogue).clauses
+    if not 2 <= len(clauses) <= 64:
+        return None
+    values = set(dialogue.arguments.atoms)
+    for text in clauses.values():
+        local = GroundedArguments({"request": {"userText": text, "context": {}}, "userAnswers": []})
+        choices = clause_literal_schema(local).get("enum")
+        if not choices:
+            return None
+        values.update(choices)
+        if len(values) > 1024 or sum(map(len, values)) > 24000:
+            return None
+    return sorted(values)
 
 
 class ConflictingUnaryOperand(ValueError):
@@ -338,7 +358,7 @@ class WorkflowDraft:
         # for clarification, refusal or translation. Keep large inputs open and
         # let the ordinary reader check every expression against the request.
         source = "string"
-        spans = clause_literal_schema(self.dialogue.arguments).get("enum") if source_literals else None
+        spans = repair_literals(self.dialogue) if source_literals else None
         if spans:
             source = "copied"
             rules.append("copied ::= " + alternatives(literal(x) for x in spans))
