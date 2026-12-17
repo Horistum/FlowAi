@@ -43,7 +43,8 @@ class LiteralRecoveryTests(TestCase):
                 self.assertNotIn('"term("', rules["operand"])
                 self.assertIn('"term("', rules["value"])
                 self.assertIn('"quote("', rules["operand"])
-                self.assertIn(f"term(source, state) only for {field}.", instructions(draft))
+                self.assertNotIn("term(source, state) only for", instructions(draft))
+                self.assertIn(f"term(source, state) only for {field}.", instructions(draft, explain_translation=True))
             plan = draft.read(f'PROBE(resource="meter-82", {field}=term("fertig", "ready"))')
             op, = plan["normalizedIntent"]["workflows"][0]["body"]
             self.assertEqual({"resource": "meter-82", field: "ready"}, op["params"])

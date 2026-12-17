@@ -42,7 +42,7 @@ def catalog_draft(dialogue):
     return draft
 
 
-def instructions(draft, roles=None):
+def instructions(draft, roles=None, *, explain_translation=False):
     rows = []
     for name, choice in draft.choices.items():
         if roles and name not in roles:
@@ -72,7 +72,7 @@ def instructions(draft, roles=None):
             translated = sorted(draft.translatable_fields(choice).intersection(selected))
             semantic = (f" Use term(source, state) only for {', '.join(translated)}. Copy the exact source phrase "
                         "and give its English meaning in one to five words. Preserve English values as literals."
-                        if translated else "")
+                        if translated and explain_translation else "")
             rows.append(f"{name}({', '.join(fields)}) -> {result}. {description}{shorthand}{semantic}")
     routes = [route.describe(name) for name, route in draft.source_calls.items() if route.binding in draft.choices]
     if routes:
@@ -732,15 +732,15 @@ def catalog_completion(llm, payload, output_tokens):
                 "its source meaning. The provider validated its operands and result scope. Confidence is unmeasured."]
             return response, usage, request_id
 
-        def rebind_outline(authority):
+        def rebind_outline(authority, source):
             """Revisit only the inputs of a bounded source tree, keeping its original control and data scope."""
             if not authority.expected_program or authority.bindings or authority.route_coverage.selected:
                 return None
-            draft.terms.clear()
-            layout, fields, _ = operation_plan(draft, authority.expected_program, manual=manual)
+            source.terms.clear()
+            layout, fields, _ = operation_plan(source, authority.expected_program, manual=manual)
             if fields is not None or len(layout.slots) > 8:
                 return None
-            return bind_source_slots(draft, layout, review.clauses, structured)
+            return bind_source_slots(source, layout, review.clauses, structured)
 
         if not selection.bindings and not draft.source_calls and not draft.source_retries:
             selected = atomic_inventory(draft, selected, review.clauses, confirmed_gates, structured)
@@ -781,7 +781,7 @@ def catalog_completion(llm, payload, output_tokens):
             selected = selection.confirmed_operations
             if compact is None or retry:
                 try:
-                    rebound = rebind_outline(selection)
+                    rebound = rebind_outline(selection, draft)
                     if rebound is not None:
                         return checked(rebound, selected)
                 except ValueError as error:
@@ -792,6 +792,9 @@ def catalog_completion(llm, payload, output_tokens):
                     return dialogue.clarification(["Which exact records and field values should be processed?"]), usage, request_id
             except UnresolvedRecordIdentity as error:
                 return dialogue.clarification([error.question]), usage, request_id
+        # Narrow the free sketch only. The alternate source reader still
+        # needs the portable catalog to verify an omitted failure action.
+        source_draft = copy(draft)
         draft.choices = {name: choice for name, choice in draft.choices.items()
                          if name in selection.labels and choice.selector["capability"] in selected}
         program_to_repair = (None if selection.bindings or selection.route_coverage.selected
@@ -877,12 +880,12 @@ def catalog_completion(llm, payload, output_tokens):
                         provisional = copy(selection)
                         try:
                             recovered = source_sequence(
-                                draft, provisional, selected, review.clauses, manual, structured,
+                                source_draft, provisional, selected, review.clauses, manual, structured,
                                 protected=protected, policies=draft.source_retries, indexed=True)
                         except ValueError:
                             # The indexed reader can establish all positions before
                             # a field fails. Retry binding once, never a rejected review.
-                            rebound = rebind_outline(provisional)
+                            rebound = rebind_outline(provisional, source_draft)
                             if rebound is None:
                                 raise
                             recovered = rebound, provisional.confirmed_operations
@@ -905,7 +908,7 @@ def catalog_completion(llm, payload, output_tokens):
                     roles = {}
                 projected = ControlSelection.project(draft, roles, scope)
                 decoding = sketch_grammar(projected, source_literals=True)
-                messages = dialogue.conversation(instructions(projected) +
+                messages = dialogue.conversation(instructions(projected, explain_translation=True) +
                     "\nAssign result1, result2, etc. to returned data. Use item1, item2, etc. in source-record loops. "
                     "The source control selection is: " + json.dumps(scope))
                 messages[-1] = {**messages[-1], "content": messages[-1]["content"] +

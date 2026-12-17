@@ -16,6 +16,40 @@ from staged_profile import ClauseSelection, StagedDialogue
 
 
 class ClauseAlignmentTests(TestCase):
+    def test_object_and_result_description_cannot_exchange_roles_across_a_data_edge(self):
+        from source_slots import review_result_descriptions
+        from test_authoring_staged import capability
+
+        for phrase, rule in (("the angle returned by forming", "the generated shape"),
+                             ("úhlu vráceného z tváření", "vytvořeného tvaru")):
+            data = inputs()
+            data["input"]["capabilityCatalog"] = [
+                capability("DESIGN", ["model"]),
+                dict(capability("FORM", ["sample"]), optionalParams=["template", "profile"]),
+                dict(capability("COMPARE", []), optionalParams=["object", "item", "angle", "mode"],
+                     authoringAliases={"object": ["item"]})]
+            data["input"]["request"]["userText"] = (
+                f"Design jig-74. Form plate-27 using {rule}, then compare it against {phrase}.")
+            draft = catalog_draft(StagedDialogue(data))
+            clauses = ClauseSelection(draft.dialogue).clauses
+            layout = {}
+            sketch = ('a = DESIGN(model="jig-74")\nb = FORM(sample="plate-27", template=a)\n'
+                      f'COMPARE(object=b, angle="{phrase}")')
+            plan = draft.read(sketch, capture_layout=layout)
+            original = deepcopy(plan)
+            links = {"s2": "template from s1", "s3": "angle from s2"}
+            for wrong in (dict(links, s3="angle from s1"), dict(links, s3="mode from s2"),
+                          dict(links, s2="profile from s1"), dict(links, s3="unresolved")):
+                with self.subTest(wrong=wrong), self.assertRaises(ValueError):
+                    review_result_descriptions(layout, plan, clauses, Mock(return_value=wrong))
+                self.assertEqual(original, plan)
+            review_result_descriptions(layout, plan, clauses, Mock(return_value=links))
+            steps = plan["normalizedIntent"]["workflows"][0]["body"]
+            self.assertEqual(steps[:2], original["normalizedIntent"]["workflows"][0]["body"][:2])
+            self.assertEqual({"object": "plate-27", "angle": "ref:s2"}, steps[2]["params"])
+            self.assertEqual(["s2"], steps[2]["requires"])
+            review_result_descriptions(layout, plan, clauses, Mock(side_effect=[]))
+
     def setUp(self):
         data = inputs()
         data["input"]["capabilityCatalog"][0].update(

@@ -9,7 +9,7 @@ import json
 import re
 
 from operations_profile import GroundedArguments, clause_literal_schema, record
-from source_slots import shared_result_inputs
+from source_slots import review_bound_results, shared_result_inputs
 from source_result_roles import review_literal_roles, review_result_roles
 from source_identity import review_object
 from source_control_review import QUALIFIER, mask_data
@@ -289,7 +289,7 @@ def bind_anchored_arguments(draft, plan, ask):
         review_result_roles(draft.dialogue, plan, slot, args, ask)
         review_literal_roles(draft.dialogue, slot, args, ask)
         fields[key] = args
-    return plan.reply(fields)
+    return review_bound_results(plan, fields, plan.reply(fields), ask)
 
 
 def described_consumers(dialogue, instruction, peers, value, ask):

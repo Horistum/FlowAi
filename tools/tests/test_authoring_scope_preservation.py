@@ -421,6 +421,40 @@ class ScopePreservationTests(TestCase):
                                                  policies=draft.source_retries, indexed=True))
                 self.assertIsNone(selection.expected_program)
 
+    def test_an_omitted_failure_action_needs_local_confirmation_even_during_repair(self):
+        data = inputs()
+        data["input"]["request"]["userText"] = (
+            "Sample probe-7 at most 4 times, 6 seconds apart. On failure deliver to relay-23 and recover.")
+        positions = {"c1": {"placement": "repeat retry_c1", "operation": "SAMPLE"},
+                     "c2": {"placement": "failure retry_c1", "operation": "DELIVER"}}
+        scope = dict(SCOPE, **{"bounded retry": "c1", "failure-only work": "c2"})
+        replies = [scope, {}, {}, 'SAMPLE("probe-7")', positions,
+                   {"handler": "deliver to relay-23"}, {"action": "DELIVER"},
+                   {"resource": "probe-7"}, {"destination": "relay-23", "content": None},
+                   dict.fromkeys(positions, "satisfied")]
+        model = Model([x if isinstance(x, str) else json.dumps(x) for x in replies], selected=("SAMPLE",))
+        with patch.dict(sys.modules, {"llama_cpp": SimpleNamespace(LlamaGrammar=grammar_stub())}):
+            proposal, _, _ = catalog_completion(model, data, 4096)
+        region, = proposal["normalizedIntent"]["workflows"][0]["body"]
+        retry, = region["body"]
+        work, = retry["body"]
+        handler, = region["onFailure"]
+        self.assertEqual((4, 6, "recover"), (retry["maxAttempts"], retry["delaySeconds"], region["disposition"]))
+        self.assertEqual(("SAMPLE", {"resource": "probe-7"}), (work["capability"], work["params"]))
+        self.assertEqual(("DELIVER", {"destination": "relay-23"}), (handler["capability"], handler["params"]))
+
+        draft = catalog_draft(StagedDialogue(data))
+        clauses = ClauseSelection(draft.dialogue).clauses
+        wrong = dict(positions, c1=dict(positions["c1"], operation="DELIVER"))
+        for answers in ([wrong], [positions, {"handler": None}],
+                        [positions, {"handler": "deliver to relay-23"}, {"action": "SAMPLE"}]):
+            authority = RequestedOperations(draft.dialogue)
+            with self.subTest(answers=answers):
+                self.assertIsNone(source_sequence(draft, authority, {"SAMPLE"}, clauses, False,
+                                                 Mock(side_effect=answers), protected=True,
+                                                 policies=draft.source_retries, indexed=True))
+                self.assertIsNone(authority.expected_program)
+
     def test_indexed_positions_survive_a_failed_work_or_handler_binding(self):
         scope = dict(SCOPE, **{"bounded retry": "c1", "failure-only work": "c2"})
         narrow = {"retry_c1": {"work": "SAMPLE", "workClause": "unresolved",

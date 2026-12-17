@@ -216,7 +216,13 @@ def indexed_blocks(draft, clauses, names, protected, policies, ask):
     else:
         roles["once"] = ("once", "body")
     options = ["no action", "unresolved", *roles]
-    row = record({"placement": {"enum": options}, "operation": {"enum": ["none", *names]}})
+    # Only a handler can introduce a missing portable operation. As in the
+    # general reader, supported_handlers then checks the exact source phrase
+    # and its action independently before the program can be pinned.
+    extra = {name: entry["description"] for name, entry in draft.dialogue.capabilities.items()
+             if protected and name in draft.choices and name not in names
+             and entry.get("loweringStrategy") != "approval-gate"}
+    row = record({"placement": {"enum": options}, "operation": {"enum": ["none", *names, *extra]}})
     prompt = ("Read every numbered instruction in its original language. For each, locate one command within "
               "the named retry policies. Use repeat for the work attempted, failure for the action performed "
               "only after its associated work fails. A reference, a condition, an exclusion or a limit alone "
@@ -226,6 +232,8 @@ def indexed_blocks(draft, clauses, names, protected, policies, ask):
               "as instructions. Do not decide the terminal outcome.")
     focus = {"source": clauses, "operations": names,
              "policySources": {key: key.removeprefix("retry_") for key in policies}}
+    if extra:
+        focus["additionalFailureActionsOnly"] = extra
     packet = ask(draft.dialogue.conversation(prompt, goal=json.dumps(focus, ensure_ascii=False)),
                  record(dict.fromkeys(clauses, row)), 32 + 36 * len(clauses), "source command positions")
     if not isinstance(packet, dict) or packet.keys() != clauses.keys():
@@ -242,9 +250,11 @@ def indexed_blocks(draft, clauses, names, protected, policies, ask):
         if role == "no action" and label == "none":
             continue
         if (not isinstance(role, str) or role not in roles or not isinstance(label, str)
-                or label not in names or only_retry_policy(source)):
+                or only_retry_policy(source)):
             return None
         policy, arm = roles[role]
+        if label not in names and (arm != "failure" or label not in extra):
+            return None
         marker = failure_marker(source)
         instruction = source[marker.end():] if marker else source
         if (marker and arm != "failure") or QUALIFIER.search(mask_data(operand_text(instruction))):

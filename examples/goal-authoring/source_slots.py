@@ -10,7 +10,7 @@ import re
 
 from operations_profile import GroundedArguments, literal_value, record
 from source_control_review import walk
-from staged_profile import SlotArguments
+from staged_profile import ClauseSelection, SlotArguments
 
 
 def named_values(arguments):
@@ -107,6 +107,7 @@ def review_result_descriptions(layout, proposal, clauses, ask):
         raise ValueError("Result review requires the original operation occurrences.")
     plan = copy(original)
     plan.slots = {key: replace(slot, evidence="") for key, slot in original.slots.items()}
+    preserve = {}
     for sentence in sentences:
         words = GroundedArguments({"request": {"userText": sentence, "context": {}}, "userAnswers": []})
         identifiers = named_values(words)
@@ -118,12 +119,31 @@ def review_result_descriptions(layout, proposal, clauses, ask):
             entry = dialogue.capabilities[slot.choice.selector["capability"]]
             primary = set(slot.choice.required) | set(entry.get("authoringAliases", {}))
             params = nodes[key]["params"]
+            copied = {field for field, value in params.items()
+                      if field not in primary and isinstance(value, str) and " " in value
+                      and value in sentence and RESULT_MENTION.search(value)}
             if not any(params.get(role) == identifier for role in primary):
-                continue
+                # The object slot may itself be occupied by the prior result,
+                # with prose in the slot that should consume it. The data edge
+                # invites review only. Preserve the producer, its inputs and
+                # the visible result while correcting the two competing roles.
+                if len(primary) != 1 or len(copied) != 1 or params.keys() != primary | copied:
+                    continue
+                role, = primary
+                target, = copied
+                ref = params[role]
+                if not isinstance(ref, str) or not ref.startswith("ref:"):
+                    continue
+                parent = ref[4:]
+                if (parent not in consumers or parent not in original.sources(slot, target)
+                        or len(nodes[parent]["params"]) != 2
+                        or not any(isinstance(v, str) and v.startswith("ref:")
+                                   for v in nodes[parent]["params"].values())):
+                    continue
+                preserve[parent] = nodes[parent]["params"]
+                preserve[key] = {role: identifier, target: ref}
             consumers.append(key)
-            descriptions.extend(value for field, value in params.items()
-                                if field not in primary and isinstance(value, str) and " " in value
-                                and value in sentence and RESULT_MENTION.search(value))
+            descriptions.extend(copied)
         if len(consumers) < 2 or not descriptions:
             continue
         for key in consumers:
@@ -139,8 +159,18 @@ def review_result_descriptions(layout, proposal, clauses, ask):
     rebuilt = plan.reply(layout["fields"] | reviewed)["normalizedIntent"]
     checked = {node["id"]: node for flow in rebuilt["workflows"]
                for node in walk(flow["body"]) if node["kind"] == "operation" and node["id"] in reviewed}
+    if any(checked[key]["params"] != expected for key, expected in preserve.items()):
+        raise ValueError("A returned value must keep its producer and the named object it describes.")
     for key in reviewed:
         nodes[key].update(checked[key])
+
+
+def review_bound_results(plan, fields, proposal, ask):
+    """Apply the same description check to a source-bound plan and a free sketch."""
+    if "normalizedIntent" in proposal and len(plan.slots) > 1:
+        review_result_descriptions({"plan": plan, "fields": fields}, proposal,
+                                   ClauseSelection(plan.dialogue).clauses, ask)
+    return proposal
 
 
 def needs_source_binding(plan, fields, optional):
@@ -325,7 +355,7 @@ def bind_source_slots(draft, layout, clauses, ask, *, known_clauses=None):
         if key in shared:
             response = binder.store(shared[key])
             if response is not None:
-                return response
+                return review_bound_results(plan, binder.fields, response, ask)
             continue
         if key in result_only:
             packet = {key: {"bindings": []} if slot.optional_only else {}}
@@ -369,5 +399,5 @@ def bind_source_slots(draft, layout, clauses, ask, *, known_clauses=None):
         if response is not None:
             if "normalizedIntent" not in response:
                 raise ValueError("The source instruction does not supply a required operation input.")
-            return response
+            return review_bound_results(plan, binder.fields, response, ask)
     raise ValueError("The source-bound workflow could not be completed.")

@@ -40,6 +40,12 @@ When source positions establish a complete procedure but a subsequent input extr
 
 For a previously confirmed portable procedure, the repair grammar projects the existing operation tree. The decoder can supply arguments and visible references, ask a question or decline. The order, retry quantities, handler boundaries and terminal outcomes remain fixed. The ordinary control checks also run on the decoded proposal. When the same clause is marked as both a condition and a handler, a separate decision distinguishes failure of the protected work from testing the value of a returned flag.
 
+## Object roles and omitted failure work
+
+In a public compound instruction, the provider used the prior result as the object and copied its description as a literal into another field. The source review can now recognize that conflict in both free and source-bound plans. It requires one named object, a compatible visible result and independent confirmation of both receiving fields. A change to the producer, its inputs or the receiving field invalidates the correction before any node is updated. Detailed translation instructions are confined to repair prompts. The field restrictions apply from the first sketch.
+
+A separate synthetic case omitted the failure action from the initial selection. Narrowing the sketch vocabulary also hid that operation from the later source reader. The reader now has the same access to portable failure actions as the first outline. A newly identified action needs independent confirmation of its exact source phrase and capability. This path cannot introduce an ordinary action, an installed binding or a human approval gate.
+
 ## Verification
 
 Run the Python suite with `python3 -m unittest discover -s tools/tests`. The new ownership, declaration and clause tests use generated and synthetic identifiers, controlled model responses and adversarial mutations. Their results demonstrate provider behavior under those responses. The PR records the actual hosted checks.
