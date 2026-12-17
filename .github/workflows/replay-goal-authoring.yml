@@ -45,6 +45,7 @@ jobs:
           PY
 
   replay:
+    name: Replay archive ${{ matrix.archive.id }}
     needs: archives
     runs-on: ubuntu-latest
     timeout-minutes: 75
@@ -53,16 +54,6 @@ jobs:
       matrix:
         archive: ${{ fromJSON(needs.archives.outputs.pins) }}
     steps:
-      - name: Fetch pinned evidence from this repository
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ARTIFACT: ${{ matrix.archive.id }}
-          DIGEST: ${{ matrix.archive.digest }}
-        run: |
-          url="repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT"
-          gh api "$url" | jq -e --arg digest "sha256:$DIGEST" \
-            '.name == "live-heldout-1" and .expired == false and .size_in_bytes <= 8388608 and .digest == $digest' >/dev/null
-          gh api "$url/zip" > "$RUNNER_TEMP/archive.zip"
       - uses: actions/checkout@v6
         with:
           ref: ${{ github.event.pull_request.head.sha }}
@@ -80,6 +71,20 @@ jobs:
           ./gradlew --no-daemon :flow-cli:installDist
           python -m pip install --retries 5 --only-binary=llama-cpp-python --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu llama-cpp-python==0.3.38 PyYAML==6.0.3
           python examples/goal-authoring/local_gguf.py configure --download-example qwen3.5-9b --profile composed --out "$RUNNER_TEMP/author.json"
+      - name: Fetch pinned evidence from this repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT: ${{ matrix.archive.id }}
+          DIGEST: ${{ matrix.archive.digest }}
+        run: |
+          url="repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT"
+          set -euo pipefail
+          run=$(gh api "$url" | jq -er --arg digest "sha256:$DIGEST" \
+            'select(.name == "live-heldout-1" and .expired == false and .size_in_bytes <= 8388608
+                    and .digest == $digest) | .workflow_run.id')
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" | jq -e --arg repo "$GITHUB_REPOSITORY" \
+            '.path == ".github/workflows/live-goal-authoring.yml" and .head_repository.full_name == $repo' >/dev/null
+          gh api "$url/zip" > "$RUNNER_TEMP/archive.zip"
       - name: Compare one new dispatch per historical failure
         env:
           OPENBLAS_NUM_THREADS: 1

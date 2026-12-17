@@ -36,9 +36,12 @@ class ReplayTests(unittest.TestCase):
         self.rows = {"first-1": "properties-failed", "second-1": "plan-verified", "third-1": "provider-cannot-plan"}
         self.archive()
 
-    def archive(self, **overrides):
-        portfolio = canonical({"scenarios": [{"id": name, **overrides} for name in self.rows]})
-        report = dict(mode="live", selectedTrialIds=list(self.rows), planned=len(self.rows),
+    def archive(self, *, incomplete=False, **overrides):
+        cases = [{"id": name.removesuffix("-1"), "goals": [name], **overrides} for name in self.rows]
+        if incomplete:
+            cases[-1]["goals"].append("another formulation")
+        portfolio = canonical({"formatVersion": 1, "scenarios": cases})
+        report = dict(mode="live", selectedTrialIds=list(self.rows), planned=len(self.rows), portfolioTrials=len(cases),
                       portfolioSha256=digest(portfolio), countsByStatus=Counter(self.rows.values()),
                       trials=[dict(id=name, status=status) for name, status in self.rows.items()])
         with ZipFile(self.args.archive, "w") as archive:
@@ -90,6 +93,9 @@ class ReplayTests(unittest.TestCase):
     def test_tampering_and_native_execution_are_refused_before_dispatch(self):
         with patch("replay_authoring_failures.subprocess.run") as run:
             self.args.sha256 = "0" * 64
+            with self.assertRaises(HostError):
+                replay(self.args, self.root)
+            self.archive(incomplete=True)
             with self.assertRaises(HostError):
                 replay(self.args, self.root)
             self.archive(target="target")

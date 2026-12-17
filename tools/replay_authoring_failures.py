@@ -41,11 +41,13 @@ def failed_trials(archive):
     ids = [row["id"] for row in rows]
     require(all(re.fullmatch(r"[a-z][a-z0-9-]{0,62}-[1-9][0-9]?", name) for name in ids),
             "Invalid trial identifier")
-    require(ids == report["selectedTrialIds"] and len(set(ids)) == len(ids) == report["planned"]
+    expected = [f"{case['id']}-{i}" for case in cases for i in range(1, len(case["goals"]) + 1)]
+    require(ids == report["selectedTrialIds"] == expected
+            and len(set(ids)) == len(ids) == report["planned"] == report["portfolioTrials"]
             and Counter(row["status"] for row in rows) == report["countsByStatus"],
             "Incomplete measurement")
     failed = [row["id"] for row in rows if row["status"] not in ACCEPTED]
-    require(failed, "No failures to replay")
+    require(1 <= len(failed) <= 6, "Expected between one and six failures")
     return portfolio, failed
 
 
