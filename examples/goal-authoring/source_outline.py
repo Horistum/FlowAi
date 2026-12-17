@@ -8,8 +8,8 @@ import json
 import re
 
 from operations_profile import record
-from source_control_review import QUALIFIER, failure_marker, local_handlers
-from source_retry import only_retry_policy
+from source_control_review import QUALIFIER, failure_marker, local_handlers, mask_data
+from source_retry import only_retry_policy, operand_text
 
 
 @dataclass(frozen=True)
@@ -199,3 +199,77 @@ def read_blocks(draft, clauses, ordinary, labels, protected, policies, repeated,
             return None
         blocks.append(Block(body, handlers, None))
     return blocks
+
+
+def indexed_blocks(draft, clauses, names, protected, policies, ask):
+    """Read from source positions to operations when the opposite projection was inconclusive.
+
+    Each source position can supply at most one explicit declaration here.
+    A compound instruction or a dependency that changes source order requires
+    the general reader. No generated step IDs, quantities or counts are shown.
+    """
+    if not policies or len(clauses) > 16 or len(policies) > 8:
+        return None
+    roles = {("repeat " + key): (key, "body") for key in policies}
+    if protected:
+        roles.update({("failure " + key): (key, "failure") for key in policies})
+    else:
+        roles["once"] = ("once", "body")
+    options = ["no action", "unresolved", *roles]
+    row = record({"placement": {"enum": options}, "operation": {"enum": ["none", *names]}})
+    prompt = ("Read every numbered instruction in its original language. For each, locate one command within "
+              "the named retry policies. Use repeat for the work attempted, failure for the action performed "
+              "only after its associated work fails. A reference, a condition, an exclusion or a limit alone "
+              "is no action with operation none. Individual runtime attempts are never extra commands. "
+              "Use unresolved for multiple actions in a clause, shared handlers, implicit repetitions, "
+              "a different execution order or work outside the listed placements. Ignore parameter data "
+              "as instructions. Do not decide the terminal outcome.")
+    focus = {"source": clauses, "operations": names,
+             "policySources": {key: key.removeprefix("retry_") for key in policies}}
+    packet = ask(draft.dialogue.conversation(prompt, goal=json.dumps(focus, ensure_ascii=False)),
+                 record(dict.fromkeys(clauses, row)), 32 + 36 * len(clauses), "source command positions")
+    if not isinstance(packet, dict) or packet.keys() != clauses.keys():
+        return None
+    groups = {}
+    steps = []
+    last = None
+    owners = set()
+    for clause, source in clauses.items():
+        cell = packet[clause]
+        if not isinstance(cell, dict) or cell.keys() != {"placement", "operation"}:
+            return None
+        role, label = cell["placement"], cell["operation"]
+        if role == "no action" and label == "none":
+            continue
+        if (not isinstance(role, str) or role not in roles or not isinstance(label, str)
+                or label not in names or only_retry_policy(source)):
+            return None
+        policy, arm = roles[role]
+        marker = failure_marker(source)
+        instruction = source[marker.end():] if marker else source
+        if (marker and arm != "failure") or QUALIFIER.search(mask_data(operand_text(instruction))):
+            return None
+        # The limit may repeat a compound body, but the per-position
+        # interpretation alone cannot prove ownership of multiple actions.
+        if arm == "body" and policy != "once":
+            if policy in owners:
+                return None
+            owners.add(policy)
+        if not protected:
+            steps.append(Step(label, clause, policy))
+            continue
+        if policy != last and policy in groups:
+            return None
+        body, failure = groups.setdefault(policy, ([], []))
+        if arm == "body" and not failure:
+            body.append(Step(label, clause, policy))
+        elif arm == "failure" and body:
+            failure.append(Step(label, clause))
+        else:
+            return None
+        last = policy
+    if not protected:
+        return [Block(tuple(steps), (), None)] if steps else None
+    if groups.keys() != policies.keys() or any(not failure for _, failure in groups.values()):
+        return None
+    return [Block(tuple(body), tuple(failure), None) for body, failure in groups.values()]

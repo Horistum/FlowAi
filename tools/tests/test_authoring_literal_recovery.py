@@ -132,3 +132,38 @@ class LiteralRecoveryTests(TestCase):
                     self.assertIn(field, draft.choices["weather.sense"].fields)
                 records = ControlSelection.project(draft, {}, {"controls": [ControlSelection.iteration]})
                 self.assertEqual(draft.choices["weather.sense"].fields, records.choices["weather.sense"].fields)
+
+    def test_empty_installed_action_can_recover_explicit_names_without_inventing_a_configuration(self):
+        from anchored_arguments import recover_unbound_action
+        from test_catalog_author import inputs
+        data = inputs()
+        data["input"]["capabilityCatalog"][0].update(requiredParams=[])
+        data["input"]["moduleBindings"] = [{
+            "uses": "weather.sense", "capabilities": ["SAMPLE"],
+            "inputs": {"station": "text", "edition": "text", "window": "number"},
+            "requiredInputs": [], "outputs": {}, "requiredOutputs": [],
+            "literalKinds": {"number": ["number"], "text": ["text"]},
+            "requiredSystemConfig": {"weather": []}, "additionalParams": False, "sensitiveInputs": [],
+            "publicSystemInputs": {"weather": {"station": "text"}},
+            "continuity": {"requires": [], "provides": []}}]
+        source = "Read frost/annual from https://example.test/workshop-24. This is the entire task."
+        def recover(text, action, replies):
+            data["input"]["request"]["userText"] = text
+            draft = catalog_draft(StagedDialogue(data))
+            layout = {}
+            original = draft.read(action, capture_layout=layout)
+            return recover_unbound_action(draft, layout["plan"], original, Mock(side_effect=replies))["normalizedIntent"]
+        empty = 'action("weather.sense")'
+        intent = recover(source, empty, [{"field": "edition"}, {"field": "station"}])
+        node, = intent["workflows"][0]["body"]
+        self.assertEqual({"system": intent["systems"][0]["name"], "station": "https://example.test/workshop-24",
+                          "edition": "frost/annual"}, node["params"])
+        self.assertNotIn("config", intent["systems"][0])
+        for wrong in ("invented", "edition", "window"):
+            with self.subTest(wrong=wrong), self.assertRaises(ValueError):
+                recover(source, empty, [{"field": "edition"}, {"field": wrong}])
+        for text, action in ((source, 'action("weather.sense", station="https://example.test/workshop-24")'),
+                             (source, 'action("weather.sense", system=using(station="https://example.test/workshop-24"))'),
+                             ("Never read frost/annual.", empty)):
+            preserved = recover(text, action, [])
+            self.assertNotIn("edition", preserved["workflows"][0]["body"][0]["params"])

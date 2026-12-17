@@ -116,3 +116,44 @@ def confirm_quantities(dialogue, clauses, anchor, ask):
             or decision[anchor] != roles[0] or any(value not in (roles[0], "unrelated") for value in decision.values())):
         return {}
     return {"retry_" + key: values for key, values in candidates.items() if decision[key] == roles[0]}
+
+
+def split_quantities(clauses):
+    """Locate a potential limit and interval in separate instructions."""
+    if len(clauses) > 16:
+        return {}
+    totals, seconds = [], []
+    for key, source in clauses.items():
+        text = mask_data(source)
+        if re.search(r"(?<!\w)(?:[+−－＋-]\s*\d+|\d+[.,]\d+)\s*" + UNIT + r"\b", text, re.I):
+            return {}
+        for match in _QUANTITY.finditer(text):
+            if text[:match.start()].rstrip().endswith(("-", "+", "−", "＋", "－")):
+                return {}
+            (seconds if match[2] else totals).append((key, number(match[1])))
+        for token in re.findall(r"(?<![\w/.:,+-])\w+(?![\w/+-]|[.:]\w)", text.casefold()):
+            if token in TIMES:
+                totals.append((key, TIMES[token]))
+    if len(totals) != 1 or len(seconds) != 1:
+        return {}
+    (limit, attempts), (interval, delay) = totals[0], seconds[0]
+    if limit == interval or not 1 <= attempts <= 100 or not 0 <= delay <= 3600:
+        return {}
+    return {"limit": limit, "interval": interval, "values": (attempts, delay)}
+
+
+def distributed_policy(dialogue, clauses, ask):
+    """Confirm both positions independently before offering any proposed bounds."""
+    pair = split_quantities(clauses)
+    if not pair:
+        return {}
+    prompt = ("Which exact source clauses state a maximum total number of attempts including the first, "
+              "and a fixed interval in seconds between attempts of that same work? Select neither when "
+              "one is missing, a count is additional retries, a quantity belongs to an object, the time "
+              "is a timeout or schedule, the work differs or the relationship is unclear.")
+    cell = {"enum": [*clauses, "neither"]}
+    answer = ask(dialogue.conversation(prompt, goal=json.dumps(clauses, ensure_ascii=False)),
+                 record({"limit": cell, "interval": cell}), 48, "distributed retry evidence")
+    if answer != {"limit": pair["limit"], "interval": pair["interval"]}:
+        return {}
+    return {"retry_" + pair["limit"]: pair["values"]}

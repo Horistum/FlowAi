@@ -3,10 +3,12 @@
 # SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
 
 """Author a declarative sketch and check its meaning against the original request."""
+from copy import copy
 import json
 import re
 from dataclasses import replace
 
+from anchored_arguments import recover_unbound_action
 from operations_profile import record, typed_literal
 from operation_graph import bound_program, check_program, compile_operations, operation_plan
 from source_guards import guarded_program
@@ -17,7 +19,7 @@ from record_integrity import occurrences
 from source_control_review import explicit_launch, review_control_policy
 from source_http import RouteCoverage, UnresolvedRecordIdentity, source_requests
 from source_occurrences import reconcile_occurrences
-from source_retry import confirm_quantities, number_pair, source_retries
+from source_retry import confirm_quantities, distributed_policy, number_pair, source_retries, split_quantities
 from source_operands import review_source_operands
 from source_slots import bind_source_slots, needs_source_binding, review_result_descriptions
 from staged_profile import ClauseSelection, StagedDialogue
@@ -675,7 +677,10 @@ def catalog_completion(llm, payload, output_tokens):
                 source = ClauseSelection(dialogue).clauses
                 anchor = packet["bounded retry"]
                 draft.source_retries = confirm_quantities(dialogue, source, anchor, structured)
-                if anchor in source and number_pair(source[anchor]) and not draft.source_retries:
+                split = split_quantities(source) if not draft.source_retries else None
+                if split:
+                    draft.source_retries = distributed_policy(dialogue, source, structured)
+                if not draft.source_retries and (split or anchor in source and number_pair(source[anchor])):
                     raise ValueError("Confirm the total attempts and interval before repeating the operation.")
             failure_clause = None
             if 'failure-only work' in resolved['controls']:
@@ -688,7 +693,7 @@ def catalog_completion(llm, payload, output_tokens):
             review_literal_assignments(dialogue, proposal["normalizedIntent"])
             review_expected_states(draft, review.clauses, proposal, structured)
 
-        def checked(proposal, operations, *, sketch=False):
+        def checked(proposal, operations, *, sketch=False, authority=selection):
             ControlSelection.check(proposal["normalizedIntent"], scope)
             review_inputs(proposal)
             if sketch:
@@ -707,7 +712,7 @@ def catalog_completion(llm, payload, output_tokens):
                 ControlSelection.check(proposal["normalizedIntent"], scope)
             check_instruction_order(draft, proposal["normalizedIntent"], commands, structured)
             # Operand and policy reviews can modify the plan. Validate the final materialized values.
-            selection.check(proposal["normalizedIntent"], operations)
+            authority.check(proposal["normalizedIntent"], operations)
             verdict = ask(review.messages(proposal["normalizedIntent"]), 32 + 70 * len(review.clauses), phase="source review", grammar=review_grammar)
             issues = review.corrections(json.loads(verdict))
             if issues:
@@ -720,7 +725,8 @@ def catalog_completion(llm, payload, output_tokens):
         if not selection.bindings and not draft.source_calls and not draft.source_retries:
             selected = atomic_inventory(draft, selected, review.clauses, confirmed_gates, structured)
         if (draft.source_calls or draft.source_retries or len(selected) >= 2 and len(review.clauses) >= 2
-                or selected and any(number_pair(text) for text in review.clauses.values())):
+                or selected and (any(number_pair(text) for text in review.clauses.values())
+                                 or split_quantities(ClauseSelection(dialogue).clauses))):
             scope = read_scope()
         controls = set(scope["controls"]) if scope else set()
         compact, operations = None, selected
@@ -753,9 +759,9 @@ def catalog_completion(llm, payload, output_tokens):
             compact_error = str(error)
         if selection.confirmed_operations:
             selected = selection.confirmed_operations
-            if (compact is None and not selection.bindings and not selection.route_coverage.selected
+            if ((compact is None or retry) and not selection.bindings and not selection.route_coverage.selected
                     and selection.expected_program):
-                # If only extraction failed, retry the arguments of the confirmed
+                # For a binding failure or a disputed retry, recheck the confirmed
                 # program once before asking for a completely new sketch. Keep
                 # the same identities, visible results, scope and output budget.
                 try:
@@ -826,6 +832,7 @@ def catalog_completion(llm, payload, output_tokens):
                     bindings = fields.decide(json.loads(replies))
                     if bindings:
                         proposal = draft.read(program, reviewed_literals=bindings)
+                proposal = recover_unbound_action(draft, layout["plan"], proposal, structured)
                 review_result_descriptions(layout, proposal, review.clauses, structured)
                 return checked(proposal, selected, sketch=True)
             except UnresolvedRecordIdentity as error:
@@ -835,6 +842,28 @@ def catalog_completion(llm, payload, output_tokens):
                     raise
                 if not selected:
                     raise ValueError("No supported operation was identified in the request.") from error
+                if (attempt == 0 and retry and draft.source_retries and selection.expected_program is None
+                        and "returned boolean branch" not in controls and not selection.bindings
+                        and not selection.routes and not dialogue.inputs["userAnswers"]
+                        and not dialogue.arguments.context and selected <= dialogue.capabilities.keys()):
+                    # A second free sketch can repeat the same invented calls.
+                    # Reverse the question once: identify work by source position
+                    # and compile through the same scopes and argument checks.
+                    draft.terms.clear()
+                    try:
+                        # The alternate interpretation is speculative until it
+                        # passes independent review. A rejected one must not
+                        # constrain a subsequent sketch or supply translations.
+                        provisional = copy(selection)
+                        recovered = source_sequence(
+                            draft, provisional, selected, review.clauses, manual, structured,
+                            protected=protected, policies=draft.source_retries, indexed=True)
+                        if recovered is not None:
+                            return checked(*recovered, authority=provisional)
+                    except ValueError as recovery_error:
+                        compact_error = str(recovery_error)
+                    finally:
+                        draft.terms.clear()
                 if not description:
                     try:
                         description = ask(interpretation_messages(draft), 360, phase="operation interpretation")
@@ -853,6 +882,7 @@ def catalog_completion(llm, payload, output_tokens):
                     "The source control selection is: " + json.dumps(scope))
                 messages[-1] = {**messages[-1], "content": messages[-1]["content"] +
                     "\nIndependent interpretation (check it against the original request):\n" + description +
-                    "\nReturn the complete corrected workflow. The previous draft was rejected: " + str(error)}
+                    "\nReturn the complete corrected workflow. The previous draft was rejected: " + str(error)
+                    + ("\nSource binding review: " + compact_error if compact_error else "")}
     except (ValueError, KeyError) as error:
         return {"kind": "cannot-plan", "reason": str(error)}, usage, request_id

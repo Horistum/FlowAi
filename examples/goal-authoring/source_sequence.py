@@ -13,7 +13,7 @@ from operations_profile import GroundedArguments, record
 from operation_graph import Call, ForEach, Region, compile_operations, declared_program, supported_handlers
 from record_integrity import occurrences
 from record_inputs import bind_record_call, prepare_records
-from source_outline import Block, incomplete_outline, read_blocks
+from source_outline import Block, incomplete_outline, indexed_blocks, read_blocks
 from source_control_review import QUALIFIER, check_handler_ownership, local_handlers, resolve_outcomes
 from source_actions import requested_actions
 from source_identity import object_roles
@@ -239,7 +239,7 @@ def review_terminal_action(dialogue, block, portable, clauses, ask):
 
 
 def source_sequence(draft, selection, selected, clauses, manual, ask, *, protected,
-                    failure_clause=None, failure_action=None, policies=None):
+                    failure_clause=None, failure_action=None, policies=None, indexed=False):
     """Resolve the vocabulary, read a single outline, then supply either clause or row bindings."""
     policies = policies or {}
     if len(policies) > 8 or any(draft.source_retries.get(k) != v for k, v in policies.items()):
@@ -270,7 +270,12 @@ def source_sequence(draft, selection, selected, clauses, manual, ask, *, protect
         ordinary = {name: row for name, row in labels.items() if selection.labels[name] in selected}
     if not ordinary:
         return None
-    blocks = read_blocks(draft, clauses, ordinary, labels, protected, policies, bool(routes), manual, ask)
+    if indexed:
+        if routes or not policies or not ordinary.keys() <= draft.dialogue.capabilities.keys():
+            return None
+        blocks = indexed_blocks(draft, clauses, ordinary, protected, policies, ask)
+    else:
+        blocks = read_blocks(draft, clauses, ordinary, labels, protected, policies, bool(routes), manual, ask)
     if not blocks:
         return None
     if policies:

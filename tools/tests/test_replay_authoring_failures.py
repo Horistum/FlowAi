@@ -100,9 +100,47 @@ class ReplayTests(unittest.TestCase):
             review = dict(requirements=[dict(code=code, id="PRIVATE")] * 2)
             (self.root / name / "review.json").write_bytes(canonical(review))
         self.assertEqual(failure_counts(rows, self.root),
-                         {"refusal-missing-literal": 1, "refusal-operation-count": 1, "refusal-other": 2,
+                         {"refusal-missing-literal": 1, "refusal-count-unresolved": 1, "refusal-other": 2,
                           "compiler-error": 1, "provider-error": 1, "other": 1,
                           "ambiguous-match": 1, "properties-failed": 1})
+
+    def test_refusals_separate_counts_placement_controls_and_binding_without_dynamic_labels(self):
+        reasons = [
+            "The number of requested PRIVATE operations needs clarification or correction.",
+            "The sketch must preserve the independent source declarations.",
+            "The source does not uniquely identify the retry placement.",
+            "Too many possible retry placements. Supply an explicit operation layout.",
+            "The model reached its response limit during PRIVATE.",
+            "Insufficient remaining output budget for PRIVATE.",
+            "The workflow sketch contains an invalid statement.",
+            "PRIVATE.field was copied from a different source occurrence.",
+            "The source clause does not supply PRIVATE.field.",
+            "The source does not establish an unambiguous object for this operation.",
+            "Every retry region needs its own source policy.",
+            "The workflow needs the retry around the work requested in: PRIVATE",
+            "A local failure action cannot move to another source operation.",
+            "The cited clause does not confirm unconditional recovery.",
+            "PRIVATE",
+            None,
+            "The model reached its response limit during " + "x" * 1000,
+        ]
+        rows = [dict(status="provider-cannot-plan", reason=reason) for reason in reasons]
+        self.assertEqual(failure_counts(rows, self.root), {
+            "refusal-count-unresolved": 1, "refusal-count-conflict": 1, "refusal-layout-ambiguous": 1,
+            "refusal-layout-limit": 1, "refusal-output-budget": 2, "refusal-sketch-syntax": 1,
+            "refusal-binding": 3, "refusal-retry-policy": 2, "refusal-handler": 1, "refusal-recovery": 1,
+            "refusal-other": 3})
+
+    def test_source_discrepancies_count_only_the_leading_verdict(self):
+        findings = ["missing operation", "extra operation or argument", "wrong operand or result",
+                    "wrong order or control", "changed display text", "used excluded resource", "PRIVATE"]
+        rows = [dict(status="provider-cannot-plan",
+                     reason=f"Correct these source discrepancies: {finding}: PRIVATE\nwrong operand or result: PRIVATE")
+                for finding in findings]
+        rows.append(dict(status="provider-cannot-plan", reason="Correct these source discrepancies: wrong order or control"))
+        self.assertEqual(failure_counts(rows, self.root), {
+            "review-missing": 1, "review-extra": 1, "review-operand": 1, "review-order": 1,
+            "review-display": 1, "review-exclusion": 1, "refusal-other": 2})
 
     def test_rejects_changed_provider_input_and_multiple_dispatches(self):
         for mutation in ({"instructions": "changed"}, {"attempts": 2}):

@@ -20,10 +20,71 @@ from authoring_host.contracts import MAX_BYTES, canonical, digest, loads, read, 
 ACCEPTED = {"plan-verified", "plan-simulated"}
 REFUSALS = {
     "The generated argument does not reference a supplied literal.": "refusal-missing-literal",
-    "The number of declarations around a retry needs clarification or correction.": "refusal-operation-count",
-    "The sketch must preserve the independent source declarations.": "refusal-operation-count",
-    "The source does not uniquely identify the retry placement.": "refusal-operation-count",
+    "A system input requires supplied literal data.": "refusal-missing-literal",
+    "Every record needs a supplied literal for each column.": "refusal-missing-literal",
+    "The number of declarations around a retry needs clarification or correction.": "refusal-count-unresolved",
+    "The sketch must preserve the independent source declarations.": "refusal-count-conflict",
+    "Changed the number of source operations.": "refusal-count-conflict",
+    "The source does not uniquely identify the retry placement.": "refusal-layout-ambiguous",
+    "Too many possible retry placements. Supply an explicit operation layout.": "refusal-layout-limit",
+    "The workflow sketch contains an invalid statement.": "refusal-sketch-syntax",
+    "Expected named parameters.": "refusal-sketch-syntax",
+    "Only catalog calls and declared workflow controls are supported.": "refusal-sketch-syntax",
+    "The source instruction does not supply a required operation input.": "refusal-binding",
+    "The source does not establish an unambiguous object for this operation.": "refusal-binding",
+    "A source input has no unambiguous binding.": "refusal-binding",
+    "A repair cannot discard or replace a source-bound object.": "refusal-binding",
+    "The operation must use its own record's input values.": "refusal-binding",
+    "Each retained occurrence needs its own source instruction.": "refusal-binding",
+    "An operation in the workflow lacks a source instruction.": "refusal-binding",
+    "A local failure action cannot move to another source operation.": "refusal-handler",
+    "Every local failure action needs its own protected operation.": "refusal-handler",
+    "Each independent source retry requires its own local failure action.": "refusal-handler",
+    "Changed the source failure boundary or disposition.": "refusal-handler",
+    "A single handler cannot both continue and rethrow its failure.": "refusal-recovery",
+    "A conditional continuation needs an explicit control region.": "refusal-recovery",
+    "A recovery instruction needs a source clause.": "refusal-recovery",
+    "A stop or conditional instruction cannot authorize unconditional recovery.": "refusal-recovery",
+    "The cited clause does not confirm unconditional recovery.": "refusal-recovery",
+    "Recovery requires an exact instruction outside parameter values.": "refusal-recovery",
+    "Every retry region needs its own source policy.": "refusal-retry-policy",
+    "Two active source policies cannot claim the same retry region.": "refusal-retry-policy",
+    "Preserve the policy attached to the named source operand.": "refusal-retry-policy",
+    "Identical retry bodies need unambiguous source policy positions.": "refusal-retry-policy",
+    "Changed the source retry boundary or policy.": "refusal-retry-policy",
+    "Confirm the total attempts and interval before repeating the operation.": "refusal-retry-policy",
 }
+REVIEW_VERDICTS = {
+    "missing operation": "review-missing",
+    "extra operation or argument": "review-extra",
+    "wrong operand or result": "review-operand",
+    "wrong order or control": "review-order",
+    "changed display text": "review-display",
+    "used excluded resource": "review-exclusion",
+}
+
+
+def refusal_category(reason):
+    """Only recognize provider diagnostics. Never forward a phase, name, or quoted clause."""
+    if not isinstance(reason, str) or not 1 <= len(reason) <= 1000:
+        return "refusal-other"
+    review = "Correct these source discrepancies: "
+    if reason.startswith(review):
+        # A repair can list several findings. Only the leading verdict precedes untrusted text.
+        verdict, _, evidence = reason[len(review):].partition(": ")
+        return REVIEW_VERDICTS.get(verdict, "refusal-other") if evidence else "refusal-other"
+    if reason.startswith(("Insufficient remaining output budget for ", "The model reached its response limit during ")):
+        return "refusal-output-budget"
+    if reason.startswith("The workflow needs the retry around the work requested in: "):
+        return "refusal-retry-policy"
+    if reason.startswith(("The source clause does not supply ", "Use source-supported values or producing results for: ",
+                          "The request does not resolve the literal and returned value for ", "Resolve the source identifier for ")):
+        return "refusal-binding"
+    if re.fullmatch(r"The number of requested \w+ operations needs clarification or correction\.", reason):
+        return "refusal-count-unresolved"
+    if re.fullmatch(r"\w+\.\w+ was copied from a different source occurrence\.", reason):
+        return "refusal-binding"
+    return REFUSALS.get(reason, "refusal-other")
 
 
 def failure_counts(rows, out):
@@ -34,8 +95,7 @@ def failure_counts(rows, out):
         if status in ACCEPTED:
             continue
         if status == "provider-cannot-plan":
-            reason = row.get("reason")
-            bucket = REFUSALS.get(reason, "refusal-other") if isinstance(reason, str) else "refusal-other"
+            bucket = refusal_category(row.get("reason"))
         elif status == "properties-failed":
             review = loads(read(out / row["id"] / "review.json"))
             ambiguous = any(item.get("code") in ("FIDELITY_AMBIGUOUS_OPERATION", "FIDELITY_AMBIGUOUS_PRODUCER")

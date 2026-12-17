@@ -20,6 +20,14 @@ The provider checks the materialized operands before comparing repeated operatio
 
 A public live request failed when the provider chose an optional numeric argument with no numeric source. The projection now limits optional numeric and Boolean fields to types available from a literal, a context entry or a compatible producer. Required fields and record columns remain available. For unfamiliar word order in an already selected retry, a separate source decision can identify the roles of an explicit number and a duration in seconds. The provider cannot choose new numbers through that decision.
 
+## Recovering an incomplete operation inventory
+
+A copied protected group can leave two complete handlers. Deleting a call from either group would strand a control arm. When a free sketch fails and there is no confirmed tree, the provider may ask once which command each original clause requests. The answer references the installed catalog and previously identified policy IDs. The same sequence reader checks coverage, roles, local retry ownership and outcomes before binding inputs. The alternate interpretation is speculative until it passes the whole-request review. It shares the existing output budget and cannot supply names, translations or a replacement for a confirmed program.
+
+The position-based correction handles up to sixteen clauses with at most one action per clause and one repeated action per explicit policy. A compound retry body still needs the ordinary sequence reader. A single total and one duration stated in separate clauses require independent confirmation of both positions. A service timeout, extra retries and an unclear association cannot confirm a total and delay.
+
+A separate public live refusal exposed an empty installed action after an optional parameter correction. For a single unconfigured invocation with only optional arguments, the existing named-operand review can recover directly supplied inputs. It uses only type-compatible fields from that action, leaves configured or partially filled actions intact and validates the resulting values with the ordinary plan reader.
+
 ## Verification
 
 Run the Python suite with `python3 -m unittest discover -s tools/tests`. The new ownership, declaration and clause tests use generated and synthetic identifiers, controlled model responses and adversarial mutations. Their results demonstrate provider behavior under those responses. The PR records the actual hosted checks.
