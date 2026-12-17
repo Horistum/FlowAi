@@ -185,3 +185,15 @@ class DeclarationEvidenceTests(TestCase):
                                             Mock(side_effect=[UNCLEAR, {"c1": "retry_c1"}]))
             call, = occurrences(revised["normalizedIntent"])
             self.assertEqual(call.node["params"]["resource"], token)
+
+    def test_alignment_cannot_exchange_distinct_policies_on_the_same_inputs(self):
+        draft = fixture("Probe crate-44 up to 3 attempts 8 seconds apart. "
+                        "Probe crate-44 up to 3 attempts 2 seconds apart.")
+        proposal = draft.read(loop("crate-44", copies=2) + loop("crate-44", delay=2))
+        roles = {"c1": "retry_c1", "c2": "retry_c2"}
+        result = reconcile_occurrences(proposal, draft.dialogue, Mock(side_effect=[UNCLEAR, roles]))
+        before = deepcopy(result)
+        swapped = {"retry_c1": "region2", "retry_c2": "region1"}
+        with self.assertRaisesRegex(ValueError, "policy positions"):
+            review_control_policy(result, draft, ClauseSelection(draft.dialogue).clauses, Mock(return_value=swapped))
+        self.assertEqual(before, result)

@@ -241,6 +241,13 @@ def review_control_policy(proposal, draft, clauses, ask, *, expanded_records=Fal
         # Its layout is checked against every row by the record authority.
         if not expanded_records and assigned.keys() != retries.keys():
             raise ValueError("Every retry region needs its own source policy.")
+        # The alignment question only shows operations and inputs. It cannot
+        # justify swapping different policies between indistinguishable bodies.
+        for key, bounds in assigned.items():
+            current = retries[key]["maxAttempts"], retries[key]["delaySeconds"]
+            if current != bounds and any(regions[key] == regions[other] and bounds != assigned[other]
+                                         for other in assigned):
+                raise ValueError("Identical retry bodies need unambiguous source policy positions.")
         for key, (attempts, delay) in assigned.items():
             retries[key].update(maxAttempts=attempts, delaySeconds=delay)
     if failures:
