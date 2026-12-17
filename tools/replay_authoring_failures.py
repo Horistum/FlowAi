@@ -18,6 +18,35 @@ from authoring_host.contracts import MAX_BYTES, canonical, digest, loads, read, 
 
 
 ACCEPTED = {"plan-verified", "plan-simulated"}
+REFUSALS = {
+    "The generated argument does not reference a supplied literal.": "refusal-missing-literal",
+    "The number of declarations around a retry needs clarification or correction.": "refusal-operation-count",
+    "The sketch must preserve the independent source declarations.": "refusal-operation-count",
+    "The source does not uniquely identify the retry placement.": "refusal-operation-count",
+}
+
+
+def failure_counts(rows, out):
+    """Count each failed trial once. Never expose a free-form reason, selector or requirement ID."""
+    counts = Counter()
+    for row in rows:
+        status = row["status"]
+        if status in ACCEPTED:
+            continue
+        if status == "provider-cannot-plan":
+            reason = row.get("reason")
+            bucket = REFUSALS.get(reason, "refusal-other") if isinstance(reason, str) else "refusal-other"
+        elif status == "properties-failed":
+            review = loads(read(out / row["id"] / "review.json"))
+            ambiguous = any(item.get("code") in ("FIDELITY_AMBIGUOUS_OPERATION", "FIDELITY_AMBIGUOUS_PRODUCER")
+                            for item in review["requirements"])
+            bucket = "ambiguous-match" if ambiguous else "properties-failed"
+        elif status in {"compiler-error", "review-error", "review-required", "provider-error", "awaiting-user"}:
+            bucket = status
+        else:
+            bucket = "other"
+        counts[bucket] += 1
+    return counts
 
 
 def member(archive, name):
@@ -94,6 +123,7 @@ def replay(args, root):
         require(current == recorded[name], "Public provider input changed")
     passed = sum(row["status"] in ACCEPTED for row in report["trials"])
     require((status == 0) == (passed == len(failed)), "Evaluator status mismatch")
+    print(json.dumps({"failureCounts": failure_counts(report["trials"], out)}, sort_keys=True))
     return {"selected": len(failed), "passed": passed, "failed": len(failed) - passed}
 
 

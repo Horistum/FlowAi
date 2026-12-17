@@ -7,8 +7,8 @@ import json
 import re
 from dataclasses import replace
 
-from operations_profile import record
-from operation_graph import bound_program, check_program, compile_operations
+from operations_profile import record, typed_literal
+from operation_graph import bound_program, check_program, compile_operations, operation_plan
 from source_guards import guarded_program
 from source_sequence import atomic_inventory, check_instruction_order, instruction_order, rebind_reconciled, source_sequence
 from source_actions import failure_action_phrase
@@ -17,7 +17,7 @@ from record_integrity import occurrences
 from source_control_review import explicit_launch, review_control_policy
 from source_http import RouteCoverage, UnresolvedRecordIdentity, source_requests
 from source_occurrences import reconcile_occurrences
-from source_retry import source_retries
+from source_retry import confirm_quantities, number_pair, source_retries
 from source_operands import review_source_operands
 from source_slots import bind_source_slots, needs_source_binding, review_result_descriptions
 from staged_profile import ClauseSelection, StagedDialogue
@@ -77,7 +77,9 @@ def instructions(draft, roles=None):
                     for name, (count, delay) in draft.source_retries.items())
     controls = []
     if "repeat" in draft.controls:
-        controls.append("Put with retry(attempts=N, delay=S): around only the repeated work. N is TOTAL attempts and S seconds between attempts.")
+        controls.append("Put with retry(attempts=N, delay=S): around only the repeated work. N is TOTAL attempts "
+                        "and S seconds between attempts. Write the body for one attempt. The runtime repeats "
+                        "the body automatically. Keep separately requested operations distinct, including on failure.")
     if "failureHandler" in draft.controls:
         controls.append("Use try:, indented ordinary work, except Failure:, then indented failure-only work. Finish the handler with raise to propagate, or omit raise to recover. Protect a whole sequence with one try. For exhaustion put the retry INSIDE the protected arm.")
     if draft.iterate:
@@ -257,6 +259,33 @@ class RequestedOperations:
             self.expected_objects = objects
 
 
+def supported_scalar_fields(draft):
+    """Project optional scalar fields only if some source could supply their type.
+
+    This restricts suggestions. The ordinary reader still checks concrete data,
+    visibility and required fields. Do not remove columns from a record program.
+    """
+    if draft.iterate:
+        return
+    available = {kind for choice in draft.choices.values() if choice.selector.get("uses")
+                 for kind in draft.dialogue.actions[choice.selector["uses"]]["outputs"].values()}
+    arguments = draft.dialogue.arguments
+    unsupported = set()
+    for kind in {"number", "boolean"} - available:
+        for value in (*arguments.atoms, *arguments.context.values()):
+            try:
+                typed_literal(value, kind)
+                break
+            except ValueError:
+                continue
+        else:
+            unsupported.add(kind)
+    for name, choice in draft.choices.items():
+        fields = {key: kind for key, kind in choice.fields.items() if key in choice.required or kind not in unsupported}
+        if fields != choice.fields:
+            draft.choices[name] = replace(choice, fields=fields)
+
+
 class ControlSelection:
     controls = {"on-demand workflow start": "manualLaunch", "bounded retry": "repeat",
                 "failure-only work": "failureHandler", "returned boolean branch": "dataBranch"}
@@ -371,6 +400,7 @@ class ControlSelection:
                 raise ValueError("Invalid source action evidence.")
         narrowed = catalog_draft(draft.dialogue)
         narrowed.choices = dict(draft.choices)
+        narrowed.source_retries = dict(draft.source_retries)
         if roles:
             roles = {name: set(fields) for name, fields in roles.items()}
             selected_caps = {draft.choices[name].selector["capability"] for name in roles}
@@ -388,6 +418,7 @@ class ControlSelection:
         if not any(draft.dialogue.predicates.get(name) for name in narrowed.choices):
             narrowed.controls.discard("dataBranch")
         narrowed.iterate = cls.iteration in packet["controls"]
+        supported_scalar_fields(narrowed)
         return narrowed
 
 
@@ -640,17 +671,40 @@ def catalog_completion(llm, payload, output_tokens):
             packet = json.loads(ask(prompts, 180, phase="control selection", grammar=grammar))
             resolved = ControlSelection.resolve_controls(packet, review.clauses, dialogue, selection, structured,
                                                          confirmed_gates.values())
+            if "bounded retry" in resolved["controls"] and not draft.source_retries:
+                source = ClauseSelection(dialogue).clauses
+                anchor = packet["bounded retry"]
+                draft.source_retries = confirm_quantities(dialogue, source, anchor, structured)
+                if anchor in source and number_pair(source[anchor]) and not draft.source_retries:
+                    raise ValueError("Confirm the total attempts and interval before repeating the operation.")
             failure_clause = None
             if 'failure-only work' in resolved['controls']:
                 failure_clause = review.clauses[packet['failure-only work']]
             return resolved
 
         review_grammar = LlamaGrammar.from_json_schema(json.dumps(review.schema()), verbose=False)
-        def checked(proposal, operations):
-            ControlSelection.check(proposal["normalizedIntent"], scope)
+        def review_inputs(proposal):
             review_source_operands(dialogue, proposal["normalizedIntent"], review.clauses, structured)
             review_literal_assignments(dialogue, proposal["normalizedIntent"])
             review_expected_states(draft, review.clauses, proposal, structured)
+
+        def checked(proposal, operations, *, sketch=False):
+            ControlSelection.check(proposal["normalizedIntent"], scope)
+            review_inputs(proposal)
+            if sketch:
+                # Compare materialized inputs. Removing an unsupported optional
+                # field can reveal two copies of the same retried operation.
+                if selection.expected_program is None and not selection.route_coverage.selected:
+                    original = proposal
+                    proposal = reconcile_occurrences(original, dialogue, structured, policies=draft.source_retries)
+                    if proposal is not original and any(c.scope for c in occurrences(proposal["normalizedIntent"])):
+                        rebound = rebind_reconciled(draft, proposal, review.clauses, structured)
+                        if rebound is not proposal:
+                            proposal = rebound
+                            review_inputs(proposal)
+                expanded = selection.expected_program is not None and selection.route_coverage.expected_layout is not None
+                review_control_policy(proposal, draft, review.clauses, structured, expanded_records=expanded)
+                ControlSelection.check(proposal["normalizedIntent"], scope)
             check_instruction_order(draft, proposal["normalizedIntent"], commands, structured)
             # Operand and policy reviews can modify the plan. Validate the final materialized values.
             selection.check(proposal["normalizedIntent"], operations)
@@ -665,7 +719,8 @@ def catalog_completion(llm, payload, output_tokens):
 
         if not selection.bindings and not draft.source_calls and not draft.source_retries:
             selected = atomic_inventory(draft, selected, review.clauses, confirmed_gates, structured)
-        if draft.source_calls or draft.source_retries or (len(selected) >= 2 and len(review.clauses) >= 2):
+        if (draft.source_calls or draft.source_retries or len(selected) >= 2 and len(review.clauses) >= 2
+                or selected and any(number_pair(text) for text in review.clauses.values())):
             scope = read_scope()
         controls = set(scope["controls"]) if scope else set()
         compact, operations = None, selected
@@ -698,6 +753,20 @@ def catalog_completion(llm, payload, output_tokens):
             compact_error = str(error)
         if selection.confirmed_operations:
             selected = selection.confirmed_operations
+            if (compact is None and not selection.bindings and not selection.route_coverage.selected
+                    and selection.expected_program):
+                # If only extraction failed, retry the arguments of the confirmed
+                # program once before asking for a completely new sketch. Keep
+                # the same identities, visible results, scope and output budget.
+                try:
+                    draft.terms.clear()
+                    layout, fields, _ = operation_plan(draft, selection.expected_program, manual=manual)
+                    if fields is None and len(layout.slots) <= 8:
+                        rebound = bind_source_slots(draft, layout, review.clauses, structured)
+                        if rebound is not None:
+                            return checked(rebound, selected)
+                except ValueError as error:
+                    compact_error = str(error)
         if "for each record" in selection.route_coverage.selected.values():
             try:
                 if coverage.expected_rows is None and prepare_records(draft, coverage, structured) is None:
@@ -709,7 +778,7 @@ def catalog_completion(llm, payload, output_tokens):
         initial = draft
         if scope is not None:
             initial = ControlSelection.project(draft, {}, scope)
-            decoding = {"grammar": LlamaGrammar.from_string(initial.grammar(), verbose=False)}
+            decoding = {"grammar": LlamaGrammar.from_string(initial.grammar(source_literals=retry), verbose=False)}
         messages = dialogue.conversation(instructions(initial))
         if compact_error:
             messages[-1]["content"] += "\nA source-checked outline was rejected: " + compact_error
@@ -758,16 +827,7 @@ def catalog_completion(llm, payload, output_tokens):
                     if bindings:
                         proposal = draft.read(program, reviewed_literals=bindings)
                 review_result_descriptions(layout, proposal, review.clauses, structured)
-                # A source-bound or row-expanded program already has an exact
-                # occurrence inventory. Only a free sketch needs reconciliation.
-                if selection.expected_program is None and not selection.route_coverage.selected:
-                    original = proposal
-                    proposal = reconcile_occurrences(original, dialogue, structured)
-                    if proposal is not original and any(c.scope for c in occurrences(proposal["normalizedIntent"])):
-                        proposal = rebind_reconciled(draft, proposal, review.clauses, structured)
-                expanded = selection.expected_program is not None and selection.route_coverage.expected_layout is not None
-                review_control_policy(proposal, draft, review.clauses, structured, expanded_records=expanded)
-                return checked(proposal, selected)
+                return checked(proposal, selected, sketch=True)
             except UnresolvedRecordIdentity as error:
                 return dialogue.clarification([error.question]), usage, request_id
             except ValueError as error:

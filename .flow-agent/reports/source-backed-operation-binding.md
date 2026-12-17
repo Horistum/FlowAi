@@ -12,12 +12,20 @@ A protected procedure without a retry could lose its original layout during repa
 - When counts conflict, classify source clauses without giving the model generated positions or counts. Keep only placements consistent with complete literal operands and explicit bounds. Reject ambiguous layouts, unclaimed policies and deletions that would strand a reference or handler. A verified row expansion retains its separate row and layout checks.
 - Restrict copied input choices during focused repair. Split long requests into complete clauses when their bounded phrase sets fit. Leave the existing unresolved, reference and clarification paths available.
 
+## Follow-up verification paths
+
+A partial source projection could omit an earlier occurrence of the same command or attach another local handler to it. When a repeated command or a separate failure action remains outside the projection, the complete sequence must account for it before it can be frozen. For multiple independent retries with immediate, unqualified failure instructions, a handler cannot borrow its neighbour’s action. The sketch review can recover those positions from uniquely supplied object values. Qualified and shared handlers still require a separate interpretation.
+
+The provider checks the materialized operands before comparing repeated operations. An unsupported optional parameter could otherwise make two copies look different. A leading failure condition is excluded from evidence for the action it guards. If a previously confirmed sequence fails input extraction, the provider can rebind the same slots once within the existing token budget. An unsupported optional translation contributes no evidence to the next decision. Required inputs and unresolved display text retain their validation.
+
+A public live request failed when the provider chose an optional numeric argument with no numeric source. The projection now limits optional numeric and Boolean fields to types available from a literal, a context entry or a compatible producer. Required fields and record columns remain available. For unfamiliar word order in an already selected retry, a separate source decision can identify the roles of an explicit number and a duration in seconds. The provider cannot choose new numbers through that decision.
+
 ## Verification
 
 Run the Python suite with `python3 -m unittest discover -s tools/tests`. The new ownership, declaration and clause tests use generated and synthetic identifiers, controlled model responses and adversarial mutations. Their results demonstrate provider behavior under those responses. The PR records the actual hosted checks.
 
 ### Independent comparison
 
-A maintainer can add one to four lines in the form `Replay-Archive: ARTIFACT_ID sha256:HEX_DIGEST` to a same-repository PR body, then apply the existing `live-authoring` label. The separate archived check verifies an unexpired live artifact from this repository and its portfolio digest. It selects every previous failure and invokes the existing evaluator with one new local model dispatch per case and no repair. Comparison requires matching public provider inputs, provider identity and model version, excluding only the dispatch ID. Only aggregate counts are printed. No source requests or expected answers are copied into provider code, logs or new artifacts.
+A maintainer can add one to five lines in the form `Replay-Archive: ARTIFACT_ID sha256:HEX_DIGEST` to a same-repository PR body, then apply the existing `live-authoring` label. New commits also run the comparison while the label and pins are present. The separate archived check verifies an unexpired live artifact from this repository and its portfolio digest. It selects every previous failure and invokes the existing evaluator with one new local model dispatch per case and no repair. Comparison requires matching public provider inputs, provider identity and model version, excluding only the dispatch ID. Only aggregate counts and fixed failure categories are printed. No source requests or expected answers are copied into provider code, logs or new artifacts.
 
 An unavailable archive or an input mismatch is an incomplete measurement. A refusal remains a failure. The separate fresh sample cannot replace a historical result. No live acceptance or architecture milestone is closed by this change.

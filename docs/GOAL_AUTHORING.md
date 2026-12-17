@@ -291,6 +291,8 @@ Two identical sentences can describe separate operations. Each position can supp
 
 If the number of declarations is disputed, the provider can compare the source clauses with the existing placements of identical portable calls. This check requires explicit retry quantities and complete local operands. It examines up to 16 clauses, eight policies and 64 layouts. An unassigned retry, an ambiguous layout or a missing producer requires correction. Separate declarations on one line may need finer scope information.
 
+For a bounded retry, state the total attempt count including the first execution and the fixed delay in seconds. A number and an interval in the same instruction can be associated in either order. The provider distinguishes additional attempts, timeouts and unrelated quantities. A condition naming the failed object does not itself request another operation on that object.
+
 ### Reviewing continuation after failure
 
 The composed profile separates the operation order from the decision to continue after handling a failure. For example, a request to alert someone on failure does not by itself authorize continuing. State whether the original failure should propagate or processing should continue with the next item. When two handlers use the same action, give each handler its own instruction.

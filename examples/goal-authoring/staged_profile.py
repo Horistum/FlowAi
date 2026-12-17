@@ -8,7 +8,8 @@ from dataclasses import dataclass
 import json
 import re
 
-from operations_profile import GroundedArguments, OperationDialogue, StepChoice, bound_choices, literal_value, record
+from operations_profile import (GroundedArguments, OperationDialogue, StepChoice, bound_choices,
+                                clause_literal_schema, literal_value, record)
 
 
 # Bounds enforced by the structured Intent frontend as well as the provider.
@@ -451,7 +452,12 @@ class SlotArguments:
         if self.key == self.display_gate:
             if self.check_message_required:
                 return record({"requiresCustomMessage": {"type": "boolean"}})
-            return record({"message": {"oneOf": [{"type": "null"}, TEXT]}})
+            wording = TEXT
+            if source_only:
+                sentence = self.plan.slots[self.key].evidence
+                wording = clause_literal_schema(GroundedArguments(
+                    {"request": {"userText": sentence, "context": {}}, "userAnswers": []}))
+            return record({"message": {"oneOf": [{"type": "null"}, wording]}})
         return self.plan.schema(self.key, source_only=source_only)
 
     def messages(self):

@@ -1,0 +1,134 @@
+# Copyright (c) 2026 Milan Kucera.
+# Horistum — All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
+"""Unsupported optional text can only be omitted or replaced after an independent decision."""
+import sys
+from types import SimpleNamespace
+from unittest import TestCase
+from unittest.mock import Mock, patch
+
+from test_catalog_author import Model, grammar_stub, inputs
+from catalog_author import LiteralReview, catalog_completion, catalog_draft
+from source_slots import bind_source_slots
+from staged_profile import ClauseSelection, StagedDialogue
+
+
+def inventory(text, *, gate=False):
+    data = inputs()
+    data["input"]["request"]["userText"] = text
+    probe, approval = data["input"]["capabilityCatalog"]
+    probe.update(capability="PROBE", description="Check an instrument", optionalParams=["criteria", "note"],
+                 localizableParams=["criteria"])
+    if gate:
+        approval.update(capability="CONSENT", description="Request approval", loweringStrategy="approval-gate",
+                        requiredParams=[], optionalParams=["message"])
+    return data
+
+
+class LiteralRecoveryTests(TestCase):
+    def test_an_invented_translation_is_absent_from_review_and_the_proposal(self):
+        data = inventory("Probe meter-82.")
+        sketch = 'PROBE(resource="meter-82", criteria=term("presumed", "ready"))'
+        model = Model([sketch, '{"s1.criteria":"unspecified"}', '{"c1":"satisfied"}'], selected=("PROBE",))
+        with patch.dict(sys.modules, {"llama_cpp": SimpleNamespace(LlamaGrammar=grammar_stub())}):
+            proposal, _, _ = catalog_completion(model, data, 500)
+        self.assertIn("normalizedIntent", proposal, proposal)
+        operation, = proposal["normalizedIntent"]["workflows"][0]["body"]
+        self.assertEqual({"resource": "meter-82"}, operation["params"])
+        self.assertEqual(4, len(model.calls))
+        for request in model.calls[2:]:
+            self.assertNotIn("presumed", request["messages"][-1]["content"])
+            self.assertNotIn('"ready"', request["messages"][-1]["content"])
+
+    def test_an_unknown_optional_term_can_be_rebound_only_to_supplied_data(self):
+        draft = catalog_draft(StagedDialogue(inventory('Probe meter-82 for "stable".')))
+        sketch = 'PROBE(resource="meter-82", criteria=term("steady", "ready"))'
+        with self.assertRaisesRegex(ValueError, "supplied literal"):
+            draft.read(sketch)
+        rows = {}
+        draft.read(sketch, optional_literals=rows)
+        self.assertEqual({}, draft.terms)
+        review = LiteralReview(rows, draft.dialogue.arguments)
+        for unsupported in ("specified", "requested but unavailable", "literal 2"):
+            with self.subTest(unsupported=unsupported), self.assertRaises(ValueError):
+                review.decide({"s1.criteria": unsupported})
+        choice = review.decide({"s1.criteria": "literal 1"})
+        result = draft.read(sketch, reviewed_literals=choice)
+        step, = result["normalizedIntent"]["workflows"][0]["body"]
+        self.assertEqual({"resource": "meter-82", "criteria": "stable"}, step["params"])
+        self.assertEqual({}, draft.terms)
+        with self.assertRaises(ValueError):
+            draft.read(sketch, reviewed_literals={("s1", "criteria"): {"quote": "steady"}})
+
+    def test_malformed_required_and_nonsemantic_values_cannot_enter_review(self):
+        data = inventory("Probe meter-82.")
+        draft = catalog_draft(StagedDialogue(data))
+        for argument in ('criteria=term("absent", "bad:state")', 'criteria=term("ref:s1", "valid")',
+                         'note=term("absent", "ready")', 'criteria=term("absent")'):
+            with self.subTest(argument=argument), self.assertRaises(ValueError):
+                draft.read(f'PROBE(resource="meter-82", {argument})', optional_literals={})
+        data["input"]["capabilityCatalog"][0].update(requiredParams=["resource", "criteria"], optionalParams=[])
+        draft = catalog_draft(StagedDialogue(data))
+        with self.assertRaisesRegex(ValueError, "supplied literal"):
+            draft.read('PROBE(resource="meter-82", criteria=term("absent", "ready"))', optional_literals={})
+
+    def test_scoped_approval_requires_either_local_wording_or_an_explicit_absence(self):
+        def bind(source, answer, *checks):
+            draft = catalog_draft(StagedDialogue(inventory(source + " Probe meter-82.", gate=True)))
+            layout = {}
+            draft.read('CONSENT()\nPROBE(resource="meter-82")', capture_layout=layout)
+            model = Mock(side_effect=[{"s1": "c1", "s2": "c2"}, {"message": answer}, *checks,
+                                      {"s2": {"resource": "meter-82"}}])
+            result = bind_source_slots(draft, layout["plan"], ClauseSelection(draft.dialogue).clauses, model)
+            message = model.call_args_list[1].args[1]["properties"]["message"]
+            return result["normalizedIntent"]["workflows"][0]["body"][0]["params"], message, model
+
+        source = 'Obtain approval with wording "Ready to inspect".'
+        params, schema, _ = bind(source, "Ready to inspect")
+        self.assertEqual({"message": "Ready to inspect"}, params)
+        phrases = schema["oneOf"][1]["enum"]
+        self.assertIn("Ready to inspect", phrases)
+        self.assertNotIn("meter-82", phrases)
+        params, _, model = bind("Obtain approval.", "Fictional prompt", {"requiresCustomMessage": False})
+        self.assertEqual({}, params)
+        self.assertNotIn("Fictional prompt", str(model.call_args_list[2]))
+        for echo in ("Obtain approval", "Obtain approval."):
+            params, _, _ = bind("Obtain approval.", echo, {"requiresCustomMessage": False})
+            self.assertEqual({}, params)
+        with self.assertRaisesRegex(ValueError, "supplied literal"):
+            bind(source, "Fictional prompt", {"requiresCustomMessage": False})
+        for answer, check in (("meter-82", False), ("ref:unknown", False), ([], False),
+                              ("Fictional prompt", True), ("Fictional prompt", 0)):
+            with self.subTest(value=answer, required=check), self.assertRaises(ValueError):
+                bind("Obtain approval.", answer, {"requiresCustomMessage": check})
+
+    def test_project_optional_scalars_only_when_an_input_or_producer_can_supply_their_type(self):
+        from catalog_author import ControlSelection, instructions
+        from test_catalog_author import inputs
+        for text, context, outputs, required, expected in (
+                ("Read grid-15 from station-A.", {}, {}, [], set()),
+                ("Read grid-15 with a window of 7.", {}, {}, [], {"window"}),
+                ("Read grid-15 with audit true.", {}, {}, [], {"audit"}),
+                ("Read grid-15.", {"limits": {"window": 2, "audit": False}}, {}, [], {"window", "audit"}),
+                ("Read grid-15.", {}, {"reading": "number"}, [], {"window"}),
+                ("Read grid-15.", {}, {}, ["window"], {"window"})):
+            data = inputs()
+            data["input"]["request"].update(userText=text, context=context)
+            data["input"]["moduleBindings"] = [{
+                "uses": "weather.sense", "capabilities": ["SAMPLE"],
+                "inputs": {"resource": "text", "window": "number", "audit": "boolean"},
+                "requiredInputs": required, "outputs": outputs, "requiredOutputs": [],
+                "literalKinds": {"number": ["number"], "boolean": ["boolean"], "text": ["text"]},
+                "requiredSystemConfig": {"weather": []}, "additionalParams": False, "sensitiveInputs": [],
+                "continuity": {"requires": [], "provides": []}}]
+            draft = catalog_draft(StagedDialogue(data))
+            with self.subTest(text=text, context=context, required=required):
+                narrowed = ControlSelection.project(draft, {}, {"controls": []})
+                for field in ("window", "audit"):
+                    self.assertEqual(field in expected, field in narrowed.choices["weather.sense"].fields)
+                    self.assertEqual(field in expected, field + "=" in narrowed.grammar())
+                    self.assertEqual(field in expected, field in instructions(narrowed))
+                    self.assertIn(field, draft.choices["weather.sense"].fields)
+                records = ControlSelection.project(draft, {}, {"controls": [ControlSelection.iteration]})
+                self.assertEqual(draft.choices["weather.sense"].fields, records.choices["weather.sense"].fields)

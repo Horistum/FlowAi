@@ -10,7 +10,7 @@ import json
 import re
 from urllib.parse import urlsplit
 
-from operations_profile import GroundedArguments, clause_literal_schema, record
+from operations_profile import GroundedArguments, clause_literal_schema, literal_value, record
 from source_http import grounded_request_path
 from workflow_iteration import Substitution, records, source_cell, source_declarations
 from operation_graph import Branch, Call, Region, operation_plan
@@ -565,17 +565,19 @@ class WorkflowDraft:
                         if field not in choice.fields:
                             errors.append(f"{name} has no field {field!r}.")
                             continue
+                        reviewing = field not in choice.required and (
+                            optional_literals is not None or (key, field) in (reviewed_literals or {}))
+                        localizable = self.dialogue.capabilities[choice.selector["capability"]].get("localizableParams", ())
                         try:
-                            value = self.value(expr, aliases)
+                            value = self.value(expr, aliases, review_term=(
+                                reviewing and "uses" not in choice.selector and field in localizable))
                         except ValueError:
                             simple_ref = isinstance(expr, ast.Name) or (isinstance(expr, ast.Attribute)
                                                                         and isinstance(expr.value, ast.Name))
-                            reviewing = optional_literals is not None or (key, field) in (reviewed_literals or {})
-                            if not simple_ref or field in choice.required or not reviewing:
+                            if not simple_ref or not reviewing:
                                 raise
                             value = {"from": None}
-                        if ("from" in value and field not in choice.required
-                                and (optional_literals is not None or (key, field) in (reviewed_literals or {}))):
+                        if "from" in value and reviewing:
                             optional_references.add((key, field))
                         if field == "path" and self.source_calls:
                             value = grounded_request_path(self.source_calls, name, actual.get("method"),
@@ -591,9 +593,8 @@ class WorkflowDraft:
                                 {"notificationSubject", "notificationBody"}):
                             value = self.display_interpolation(value)
                         if "term" in value:
-                            entry = self.dialogue.capabilities[choice.selector["capability"]]
                             source = value["term"]
-                            if field not in entry.get("localizableParams", []) or source not in self.terms:
+                            if field not in localizable or source not in self.terms:
                                 raise ValueError("A translated term can only describe a declared semantic operand.")
                             value = {"sourceTerm": source}
                         if "from" not in value:
@@ -829,7 +830,7 @@ class WorkflowDraft:
             return {"words": [{"quote": word} for word in words]}
         return value
 
-    def value(self, expr, aliases):
+    def value(self, expr, aliases, *, review_term=False):
         if self.composed and isinstance(expr, ast.JoinedStr):
             parts, cells = [""], []
             for part in expr.values:
@@ -848,9 +849,13 @@ class WorkflowDraft:
         if self.composed and isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name):
             if self.source_review and expr.func.id == "term" and len(expr.args) == 2 and not expr.keywords:
                 source, state = map(self.text, expr.args)
-                self.dialogue.arguments.resolve({"quote": source})
                 if not re.fullmatch(r"[a-zA-Z]+(?:[ -][a-zA-Z]+){0,4}", state):
                     raise ValueError("A translated expected state requires a short English term.")
+                if review_term and not self.dialogue.arguments.contains_phrase(source):
+                    # An unsupported translation contributes no meaning. The ordinary
+                    # optional literal review must resolve the missing source independently.
+                    return {"quote": literal_value(source)}
+                self.dialogue.arguments.resolve({"quote": source})
                 if source in self.terms and self.terms[source] != state:
                     raise ValueError("Conflicting translations of the same semantic state.")
                 self.terms[source] = state

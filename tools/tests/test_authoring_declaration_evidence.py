@@ -197,3 +197,33 @@ class DeclarationEvidenceTests(TestCase):
         with self.assertRaisesRegex(ValueError, "policy positions"):
             review_control_policy(result, draft, ClauseSelection(draft.dialogue).clauses, Mock(return_value=swapped))
         self.assertEqual(before, result)
+
+    def test_a_failure_condition_is_not_a_second_declaration_but_its_action_can_be(self):
+        for prefix in ("If sensor-41 fails,", "Pokud sensor-41 selže,", "Wenn sensor-41 fehlschlägt,"):
+            for extra in (False, True):
+                action = "probe sensor-41 and " if extra else ""
+                draft = fixture(f"Probe sensor-41 up to 3 attempts 8 seconds apart. "
+                                f"{prefix} {action}deliver to box-9.")
+                code = ("try:\n" + "".join("    " + line for line in loop("sensor-41", copies=2).splitlines(True))
+                        + 'except Failure:\n' + '    PROBE("sensor-41")\n' * extra + '    DELIVER("box-9")')
+                roles = {"c1": "retry_c1", "c2": "failure" if extra else "other"}
+                with self.subTest(prefix=prefix, extra=extra):
+                    plan = reconcile_occurrences(draft.read(code), draft.dialogue, Mock(side_effect=[UNCLEAR, roles]))
+                    calls = [op for op in occurrences(plan["normalizedIntent"]) if op.node["capability"] == "PROBE"]
+                    self.assertEqual(["body"] + ["onFailure"] * extra, [op.scope[-1][1] for op in calls])
+                    with self.assertRaises(ValueError):
+                        reconcile_occurrences(draft.read(code), draft.dialogue,
+                                              Mock(side_effect=[UNCLEAR, dict(roles, c2="other" if extra else "failure")]))
+
+    def test_a_guessed_count_is_checked_even_if_it_equals_the_sketch_size(self):
+        draft = fixture("Probe grid-17 at most 3 times, 8 seconds apart.")
+        plan = draft.read(loop("grid-17", copies=3))
+        placement = {"placement": "independent operations"}
+        for n in ("1", "different or unclear"):
+            model = Mock(side_effect=[placement, {"occurrences": n}, {"c1": "retry_c1"}])
+            result = reconcile_occurrences(plan, draft.dialogue, model)
+            self.assertEqual(1, len(list(occurrences(result["normalizedIntent"]))))
+        for n in ("2", "3", "unknown"):
+            model = Mock(side_effect=[placement, {"occurrences": n}, {"c1": "retry_c1"}])
+            with self.subTest(n=n), self.assertRaisesRegex(ValueError, "independent source"):
+                reconcile_occurrences(plan, draft.dialogue, model)

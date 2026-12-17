@@ -5,9 +5,10 @@
 """Acquire source facts without generating calls, allocating IDs or binding arguments."""
 from dataclasses import dataclass
 import json
+import re
 
 from operations_profile import record
-from source_control_review import failure_marker
+from source_control_review import QUALIFIER, failure_marker, local_handlers
 from source_retry import only_retry_policy
 
 
@@ -25,17 +26,36 @@ class Block:
     disposition: str | None
 
 
+def incomplete_outline(clauses, used):
+    """Do not freeze a short projection over another apparent occurrence of the same command."""
+    def head(text):
+        match = re.match(r"([^\W\d_]+)\s+", text)
+        return match[1].casefold() if match else None
+
+    heads = {head(clauses[key]) for key in used} - {None}
+    for key, text in clauses.items():
+        if key in used or only_retry_policy(text):
+            continue
+        if failure_marker(text) or head(text) in heads and not QUALIFIER.search(text):
+            return True
+    return False
+
+
 def policy_anchors(draft, clauses, names, policies, ask):
     """Project known policy IDs onto clause pairs. No control nodes or arguments are created here."""
     caps = {name: draft.dialogue.capabilities[name]["description"] for name in draft.choices
             if name in draft.dialogue.capabilities}
     actions = [key for key, text in clauses.items() if not only_retry_policy(text)]
     ordinary = [key for key in actions if not failure_marker(clauses[key])]
+    pairs = local_handlers(clauses, policies)
     # A local limit cannot be borrowed by another invocation, even if the two
     # limits are numerically equal. Keep the general outline for shared bodies.
     def options(policy):
         work = [key for key in ordinary if "retry_" + key not in policies or policy == "retry_" + key]
         handlers = [key for key in actions if "retry_" + key not in policies or policy == "retry_" + key]
+        own = policy.removeprefix("retry_")
+        if own in pairs and not only_retry_policy(clauses[own]):
+            work, handlers = [own], [pairs[own]]
         return record({"workClause": {"enum": [*work, "unresolved"]}, "work": {"enum": sorted(names)},
                        "exhaustionClause": {"enum": [*handlers, "unresolved"]},
                        "onExhaustion": {"enum": list(caps)}})
@@ -75,7 +95,8 @@ def policy_anchors(draft, clauses, names, policies, ask):
         observed.update((row["work"], row["onExhaustion"]))
         packets.append({"ordinary": [{"operation": row["work"], "clause": row["workClause"], "policy": key}],
                         "onFailure": [{"operation": row["onExhaustion"], "clause": row["exhaustionClause"]}]})
-    return packets if names.keys() <= observed else None
+    used = {row["clause"] for block in packets for rows in block.values() for row in rows}
+    return packets if names.keys() <= observed and not incomplete_outline(clauses, used) else None
 
 
 def full_outline(draft, clauses, labels, schema, protected, policies, repeated, manual, ask):

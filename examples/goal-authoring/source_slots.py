@@ -8,7 +8,7 @@ from dataclasses import replace
 import json
 import re
 
-from operations_profile import GroundedArguments, record
+from operations_profile import GroundedArguments, literal_value, record
 from source_control_review import walk
 from staged_profile import SlotArguments
 
@@ -341,12 +341,22 @@ def bind_source_slots(draft, layout, clauses, ask, *, known_clauses=None):
                 slot.sources = sources
         if key in result_roles:
             packet = apply_results(slot, key, packet, result_roles[key], dialogue=plan.dialogue, ask=ask)
+        inputs = plan.dialogue.inputs
+        local = GroundedArguments({**inputs, "request": {**inputs["request"], "userText": slot.evidence}})
+        if (key == binder.display_gate and not binder.check_message_required
+                and isinstance(packet, dict) and packet.keys() == {"message"}):
+            message = packet["message"]
+            if (isinstance(message, str) and message.strip() and not local.quoted
+                    and (not plan.dialogue.arguments.contains_phrase(message)
+                         or message.rstrip(".!?").casefold() == slot.evidence.rstrip(".!?").casefold())):
+                # For an open decoder, discard fabricated wording and ask separately
+                # whether wording is required. A sibling's actual wording stays invalid.
+                literal_value(message)
+                packet = {"message": None}
         response = binder.accept(packet)
         # Recheck source ownership independently of grammar enforcement, also
         # when the instruction was too long for a bounded literal enumeration.
         if key in binder.fields:
-            inputs = plan.dialogue.inputs
-            local = GroundedArguments({**inputs, "request": {**inputs["request"], "userText": slot.evidence}})
             for field, value in binder.fields[key].items():
                 if slot.choice.fields[field] != "boolean" and (isinstance(value, str) or
                         isinstance(value, dict) and value.keys() == {"quote"}):

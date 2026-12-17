@@ -5,7 +5,7 @@
 name: Archived goal authoring
 on:
   pull_request:
-    types: [labeled]
+    types: [labeled, synchronize]
 
 permissions:
   contents: read
@@ -14,7 +14,8 @@ permissions:
 jobs:
   archives:
     if: >-
-      github.event.label.name == 'live-authoring' &&
+      (github.event.label.name == 'live-authoring' ||
+       (github.event.action == 'synchronize' && contains(github.event.pull_request.labels.*.name, 'live-authoring'))) &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       !github.event.pull_request.draft &&
       contains(github.event.pull_request.body, 'Replay-Archive:')
@@ -38,8 +39,8 @@ jobs:
               if not match:
                   raise SystemExit("Malformed archive pin")
               pins.append(dict(id=match[1], digest=match[2]))
-          if not 1 <= len(pins) <= 4 or len({p["id"] for p in pins}) != len(pins):
-              raise SystemExit("Supply one to four distinct archive pins")
+          if not 1 <= len(pins) <= 5 or len({p["id"] for p in pins}) != len(pins):
+              raise SystemExit("Supply one to five distinct archive pins")
           with open(os.environ["GITHUB_OUTPUT"], "a") as out:
               print("pins=" + json.dumps(pins), file=out)
           PY

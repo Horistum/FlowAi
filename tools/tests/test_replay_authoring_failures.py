@@ -3,6 +3,8 @@
 # SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
 
 from collections import Counter
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 import subprocess
 import sys
@@ -15,7 +17,7 @@ from zipfile import ZipFile
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from authoring_host.contracts import HostError, canonical, digest, loads
-from replay_authoring_failures import replay
+from replay_authoring_failures import failure_counts, replay
 
 
 class ReplayTests(unittest.TestCase):
@@ -78,17 +80,39 @@ class ReplayTests(unittest.TestCase):
         return SimpleNamespace(returncode=4)
 
     def test_only_failed_trials_are_remeasured_and_a_refusal_still_counts(self):
-        with patch("replay_authoring_failures.subprocess.run", side_effect=self.evaluate):
+        output = StringIO()
+        with patch("replay_authoring_failures.subprocess.run", side_effect=self.evaluate), redirect_stdout(output):
             self.assertEqual(replay(self.args, self.root), {"selected": 2, "passed": 1, "failed": 1})
+        self.assertEqual(loads(output.getvalue()), {"failureCounts": {"refusal-other": 1}})
         self.assertEqual(self.args.config.read_bytes(), canonical(self.config))
+
+    def test_only_fixed_categories_are_emitted_and_repeated_diagnostics_count_once(self):
+        rows = [dict(status="provider-cannot-plan", reason=reason) for reason in (
+            "The generated argument does not reference a supplied literal.",
+            "The number of declarations around a retry needs clarification or correction.",
+            "The generated argument does not reference a supplied literal. PRIVATE",
+            {"unexpected": "PRIVATE"})]
+        rows.extend([dict(status="PRIVATE"), dict(status="compiler-error", reason="PRIVATE"),
+                     dict(status="provider-error", detail="PRIVATE"), dict(status="plan-simulated")])
+        for name, code in (("x-1", "FIDELITY_AMBIGUOUS_OPERATION"), ("y-1", "PRIVATE")):
+            rows.append(dict(id=name, status="properties-failed", unmet=["PRIVATE"]))
+            (self.root / name).mkdir()
+            review = dict(requirements=[dict(code=code, id="PRIVATE")] * 2)
+            (self.root / name / "review.json").write_bytes(canonical(review))
+        self.assertEqual(failure_counts(rows, self.root),
+                         {"refusal-missing-literal": 1, "refusal-operation-count": 1, "refusal-other": 2,
+                          "compiler-error": 1, "provider-error": 1, "other": 1,
+                          "ambiguous-match": 1, "properties-failed": 1})
 
     def test_rejects_changed_provider_input_and_multiple_dispatches(self):
         for mutation in ({"instructions": "changed"}, {"attempts": 2}):
             def evaluate(*args, **kwargs):
                 return self.evaluate(*args, **kwargs, **mutation)
+            output = StringIO()
             with self.subTest(mutation=mutation), patch("replay_authoring_failures.subprocess.run", side_effect=evaluate):
-                with self.assertRaises(HostError):
+                with self.assertRaises(HostError), redirect_stdout(output):
                     replay(self.args, self.root)
+                self.assertEqual(output.getvalue(), "")
 
     def test_tampering_and_native_execution_are_refused_before_dispatch(self):
         with patch("replay_authoring_failures.subprocess.run") as run:
