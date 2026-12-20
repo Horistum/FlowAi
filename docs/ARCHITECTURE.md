@@ -111,6 +111,8 @@ The product CLI composes providers and packaged, hash-checked contracts. Bounded
 
 Product and verification executables have distinct classpaths. The root reference distribution's `flow-core` command includes verification commands; the standalone product distribution excludes the conformance kit. Neither owns native workflow execution.
 
+The build compiles with a JDK 25 Gradle toolchain and configures no toolchain download repository, so JDK 25 must be installed where Gradle detects it; Gradle itself may run on an older supported JDK. On Ubuntu 24.04, including WSL, `sudo apt-get install openjdk-25-jdk-headless` installs it from the `universe` component into `/usr/lib/jvm/java-25-openjdk-amd64`. Installed launchers also need JDK 25. They use `JAVA_HOME`, or `java` on `PATH` when it is unset, and the authoring host passes only `JAVA_HOME` to the compiler it starts.
+
 Use the supported JDK 25 toolchain and existing checks:
 
 ```bash
