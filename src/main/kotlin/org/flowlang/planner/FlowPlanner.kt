@@ -23,6 +23,7 @@ import org.flowlang.core.FlowWorkflowIdentity
 import org.flowlang.effects.CanonicalIntentEffectAuthority
 import org.flowlang.effects.ModuleEffectCanonicalizer
 import org.flowlang.effects.SemanticEffect
+import org.flowlang.intent.IntentTriggerType
 import org.flowlang.intent.StandardCapability
 import org.flowlang.lowering.IntentLoweringAuthority
 import org.flowlang.modules.ContinuityChannel
@@ -132,7 +133,7 @@ class FlowPlanner(registry: ModuleCatalog) {
             dependencies = (collectDependencies(allNodes) + ctx.mergeDependencyNodeIds()).distinct(),
             requiredCapabilities = (
     collectRequiredCapabilities(allNodes) +
-        document.flow.triggers.flatMap { it.requiredCapabilities() } +
+        document.flow.triggers.flatMap { it.requiredTriggerCapabilities() } +
         PlanningControlAuthority.requiredEnforcementCapabilities(controlAssessment)
 ).distinct(),
             sourceIntent = document.metadata.sourceIntent,
@@ -165,16 +166,8 @@ class FlowPlanner(registry: ModuleCatalog) {
         schedule = schedule?.let { PlanSchedule(it.kind, it.expression, it.timezone) },
         event = event,
         params = params.mapValues { (_, value) -> RuntimeParamRenderer.render(value, emptySet()) },
-        requiredCapabilities = requiredCapabilities()
+        requiredCapabilities = requiredTriggerCapabilities()
     )
-
-    private fun TriggerNode.requiredCapabilities(): List<String> = when (triggerType) {
-        "SCHEDULE" -> listOf("trigger.schedule.${schedule?.kind?.lowercase() ?: "unknown"}")
-        "EVENT" -> listOf("trigger.event")
-        "WEBHOOK" -> listOf("trigger.webhook")
-        "MANUAL" -> listOf("trigger.manual")
-        else -> listOf("trigger.unknown")
-    }
 
     private fun InputNode.toPlanInput(): PlanInput {
         val choices = valueType.values.map { (it as StringLiteralNode).value }
@@ -846,4 +839,26 @@ private fun ContinuityKind.toPlanKind(): PlanDependencyKind = when (this) {
     ContinuityKind.VALUE -> PlanDependencyKind.VALUE
     ContinuityKind.WORKSPACE -> PlanDependencyKind.WORKSPACE
     ContinuityKind.STATE -> PlanDependencyKind.STATE
+}
+
+/**
+ * Target capabilities required by one lowered trigger, shared by single-workflow plans and
+ * multi-workflow programs. The mapping is exhaustive over [IntentTriggerType]: an unknown
+ * trigger type or a schedule trigger without its schedule is rejected here instead of becoming
+ * an unresolvable "trigger.unknown" capability that only fails later during target selection.
+ */
+internal fun TriggerNode.requiredTriggerCapabilities(): List<String> {
+    val type = requireNotNull(IntentTriggerType.entries.firstOrNull { it.name == triggerType }) {
+        "Trigger '$id' has unsupported type '$triggerType'."
+    }
+    return listOf(
+        when (type) {
+            IntentTriggerType.MANUAL -> "trigger.manual"
+            IntentTriggerType.SCHEDULE -> "trigger.schedule." + requireNotNull(schedule) {
+                "Schedule trigger '$id' does not declare its schedule."
+            }.kind.lowercase()
+            IntentTriggerType.EVENT -> "trigger.event"
+            IntentTriggerType.WEBHOOK -> "trigger.webhook"
+        }
+    )
 }
