@@ -9,11 +9,13 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import org.flowlang.ast.*
 import org.flowlang.intent.*
 import org.flowlang.lowering.IntentExpressionParser
 import org.flowlang.modules.*
+import org.flowlang.planner.requiredTriggerCapabilities
 import org.flowlang.safety.*
 
 /** Real compilation, validation and graph authorization with no frontend or descriptor files. */
@@ -157,6 +159,39 @@ class CompilerStandaloneSemanticsTests {
         }).compile(request))
         assertEquals(CompilationStage.INTENT_LOWERING, rejected.rejection.stage)
         assertTrue(rejected.rejection.diagnostics.any { "Malformed expression" in it.message })
+    }
+
+    @Test fun compilerDefectsPropagateInsteadOfBecomingInputRejections() {
+        val intent = IntentDocument(name = "standalone",
+            inputs = listOf(IntentInput(name = "note", default = IntentExpression("approval-message"))),
+            workflows = listOf(IntentWorkflow(
+            name = "main", kind = IntentWorkflowKind.RUNBOOK,
+            steps = listOf(IntentStep(id = "approve", capability = StandardCapability.APPROVE,
+                params = mapOf("message" to IntentString("Review"))))
+        )))
+        val request = IntentCompilationInput(
+            CompilationSource.fromBytes(CompilationFrontend.INTENT_YAML, "standalone:intent", byteArrayOf(4)), intent)
+        val defect = UnsupportedOperationException("Expression port defect")
+        val thrown = assertFailsWith<UnsupportedOperationException> {
+            compiler(IntentExpressionParser { throw defect }).compile(request)
+        }
+        assertSame(defect, thrown)
+    }
+
+    @Test fun triggerCapabilitiesAreExhaustiveAndRejectUnknownOrIncompleteTriggers() {
+        assertEquals(listOf("trigger.manual"), TriggerNode(id = "manual", triggerType = "MANUAL").requiredTriggerCapabilities())
+        assertEquals(listOf("trigger.event"), TriggerNode(id = "push", triggerType = "EVENT", event = "push").requiredTriggerCapabilities())
+        assertEquals(listOf("trigger.webhook"), TriggerNode(id = "hook", triggerType = "WEBHOOK").requiredTriggerCapabilities())
+        assertEquals(listOf("trigger.schedule.interval"), TriggerNode(id = "often", triggerType = "SCHEDULE",
+            schedule = ScheduleNode(kind = "INTERVAL", expression = "PT15M")).requiredTriggerCapabilities())
+        assertFailsWith<IllegalArgumentException> { TriggerNode(id = "poll", triggerType = "POLL").requiredTriggerCapabilities() }
+        assertFailsWith<IllegalArgumentException> { TriggerNode(id = "nightly", triggerType = "SCHEDULE").requiredTriggerCapabilities() }
+
+        val document = approval("Review")
+        val unknown = document.copy(flow = document.flow.copy(triggers = listOf(TriggerNode(id = "poll", triggerType = "POLL"))))
+        val rejected = assertIs<CompilationResult.Rejected>(compiler().compile(input(unknown)))
+        assertEquals(CompilationStage.PLANNING, rejected.rejection.stage)
+        assertTrue(rejected.rejection.diagnostics.any { "unsupported type 'POLL'" in it.message })
     }
 
     private fun catalogDocument() = FlowDocument(

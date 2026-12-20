@@ -31,6 +31,7 @@ import org.flowlang.planner.PlanSchedule
 import org.flowlang.planner.PlanTrigger
 import org.flowlang.planner.RuntimeParamRenderer
 import org.flowlang.planner.WorkflowPlanningResult
+import org.flowlang.planner.requiredTriggerCapabilities
 import org.flowlang.lowering.IntentLoweringAuthority
 import org.flowlang.validator.validationReport
 import org.flowlang.validator.FlowValidator
@@ -198,6 +199,7 @@ class FlowCompilationService(
             }
             intentPlanner.planProgram(requireNotNull(intentEvaluation.accepted))
         } catch (failure: Exception) {
+            if (!failure.isStageRejection()) throw failure
             return CompilationResult.Rejected(
                 rejection(
                     source = source,
@@ -278,6 +280,7 @@ class FlowCompilationService(
                     continuityBudget = availabilityBudget
                 )
             } catch (failure: Exception) {
+                if (!failure.isStageRejection()) throw failure
                 return CompilationResult.Rejected(
                     rejection(
                         source = source,
@@ -316,13 +319,7 @@ class FlowCompilationService(
                     schedule = trigger.schedule?.let { PlanSchedule(it.kind, it.expression, it.timezone) },
                     event = trigger.event,
                     params = trigger.params.mapValues { (_, value) -> RuntimeParamRenderer.render(value, emptySet()) },
-                    requiredCapabilities = when (trigger.triggerType) {
-                        "SCHEDULE" -> listOf("trigger.schedule.${trigger.schedule?.kind?.lowercase() ?: "unknown"}")
-                        "EVENT" -> listOf("trigger.event")
-                        "WEBHOOK" -> listOf("trigger.webhook")
-                        "MANUAL" -> listOf("trigger.manual")
-                        else -> listOf("trigger.unknown")
-                    }
+                    requiredCapabilities = trigger.requiredTriggerCapabilities()
                 )
             }
             val loweringReport = if (drafts.size == 1) {
@@ -358,6 +355,7 @@ class FlowCompilationService(
                 )
             )
         } catch (failure: Exception) {
+            if (!failure.isStageRejection()) throw failure
             CompilationResult.Rejected(
                 rejection(
                     source = source,
@@ -375,6 +373,15 @@ class FlowCompilationService(
             )
         }
     }
+
+    /**
+     * Stages reject input through require/check: IllegalArgumentException, IllegalStateException
+     * and their typed subclasses such as FlowAvailabilityLimitException. Any other exception is a
+     * compiler defect, not a property of the input. It propagates instead of being reported as a
+     * rejected compilation, so the CLI classifies it as INTERNAL_ERROR with its cause type.
+     */
+    private fun Exception.isStageRejection(): Boolean =
+        this is IllegalArgumentException || this is IllegalStateException
 
     private fun ensureErrorDiagnostic(
         diagnostics: List<CompilationDiagnostic>,
@@ -425,6 +432,7 @@ class FlowCompilationService(
         val planning = try {
             flowPlanner.planWithProvenance(ast, availability, approvalGates = approvalGates)
         } catch (failure: Exception) {
+            if (!failure.isStageRejection()) throw failure
             return CompilationResult.Rejected(
                 rejection(
                     source = source,
@@ -454,6 +462,7 @@ class FlowCompilationService(
                 )
             )
         } catch (failure: Exception) {
+            if (!failure.isStageRejection()) throw failure
             CompilationResult.Rejected(
                 rejection(
                     source = source,
