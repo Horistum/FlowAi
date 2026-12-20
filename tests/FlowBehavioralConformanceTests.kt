@@ -24,6 +24,7 @@ import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
+import generate
 
 /**
  * Behavioral conformance for the generators, via reference semantics.

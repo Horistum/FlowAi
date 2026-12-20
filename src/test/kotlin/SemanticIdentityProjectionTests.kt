@@ -17,6 +17,7 @@ import org.flowlang.projection.*
 import org.flowlang.frontend.FrontendCompilerComposition
 import org.flowlang.modules.ModuleRegistry
 import org.flowlang.intent.IntentYamlLoader
+import generate
 
 class SemanticIdentityProjectionTests {
     private val targets = TargetRegistryYamlLoader.loadDirectory(File("targets"))

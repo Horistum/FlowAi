@@ -23,6 +23,7 @@ import org.flowlang.capabilities.TargetExpressionSupportDeclaration
 import org.flowlang.planner.ConditionNode
 import org.flowlang.planner.ExecutionPlan
 import org.flowlang.planner.TaskNode
+import testTargetCapability
 
 class FlowTargetExpressionEvidenceTests {
     private val targets = TargetRegistryYamlLoader.loadDirectory(File("targets"))

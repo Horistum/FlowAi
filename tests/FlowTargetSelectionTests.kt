@@ -21,6 +21,8 @@ import org.flowlang.modules.ModuleRegistry
 import org.flowlang.planner.ExecutionPlan
 import org.flowlang.planner.FlowPlanner
 import java.io.File
+import testMaterializationRequest
+import testDiagnosticMaterializationRequest
 
 class FlowTargetSelectionTests {
     private val registry = ModuleRegistry.fromDirectory(File("modules"), includeDefaults = true)

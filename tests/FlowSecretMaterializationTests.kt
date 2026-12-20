@@ -19,6 +19,8 @@ import org.flowlang.targets.builtin.TektonManifestRenderer
 import org.flowlang.modules.ModuleRegistry
 import org.flowlang.parser.FlowParser
 import org.flowlang.planner.FlowPlanner
+import testTargetCapability
+import generate
 
 /**
  * Regression guard for opaque-value projection requirements.

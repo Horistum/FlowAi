@@ -34,6 +34,8 @@ import org.flowlang.planner.FlowPlanner
 import org.flowlang.targets.builtin.BuiltInTargetProjections
 import org.flowlang.targets.builtin.GitHubActionsWorkspaceContinuityPlanner
 import org.flowlang.validator.FlowValidator
+import testMaterializationRequest
+import effectiveTargets
 
 class FlowFirstExecutableReferenceScenarioTests {
     private val intentFile = File("examples/intent/checkout-build-image.intent.yaml")

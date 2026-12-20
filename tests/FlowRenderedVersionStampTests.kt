@@ -22,6 +22,8 @@ import org.flowlang.planner.FlowPlanner
 import org.flowlang.standard.FlowStandardVersions
 import kotlin.test.Test
 import kotlin.test.assertTrue
+import testTargetCapability
+import generate
 
 /**
  * Unit-level guard for the snapshot version drift that broke rc1.8.3 conformance

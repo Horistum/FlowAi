@@ -25,6 +25,7 @@ import org.flowlang.modules.ModuleRegistry
 import org.flowlang.planner.ExecutionPlan
 import org.flowlang.planner.TaskNode
 import org.flowlang.standard.FlowStandardVersions
+import testMaterializationRequest
 
 class FlowReferenceSnapshotHonestyResetTests {
     private val targets = TargetRegistryYamlLoader.loadDirectory(File("targets"))
