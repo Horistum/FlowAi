@@ -15,10 +15,17 @@ extra["cliMainClass"] = "org.flowlang.cli.honest.HonestFlowCliKt"
 extra["cliRunTaskName"] = "runProduct"
 apply(from = rootProject.file("gradle/cli-application.gradle.kts"))
 dependencies {
+    api(project(":flow-compiler"))
+    api(project(":flow-frontends"))
+    api(project(":flow-adapter-runtime"))
+    api(project(":flow-adapter-evidence"))
     api(project(":flow-standard-artifacts"))
-    api(project(":flow-reference-distribution"))
+    implementation(project(":flow-module-contracts"))
+    implementation(project(":flow-adapter-contracts"))
+    implementation(project(":flow-reference-distribution"))
     implementation("com.fasterxml.jackson.module:jackson-module-kotlin:2.17.2")
     testImplementation(kotlin("test"))
+    testImplementation(project(":flow-adapter-jenkins"))
 }
 
 tasks.test { workingDir(rootProject.projectDir) }

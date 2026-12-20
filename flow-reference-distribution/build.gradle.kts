@@ -14,12 +14,16 @@ extra["allowedProductionLibraries"] = listOf("com.fasterxml.jackson.core:jackson
 apply(from = rootProject.file("gradle/production-module.gradle.kts"))
 
 dependencies {
-    api(project(":flow-standard-artifacts"))
+    api(project(":flow-module-contracts"))
+    api(project(":flow-compiler"))
+    api(project(":flow-adapter-contracts"))
     api(project(":flow-adapter-runtime"))
     api(project(":flow-adapter-evidence"))
-    api(project(":flow-adapter-jenkins"))
-    api(project(":flow-adapter-github-actions"))
-    api(project(":flow-adapter-tekton"))
+    api(project(":flow-standard-artifacts"))
+    implementation(project(":flow-frontends"))
+    implementation(project(":flow-adapter-jenkins"))
+    implementation(project(":flow-adapter-github-actions"))
+    implementation(project(":flow-adapter-tekton"))
     testImplementation(kotlin("test"))
 }
 
