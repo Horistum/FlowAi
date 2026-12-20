@@ -5,6 +5,7 @@
 """Independent test collector for committed SQLite copies. Opens the provider read-only."""
 import argparse
 import base64
+from contextlib import closing
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -20,7 +21,7 @@ def encoded(document):
 
 
 def bundle(request, database, key):
-    with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True) as db:
+    with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db, db:
         # One read transaction correlates the audited commit with the observed
         # destination. A similarly named resource or another receipt is insufficient.
         db.execute("BEGIN")

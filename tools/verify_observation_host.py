@@ -6,6 +6,7 @@
 """Fresh observer processes capture real local work and reconcile without executing it twice."""
 import argparse
 import base64
+from contextlib import closing
 import json
 import os
 from pathlib import Path
@@ -178,7 +179,7 @@ def verify(root, cli):
                 rows.append(dict(case=case, variant="reported-failed-state", state=failed["state"]))
 
                 damaged = folder / "damaged"; shutil.copytree(journal, damaged)
-                with sqlite3.connect(damaged / "journal.sqlite3") as connection:
+                with closing(sqlite3.connect(damaged / "journal.sqlite3")) as connection, connection:
                     connection.execute("UPDATE events SET capture=? WHERE sequence=2", (b"changed-capture",))
                 export("altered-journal", 2, directory=damaged)
                 rows.append(dict(case=case, variant="altered-journal", state="REJECTED"))

@@ -6,6 +6,7 @@
 """Installed precondition assessment against independent local JSON/SQLite state."""
 import argparse
 import base64
+from contextlib import closing
 import copy
 import hashlib
 import json
@@ -40,7 +41,7 @@ class LocalState:
 
     def write(self, records):
         if self.domain == "data-copy":
-            with sqlite3.connect(self.path) as db:
+            with closing(sqlite3.connect(self.path)) as db, db:
                 db.execute("CREATE TABLE IF NOT EXISTS resources (scope TEXT, type TEXT, key TEXT, instance TEXT, owner TEXT, writable INTEGER, version INTEGER)")
                 db.execute("DELETE FROM resources")
                 for r in records:
@@ -52,7 +53,7 @@ class LocalState:
 
     def capture(self, address):
         if self.domain == "data-copy":
-            with sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True) as db:
+            with closing(sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True)) as db, db:
                 rows = db.execute("SELECT scope, type, key, instance, owner, writable, version FROM resources WHERE scope=? AND type=? AND key=?",
                                   (address["scope"], address["type"], address["key"])).fetchall()
             require(len(rows) == 1, "Provider resource is not unique")

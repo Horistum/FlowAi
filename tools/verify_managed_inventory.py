@@ -6,6 +6,7 @@
 """Signed inventory collection and installed-compiler proof; no live model or cloud."""
 import argparse
 import base64
+from contextlib import closing
 import copy
 from datetime import timedelta
 import json
@@ -47,7 +48,7 @@ def verify(root, cli):
                 requirements=dict(formatVersion=2,request=request,origin='REVIEWER_AUTHORED',confirmation='CONFIRMED',reviewerId='independent-reviewer',
                     requirements=[dict(id='no-build',sourceQuote='Do not build',check=dict(kind='forbid-capability',capability='BUILD'))])
                 database=case/'source.sqlite'
-                with sqlite3.connect(database) as connection:
+                with closing(sqlite3.connect(database)) as connection, connection:
                     connection.execute('CREATE TABLE metadata(system, scope, revision)')
                     connection.execute('INSERT INTO metadata VALUES (?,?,?)',(trust['system'],trust['scope'],'source-revision-'+secrets.token_hex(4)))
                     connection.execute('CREATE TABLE documents(path, content)')
