@@ -184,6 +184,24 @@ class AuthorizedTaskIndex internal constructor(authorization: CompilationAuthori
     }
 }
 
+/**
+ * Marks factories that authorize a caller-assembled [ExecutionPlan] instead of a compiled source
+ * (origin [CompilationAuthorizationOrigin.COMPATIBILITY_PLAN]). No Flow, Intent or AI-proposal
+ * validation, environment safety decision or availability analysis ran on such a plan, yet its
+ * binding records flowValid and graphValid. Materialization still applies its planning-evidence,
+ * control, continuity, topology and capability gates. Product frontends must materialize a
+ * CompilationUnit; inventoried conformance code and test fixtures opt in explicitly until AR-07
+ * removes this ingress.
+ */
+@RequiresOptIn(
+    message = "Compatibility-plan authorization skips source compilation and requires an explicit opt-in. " +
+        "Product code must materialize a CompilationUnit instead.",
+    level = RequiresOptIn.Level.ERROR
+)
+@Retention(AnnotationRetention.BINARY)
+@Target(AnnotationTarget.CLASS, AnnotationTarget.FUNCTION, AnnotationTarget.CONSTRUCTOR, AnnotationTarget.PROPERTY)
+annotation class CompatibilityPlanIngress
+
 object CanonicalExecutionGraphGate {
     @JvmSynthetic
     internal fun authorizeCompilation(
@@ -319,6 +337,7 @@ object CanonicalExecutionGraphGate {
      * planning-evidence validator has inspected it; this gate is evaluated only
      * after that boundary or when graph evidence is explicitly requested.
      */
+    @CompatibilityPlanIngress
     fun authorizeCompatibilityPlan(
         plannerPlan: ExecutionPlan,
         evidenceId: String
@@ -327,6 +346,7 @@ object CanonicalExecutionGraphGate {
     )
 
     /** Untrusted compatibility input is validated; it can never claim source or proposal evidence. */
+    @CompatibilityPlanIngress
     fun authorizeCompatibilityPlan(
         plannerPlan: ExecutionPlan,
         evidenceId: String,

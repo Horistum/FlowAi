@@ -5,6 +5,7 @@
 package org.flowlang.materialization
 
 import org.flowlang.capabilities.TargetCapability
+import org.flowlang.compiler.CompatibilityPlanIngress
 import org.flowlang.planner.ExecutionPlan
 import org.flowlang.planner.PlannedWorkflowFailurePolicy
 
@@ -18,6 +19,7 @@ import org.flowlang.planner.PlannedWorkflowFailurePolicy
  */
 @Deprecated("Evidence-only compatibility boundary; migrate to CompilationUnit before AR-07")
 object CompatibilityMaterializationBoundary {
+    @CompatibilityPlanIngress
     fun executionRequest(
         plan: ExecutionPlan,
         selection: ExplicitTargetSelection,
@@ -28,6 +30,7 @@ object CompatibilityMaterializationBoundary {
         plan, selection, strict, evidenceId, failurePolicy
     )
 
+    @CompatibilityPlanIngress
     fun diagnosticRequest(
         plan: ExecutionPlan,
         selection: ExplicitTargetSelection,

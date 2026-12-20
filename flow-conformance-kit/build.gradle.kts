@@ -34,6 +34,8 @@ kotlin.sourceSets.test {
     kotlin.srcDirs(rootProject.file("src/test/kotlin"), rootProject.file("tests"))
 }
 sourceSets.test { resources.srcDir(rootProject.file("src/test/resources")) }
+// The verification kit and its tests are the inventoried users of compatibility-plan authorization.
+kotlin.compilerOptions.optIn.add("org.flowlang.compiler.CompatibilityPlanIngress")
 sourceSets.main {
     resources.setSrcDirs(listOf(rootProject.file("src/main/resources")))
     resources.exclude("standard/compatibility/capability-aliases.yaml")

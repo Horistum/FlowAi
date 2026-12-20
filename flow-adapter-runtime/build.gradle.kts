@@ -21,3 +21,10 @@ dependencies {
 }
 
 tasks.test { workingDir(rootProject.projectDir) }
+
+// Tests and fixtures build compatibility requests directly; production sources must not opt in.
+listOf("compileTestKotlin", "compileTestFixturesKotlin").forEach { name ->
+    tasks.named<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>(name) {
+        compilerOptions.optIn.add("org.flowlang.compiler.CompatibilityPlanIngress")
+    }
+}
