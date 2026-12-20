@@ -16,3 +16,8 @@ dependencies {
     api(project(":flow-module-contracts"))
     testImplementation(kotlin("test"))
 }
+
+// Tests exercise compatibility-plan authorization directly; production sources must not opt in.
+tasks.named<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>("compileTestKotlin") {
+    compilerOptions.optIn.add("org.flowlang.compiler.CompatibilityPlanIngress")
+}

@@ -64,6 +64,18 @@ class ProductCliBoundaryTests {
             "val forbidden = org.flowlang.release.StandardReleaseAssemblyAuthority()", "release")
     }
 
+    @Test fun productConsumersCannotEvaluateAnUncompiledPlanWithoutOptIn() {
+        val bypass = """
+            import org.flowlang.cli.honest.CliTargetEvidenceAuthority
+            import org.flowlang.materialization.ExplicitTargetSelection
+            import org.flowlang.planner.ExecutionPlan
+            fun bypass(authority: CliTargetEvidenceAuthority, plan: ExecutionPlan, selection: ExplicitTargetSelection) =
+                authority.evaluate(plan, selection, strict = false, renderRequested = true)
+        """.trimIndent()
+        ExternalCompilerProbe.rejects(bypass, "opt-in")
+        ExternalCompilerProbe.accepts(bypass.replace("fun bypass", "@OptIn(org.flowlang.compiler.CompatibilityPlanIngress::class)\nfun bypass"))
+    }
+
     @Test fun externalCommandsCannotAccessTheInternalCollector() {
         ExternalCompilerProbe.rejects("""
             package org.flowlang.cli.honest

@@ -37,6 +37,7 @@ import org.flowlang.capabilities.TargetDecisionTraceReport
 import org.flowlang.capabilities.TargetSelectionAnalyzer
 import org.flowlang.capabilities.TargetSelectionReport
 import org.flowlang.compiler.CompilationAuthorization
+import org.flowlang.compiler.CompatibilityPlanIngress
 import org.flowlang.compiler.CompilationUnit
 import org.flowlang.generators.manifest.TargetCompatibilityReadinessAnalyzer
 import org.flowlang.generators.manifest.TargetManifest
@@ -141,6 +142,7 @@ class CliTargetEvidenceAuthority(
         )
     }
 
+    @CompatibilityPlanIngress
     fun evaluate(
         plan: ExecutionPlan,
         explicitSelection: ExplicitTargetSelection,

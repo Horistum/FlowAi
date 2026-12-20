@@ -60,6 +60,17 @@ class CompilerBoundaryTests {
         kotlin.test.assertTrue(factories.isNotEmpty() && factories.all { it.isSynthetic })
     }
 
+    @Test fun compatibilityPlanAuthorizationRequiresAnExplicitOptIn() {
+        val bypass = """
+            package independent.consumer
+            import org.flowlang.compiler.CanonicalExecutionGraphGate
+            import org.flowlang.planner.ExecutionPlan
+            fun bypass(plan: ExecutionPlan) = CanonicalExecutionGraphGate.authorizeCompatibilityPlan(plan, "independent")
+        """.trimIndent()
+        ExternalCompilerProbe.rejects(bypass, "opt-in")
+        ExternalCompilerProbe.accepts(bypass.replace("fun bypass", "@OptIn(org.flowlang.compiler.CompatibilityPlanIngress::class)\nfun bypass"))
+    }
+
     @Test fun guardedTaskViewsCannotBeCopiedIntoForgedViews() {
         ExternalCompilerProbe.rejects("""
             package org.flowlang.compiler
