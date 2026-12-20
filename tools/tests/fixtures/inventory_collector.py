@@ -4,6 +4,7 @@
 
 """Independent read-only SQLite inventory source for process integration tests."""
 import argparse
+from contextlib import closing
 import hashlib
 import json
 from pathlib import Path
@@ -18,7 +19,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     request = json.load(sys.stdin)
     encoded = (json.dumps(request, sort_keys=True, separators=(",", ":"), ensure_ascii=False) + "\n").encode()
-    with sqlite3.connect(Path(args.database).resolve().as_uri() + "?mode=ro", uri=True) as connection:
+    with closing(sqlite3.connect(Path(args.database).resolve().as_uri() + "?mode=ro", uri=True)) as connection, connection:
         system, scope, revision = connection.execute("SELECT system, scope, revision FROM metadata").fetchone()
         files = [dict(path=path, text=text) for path, text in connection.execute("SELECT path, content FROM documents ORDER BY path")]
     response = dict(formatVersion=1, captureRequestSha256=hashlib.sha256(encoded).hexdigest(),

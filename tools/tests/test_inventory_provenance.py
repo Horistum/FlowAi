@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
 
 import base64
+from contextlib import closing
 import copy
 from datetime import timedelta
 import json
@@ -32,7 +33,7 @@ def source(root, request, documents=None):
     public = subprocess.check_output(['openssl','pkey','-in',str(key),'-pubout','-outform','DER'])
     trust = dict(issuerId='test-collector',keyId='test-key',publicKey=base64.b64encode(public).decode(),system='local-inventory',scope='development')
     db = root / 'source.sqlite'
-    with sqlite3.connect(db) as connection:
+    with closing(sqlite3.connect(db)) as connection, connection:
         connection.execute('CREATE TABLE metadata(system, scope, revision)')
         connection.execute('INSERT INTO metadata VALUES (?,?,?)',('local-inventory','development','revision-1'))
         connection.execute('CREATE TABLE documents(path, content)')
@@ -71,7 +72,7 @@ class InventoryProvenanceTests(unittest.TestCase):
         self.assertEqual(before,self.db.read_bytes())
 
     def test_actual_source_update_needs_a_new_collection_not_a_relabelled_old_export(self):
-        with sqlite3.connect(self.db) as connection:
+        with closing(sqlite3.connect(self.db)) as connection, connection:
             connection.execute('UPDATE documents SET content=? WHERE path=?',('{"owner":"replacement"}','nested/state.json'))
         later = collection.collect(collection.prepare(self.request,'local-inventory','development'),self.collector,self.trust,
                                    self.key,self.root/'later')
@@ -221,7 +222,7 @@ class InventoryProvenanceTests(unittest.TestCase):
 
     def test_returned_credentials_never_reach_published_or_retained_response(self):
         secret='inventory-test-token-sensitive'
-        with sqlite3.connect(self.db) as connection:connection.execute('UPDATE documents SET content=?',(secret,))
+        with closing(sqlite3.connect(self.db)) as connection, connection:connection.execute('UPDATE documents SET content=?',(secret,))
         config=copy.deepcopy(self.collector);config['credentialEnv']=['INVENTORY_API_TOKEN']
         with patch.dict(os.environ,{'INVENTORY_API_TOKEN':secret}),self.assertRaises(HostError):
             collection.collect(self.capture,config,self.trust,self.key,self.root/'secret')
@@ -236,7 +237,7 @@ class InventoryProvenanceTests(unittest.TestCase):
 
     def test_collector_cannot_publish_traversal_paths_or_duplicate_files(self):
         for name, rows in (('traversal',[('../escape','bad')]),('duplicate',[('same.json','one'),('same.json','two')])):
-            with sqlite3.connect(self.db) as connection:
+            with closing(sqlite3.connect(self.db)) as connection, connection:
                 connection.execute('DELETE FROM documents')
                 connection.executemany('INSERT INTO documents VALUES (?,?)',rows)
             with self.assertRaises(HostError):collection.collect(self.capture,self.collector,self.trust,self.key,self.root/name)

@@ -6,6 +6,7 @@
 """Actual local creations and read retries prove invocation-specific resource output lineage."""
 import argparse
 import base64
+from contextlib import closing
 import hashlib
 import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -71,7 +72,7 @@ class LocalResource:
             self.thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
             self.thread.start()
         elif self.domain == "database":
-            with sqlite3.connect(self.identity["key"]) as connection:
+            with closing(sqlite3.connect(self.identity["key"])) as connection, connection:
                 connection.execute("CREATE TABLE records (payload TEXT NOT NULL)")
                 connection.execute("INSERT INTO records VALUES ('independent-baseline')")
         else:
@@ -100,7 +101,7 @@ class LocalResource:
                     # External fixture contention causes a real SQLite read failure; data does not change.
                     lock = sqlite3.connect(handle["key"])
                     lock.execute("BEGIN EXCLUSIVE")
-                with sqlite3.connect(Path(handle["key"]).as_uri() + "?mode=ro", uri=True, timeout=0) as connection:
+                with closing(sqlite3.connect(Path(handle["key"]).as_uri() + "?mode=ro", uri=True, timeout=0)) as connection, connection:
                     ready = connection.execute("SELECT payload FROM records").fetchall() == [("independent-baseline",)]
             finally:
                 if lock:

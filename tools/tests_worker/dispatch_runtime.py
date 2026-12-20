@@ -9,6 +9,7 @@ IMMEDIATE transaction from actual observation to conditional commit. Production
 host code contains none of this operation, database, approval or locking logic.
 """
 import argparse
+from contextlib import closing
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -45,7 +46,7 @@ def instant(value):
 
 
 def contender(database):
-    with sqlite3.connect(database, timeout=0.2) as db:
+    with closing(sqlite3.connect(database, timeout=0.2)) as db, db:
         try:
             db.execute("UPDATE datasets SET owner='concurrent-owner' WHERE name='isolated-copy'")
         except sqlite3.OperationalError as error:
@@ -69,7 +70,7 @@ def main():
         counter.write("invoked\n")
     request = receive()
     reply = dict(formatVersion=1, dispatchId=request["dispatchId"], requestSha256=sha(request))
-    with sqlite3.connect(args.database, timeout=2) as db:
+    with closing(sqlite3.connect(args.database, timeout=2)) as db, db:
         try:
             db.execute("BEGIN IMMEDIATE")
         except sqlite3.OperationalError as error:

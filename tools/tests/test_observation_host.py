@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
 
 import base64
+from contextlib import closing
 import copy
 import json
 import os
@@ -269,7 +270,7 @@ class ObservationHostTests(unittest.TestCase):
         for sql in ["UPDATE events SET capture=x'00' WHERE sequence=2", "DELETE FROM events WHERE sequence=1",
                     "UPDATE metadata SET value=x'7b20207d' WHERE name='source'"]:
             (self.directory / "journal.sqlite3").write_bytes(original)
-            with sqlite3.connect(self.directory / "journal.sqlite3") as db:
+            with closing(sqlite3.connect(self.directory / "journal.sqlite3")) as db, db:
                 db.execute(sql)
             with self.assertRaises(HostError):
                 journal.snapshot(self.directory, self.tip)

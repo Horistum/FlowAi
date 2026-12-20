@@ -5,6 +5,7 @@
 
 """Actual post-planning allocation and provider instance capture through retained observers."""
 import argparse
+from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import sqlite3
@@ -53,7 +54,7 @@ class AllocatedResource:
             import os
             fd, key = tempfile.mkstemp(prefix="allocated-", suffix=".sqlite3", dir=self.root)
             os.close(fd)
-            with sqlite3.connect(key) as connection:
+            with closing(sqlite3.connect(key)) as connection, connection:
                 connection.execute("CREATE TABLE instance (id TEXT PRIMARY KEY, owner TEXT NOT NULL)")
                 connection.execute("INSERT INTO instance VALUES (?, 'fixture-tenant')", (instance,))
                 connection.execute("CREATE TRIGGER immutable_update BEFORE UPDATE ON instance BEGIN SELECT RAISE(ABORT, 'immutable instance'); END")
@@ -70,7 +71,7 @@ class AllocatedResource:
             with urllib.request.urlopen(handle["key"] + ("/ready" if ready else "/identity"), timeout=3) as response:
                 value = loads(response.read())
         else:
-            with sqlite3.connect(Path(handle["key"]).as_uri() + "?mode=ro", uri=True, timeout=0) as connection:
+            with closing(sqlite3.connect(Path(handle["key"]).as_uri() + "?mode=ro", uri=True, timeout=0)) as connection, connection:
                 rows = connection.execute("SELECT id, owner FROM instance").fetchall()
                 require(len(rows) == 1, "Provider has no unique stable instance")
                 value = dict(instanceId=rows[0][0], owner=rows[0][1], ready=connection.execute("SELECT payload FROM records").fetchall() == [("independent-baseline",)])
@@ -145,7 +146,7 @@ def falsify(root, cli, folder, local, key, frozen_requirements):
         # Replace the actual database at the same address with a different native instance record.
         address = Path(local.identity["key"])
         address.rename(address.with_suffix(".original"))
-        with sqlite3.connect(address) as connection:
+        with closing(sqlite3.connect(address)) as connection, connection:
             connection.execute("CREATE TABLE instance (id TEXT PRIMARY KEY, owner TEXT NOT NULL)")
             connection.execute("INSERT INTO instance VALUES (?, 'fixture-tenant')", (str(uuid.uuid4()),))
             connection.execute("CREATE TABLE records (payload TEXT NOT NULL)")
