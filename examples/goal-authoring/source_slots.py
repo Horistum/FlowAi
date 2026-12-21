@@ -10,6 +10,7 @@ import re
 
 from operations_profile import GroundedArguments, literal_value, record
 from source_control_review import walk
+from source_identity import standalone
 from staged_profile import ClauseSelection, SlotArguments
 
 
@@ -23,7 +24,7 @@ RESULT_MENTION = re.compile(
     r"erzeugt\w*|zurückgegeben\w*|devuelt[oa]s?|generad[oa]s?)\b", re.I)
 
 
-def shared_result_inputs(plan, ask):
+def shared_result_inputs(plan, ask, *, reviewing=False):
     """Resolve competing result descriptions in a clause with one named object.
 
     Each candidate is a pair of an installed field and a visible producer. Each
@@ -69,7 +70,9 @@ def shared_result_inputs(plan, ask):
             prompt = ("Which earlier value is consumed in addition to the named object in each operation? "
                       "Choose the specific receiving field and producer. A result description is not a literal. "
                       "Use unresolved unless each operation acts on the same supplied object and takes exactly "
-                      "one additional result. Select unresolved for any further supplied inputs.")
+                      "one additional result.")
+            prompt += (" Other fixed inputs are preserved separately." if reviewing else
+                       " Select unresolved for any further supplied inputs.")
             packet = {"instruction": sentence, "object": identifier, "consumers": focus,
                       "output": "Map each consumer ID to one exact choice from that consumer's list."}
             schema = record({k: {"enum": [*choices, "unresolved"]} for k, choices in options.items()})
@@ -107,14 +110,14 @@ def review_result_descriptions(layout, proposal, clauses, ask):
         raise ValueError("Result review requires the original operation occurrences.")
     plan = copy(original)
     plan.slots = {key: replace(slot, evidence="") for key, slot in original.slots.items()}
-    preserve = {}
+    repairs = {}
     for sentence in sentences:
         words = GroundedArguments({"request": {"userText": sentence, "context": {}}, "userAnswers": []})
         identifiers = named_values(words)
         if len(identifiers) != 1 or words.quoted:
             continue
         identifier, = identifiers
-        consumers, descriptions = [], []
+        consumers, changes = set(), {}
         for key, slot in plan.slots.items():
             entry = dialogue.capabilities[slot.choice.selector["capability"]]
             primary = set(slot.choice.required) | set(entry.get("authoringAliases", {}))
@@ -122,30 +125,31 @@ def review_result_descriptions(layout, proposal, clauses, ask):
             copied = {field for field, value in params.items()
                       if field not in primary and isinstance(value, str) and " " in value
                       and value in sentence and RESULT_MENTION.search(value)}
+            displaced = {}
             if not any(params.get(role) == identifier for role in primary):
                 # The object slot may itself be occupied by the prior result,
                 # with prose in the slot that should consume it. The data edge
                 # invites review only. Preserve the producer, its inputs and
                 # the visible result while correcting the two competing roles.
-                if len(primary) != 1 or len(copied) != 1 or params.keys() != primary | copied:
+                if len(primary) != 1 or len(copied) != 1:
                     continue
                 role, = primary
                 target, = copied
-                ref = params[role]
+                ref = params.get(role)
                 if not isinstance(ref, str) or not ref.startswith("ref:"):
                     continue
                 parent = ref[4:]
                 if (parent not in consumers or parent not in original.sources(slot, target)
-                        or len(nodes[parent]["params"]) != 2
                         or not any(isinstance(v, str) and v.startswith("ref:")
                                    for v in nodes[parent]["params"].values())):
                     continue
-                preserve[parent] = nodes[parent]["params"]
-                preserve[key] = {role: identifier, target: ref}
-            consumers.append(key)
-            descriptions.extend(copied)
-        if len(consumers) < 2 or not descriptions:
+                displaced = {role: identifier, target: ref}
+            consumers.add(key)
+            if copied:
+                changes[key] = (copied, displaced, identifier)
+        if len(consumers) < 2 or not changes:
             continue
+        repairs.update(changes)
         for key in consumers:
             if plan.slots[key].evidence:
                 raise ValueError("Ambiguous instruction for a returned value.")
@@ -153,15 +157,47 @@ def review_result_descriptions(layout, proposal, clauses, ask):
     expected = {key for key, slot in plan.slots.items() if slot.evidence}
     if not expected:
         return
-    reviewed = shared_result_inputs(plan, ask)
+    reviewed = shared_result_inputs(plan, ask, reviewing=True)
     if reviewed.keys() != expected:
         raise ValueError("Resolve the returned values as references to their visible producers, not copied phrases.")
     rebuilt = plan.reply(layout["fields"] | reviewed)["normalizedIntent"]
     checked = {node["id"]: node for flow in rebuilt["workflows"]
                for node in walk(flow["body"]) if node["kind"] == "operation" and node["id"] in reviewed}
-    if any(checked[key]["params"] != expected for key, expected in preserve.items()):
-        raise ValueError("A returned value must keep its producer and the named object it describes.")
-    for key in reviewed:
+    if checked.keys() != expected:
+        raise ValueError("A result correction must preserve all reviewed operation identities.")
+    # A sketch may duplicate a result description into another role. Only
+    # discard that copy if a reviewed field in the same clause consumes it.
+    consumed = {
+        (plan.slots[key].evidence, nodes[key]["params"][field])
+        for key, (copied, _, _) in repairs.items()
+        for field in copied.intersection(checked[key]["params"])
+    }
+    for key, node in checked.items():
+        current, confirmed = nodes[key]["params"], node["params"]
+        if key not in repairs:
+            # An unaffected producer is evidence, never a rewrite target.
+            if not confirmed.items() <= current.items():
+                raise ValueError("Result review cannot change an existing producer input.")
+            continue
+        copied, displaced, identifier = repairs[key]
+        source = plan.slots[key].evidence
+        if any((source, current[field]) not in consumed for field in copied):
+            raise ValueError("A result correction cannot discard another result description.")
+        if not copied.intersection(confirmed) or (displaced and confirmed != displaced):
+            raise ValueError("A returned value must keep its producer and the named object it describes.")
+        for field, value in current.items():
+            if field in copied or field in displaced or (field in confirmed and confirmed[field] == value):
+                continue
+            if field in confirmed or isinstance(value, str) and value.startswith("ref:"):
+                raise ValueError("Result review cannot overwrite another input or dependency.")
+            # A single occurrence of the object does not supply an unlabelled
+            # second role. Keep all other materialized literals, even when a
+            # prior input review changed them after the layout was captured.
+            if (value == identifier and len(standalone(identifier).findall(source)) == 1
+                    and not standalone(field, re.I).search(source)):
+                continue
+            confirmed[field] = value
+    for key in repairs:
         nodes[key].update(checked[key])
 
 

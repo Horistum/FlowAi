@@ -50,6 +50,65 @@ class ClauseAlignmentTests(TestCase):
             self.assertEqual(["s2"], steps[2]["requires"])
             review_result_descriptions(layout, plan, clauses, Mock(side_effect=[]))
 
+    def test_description_repair_preserves_unrelated_inputs_on_both_ends_of_the_edge(self):
+        from source_slots import review_result_descriptions
+        from test_authoring_staged import capability
+
+        data = inputs()
+        data["input"]["capabilityCatalog"] = [
+            capability("SELECT", ["stock"]),
+            dict(capability("PRINT", ["piece"]), optionalParams=["pattern", "medium", "style"]),
+            dict(capability("MEASURE", ["sample"]), optionalParams=["baseline", "unit"])]
+        data["input"]["request"]["userText"] = (
+            "Select batch-5. Print chip-74 on glass using the generated pattern, "
+            "then measure it in microns against the baseline returned by printing.")
+        draft = catalog_draft(StagedDialogue(data))
+        clauses = ClauseSelection(draft.dialogue).clauses
+        links = {"s2": "pattern from s1", "s3": "baseline from s2"}
+        for primary in ('"chip-74"', 'made'):
+            layout = {}
+            sketch = ('selected = SELECT(stock="batch-5")\n'
+                      'made = PRINT(piece="chip-74", pattern=selected, medium="glass")\n'
+                      f'MEASURE(sample={primary}, baseline="the baseline returned by printing", unit="microns")')
+            plan = draft.read(sketch, capture_layout=layout)
+            before = deepcopy(plan)
+            for wrong in (dict(links, s2="style from s1"), dict(links, s2="medium from s1"),
+                          dict(links, s3="unit from s2")):
+                with self.subTest(primary=primary, wrong=wrong), self.assertRaises(ValueError):
+                    review_result_descriptions(layout, plan, clauses, Mock(return_value=wrong))
+                self.assertEqual(before, plan)
+            review_result_descriptions(layout, plan, clauses, Mock(return_value=links))
+            steps = plan["normalizedIntent"]["workflows"][0]["body"]
+            self.assertEqual(before["normalizedIntent"]["workflows"][0]["body"][:2], steps[:2])
+            self.assertEqual({"sample": "chip-74", "baseline": "ref:s2", "unit": "microns"}, steps[2]["params"])
+            self.assertEqual(["s2"], steps[2]["requires"])
+
+    def test_a_result_review_cannot_silently_drop_an_unclaimed_description(self):
+        from source_slots import review_result_descriptions
+        from test_authoring_staged import capability
+
+        data = inputs()
+        data["input"]["capabilityCatalog"] = [
+            capability("READ", ["object"]),
+            dict(capability("GROUP", ["object"]), optionalParams=["input"]),
+            dict(capability("CHECK", ["object"]), optionalParams=["left", "right"])]
+        data["input"]["request"]["userText"] = (
+            "Read table-2. Group batch-7 using the returned rows and "
+            "check it against the generated total and the returned median.")
+        draft = catalog_draft(StagedDialogue(data))
+        clauses = ClauseSelection(draft.dialogue).clauses
+        layout = {}
+        sketch = ('first = READ(object="table-2")\n'
+                  'second = GROUP(object="batch-7", input=first)\n'
+                  'CHECK(object="batch-7", left="the generated total", right="the returned median")')
+        plan = draft.read(sketch, capture_layout=layout)
+        original = deepcopy(plan)
+        for field in ("left", "right"):
+            links = {"s2": "input from s1", "s3": field + " from s2"}
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "discard"):
+                review_result_descriptions(layout, plan, clauses, Mock(return_value=links))
+            self.assertEqual(original, plan)
+
     def setUp(self):
         data = inputs()
         data["input"]["capabilityCatalog"][0].update(
