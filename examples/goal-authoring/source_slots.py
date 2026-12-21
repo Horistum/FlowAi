@@ -233,7 +233,7 @@ def apply_results(slot, key, packet, bindings, *, dialogue, ask):
     return {key: combined}
 
 
-def align_instructions(dialogue, names, clauses, known, ask):
+def align_clause_ids(dialogue, names, clauses, known, ask):
     """Locate each materialized call without using its generated operands as evidence."""
     remaining = {key: name for key, name in names.items() if key not in known}
     schema = record({key: {"enum": [*clauses, "unresolved"]} for key in remaining})
@@ -247,7 +247,7 @@ def align_instructions(dialogue, names, clauses, known, ask):
         raise ValueError("Invalid source alignment for workflow operations.")
     if "unresolved" in anchors.values():
         raise ValueError("An operation in the workflow lacks a source instruction.")
-    return {key: clauses[clause] for key, clause in (known | anchors).items()}
+    return known | anchors
 
 
 def bind_source_slots(draft, layout, clauses, ask, *, known_clauses=None):
@@ -258,7 +258,8 @@ def bind_source_slots(draft, layout, clauses, ask, *, known_clauses=None):
     else:
         known = {key: known_clauses[name] for key, name in names.items()
                  if known_clauses and name in known_clauses and list(names.values()).count(name) == 1}
-        evidence = align_instructions(draft.dialogue, names, clauses, known, ask)
+        anchors = align_clause_ids(draft.dialogue, names, clauses, known, ask)
+        evidence = {key: clauses[clause] for key, clause in anchors.items()}
     if len({(names[key], clause) for key, clause in evidence.items()}) != len(names):
         return None  # Multiple occurrences in the same clause need finer source anchors.
     plan = copy(layout)

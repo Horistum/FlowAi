@@ -48,6 +48,73 @@ class RepairIdentityTests(TestCase):
                     self.assertEqual("SAMPLE", region["body"][0]["capability"])
                     self.assertEqual("DELIVER", region["onFailure"][0]["capability"])
 
+    def test_repair_releases_only_the_disputed_result_after_temporal_projection(self):
+        data = catalog.inputs()
+        data["input"]["request"]["userText"] = "Deliver to observer-1 after sample. Sample node-blue."
+        start = [catalog.SCOPE, {"actions": {"c1": "DELIVER", "c2": "SAMPLE"}, "sequence": "explicit reordering"},
+                 {"resource": "node-blue"}, {"destination": "observer-1", "content": {"from": "s1"}}]
+        sketch = 'SAMPLE(resource="node-blue")\nDELIVER(destination="observer-1")'
+        for disputed in ("c1", "c2"):
+            verdict = dict.fromkeys(("c1", "c2"), "satisfied")
+            review = {**verdict, disputed: "extra operation or argument"}
+            replies = [*map(json.dumps, start + [review]), sketch]
+            if disputed == "c1":
+                replies.append(json.dumps(verdict))
+            else:
+                replies.extend(["Use requested inputs", sketch, sketch])
+            result = catalog.CatalogAuthorTests().complete(catalog.Model(replies), 4096, data)[0]
+            if disputed == "c1":
+                work, delivery = result["normalizedIntent"]["workflows"][0]["body"]
+                self.assertEqual([work["id"]], delivery["requires"])
+                self.assertEqual({"destination": "observer-1"}, delivery["params"])
+            else:
+                self.assertEqual("cannot-plan", result["kind"])
+                self.assertIn("source-bound", result["reason"])
+
+    def test_independent_handler_confirmation_recovers_missing_action_and_checks_its_input(self):
+        data = catalog.inputs()
+        data["input"]["request"]["userText"] = (
+            "Sample plate-47. Inspect lamp-01. On failure deliver to vault-93 and propagate the failure.")
+        entries = data["input"]["capabilityCatalog"]
+        entries.append(dict(entries[0], capability="INSPECT", description="Inspect"))
+        start = [dict(catalog.SCOPE, **{"failure-only work": "c3"}),
+                 {"handler": "deliver to vault-93"}, {"action": "DELIVER"}, {}]
+        sketch = ('try:\n    SAMPLE(resource="plate-47")\n    INSPECT(resource="lamp-01")\n'
+                  'except Failure:\n    DELIVER(destination="vault-93")\n    raise')
+        traded = sketch.replace("plate-47", "TEMP").replace("vault-93", "plate-47").replace("TEMP", "vault-93")
+        for accepted in (False, True):
+            evidence = json.dumps({"role": "object"})
+            replies = [*map(json.dumps, start), traded, evidence, "Use requested inputs", traded, evidence]
+            if accepted:
+                replies.extend([sketch, json.dumps(dict.fromkeys(("c1", "c2", "c3"), "satisfied"))])
+            else:
+                doubled = traded.replace("    raise", '    DELIVER(destination="plate-47")\n    raise')
+                replies.extend([doubled, evidence])
+            model = catalog.Model(replies, selected=("SAMPLE", "INSPECT"))
+            result = catalog.CatalogAuthorTests().complete(model, 4096, data)[0]
+            if accepted:
+                attempt, = result["normalizedIntent"]["workflows"][0]["body"]
+                action, = attempt["onFailure"]
+                self.assertEqual(("DELIVER", {"destination": "vault-93"}), (action["capability"], action["params"]))
+            else:
+                self.assertEqual("cannot-plan", result["kind"])
+                self.assertIn("DELIVER.destination", result["reason"])
+
+    def test_partial_handler_evidence_cannot_erase_an_independently_reviewed_input(self):
+        data = catalog.inputs()
+        data["input"]["request"]["userText"] = (
+            "Sample plate-47. On failure deliver vault-93 with content alarm and propagate the failure.")
+        start = [dict(catalog.SCOPE, **{"failure-only work": "c2"}),
+                 {"handler": "deliver vault-93"}, {"action": "DELIVER"}, {}]
+        sketch = ('try:\n    SAMPLE(resource="plate-47")\nexcept Failure:\n'
+                  '    DELIVER(destination="vault-93", content="alarm")\n    raise')
+        model = catalog.Model([*map(json.dumps, start), sketch, json.dumps({"s2.content": "specified"}),
+                               json.dumps({"c1": "satisfied", "c2": "satisfied"})])
+        result = catalog.CatalogAuthorTests().complete(model, 4096, data)[0]
+        attempt, = result["normalizedIntent"]["workflows"][0]["body"]
+        action, = attempt["onFailure"]
+        self.assertEqual({"destination": "vault-93", "content": "alarm"}, action["params"])
+
     def test_generated_repair_preserves_source_fields_producer_and_control_path(self):
         random = Random(5380)
         for i in range(24):

@@ -30,18 +30,24 @@ template and a reconciled portable sketch all enter the same
 [operation model](../examples/goal-authoring/operation_graph.py) when their source
 outline is established. A call has a catalog selector and either source evidence or
 explicit bindings. Control regions identify protected and failure arms, retries and
-branch membership. The common lowering step retains the source program and derives
-the operation inventory from its materialized slots before model argument repair.
+branch membership. The common lowering step derives the operation inventory from
+materialized slots. Source outlines are retained before argument repair. For a
+reconciled sketch the provider first checks retry bounds and the failure outcome.
+Only the reviewed control tree constrains later repairs. A confirmed handler
+phrase can establish an omitted action and its object. A fragment alone cannot
+remove other arguments or authorize an approval gate.
 
 A complete replacement must match that structure. [Input bindings](../examples/goal-authoring/source_identity.py)
-associate a consumer position and canonical field with its local object or the
-position and output of a producer. Generated IDs may change. A distinct occurrence
-of the same capability is a different producer. A rejected new result can be corrected
-on its own disputed clause. An earlier retained binding stays fixed.
+associate a consumer and canonical field with its local object or the source and
+output of a producer. Repeated calls use their position in the checked tree.
+A one-to-one inventory with a partial order keeps each catalog selector attached
+to its original instruction even when an independent operation moves. Generated
+IDs may change. The original clause key survives removal of temporal wording.
+It permits correction of a disputed new result on that clause while retaining
+previously verified bindings.
 
-A partial order keeps only the proven prerequisites. Cycle detection covers the entire
-graph, including paths through operations with no unique literal match. The provider
-infers a total order only when the constraints determine one. Trigger selection,
+Cycle detection covers the entire graph, including paths through operations with
+no unique literal match. A partial order constrains only the proven pairs. Trigger selection,
 service declarations and record discovery still need their own evidence. A free sketch
 without an established outline has fewer provider checks. The [independent evaluator](GOAL_AUTHORING_GROUNDING.md#paired-provider-measurement)
 checks the resulting plan against separate criteria.

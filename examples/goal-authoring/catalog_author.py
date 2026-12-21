@@ -8,10 +8,11 @@ import re
 from dataclasses import replace
 
 from operations_profile import record
-from operation_graph import bound_program, check_program, compile_operations
+from operation_graph import SourceOrder, bound_program, check_program, compile_operations
 from source_guards import guarded_program
 from source_identity import ResultOrigin
-from source_sequence import atomic_inventory, check_instruction_order, instruction_order, rebind_reconciled, source_sequence
+from source_sequence import (aligned_program, atomic_inventory, check_instruction_order, check_source_object,
+                             instruction_order, rebind_reconciled, source_sequence)
 from source_actions import failure_action_phrase
 from record_inputs import prepare_records
 from record_integrity import occurrences
@@ -153,10 +154,10 @@ class RequestedOperations:
         self.routes = source_requests(dialogue, ClauseSelection(dialogue).clauses.values())
         self.route_coverage = RouteCoverage(self.routes)
         self.expected_program = None
-        self.precedence = frozenset()
+        self.precedence = None
         self.expected_bindings = frozenset()
         self.confirmed_operations = set()
-        self.failure_actions = frozenset()
+        self.failure_call = None
         self.labels = {name: name for name in self.catalog}
         words = set(re.findall(r"[^\W_]+", "\n".join(dialogue.arguments.texts).casefold()))
         semantic_names = {name.casefold() for name in self.catalog}
@@ -242,17 +243,12 @@ class RequestedOperations:
         self.confirmed_operations = set(operations)
 
     def pin_precedence(self, calls, edges):
-        """Freeze only the ordered pairs in a one-to-one inventory, independent of candidate IDs."""
-        def identity(index):
-            selector = self.dialogue.choices[calls[index].label].selector
-            return selector["capability"], selector.get("uses")
-
-        pairs = frozenset((identity(edge.earlier), identity(edge.later)) for edge in edges)
-        if self.precedence and self.precedence != pairs:
+        order = SourceOrder.from_calls(self.dialogue, calls, edges)
+        if self.precedence and self.precedence != order:
             raise ValueError("A repair cannot replace the original source dependencies.")
-        self.precedence = pairs
+        self.precedence = order
 
-    def check(self, intent, selected, *, final=True):
+    def check(self, intent, selected, *, final=True, draft=None, commands=None, ask=None):
         calls = list(occurrences(intent))
         nodes = [call.node for call in calls]
         systems = {row["name"]: row.get("config", {}) for row in intent.get("systems", [])}
@@ -264,19 +260,19 @@ class RequestedOperations:
             raise ValueError(f"Use the requested installed operations: {sorted(missing)}.")
         if seen != selected:
             raise ValueError(f"Source operations missing: {sorted(selected - seen)}. Extra operations: {sorted(seen - selected)}.")
-        if self.failure_actions:
-            handlers = {call.node["capability"] for call in calls
-                        if any(kind == "attempt" and arm == "onFailure" for kind, arm, *_ in call.scope)}
-            if not self.failure_actions <= handlers:
+        if self.failure_call:
+            handlers = [call.node for call in calls if call.node["capability"] == self.failure_call.label
+                        and any(kind == "attempt" and arm == "onFailure" for kind, arm, *_ in call.scope)]
+            if not handlers:
                 raise ValueError("Keep the requested failure action in its handler.")
+            if final and draft and not self.expected_program:
+                check_source_object(draft, self.failure_call, handlers, ask)
         if final:
-            if self.precedence:
-                # A repair could otherwise reverse both the operations and their operands.
-                order = [(node["capability"], node.get("uses")) for node in nodes]
-                for earlier, later in self.precedence:
-                    if order.count(earlier) != 1 or order.count(later) != 1 or order.index(earlier) >= order.index(later):
-                        raise ValueError("Preserve the explicit source dependencies between the requested operations.")
-            bindings = check_program(self.expected_program, intent["workflows"], rows, self.dialogue)
+            ordered = self.precedence.project(intent) if self.precedence else None
+            if draft:
+                check_instruction_order(draft, intent, ordered or commands, ask)
+            bindings = check_program(ordered or self.expected_program, intent["workflows"], rows, self.dialogue,
+                                     by_label=bool(ordered))
             if not self.expected_bindings <= bindings:
                 raise ValueError("A repair cannot discard or replace a source-bound object or result.")
             self.expected_bindings = bindings
@@ -676,21 +672,20 @@ def catalog_completion(llm, payload, output_tokens):
             review_source_operands(dialogue, proposal["normalizedIntent"], review.clauses, structured)
             review_literal_assignments(dialogue, proposal["normalizedIntent"])
             review_expected_states(draft, review.clauses, proposal, structured)
-            check_instruction_order(draft, proposal["normalizedIntent"], commands, structured)
             # Operand and policy reviews can modify the plan. Validate the final materialized values.
             retained = selection.expected_bindings
-            selection.check(proposal["normalizedIntent"], operations)
+            selection.check(proposal["normalizedIntent"], operations, draft=draft, commands=commands, ask=structured)
             verdict = ask(review.messages(proposal["normalizedIntent"]), 32 + 70 * len(review.clauses), phase="source review", grammar=review_grammar)
             packet = json.loads(verdict)
             issues = review.corrections(packet)
             if issues:
                 # A disputed new result needs correction. It cannot revoke an earlier
                 # binding or release another operation's source evidence.
-                disputed = {review.clauses[key] for key, row in packet.items()
+                disputed = {key for key, row in packet.items()
                             if row["verdict"] in ("wrong operand or result", "extra operation or argument")}
                 selection.expected_bindings = retained | frozenset(
                     b for b in selection.expected_bindings
-                    if not isinstance(b.origin, ResultOrigin) or b.clause not in disputed)
+                    if not isinstance(b.origin, ResultOrigin) or b.clause_id not in disputed)
                 raise ValueError("Correct these source discrepancies: " + "\n".join(issues))
             response = complete_full_proposal(proposal, dialogue.inputs["request"])
             response["report"]["explanation"] = ["The model authored the workflow from the request and reviewed "
@@ -733,6 +728,12 @@ def catalog_completion(llm, payload, output_tokens):
             compact_error = str(error)
         if selection.confirmed_operations:
             selected = selection.confirmed_operations
+        elif selection.failure_call:
+            # The independent phrase review may recover an omitted action even
+            # when the full outline failed. Approval still needs gate evidence.
+            action = selection.failure_call.label
+            if dialogue.capabilities[action].get("loweringStrategy") != "approval-gate":
+                selected = selected | {action}
         if "for each record" in selection.route_coverage.selected.values():
             try:
                 if coverage.expected_rows is None and prepare_records(draft, coverage, structured) is None:
@@ -795,12 +796,17 @@ def catalog_completion(llm, payload, output_tokens):
                 review_result_descriptions(layout, proposal, review.clauses, structured)
                 # A source-bound or row-expanded program already has an exact
                 # occurrence inventory. Only a free sketch needs reconciliation.
-                if selection.expected_program is None and not selection.route_coverage.selected:
+                aligned = None
+                if (selection.expected_program is None and not selection.precedence
+                        and not selection.route_coverage.selected):
                     original = proposal
                     proposal = reconcile_occurrences(original, dialogue, structured)
                     if proposal is not original and any(c.scope for c in occurrences(proposal["normalizedIntent"])):
-                        proposal = rebind_reconciled(draft, proposal, review.clauses, structured, selection)
+                        proposal, aligned = rebind_reconciled(draft, proposal, review.clauses, structured)
                 review_control_policy(proposal, draft, review.clauses, structured)
+                if aligned:
+                    # Only the reviewed retry bounds and disposition are source decisions.
+                    selection.pin_program(aligned_program(proposal["normalizedIntent"], aligned), selected)
                 return checked(proposal, selected)
             except UnresolvedRecordIdentity as error:
                 return dialogue.clarification([error.question]), usage, request_id

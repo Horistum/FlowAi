@@ -7,7 +7,9 @@
 OperationFields owns ID allocation, predecessor and data edges, signatures, control
 limits and visibility. Source decoders supply facts, never generate executable text.
 """
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
+from types import MappingProxyType
 
 from anchored_arguments import bind_anchored_arguments
 from staged_profile import OperationFields
@@ -21,6 +23,42 @@ class Call:
     evidence: str = ""
     arguments: dict | None = None
     system: dict | None = None
+    clause_id: str | None = None
+
+
+Selector = tuple[str, str | None]
+
+
+@dataclass(frozen=True)
+class SourceOrder:
+    """One occurrence per catalog selector, with only the proven order relations."""
+    sources: Mapping[Selector, Call]
+    pairs: frozenset[tuple[Selector, Selector]]
+
+    @classmethod
+    def from_calls(cls, dialogue, calls, edges):
+        keys = []
+        sources = {}
+        for call in calls:
+            selector = dialogue.choices[call.label].selector
+            key = selector["capability"], selector.get("uses")
+            if key in sources:
+                raise ValueError("An ordered source operation requires one unambiguous occurrence.")
+            sources[key] = call
+            keys.append(key)
+        pairs = frozenset((keys[edge.earlier], keys[edge.later]) for edge in edges)
+        return cls(MappingProxyType(sources), pairs)
+
+    def project(self, intent):
+        """Carry the source clauses into any legal order without relying on candidate operands."""
+        workflows = intent["workflows"]
+        nodes = workflows[0]["body"] if len(workflows) == 1 else ()
+        order = [(node.get("capability"), node.get("uses")) for node in nodes]
+        positions = {key: i for i, key in enumerate(order)}
+        if (len(positions) != len(nodes) or positions.keys() != self.sources.keys()
+                or any(positions[a] >= positions[b] for a, b in self.pairs)):
+            raise ValueError("Preserve the explicit source dependencies between the requested operations.")
+        return tuple(self.sources[key] for key in order)
 
 
 @dataclass(frozen=True)
@@ -191,7 +229,7 @@ def supported_handlers(draft, handlers, selected, observed, ask, *, reviewed=Non
     return True
 
 
-def check_program(program, workflows, rows, dialogue, *, systems=()):
+def check_program(program, workflows, rows, dialogue, *, systems=(), by_label=False):
     """Keep control regions and row expressions intact across sketch repairs.
 
     Route association and membership have already been checked. Use the resulting
@@ -253,4 +291,4 @@ def check_program(program, workflows, rows, dialogue, *, systems=()):
         check_group(program, body[offset:offset + len(program)], row)
     if next(allocated, None) is not None:
         raise ValueError("Unclaimed system in a source program.")
-    return source_bindings(dialogue, aligned)
+    return source_bindings(dialogue, aligned, by_label=by_label)

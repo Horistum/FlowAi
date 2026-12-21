@@ -18,7 +18,7 @@ from source_outline import Block, read_blocks
 from source_control_review import QUALIFIER, resolve_outcomes
 from source_actions import requested_actions
 from source_identity import object_roles
-from source_slots import align_instructions
+from source_slots import align_clause_ids
 
 
 _WHEN = re.compile(r"\s+(?P<direction>after|before|po|před|nach|vor|después de|antes de)\s+"
@@ -84,6 +84,9 @@ def temporal_order(calls, *, inventory=(), check_partial=False, selection=None):
     edges = tuple(temporal_edges(texts, inventory=inventory))
     if not edges:
         return None
+    # Keep full clauses for independent review. Bind only the operand-bearing prefixes.
+    for edge in edges:
+        calls[edge.instruction] = replace(calls[edge.instruction], evidence=edge.operands)
     if selection is not None:
         selection.pin_precedence(calls, edges)
     indices = range(len(calls))
@@ -97,13 +100,10 @@ def temporal_order(calls, *, inventory=(), check_partial=False, selection=None):
             return None
         ordered.extend(ready)
         graph.done(*ready)
-    # Keep full clauses for independent review. Bind only the operand-bearing prefixes.
-    for edge in edges:
-        calls[edge.instruction] = replace(calls[edge.instruction], evidence=edge.operands)
     return tuple(calls[index] for index in ordered)
 
 
-def rebind_reconciled(draft, proposal, clauses, ask, selection):
+def rebind_reconciled(draft, proposal, clauses, ask):
     """Bind a corrected portable layout again without trusting the discarded sketch's arguments."""
     intent = proposal["normalizedIntent"]
     ordered = list(occurrences(intent))
@@ -111,22 +111,27 @@ def rebind_reconciled(draft, proposal, clauses, ask, selection):
             draft.dialogue.inputs["userAnswers"] or any("uses" in c.node or
             any(not isinstance(v, str) or v.startswith("ref:") for v in c.node["params"].values())
             for c in ordered)):
-        return proposal  # Do not rebuild explicit data dependencies or external bindings.
+        return proposal, None  # Do not rebuild explicit data dependencies or external bindings.
     names = {c.node["id"]: c.node["capability"] for c in ordered}
-    evidence = align_instructions(draft.dialogue, names, clauses, {}, ask)
-    calls = [Call(name, evidence[key]) for key, name in names.items()]
+    anchors = align_clause_ids(draft.dialogue, names, clauses, {}, ask)
+    calls = [Call(name, clauses[anchors[key]], clause_id=anchors[key]) for key, name in names.items()]
     if len(set((call.label, call.evidence) for call in calls)) != len(calls):
         raise ValueError("Each retained occurrence needs its own source instruction.")
-    positions = {key: index for index, key in enumerate(names, 1)}
+    program = aligned_program(intent, calls)
+    draft.terms.clear()
+    return compile_operations(draft, program, manual=bool(intent.get("triggers")), ask=ask), calls
+
+
+def aligned_program(intent, calls):
+    """Match the reviewed control tree to source calls in lexical order, independent of allocated IDs."""
+    positions = {c.node["id"]: index for index, c in enumerate(occurrences(intent), 1)}
 
     def layout(group):
         return [positions[node["id"]] if node["kind"] == "operation" else
-                {**node, **{arm: layout(node[arm]) for arm in ("body", "onFailure") if arm in node}}
+                {**node, **{arm: layout(node[arm]) for arm in ("body", "onFailure", "then", "otherwise") if arm in node}}
                 for node in group]
 
-    program = declared_program({"body": layout(intent["workflows"][0]["body"])}, calls)
-    draft.terms.clear()
-    return compile_operations(draft, program, manual=bool(intent.get("triggers")), ask=ask, selection=selection)
+    return declared_program({"body": layout(intent["workflows"][0]["body"])}, calls)
 
 
 def single_occurrences(draft, labels, clauses, manual, ask, *, selection=None):
@@ -148,7 +153,7 @@ def single_occurrences(draft, labels, clauses, manual, ask, *, selection=None):
                 or row["clause"] not in clauses or type(row["position"]) is not int
                 or row["position"] not in positions):
             return None
-        ordered.setdefault(row["position"], []).append(Call(name, clauses[row["clause"]]))
+        ordered.setdefault(row["position"], []).append(Call(name, clauses[row["clause"]], clause_id=row["clause"]))
     steps = []
     for position in sorted(ordered):
         group = ordered[position]
@@ -293,7 +298,9 @@ def source_sequence(draft, selection, selected, clauses, manual, ask, *, protect
             recovered = requested_actions(draft.dialogue, failure_clause, ask, evidence=failure_action)
             # A failed outline can fall back to a free sketch. Keep the independent
             # action decision even when there is no complete program to compare.
-            selection.failure_actions = frozenset(recovered)
+            if recovered:
+                capability, = recovered
+                selection.failure_call = Call(capability, failure_action or failure_clause)
         choices = {name: draft.choices[name] for name, cap in selection.labels.items()
                    if (cap in selected | recovered or protected and failure_clause is None) and name in draft.choices}
         if not protected and not policies and len(choices) == len(selected) and 2 <= len(choices) <= 8:
@@ -335,7 +342,7 @@ def source_sequence(draft, selection, selected, clauses, manual, ask, *, protect
             if len(names) != len(set(names)):
                 return None
     else:
-        handlers = [Call(s.label, clauses[s.clause]) for b in blocks for s in b.handlers]
+        handlers = [Call(s.label, clauses[s.clause], clause_id=s.clause) for b in blocks for s in b.handlers]
         if not recovered <= {selection.labels[call.label] for call in handlers if call.evidence == failure_clause}:
             return None
         if not supported_handlers(draft, handlers, selected, observed, ask, reviewed={failure_clause: recovered}):
@@ -355,7 +362,7 @@ def source_sequence(draft, selection, selected, clauses, manual, ask, *, protect
     def bind(step, arm):
         if routes:
             return bind_record_call(draft, routes, columns, step.label, arm, ask, evidence)
-        return Call(step.label, clauses[step.clause])
+        return Call(step.label, clauses[step.clause], clause_id=step.clause)
 
     program = build_program(blocks, policies, bind)
     return compile_operations(draft, program, manual=manual, ask=ask, selection=selection,
@@ -427,7 +434,7 @@ def instruction_order(draft, selected, clauses, confirmed, ask, *, selection=Non
             and all(isinstance(name, str) for name in actions.values())
             and Counter(actions.values()) == Counter(names + ["prohibition only"] * (len(clauses) - len(names)))
             and all(actions.get(key) == name for name, key in confirmed.items())):
-        calls = tuple(Call(actions[key], clause) for key, clause in clauses.items() if actions[key] in selected)
+        calls = tuple(Call(actions[key], clause, clause_id=key) for key, clause in clauses.items() if actions[key] in selected)
         if ordered := temporal_order(calls, inventory=clauses.values(), selection=selection,
                                      check_partial=answer["sequence"] == modes[0]):
             return ordered
@@ -468,7 +475,7 @@ def independent_commands(draft, selected, clauses, confirmed, ask):
                 or not direct_operand(draft, name, text)):
             return ()
         anchored[key] = name
-    return tuple(Call(anchored[key], text) for key, text in clauses.items())
+    return tuple(Call(anchored[key], text, clause_id=key) for key, text in clauses.items())
 
 
 def direct_operand(draft, name, instruction):
@@ -521,49 +528,59 @@ def check_instruction_order(draft, intent, commands, ask):
         return
     workflows = intent["workflows"]
     nodes = workflows[0]["body"] if len(workflows) == 1 else []
-    if [node.get("capability") for node in nodes] != [cmd.label for cmd in commands]:
+    if [node.get("capability") for node in nodes] != [
+            draft.dialogue.choices[cmd.label].selector["capability"] for cmd in commands]:
         raise ValueError(f"Preserve the source instruction order {[cmd.label for cmd in commands]}.")
     for node, cmd in zip(nodes, commands, strict=True):
-        if node.get("uses"):
-            continue
-        entry = draft.dialogue.capabilities[cmd.label]
-        primary = object_roles(draft.dialogue, cmd.label)
-        if len(primary) != 1:
-            continue
-        field, = primary
-        choice = draft.choices[cmd.label]
-        if field not in choice.fields:
-            continue
-        local = GroundedArguments({"request": {"userText": cmd.evidence, "context": {}}, "userAnswers": []})
-        params = node["params"]
-        if check_directional_pair(choice, field, cmd.evidence, local, params):
-            continue
-        identifiers = local.quoted | {word for word in local.atoms if re.search(r"\w[-_./:@]\w", word)}
-        if len(identifiers) != 1:
-            continue
-        value, = identifiers
-        direct = direct_operand(draft, cmd.label, cmd.evidence)
-        if (direct and not draft.dialogue.arguments.context and not draft.dialogue.inputs["userAnswers"]
-                and set(choice.required) <= {field}):
-            # One bare argument supplies one role. Inherited results and copied
-            # display text need independent evidence outside this closed form.
-            if field in params and params[field] != value:
-                raise ValueError(f"Resolve the source identifier for {cmd.label}.{field} against {cmd.evidence!r}.")
-            node["params"] = {field: draft.dialogue.argument_value(choice, field, {"quote": value})}
-            continue
-        if params.get(field) == value:
-            continue
-        if not direct:
-            focus = {"instruction": cmd.evidence, "definition": entry["description"], "input": field,
-                     "aliases": primary[field], "identifier": value}
-            question = ("Is this identifier explicitly the object supplied to this input? Exclude background, "
-                        "prohibitions, other fields and references to results. Use uncertain if ambiguous.")
-            reply = ask(draft.dialogue.conversation(question, goal=json.dumps(focus, ensure_ascii=False)),
-                        record({"role": {"enum": ["object", "other", "uncertain"]}}), 32, "source object evidence")
-            if reply == {"role": "other"}:
-                continue
-            if reply != {"role": "object"}:
-                raise ValueError("Ambiguous source identifier.")
-        if field in params or value in params.values():
+        check_source_object(draft, cmd, [node], ask, complete=True)
+
+
+def check_source_object(draft, cmd, nodes, ask, *, complete=False):
+    """Match one portable source object to its candidates. Only a whole command can replace parameters."""
+    nodes = [node for node in nodes if not node.get("uses")]
+    if not nodes or cmd.label not in draft.choices:
+        return
+    if complete and len(nodes) != 1:
+        raise ValueError("A complete instruction requires a single assigned operation.")
+    entry = draft.dialogue.capabilities[cmd.label]
+    primary = object_roles(draft.dialogue, cmd.label)
+    if len(primary) != 1:
+        return
+    field, = primary
+    choice = draft.choices[cmd.label]
+    if field not in choice.fields:
+        return
+    local = GroundedArguments({"request": {"userText": cmd.evidence, "context": {}}, "userAnswers": []})
+    if complete and check_directional_pair(choice, field, cmd.evidence, local, nodes[0]["params"]):
+        return
+    identifiers = local.quoted | {word for word in local.atoms if re.search(r"\w[-_./:@]\w", word)}
+    if len(identifiers) != 1:
+        return
+    value, = identifiers
+    direct = direct_operand(draft, cmd.label, cmd.evidence)
+    if (complete and direct and not draft.dialogue.arguments.context and not draft.dialogue.inputs["userAnswers"]
+            and set(choice.required) <= {field}):
+        # One bare argument supplies one role. Inherited results and copied
+        # display text need independent evidence outside this closed form.
+        params = nodes[0]["params"]
+        if any(params[key] != value for key in (field, *primary[field]) if key in params):
             raise ValueError(f"Resolve the source identifier for {cmd.label}.{field} against {cmd.evidence!r}.")
-        params[field] = draft.dialogue.argument_value(choice, field, {"quote": value})
+        nodes[0]["params"] = {field: draft.dialogue.argument_value(choice, field, {"quote": value})}
+        return
+    if any(node["params"].get(key) == value for node in nodes for key in (field, *primary[field])):
+        return
+    if not direct:
+        focus = {"instruction": cmd.evidence, "definition": entry["description"], "input": field,
+                 "aliases": primary[field], "identifier": value}
+        question = ("Is this identifier explicitly the object supplied to this input? Exclude background, "
+                    "prohibitions, other fields and references to results. Use uncertain if ambiguous.")
+        reply = ask(draft.dialogue.conversation(question, goal=json.dumps(focus, ensure_ascii=False)),
+                    record({"role": {"enum": ["object", "other", "uncertain"]}}), 32, "source object evidence")
+        if reply == {"role": "other"}:
+            return
+        if reply != {"role": "object"}:
+            raise ValueError("Ambiguous source identifier.")
+    params = nodes[0]["params"]
+    if not complete or any(key in params for key in (field, *primary[field])) or value in params.values():
+        raise ValueError(f"Resolve the source identifier for {cmd.label}.{field} against {cmd.evidence!r}.")
+    params[field] = draft.dialogue.argument_value(choice, field, {"quote": value})

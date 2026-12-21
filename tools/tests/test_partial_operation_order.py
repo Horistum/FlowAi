@@ -91,6 +91,36 @@ class PartialOrderTests(TestCase):
             temporal_order([first, Call("DELIVER", "Report alert-15 before observe.")], selection=selected)
         self.assertEqual(original, selected.precedence)
 
+    def test_moving_a_free_operation_preserves_the_source_and_output_of_a_data_edge(self):
+        data = catalog.inputs()
+        entries = data["input"]["capabilityCatalog"]
+        entries.append(dict(entries[0], capability="INSPECT", description="Inspect"))
+        data["input"]["request"]["userText"] = "Sample node-73. Inspect item-09. Deliver to team-87 after sample."
+        selection = catalog.RequestedOperations(catalog.StagedDialogue(data))
+        names = ["SAMPLE", "INSPECT", "DELIVER"]
+        selected = selection.read({"operations": names})
+        calls = [Call("SAMPLE", "Sample node-73.", clause_id="c1"),
+                 Call("INSPECT", "Inspect item-09.", clause_id="c2"),
+                 Call("DELIVER", "Deliver to team-87 after sample.", clause_id="c3")]
+        self.assertIsNone(temporal_order(calls, selection=selection))
+
+        def proposal(order, source="SAMPLE"):
+            ids = {name: f"step{i}" for i, name in enumerate(order)}
+            params = {"SAMPLE": {"resource": "node-73"}, "INSPECT": {"resource": "item-09"},
+                      "DELIVER": {"destination": "team-87", "content": "ref:" + ids[source]}}
+            body = [dict(kind="operation", capability=name, id=ids[name], params=params[name]) for name in order]
+            return {"workflows": [{"body": body}]}
+
+        selection.check(proposal(names), selected)
+        for order in permutations(names):
+            if order.index("SAMPLE") < order.index("DELIVER"):
+                selection.check(proposal(order), selected)
+            else:
+                with self.assertRaisesRegex(ValueError, "source dependencies"):
+                    selection.check(proposal(order), selected)
+        with self.assertRaisesRegex(ValueError, "source-bound"):
+            selection.check(proposal(["INSPECT", "SAMPLE", "DELIVER"], "INSPECT"), selected)
+
     def test_inverted_outline_and_repairs_cannot_trade_their_operands(self):
         data = catalog.inputs()
         data["input"]["request"]["userText"] = "Release kit-89 after verify. Verify badge-24. Inspect lamp-01."
@@ -115,6 +145,12 @@ class PartialOrderTests(TestCase):
             refused = complete(wrong)
             self.assertEqual("cannot-plan", refused["kind"])
             self.assertIn("source dependencies", refused["reason"])
+        # Both the capability order and the order inferred from the values
+        # can satisfy the constraint while the free operation steals an input.
+        exchange = verify + '\nRELEASE(resource="lamp-01")\nINSPECT(resource="kit-89")'
+        self.assertEqual("cannot-plan", complete(exchange)["kind"])
+        duplicate = "\n".join([verify, release, inspect, inspect])
+        self.assertEqual("cannot-plan", complete(duplicate)["kind"])
         for position in range(3):
             valid = [verify, release]
             valid.insert(position, inspect)

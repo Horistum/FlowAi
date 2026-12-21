@@ -154,7 +154,8 @@ class OperationProperties(unittest.TestCase):
                 for prior, current in zip(body, body[1:]):
                     self.assertEqual([prior["id"]], current["requires"])
                 draft = catalog_draft(StagedDialogue(data))
-                expected = tuple(Call(names[i], f"{language[i]} {objects[i]}.") for i in order)
+                expected = tuple(Call(names[i], f"{language[i]} {objects[i]}.", clause_id=f"c{n}")
+                                 for n, i in enumerate(order, 1))
                 # With no usable ordering answer, recover each command from its own source clause.
                 fallback = Mock(side_effect=[{"sequence": "uncertain"},
                                              *({"operation": names[i]} for i in order)])

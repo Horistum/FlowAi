@@ -70,15 +70,16 @@ class CatalogAuthorTests(unittest.TestCase):
         decisions = [{"placement": "single retried operation"}, {"s2": "c1", "s6": "c2"},
                      {"resource": "bus-z"}, {"destination": "key-55", "content": None}, {"retry_c1": "region2"},
                      {"c1": "satisfied", "c2": "satisfied"}]
-        model = Model([*map(json.dumps, replies), sketch, *map(json.dumps, decisions)])
-        proposal, _, _ = self.complete(model, 4096, data)
-        attempt, = proposal["normalizedIntent"]["workflows"][0]["body"]
-        retry, = attempt["body"]
-        work, = retry["body"]
-        handler, = attempt["onFailure"]
-        self.assertEqual(("propagate", 3, 5), (attempt["disposition"], retry["maxAttempts"], retry["delaySeconds"]))
-        self.assertEqual(("SAMPLE", {"resource": "bus-z"}), (work["capability"], work["params"]))
-        self.assertEqual(("DELIVER", {"destination": "key-55"}), (handler["capability"], handler["params"]))
+        for initial in (sketch, sketch.removesuffix("\n    raise")):
+            model = Model([*map(json.dumps, replies), initial, *map(json.dumps, decisions)])
+            proposal, _, _ = self.complete(model, 4096, data)
+            attempt, = proposal["normalizedIntent"]["workflows"][0]["body"]
+            retry, = attempt["body"]
+            work, = retry["body"]
+            handler, = attempt["onFailure"]
+            self.assertEqual(("propagate", 3, 5), (attempt["disposition"], retry["maxAttempts"], retry["delaySeconds"]))
+            self.assertEqual(("SAMPLE", {"resource": "bus-z"}), (work["capability"], work["params"]))
+            self.assertEqual(("DELIVER", {"destination": "key-55"}), (handler["capability"], handler["params"]))
 
     def test_single_explicit_retry_uses_its_own_region_despite_a_record_scope_hint(self):
         data = inputs()

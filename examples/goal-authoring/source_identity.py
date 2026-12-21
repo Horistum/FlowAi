@@ -72,21 +72,22 @@ def review_object(dialogue, choice, instruction, local, args, ask):
 
 @dataclass(frozen=True)
 class ResultOrigin:
-    position: int
+    occurrence: int | str
     output: str
 
 
 @dataclass(frozen=True)
 class InputBinding:
     """A field of one source call in the structurally checked program."""
-    position: int
-    clause: str
+    occurrence: int | str
+    clause_id: str | None
     field: str
     origin: str | ResultOrigin
 
 
-def source_bindings(dialogue, aligned):
-    """Use traversal identity after checking each path. Generated labels can change on repair."""
+def source_bindings(dialogue, aligned, *, by_label=False):
+    """Key repeated calls by position. Unique partially ordered calls may move as a unit."""
+    identities = [call.label if by_label else i for i, (call, _) in enumerate(aligned)]
     producers = {}
     for index, (_, node) in enumerate(aligned):
         key = node["id"].replace("-", "_")
@@ -112,7 +113,8 @@ def source_bindings(dialogue, aligned):
             position = producers.get(producer)
             if position is None or position >= index:
                 raise ValueError("An input needs an earlier source result.")
-            bindings.add(InputBinding(index, call.evidence, canonical.get(field, field), ResultOrigin(position, output)))
+            bindings.add(InputBinding(identities[index], call.clause_id, canonical.get(field, field),
+                                      ResultOrigin(identities[position], output)))
         for field, aliases in roles.items():
             values = [params[key] for key in (field, *aliases) if key in params]
             if not values:
@@ -123,7 +125,7 @@ def source_bindings(dialogue, aligned):
             if not isinstance(value, str) or value.startswith("ref:"):
                 continue
             if value in source.atoms:
-                bindings.add(InputBinding(index, call.evidence, field, value))
+                bindings.add(InputBinding(identities[index], call.clause_id, field, value))
             elif (counts[call.label] > 1 and value not in dialogue.arguments.context.values()
                   and not dialogue.inputs["userAnswers"] and any(
                       sibling.label == call.label and value in sources[sibling.evidence].atoms
