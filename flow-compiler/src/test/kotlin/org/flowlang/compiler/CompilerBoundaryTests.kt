@@ -61,14 +61,18 @@ class CompilerBoundaryTests {
     }
 
     @Test fun compatibilityPlanAuthorizationRequiresAnExplicitOptIn() {
-        val bypass = """
-            package independent.consumer
-            import org.flowlang.compiler.CanonicalExecutionGraphGate
-            import org.flowlang.planner.ExecutionPlan
-            fun bypass(plan: ExecutionPlan) = CanonicalExecutionGraphGate.authorizeCompatibilityPlan(plan, "independent")
-        """.trimIndent()
-        ExternalCompilerProbe.rejects(bypass, "opt-in")
-        ExternalCompilerProbe.accepts(bypass.replace("fun bypass", "@OptIn(org.flowlang.compiler.CompatibilityPlanIngress::class)\nfun bypass"))
+        for (arguments in listOf("plan, \"independent\"", "plan, \"independent\", PlannedWorkflowFailurePolicy.none()")) {
+            val bypass = """
+                package independent.consumer
+                import org.flowlang.compiler.CanonicalExecutionGraphGate
+                import org.flowlang.planner.ExecutionPlan
+                import org.flowlang.planner.PlannedWorkflowFailurePolicy
+                fun bypass(plan: ExecutionPlan) = CanonicalExecutionGraphGate.authorizeCompatibilityPlan($arguments)
+            """.trimIndent()
+            ExternalCompilerProbe.rejects(bypass, "opt-in")
+            ExternalCompilerProbe.accepts(bypass.replace("fun bypass",
+                "@OptIn(org.flowlang.compiler.CompatibilityPlanIngress::class)\nfun bypass"))
+        }
     }
 
     @Test fun guardedTaskViewsCannotBeCopiedIntoForgedViews() {

@@ -239,7 +239,7 @@ class TargetMaterializationRequest private constructor(
     val selection: ExplicitTargetSelection,
     val strict: Boolean = false
 ) {
-    // Only the inventoried compatibility factories below can construct a plan-bearing request.
+    // The compatibility factories and retained constructors below require an explicit opt-in.
     @OptIn(CompatibilityPlanIngress::class)
     private val compatibilityAuthorization: Lazy<CompilationAuthorization> = lazy {
         CanonicalExecutionGraphGate.authorizeCompatibilityPlan(
@@ -306,6 +306,7 @@ class TargetMaterializationRequest private constructor(
         )
     }
 
+    @CompatibilityPlanIngress
     @Deprecated(message = "Use the graph-bound factory or inventoried compatibility factory.")
     internal constructor(
         plan: ExecutionPlan,
@@ -330,7 +331,7 @@ class TargetDiagnosticMaterializationRequest private constructor(
     private val compatibilityFailurePolicy: PlannedWorkflowFailurePolicy,
     val selection: ExplicitTargetSelection
 ) {
-    // Only the inventoried compatibility factories below can construct a plan-bearing request.
+    // The compatibility factories and retained constructors below require an explicit opt-in.
     @OptIn(CompatibilityPlanIngress::class)
     private val compatibilityAuthorization: Lazy<CompilationAuthorization> = lazy {
         CanonicalExecutionGraphGate.authorizeCompatibilityPlan(
@@ -393,6 +394,7 @@ class TargetDiagnosticMaterializationRequest private constructor(
         )
     }
 
+    @CompatibilityPlanIngress
     @Deprecated(message = "Use the graph-bound factory or inventoried compatibility factory.")
     internal constructor(
         plan: ExecutionPlan,
