@@ -1,6 +1,7 @@
 version: architecture-review-consolidation
 name: Preserve compilation and verification boundaries
-status: candidate
+status: merged
+mergeReport: .flow-agent/reports/merged-architecture-remediation.md
 stream: architecture-recovery
 roadmapReference: .flow-agent/roadmap-architecture-recovery.yaml
 baseline: 8be7300c97036f649f71f0718d385acbd44e6beb

@@ -1,5 +1,5 @@
 project: Flow
-stateVersion: 165
+stateVersion: 166
 
 currentVersion: "0.9.5"
 currentPackage: "flow-core-prod-v0_9_5_universal_model_completion.zip"
@@ -912,12 +912,13 @@ recoveryBoundedAuthoring:
   workPackage: .flow-agent/work-packages/bounded-authoring-host.yaml
   report: .flow-agent/reports/bounded-authoring-host.md
   sourceGoalFidelity:
-    selectedSlice: AI-A3-S4.11
-    baselineMain: 1918ae659aa4c11ee151a5ac594b50b82ee138a7
-    predecessorPullRequest: 290
-    workPackage: .flow-agent/work-packages/path-sensitive-operation-review.yaml
-    report: .flow-agent/reports/path-sensitive-operation-review.md
-    nextSlice: S4 explicit joins with independently verified output origins for every incoming branch
+    selectedSlice: AI-A3-S4.12
+    baselineMain: 0a049a6ed3e8827e1c6c89e35276bcdf0e1ba0de
+    predecessorPullRequest: 299
+    workPackage: .flow-agent/work-packages/operation-interpretation-stability.yaml
+    report: .flow-agent/reports/operation-interpretation-stability.md
+    previousReport: .flow-agent/reports/path-sensitive-operation-review.md
+    nextSlice: Assess paired provider regressions and outstanding historical failures before S4 explicit joins with verified output origins.
     recoveryClosure: false
   goalAuthoringBindings:
     selectedSlice: AI-A3-S4.5
@@ -1436,8 +1437,11 @@ recoveryBoundedAuthoring:
   recoveryClosure: false
 
 architectureReviewConsolidation:
-  status: candidate
+  status: merged
+  pullRequest: 299
+  mergedMain: 0a049a6ed3e8827e1c6c89e35276bcdf0e1ba0de
+  mergeReport: .flow-agent/reports/merged-architecture-remediation.md
   workPackage: .flow-agent/work-packages/architecture-review-consolidation.yaml
   report: .flow-agent/reports/architecture-review-consolidation.md
-  validation: current-revision-ci-required
+  validation: merged-main-ci-and-adapter-certification-passed
   recoveryClosure: false
