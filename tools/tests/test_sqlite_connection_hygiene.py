@@ -5,10 +5,17 @@
 """Keep SQLite connections in host tools, verifiers and fixtures deterministically closed."""
 import ast
 from pathlib import Path
+import sqlite3
+import sys
+import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 SCANNED = ("tools", "examples", "verification")
+
+sys.path.insert(0, str(ROOT / "tools"))
+from verify_run_evidence import LocalWork
 
 
 def bare_connection_contexts(source, name):
@@ -31,6 +38,34 @@ class SqliteConnectionHygieneTests(unittest.TestCase):
             for path in sorted((ROOT / folder).rglob("*.py")):
                 found += bare_connection_contexts(path.read_text(encoding="utf-8"), str(path.relative_to(ROOT)))
         self.assertEqual([], found, "Use `with closing(sqlite3.connect(...)) as db, db:` so the connection is closed")
+
+    def test_recovery_closes_handles_on_failure_and_after_backup(self):
+        connect = sqlite3.connect
+        handles = []
+
+        def observe(*args, **kwargs):
+            connection = connect(*args, **kwargs)
+            handles.append(connection)
+            return connection
+
+        def assert_closed():
+            self.assertTrue(handles)
+            for db in handles:
+                with self.assertRaises(sqlite3.ProgrammingError):
+                    db.execute("SELECT 1")
+            handles.clear()
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(sqlite3, "connect", observe):
+            fixture = LocalWork("data-recovery", Path(directory))
+            assert_closed()
+            with self.assertRaises(RuntimeError):
+                fixture.inspect()
+            assert_closed()
+            fixture.repair()
+            self.assertEqual(2, len(handles))
+            assert_closed()
+            self.assertEqual({"ready": True}, fixture.inspect())
+            assert_closed()
 
     def test_detector_distinguishes_bare_and_closed_contexts(self):
         bare = "import sqlite3\nwith sqlite3.connect(':memory:') as db:\n    db.execute('SELECT 1')\n"

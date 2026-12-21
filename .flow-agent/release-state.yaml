@@ -1,5 +1,5 @@
 project: Flow
-stateVersion: 164
+stateVersion: 165
 
 currentVersion: "0.9.5"
 currentPackage: "flow-core-prod-v0_9_5_universal_model_completion.zip"
@@ -1433,4 +1433,11 @@ recoveryBoundedAuthoring:
     validation: current-revision-ci-required
     localExecution: unavailable
   supportPromotion: false
+  recoveryClosure: false
+
+architectureReviewConsolidation:
+  status: candidate
+  workPackage: .flow-agent/work-packages/architecture-review-consolidation.yaml
+  report: .flow-agent/reports/architecture-review-consolidation.md
+  validation: current-revision-ci-required
   recoveryClosure: false
