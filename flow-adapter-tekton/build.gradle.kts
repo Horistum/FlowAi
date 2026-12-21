@@ -13,5 +13,8 @@ apply(from = rootProject.file("gradle/production-module.gradle.kts"))
 
 dependencies {
     api(project(":flow-adapter-runtime"))
+    implementation(project(":flow-module-contracts"))
+    implementation(project(":flow-compiler"))
+    implementation(project(":flow-frontends"))
     testImplementation(kotlin("test"))
 }

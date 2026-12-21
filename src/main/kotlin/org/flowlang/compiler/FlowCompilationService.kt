@@ -8,6 +8,7 @@ import org.flowlang.ai.normalization.IntentProposalDecision
 import org.flowlang.ai.normalization.IntentProposalReview
 import org.flowlang.ai.normalization.IntentProposalReviewEvidence
 import java.util.IdentityHashMap
+import java.util.concurrent.CancellationException
 import org.flowlang.ast.ActionNode
 import org.flowlang.ast.ApproveNode
 import org.flowlang.ast.FlowDocument
@@ -27,10 +28,8 @@ import org.flowlang.lowering.IntentExpressionParser
 import org.flowlang.safety.EnvironmentSafetyPolicy
 import org.flowlang.planner.FlowPlanner
 import org.flowlang.planner.ExecutionProgramPlanningResult
-import org.flowlang.planner.PlanSchedule
-import org.flowlang.planner.PlanTrigger
-import org.flowlang.planner.RuntimeParamRenderer
 import org.flowlang.planner.WorkflowPlanningResult
+import org.flowlang.planner.toPlanTriggers
 import org.flowlang.lowering.IntentLoweringAuthority
 import org.flowlang.validator.validationReport
 import org.flowlang.validator.FlowValidator
@@ -198,6 +197,7 @@ class FlowCompilationService(
             }
             intentPlanner.planProgram(requireNotNull(intentEvaluation.accepted))
         } catch (failure: Exception) {
+            if (!failure.isStageRejection()) throw failure
             return CompilationResult.Rejected(
                 rejection(
                     source = source,
@@ -278,6 +278,7 @@ class FlowCompilationService(
                     continuityBudget = availabilityBudget
                 )
             } catch (failure: Exception) {
+                if (!failure.isStageRejection()) throw failure
                 return CompilationResult.Rejected(
                     rejection(
                         source = source,
@@ -308,23 +309,7 @@ class FlowCompilationService(
             require(drafts.all { it.planning.plan.inputs == inputs }) {
                 "Independent workflow plans changed the shared input contract."
             }
-            val triggers = program.triggers.map { trigger ->
-                PlanTrigger(
-                    id = trigger.id,
-                    type = trigger.triggerType,
-                    workflows = trigger.workflows,
-                    schedule = trigger.schedule?.let { PlanSchedule(it.kind, it.expression, it.timezone) },
-                    event = trigger.event,
-                    params = trigger.params.mapValues { (_, value) -> RuntimeParamRenderer.render(value, emptySet()) },
-                    requiredCapabilities = when (trigger.triggerType) {
-                        "SCHEDULE" -> listOf("trigger.schedule.${trigger.schedule?.kind?.lowercase() ?: "unknown"}")
-                        "EVENT" -> listOf("trigger.event")
-                        "WEBHOOK" -> listOf("trigger.webhook")
-                        "MANUAL" -> listOf("trigger.manual")
-                        else -> listOf("trigger.unknown")
-                    }
-                )
-            }
+            val triggers = program.triggers.toPlanTriggers()
             val loweringReport = if (drafts.size == 1) {
                 drafts.single().planning.plan.loweringReport
             } else {
@@ -358,6 +343,7 @@ class FlowCompilationService(
                 )
             )
         } catch (failure: Exception) {
+            if (!failure.isStageRejection()) throw failure
             CompilationResult.Rejected(
                 rejection(
                     source = source,
@@ -375,6 +361,11 @@ class FlowCompilationService(
             )
         }
     }
+
+    // Stages use require/check and typed subclasses for validation. Cancellation inherits
+    // IllegalStateException on the JVM and must escape just like unexpected failures.
+    private fun Exception.isStageRejection(): Boolean =
+        this !is CancellationException && (this is IllegalArgumentException || this is IllegalStateException)
 
     private fun ensureErrorDiagnostic(
         diagnostics: List<CompilationDiagnostic>,
@@ -425,6 +416,7 @@ class FlowCompilationService(
         val planning = try {
             flowPlanner.planWithProvenance(ast, availability, approvalGates = approvalGates)
         } catch (failure: Exception) {
+            if (!failure.isStageRejection()) throw failure
             return CompilationResult.Rejected(
                 rejection(
                     source = source,
@@ -454,6 +446,7 @@ class FlowCompilationService(
                 )
             )
         } catch (failure: Exception) {
+            if (!failure.isStageRejection()) throw failure
             CompilationResult.Rejected(
                 rejection(
                     source = source,

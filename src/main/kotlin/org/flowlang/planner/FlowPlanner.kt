@@ -23,6 +23,8 @@ import org.flowlang.core.FlowWorkflowIdentity
 import org.flowlang.effects.CanonicalIntentEffectAuthority
 import org.flowlang.effects.ModuleEffectCanonicalizer
 import org.flowlang.effects.SemanticEffect
+import org.flowlang.intent.IntentScheduleKind
+import org.flowlang.intent.IntentTriggerType
 import org.flowlang.intent.StandardCapability
 import org.flowlang.lowering.IntentLoweringAuthority
 import org.flowlang.modules.ContinuityChannel
@@ -118,23 +120,24 @@ class FlowPlanner(registry: ModuleCatalog) {
         val allNodes = nodes + failurePolicy.compatibilityMirror()
         val dependencyRelations = ctx.dependencyRelations.distinctBy(PlanDependencyRelations::relationKey)
         val controlAssessment = PlanningControlAuthority.assess(
-    canonicalRequirements = document.flow.controlRequirements,
-    canonicalEvidence = document.flow.controlEvidence,
-    nodes = nodes,
-    modules = registry,
-    workflowFailureHandlerNodes = failurePolicy.handlerNodes
-)
+            canonicalRequirements = document.flow.controlRequirements,
+            canonicalEvidence = document.flow.controlEvidence,
+            nodes = nodes,
+            modules = registry,
+            workflowFailureHandlerNodes = failurePolicy.handlerNodes
+        )
+        val triggers = document.flow.triggers.toPlanTriggers()
         val basePlan = ExecutionPlan(
             flowName = document.flow.name,
             inputs = document.flow.input.map { it.toPlanInput() },
-            triggers = document.flow.triggers.map { it.toPlanTrigger() },
+            triggers = triggers,
             outputs = ctx.visibleOutputs(availability.normalExitState),
             dependencies = (collectDependencies(allNodes) + ctx.mergeDependencyNodeIds()).distinct(),
             requiredCapabilities = (
-    collectRequiredCapabilities(allNodes) +
-        document.flow.triggers.flatMap { it.requiredCapabilities() } +
-        PlanningControlAuthority.requiredEnforcementCapabilities(controlAssessment)
-).distinct(),
+                collectRequiredCapabilities(allNodes) +
+                    triggers.flatMap { it.requiredCapabilities } +
+                    PlanningControlAuthority.requiredEnforcementCapabilities(controlAssessment)
+                ).distinct(),
             sourceIntent = document.metadata.sourceIntent,
             loweringReport = null,
             assumptions = ctx.assumptions.toList(),
@@ -156,24 +159,6 @@ class FlowPlanner(registry: ModuleCatalog) {
             basePlan.copy(loweringReport = IntentLoweringAuthority.report(basePlan))
         }
         return FlowPlanningResult(finalPlan, ctx.producerBindings(), failurePolicy)
-    }
-
-    private fun TriggerNode.toPlanTrigger(): PlanTrigger = PlanTrigger(
-        id = id,
-        type = triggerType,
-        workflows = workflows,
-        schedule = schedule?.let { PlanSchedule(it.kind, it.expression, it.timezone) },
-        event = event,
-        params = params.mapValues { (_, value) -> RuntimeParamRenderer.render(value, emptySet()) },
-        requiredCapabilities = requiredCapabilities()
-    )
-
-    private fun TriggerNode.requiredCapabilities(): List<String> = when (triggerType) {
-        "SCHEDULE" -> listOf("trigger.schedule.${schedule?.kind?.lowercase() ?: "unknown"}")
-        "EVENT" -> listOf("trigger.event")
-        "WEBHOOK" -> listOf("trigger.webhook")
-        "MANUAL" -> listOf("trigger.manual")
-        else -> listOf("trigger.unknown")
     }
 
     private fun InputNode.toPlanInput(): PlanInput {
@@ -846,4 +831,42 @@ private fun ContinuityKind.toPlanKind(): PlanDependencyKind = when (this) {
     ContinuityKind.VALUE -> PlanDependencyKind.VALUE
     ContinuityKind.WORKSPACE -> PlanDependencyKind.WORKSPACE
     ContinuityKind.STATE -> PlanDependencyKind.STATE
+}
+
+/** Single projection for direct planning and multi-workflow compilation. */
+internal fun List<TriggerNode>.toPlanTriggers(): List<PlanTrigger> =
+    // The canonical projection orders independent triggers by id, as does Intent lowering.
+    sortedBy { it.id }.map { it.toPlanTrigger() }
+
+private fun TriggerNode.toPlanTrigger(): PlanTrigger {
+    val type = requireNotNull(IntentTriggerType.entries.firstOrNull { it.name == triggerType }) {
+        "Trigger '$id' has unsupported type '$triggerType'."
+    }
+    val capability = when (type) {
+        IntentTriggerType.MANUAL -> {
+            require(schedule == null && event == null) { "Manual trigger '$id' cannot declare an external condition." }
+            "trigger.manual"
+        }
+        IntentTriggerType.SCHEDULE -> {
+            val cadence = requireNotNull(schedule) { "Schedule trigger '$id' does not declare its schedule." }
+            val kind = requireNotNull(IntentScheduleKind.entries.firstOrNull { it.name == cadence.kind.uppercase() }) {
+                "Schedule trigger '$id' has unsupported kind '${cadence.kind}'."
+            }
+            require(cadence.expression.isNotBlank()) { "Schedule trigger '$id' requires an expression." }
+            "trigger.schedule.${kind.name.lowercase()}"
+        }
+        IntentTriggerType.EVENT, IntentTriggerType.WEBHOOK -> {
+            require(!event.isNullOrBlank()) { "Trigger '$id' requires an event." }
+            "trigger.${type.name.lowercase()}"
+        }
+    }
+    return PlanTrigger(
+        id = id,
+        type = type.name,
+        workflows = workflows,
+        schedule = schedule?.let { PlanSchedule(it.kind.uppercase(), it.expression, it.timezone) },
+        event = event,
+        params = params.mapValues { (_, value) -> RuntimeParamRenderer.render(value, emptySet()) },
+        requiredCapabilities = listOf(capability)
+    )
 }

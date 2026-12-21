@@ -23,6 +23,7 @@ buildscript {
 abstract class VerifyProductionModuleClasspath : DefaultTask() {
     @get:Classpath abstract val productionFiles: ConfigurableFileCollection
     @get:Input abstract val allowedProjects: ListProperty<String>
+    @get:Input abstract val runtimeOnlyProjects: ListProperty<String>
     @get:Input abstract val allowedLibraries: ListProperty<String>
     @get:Input abstract val compileCoordinates: ListProperty<String>
     @get:Input abstract val runtimeCoordinates: ListProperty<String>
@@ -30,12 +31,14 @@ abstract class VerifyProductionModuleClasspath : DefaultTask() {
 
     @TaskAction fun verify() {
         val allowed = allowedProjects.get().map { "project:$it" }.toSet() + allowedLibraries.get()
+        val runtimeAllowed = allowed + runtimeOnlyProjects.get().map { "project:$it" }
         val lines = listOf("compileClasspath" to compileCoordinates.get(), "runtimeClasspath" to runtimeCoordinates.get())
             .flatMap { (configuration, coordinates) ->
                 check(coordinates.isNotEmpty()) { "A production module must resolve its standard library." }
+                val permitted = if (configuration == "runtimeClasspath") runtimeAllowed else allowed
                 coordinates.map { coordinate ->
                     val identity = if (coordinate.startsWith("project:")) coordinate else coordinate.substringBeforeLast(':')
-                    check(identity in allowed) { "Forbidden $configuration dependency: $coordinate" }
+                    check(identity in permitted) { "Forbidden $configuration dependency: $coordinate" }
                     "$configuration $coordinate"
                 }
             }.sorted()
@@ -71,14 +74,23 @@ dependencies.add("compilerProbeRuntime", "org.jetbrains.kotlin:kotlin-compiler-e
 
 val allowedProductionProjects: List<String> by extra
 val allowedProductionLibraries: List<String> by extra
+val runtimeOnlyProductionProjects = if (extra.has("runtimeOnlyProductionProjects")) {
+    val runtimeOnlyProductionProjects: List<String> by extra
+    runtimeOnlyProductionProjects
+} else emptyList()
+require(allowedProductionProjects.intersect(runtimeOnlyProductionProjects.toSet()).isEmpty()) {
+    "A runtime-only production project cannot also be available for compilation."
+}
 require(project.path == ":flow-conformance-kit" ||
     ":flow-conformance-kit" !in allowedProductionProjects &&
+    ":flow-conformance-kit" !in runtimeOnlyProductionProjects &&
     "org.flowlang:flow-conformance-kit" !in allowedProductionLibraries) {
     "A product module cannot authorize a dependency on the conformance implementation."
 }
 val verifyProductionClasspath = tasks.register<VerifyProductionModuleClasspath>("verifyProductionClasspath") {
     group = "verification"
     allowedProjects.set(allowedProductionProjects)
+    runtimeOnlyProjects.set(runtimeOnlyProductionProjects)
     allowedLibraries.set(listOf("org.jetbrains.kotlin:kotlin-stdlib", "org.jetbrains.kotlin:kotlin-stdlib-jdk7",
         "org.jetbrains.kotlin:kotlin-stdlib-jdk8", "org.jetbrains:annotations") + allowedProductionLibraries)
     listOf("compileClasspath" to compileCoordinates, "runtimeClasspath" to runtimeCoordinates).forEach { (name, target) ->

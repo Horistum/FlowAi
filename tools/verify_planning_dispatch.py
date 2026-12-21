@@ -6,6 +6,7 @@
 """Installed compiler gate with an independently authorized transactional runtime."""
 import argparse
 import base64
+from contextlib import closing
 import copy
 from datetime import datetime, timedelta, timezone
 import json
@@ -63,7 +64,7 @@ def verify(root, cli):
         for variant, expected in variants:
             case = work / variant; case.mkdir()
             database = case / "provider.sqlite"
-            with sqlite3.connect(database) as db:
+            with closing(sqlite3.connect(database)) as db, db:
                 db.execute("CREATE TABLE datasets(name TEXT PRIMARY KEY, instance_id TEXT, owner TEXT, writable INTEGER, schema_version INTEGER, payload TEXT)")
                 db.execute("""CREATE TABLE effects(dispatch_id TEXT PRIMARY KEY, decision_sha TEXT, receipt TEXT, node_id TEXT,
                                   destination TEXT, instance_id TEXT, owner_at_use TEXT, recorded_at TEXT)""")
@@ -93,7 +94,7 @@ def verify(root, cli):
                 fidelityReviewSha256=digest(canonical(fidelity)), compilerDigest=fidelity["compilerDigest"],
                 contractSha256=digest(read(requirements)), source="retained-snapshot", destination="isolated-copy")
             if variant == "unauthorized": approval["canonicalPlanSha256"] = "b" * 64
-            with sqlite3.connect(database) as db:
+            with closing(sqlite3.connect(database)) as db, db:
                 db.execute("INSERT INTO authorizations VALUES (?,?)", (dispatch["authorizationRef"], canonical(approval).decode()))
             counter = case / "runtime-count"
             runtime_settings = case / "dispatch-settings.json"
@@ -114,7 +115,7 @@ def verify(root, cli):
                 "--dispatch-config", str(runtime_settings)]
             result = command([*base, "--out", str(output)], expected)
             def effect_count():
-                with sqlite3.connect(database) as db:
+                with closing(sqlite3.connect(database)) as db, db:
                     return db.execute("SELECT COUNT(*) FROM effects").fetchone()[0], db.execute(
                         "SELECT payload FROM datasets WHERE name='isolated-copy'").fetchone()[0]
             copied = variant in ("fresh", "concurrent", "concurrent-runtime", "crash-after-commit")
@@ -132,7 +133,7 @@ def verify(root, cli):
                 require((case / "concurrent-blocked").read_text() == "true", "Concurrent writer was not exercised")
                 # After commit, a new transaction must be able to write. The
                 # contender's failure was a held lock, not permanently bad access.
-                with sqlite3.connect(database) as db:
+                with closing(sqlite3.connect(database)) as db, db:
                     db.execute("UPDATE datasets SET owner='after-commit' WHERE name='isolated-copy'")
             if variant == "concurrent-runtime":
                 require((case / "duplicate-blocked").read_text() == "true" and len(counter.read_text().splitlines()) == 2,

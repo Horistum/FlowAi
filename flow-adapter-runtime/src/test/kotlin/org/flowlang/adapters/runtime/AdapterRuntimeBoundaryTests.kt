@@ -102,6 +102,19 @@ class AdapterRuntimeBoundaryTests {
         """.trimIndent(), "internal")
     }
 
+    @Test fun compatibilityPlanRequestsRequireAnExplicitOptIn() {
+        listOf("executionRequest", "diagnosticRequest").forEach { factory ->
+            val bypass = """
+                import org.flowlang.materialization.*
+                import org.flowlang.planner.ExecutionPlan
+                fun bypass(plan: ExecutionPlan, selection: ExplicitTargetSelection) =
+                    CompatibilityMaterializationBoundary.$factory(plan, selection)
+            """.trimIndent()
+            ExternalCompilerProbe.rejects(bypass, "opt-in")
+            ExternalCompilerProbe.accepts(bypass.replace("fun bypass", "@OptIn(org.flowlang.compiler.CompatibilityPlanIngress::class)\nfun bypass"))
+        }
+    }
+
     @Test fun aModuleCatalogIsRequiredRatherThanLoadedImplicitly() {
         ExternalCompilerProbe.rejects("""
             import org.flowlang.capabilities.TargetCapability

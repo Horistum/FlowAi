@@ -15,6 +15,7 @@ import org.flowlang.planner.TaskNode
 import kotlin.test.Test
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
+import generate
 
 /**
  * Behavioral portability tests for target expression translation.

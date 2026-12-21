@@ -6,6 +6,7 @@
 """Installed outcome assessment using actual isolated local work, never cloud support certification."""
 import argparse
 import base64
+from contextlib import closing
 import copy
 from datetime import datetime, timezone
 import hashlib
@@ -39,7 +40,7 @@ class LocalWork:
             self.port = self.reservation.getsockname()[1]
         elif case == "data-recovery":
             for name, value in [("baseline.db", 42), ("live.db", 0)]:
-                with sqlite3.connect(root / name) as connection:
+                with closing(sqlite3.connect(root / name)) as connection, connection:
                     connection.execute("create table records (value integer not null)")
                     connection.execute("insert into records values (?)", (value,))
         elif case == "credential-recovery":
@@ -55,7 +56,7 @@ class LocalWork:
             with urlopen(f"http://127.0.0.1:{self.port}/ready", timeout=2) as response:
                 ready = response.status == 200 and response.read() == b"ready"
         elif self.case == "data-recovery":
-            with sqlite3.connect(self.root / "live.db") as connection:
+            with closing(sqlite3.connect(self.root / "live.db")) as connection, connection:
                 ready = connection.execute("select value from records").fetchall() == [(42,)]
         else:
             actual = hmac.digest((self.root / "credential").read_bytes(), self.challenge, "sha256")
@@ -79,7 +80,7 @@ class LocalWork:
             self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
             self.thread.start()
         elif self.case == "data-recovery":
-            with sqlite3.connect(self.root / "baseline.db") as source, sqlite3.connect(self.root / "live.db") as target:
+            with closing(sqlite3.connect(self.root / "baseline.db")) as source, closing(sqlite3.connect(self.root / "live.db")) as target:
                 source.backup(target)
         else:
             temporary = self.root / "credential.tmp"

@@ -40,6 +40,10 @@ The planner is a construction stage. `CanonicalExecutionGraph` owns represented 
 
 Graph integrity protects meaning that reached the graph. It cannot recover an authored field omitted before graph construction; source-level admission and preservation tests are a separate obligation. Workflow identities, availability joins and failure regions are explicit. Multi-workflow compilation does not imply native multi-workflow materialization.
 
+Direct planning and multi-workflow compilation project trigger declarations through one function. Independent triggers use identifier order to match the canonical graph. Execution steps retain their authored order. Unknown trigger or schedule kinds fail before target selection.
+
+Product Kotlin callers use a compiled unit. Retained raw-plan APIs require an explicit `CompatibilityPlanIngress` opt-in, including the deprecated module-internal constructors. Only verification builds opt in globally. This compiler diagnostic provides no runtime authorization. The retained APIs remain on the AR-07 removal inventory.
+
 ## Actual build boundaries
 
 [settings.gradle.kts](../settings.gradle.kts) includes fourteen independently compiled Kotlin/JVM modules. The root aggregates verification and distributions and has no residual production implementation. These are actual Gradle names, not conceptual future names from older roadmap planning.
@@ -52,16 +56,18 @@ Graph integrity protects meaning that reached the graph. It cannot recover an au
 | [flow-frontends](../flow-frontends/build.gradle.kts) | Parsing, source capture, strict readers, catalogs, normalization and JSON presentation | semantic-kernel, module-contracts, compiler |
 | [flow-adapter-contracts](../flow-adapter-contracts/build.gradle.kts) | Explicit immutable adapter catalog | None |
 | [flow-adapter-runtime](../flow-adapter-runtime/build.gradle.kts) | Compiler-side materialization, binding, continuity, control and topology gates | semantic-kernel, module-contracts, compiler, frontends, adapter-contracts |
-| [flow-adapter-evidence](../flow-adapter-evidence/build.gradle.kts) | Generic provider evidence, certification and registry validation | adapter-runtime |
-| [flow-adapter-jenkins](../flow-adapter-jenkins/build.gradle.kts) | Jenkins projection, expressions and native definitions | adapter-runtime |
-| [flow-adapter-github-actions](../flow-adapter-github-actions/build.gradle.kts) | GitHub Actions projection, conditions and transport policies | adapter-runtime |
-| [flow-adapter-tekton](../flow-adapter-tekton/build.gradle.kts) | Tekton projection and native definitions | adapter-runtime |
-| [flow-standard-artifacts](../flow-standard-artifacts/build.gradle.kts) | Artifact contracts, public views, provenance and bundle integrity | semantic-kernel, adapter-runtime |
-| [flow-reference-distribution](../flow-reference-distribution/build.gradle.kts) | Provider composition, packaged contracts and reference facades | adapter-runtime, adapter-evidence, standard-artifacts, adapter-jenkins, adapter-github-actions, adapter-tekton |
-| [flow-cli](../flow-cli/build.gradle.kts) | Product commands, bounded input, diagnostics and publication | standard-artifacts, reference-distribution |
-| [flow-conformance-kit](../flow-conformance-kit/build.gradle.kts) | Conformance, certification experiments, governance and verification commands | cli |
+| [flow-adapter-evidence](../flow-adapter-evidence/build.gradle.kts) | Generic provider evidence, certification and registry validation | semantic-kernel, compiler, frontends, adapter-contracts, adapter-runtime; internal: module-contracts |
+| [flow-adapter-jenkins](../flow-adapter-jenkins/build.gradle.kts) | Jenkins projection, expressions and native definitions | module-contracts, compiler, adapter-runtime; internal: semantic-kernel, frontends |
+| [flow-adapter-github-actions](../flow-adapter-github-actions/build.gradle.kts) | GitHub Actions projection, conditions and transport policies | module-contracts, compiler, adapter-runtime; internal: semantic-kernel, frontends |
+| [flow-adapter-tekton](../flow-adapter-tekton/build.gradle.kts) | Tekton projection and native definitions | adapter-runtime; internal: module-contracts, compiler, frontends |
+| [flow-standard-artifacts](../flow-standard-artifacts/build.gradle.kts) | Artifact contracts, public views, provenance and bundle integrity | adapter-runtime; internal: module-contracts, frontends |
+| [flow-reference-distribution](../flow-reference-distribution/build.gradle.kts) | Provider composition, packaged contracts and reference facades | module-contracts, compiler, adapter-contracts, adapter-runtime, adapter-evidence, standard-artifacts; internal: frontends, adapter-jenkins, adapter-github-actions, adapter-tekton |
+| [flow-cli](../flow-cli/build.gradle.kts) | Product commands, bounded input, diagnostics and publication | compiler, frontends, adapter-runtime, adapter-evidence, standard-artifacts; internal: module-contracts, adapter-contracts, reference-distribution |
+| [flow-conformance-kit](../flow-conformance-kit/build.gradle.kts) | Conformance, certification experiments, governance and verification commands | internal: semantic-kernel, module-contracts, compiler, frontends, adapter-contracts, adapter-runtime, adapter-evidence, adapter-github-actions, standard-artifacts, reference-distribution, cli |
 
-Dependency names in the last column omit `flow-`; this table lists project edges, not external libraries. The kernel excludes serialization and adapters. The compiler excludes frontend implementations, concrete adapters and verification code. `flow-adapter-runtime` is compiler-side infrastructure, not a workflow executor; its explicit frontend dependency supplies parsing and strict evidence readers.
+Dependency names in the last column omit the `flow-` prefix. The table covers project dependencies. Modules declare direct source references, including inlined constants. Public JVM signature types use `api`. Dependencies listed after `internal:` use `implementation`.
+
+The CLI resolves concrete adapters only at runtime through the reference distribution. The build rejects a concrete adapter on the CLI production compile classpath, including a transitive export. Tests can declare their own adapter dependencies. The verification kit uses the GitHub Actions adapter directly. The kernel excludes serialization and adapters. The compiler excludes frontend implementations, concrete adapters and verification code. The adapter runtime uses the frontend for parsing and strict evidence readers.
 
 Most files retain paths under `src/main/kotlin/org/flowlang`. Package directories do not identify compilation ownership. Sorted `gradle/*-sources.txt` manifests partition files; [source ownership enforcement](../gradle/production-source-ownership.gradle.kts) reconciles them with actual Gradle source sets. [Classpath gates](../gradle/production-module.gradle.kts) validate resolved compile and runtime dependencies. Product modules cannot depend on the conformance kit, and test fixtures cannot become production inputs. Physical source-deletion proofs exercise kernel, compiler, generic-adapter and installed-product isolation.
 
@@ -110,6 +116,8 @@ The [2026-10-20 audit](audits/2026-10-20-system-roadmap/README.md) remains a his
 The product CLI composes providers and packaged, hash-checked contracts. Bounded input handling and [atomic artifact publication](migrations/atomic-artifact-publication.md) protect actual bytes; [packaged CLI contracts](migrations/packaged-cli-contracts.md) describe resource provenance and explicit overrides.
 
 Product and verification executables have distinct classpaths. The root reference distribution's `flow-core` command includes verification commands; the standalone product distribution excludes the conformance kit. Neither owns native workflow execution.
+
+The build compiles with a JDK 25 Gradle toolchain and configures no toolchain download repository, so JDK 25 must be installed where Gradle detects it; Gradle itself may run on an older supported JDK. On Ubuntu 24.04, including WSL, `sudo apt-get install openjdk-25-jdk-headless` installs it from the `universe` component into `/usr/lib/jvm/java-25-openjdk-amd64`. Installed launchers also need JDK 25. They use `JAVA_HOME`, or `java` on `PATH` when it is unset, and the authoring host passes only `JAVA_HOME` to the compiler it starts.
 
 Use the supported JDK 25 toolchain and existing checks:
 

@@ -17,11 +17,23 @@ extra["cliMainClass"] = "org.flowlang.verification.VerificationCliKt"
 extra["cliRunTaskName"] = "runVerification"
 apply(from = rootProject.file("gradle/cli-application.gradle.kts"))
 dependencies {
-    api(project(":flow-cli"))
+    implementation(project(":flow-semantic-kernel"))
+    implementation(project(":flow-module-contracts"))
+    implementation(project(":flow-compiler"))
+    implementation(project(":flow-frontends"))
+    implementation(project(":flow-adapter-contracts"))
+    implementation(project(":flow-adapter-runtime"))
+    implementation(project(":flow-adapter-evidence"))
+    implementation(project(":flow-adapter-github-actions"))
+    implementation(project(":flow-standard-artifacts"))
+    implementation(project(":flow-reference-distribution"))
+    implementation(project(":flow-cli"))
     implementation("com.fasterxml.jackson.module:jackson-module-kotlin:2.17.2")
     implementation("com.fasterxml.jackson.dataformat:jackson-dataformat-yaml:2.17.2")
     implementation("com.fasterxml.jackson.module:jackson-module-jsonSchema:2.17.2")
     testImplementation(kotlin("test"))
+    testImplementation(project(":flow-adapter-jenkins"))
+    testImplementation(project(":flow-adapter-tekton"))
     testImplementation(testFixtures(project(":flow-compiler")))
     testImplementation(testFixtures(project(":flow-frontends")))
     testImplementation(testFixtures(project(":flow-adapter-runtime")))
@@ -34,6 +46,8 @@ kotlin.sourceSets.test {
     kotlin.srcDirs(rootProject.file("src/test/kotlin"), rootProject.file("tests"))
 }
 sourceSets.test { resources.srcDir(rootProject.file("src/test/resources")) }
+// The verification kit and its tests are the inventoried users of compatibility-plan authorization.
+kotlin.compilerOptions.optIn.add("org.flowlang.compiler.CompatibilityPlanIngress")
 sourceSets.main {
     resources.setSrcDirs(listOf(rootProject.file("src/main/resources")))
     resources.exclude("standard/compatibility/capability-aliases.yaml")

@@ -7,6 +7,7 @@ package org.flowlang.materialization
 import org.flowlang.capabilities.TargetCapability
 import org.flowlang.compiler.CanonicalExecutionGraphGate
 import org.flowlang.compiler.CompilationAuthorization
+import org.flowlang.compiler.CompatibilityPlanIngress
 import org.flowlang.compiler.IntentCompilationEvidence
 import org.flowlang.effects.CanonicalIntentEffectAuthority.PlanOperands
 import org.flowlang.frontend.intent.FlowIntentExpressionParser
@@ -238,6 +239,8 @@ class TargetMaterializationRequest private constructor(
     val selection: ExplicitTargetSelection,
     val strict: Boolean = false
 ) {
+    // The compatibility factories and retained constructors below require an explicit opt-in.
+    @OptIn(CompatibilityPlanIngress::class)
     private val compatibilityAuthorization: Lazy<CompilationAuthorization> = lazy {
         CanonicalExecutionGraphGate.authorizeCompatibilityPlan(
             plannerPlan = requireNotNull(compatibilityPlan),
@@ -285,6 +288,7 @@ class TargetMaterializationRequest private constructor(
             )
         }
 
+        @CompatibilityPlanIngress
         internal fun fromCompatibilityPlan(
             plan: ExecutionPlan,
             selection: ExplicitTargetSelection,
@@ -302,6 +306,7 @@ class TargetMaterializationRequest private constructor(
         )
     }
 
+    @CompatibilityPlanIngress
     @Deprecated(message = "Use the graph-bound factory or inventoried compatibility factory.")
     internal constructor(
         plan: ExecutionPlan,
@@ -326,6 +331,8 @@ class TargetDiagnosticMaterializationRequest private constructor(
     private val compatibilityFailurePolicy: PlannedWorkflowFailurePolicy,
     val selection: ExplicitTargetSelection
 ) {
+    // The compatibility factories and retained constructors below require an explicit opt-in.
+    @OptIn(CompatibilityPlanIngress::class)
     private val compatibilityAuthorization: Lazy<CompilationAuthorization> = lazy {
         CanonicalExecutionGraphGate.authorizeCompatibilityPlan(
             plannerPlan = requireNotNull(compatibilityPlan),
@@ -371,6 +378,7 @@ class TargetDiagnosticMaterializationRequest private constructor(
             )
         }
 
+        @CompatibilityPlanIngress
         internal fun fromCompatibilityPlan(
             plan: ExecutionPlan,
             selection: ExplicitTargetSelection,
@@ -386,6 +394,7 @@ class TargetDiagnosticMaterializationRequest private constructor(
         )
     }
 
+    @CompatibilityPlanIngress
     @Deprecated(message = "Use the graph-bound factory or inventoried compatibility factory.")
     internal constructor(
         plan: ExecutionPlan,

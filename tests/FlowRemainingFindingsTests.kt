@@ -20,6 +20,7 @@ import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import generate
 
 /**
  * Regression guards for the remaining review findings resolved in this patch line:

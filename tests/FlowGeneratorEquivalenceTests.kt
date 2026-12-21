@@ -18,6 +18,7 @@ import org.flowlang.planner.TaskNode
 import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertTrue
+import generate
 
 /**
  * Cross-target behavioral equivalence for the manifest generators.
