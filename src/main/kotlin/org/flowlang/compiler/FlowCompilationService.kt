@@ -8,6 +8,7 @@ import org.flowlang.ai.normalization.IntentProposalDecision
 import org.flowlang.ai.normalization.IntentProposalReview
 import org.flowlang.ai.normalization.IntentProposalReviewEvidence
 import java.util.IdentityHashMap
+import java.util.concurrent.CancellationException
 import org.flowlang.ast.ActionNode
 import org.flowlang.ast.ApproveNode
 import org.flowlang.ast.FlowDocument
@@ -27,11 +28,8 @@ import org.flowlang.lowering.IntentExpressionParser
 import org.flowlang.safety.EnvironmentSafetyPolicy
 import org.flowlang.planner.FlowPlanner
 import org.flowlang.planner.ExecutionProgramPlanningResult
-import org.flowlang.planner.PlanSchedule
-import org.flowlang.planner.PlanTrigger
-import org.flowlang.planner.RuntimeParamRenderer
 import org.flowlang.planner.WorkflowPlanningResult
-import org.flowlang.planner.requiredTriggerCapabilities
+import org.flowlang.planner.toPlanTriggers
 import org.flowlang.lowering.IntentLoweringAuthority
 import org.flowlang.validator.validationReport
 import org.flowlang.validator.FlowValidator
@@ -311,17 +309,7 @@ class FlowCompilationService(
             require(drafts.all { it.planning.plan.inputs == inputs }) {
                 "Independent workflow plans changed the shared input contract."
             }
-            val triggers = program.triggers.map { trigger ->
-                PlanTrigger(
-                    id = trigger.id,
-                    type = trigger.triggerType,
-                    workflows = trigger.workflows,
-                    schedule = trigger.schedule?.let { PlanSchedule(it.kind, it.expression, it.timezone) },
-                    event = trigger.event,
-                    params = trigger.params.mapValues { (_, value) -> RuntimeParamRenderer.render(value, emptySet()) },
-                    requiredCapabilities = trigger.requiredTriggerCapabilities()
-                )
-            }
+            val triggers = program.triggers.toPlanTriggers()
             val loweringReport = if (drafts.size == 1) {
                 drafts.single().planning.plan.loweringReport
             } else {
@@ -374,14 +362,10 @@ class FlowCompilationService(
         }
     }
 
-    /**
-     * Stages reject input through require/check: IllegalArgumentException, IllegalStateException
-     * and their typed subclasses such as FlowAvailabilityLimitException. Any other exception is a
-     * compiler defect, not a property of the input. It propagates instead of being reported as a
-     * rejected compilation, so the CLI classifies it as INTERNAL_ERROR with its cause type.
-     */
+    // Stages use require/check and typed subclasses for validation. Cancellation inherits
+    // IllegalStateException on the JVM and must escape just like unexpected failures.
     private fun Exception.isStageRejection(): Boolean =
-        this is IllegalArgumentException || this is IllegalStateException
+        this !is CancellationException && (this is IllegalArgumentException || this is IllegalStateException)
 
     private fun ensureErrorDiagnostic(
         diagnostics: List<CompilationDiagnostic>,

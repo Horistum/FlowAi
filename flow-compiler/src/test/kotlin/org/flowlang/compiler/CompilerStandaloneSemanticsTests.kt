@@ -4,6 +4,7 @@
 
 package org.flowlang.compiler
 
+import java.util.concurrent.CancellationException
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -15,7 +16,7 @@ import org.flowlang.ast.*
 import org.flowlang.intent.*
 import org.flowlang.lowering.IntentExpressionParser
 import org.flowlang.modules.*
-import org.flowlang.planner.requiredTriggerCapabilities
+import org.flowlang.planner.FlowPlanner
 import org.flowlang.safety.*
 
 /** Real compilation, validation and graph authorization with no frontend or descriptor files. */
@@ -142,15 +143,7 @@ class CompilerStandaloneSemanticsTests {
             require(source == "approval-message")
             StringLiteralNode(value = "Explicit syntax")
         }
-        val intent = IntentDocument(name = "standalone",
-            inputs = listOf(IntentInput(name = "note", default = IntentExpression("approval-message"))),
-            workflows = listOf(IntentWorkflow(
-            name = "main", kind = IntentWorkflowKind.RUNBOOK,
-            steps = listOf(IntentStep(id = "approve", capability = StandardCapability.APPROVE,
-                params = mapOf("message" to IntentString("Review"))))
-        )))
-        val request = IntentCompilationInput(
-            CompilationSource.fromBytes(CompilationFrontend.INTENT_YAML, "standalone:intent", byteArrayOf(4)), intent)
+        val request = expressionRequest()
         val unit = compiler(expressions).compile(request).requireAccepted()
         assertTrue(calls > 0)
         assertEquals("Explicit syntax", unit.executionPlan.inputs.single().defaultValue)
@@ -161,37 +154,83 @@ class CompilerStandaloneSemanticsTests {
         assertTrue(rejected.rejection.diagnostics.any { "Malformed expression" in it.message })
     }
 
-    @Test fun compilerDefectsPropagateInsteadOfBecomingInputRejections() {
-        val intent = IntentDocument(name = "standalone",
+    private fun expressionRequest(): IntentCompilationInput {
+        val intent = IntentDocument(
+            name = "standalone",
             inputs = listOf(IntentInput(name = "note", default = IntentExpression("approval-message"))),
             workflows = listOf(IntentWorkflow(
-            name = "main", kind = IntentWorkflowKind.RUNBOOK,
-            steps = listOf(IntentStep(id = "approve", capability = StandardCapability.APPROVE,
-                params = mapOf("message" to IntentString("Review"))))
-        )))
-        val request = IntentCompilationInput(
+                name = "main", kind = IntentWorkflowKind.RUNBOOK,
+                steps = listOf(IntentStep(id = "approve", capability = StandardCapability.APPROVE,
+                    params = mapOf("message" to IntentString("Review"))))
+            ))
+        )
+        return IntentCompilationInput(
             CompilationSource.fromBytes(CompilationFrontend.INTENT_YAML, "standalone:intent", byteArrayOf(4)), intent)
-        val defect = UnsupportedOperationException("Expression port defect")
-        val thrown = assertFailsWith<UnsupportedOperationException> {
-            compiler(IntentExpressionParser { throw defect }).compile(request)
-        }
-        assertSame(defect, thrown)
     }
 
-    @Test fun triggerCapabilitiesAreExhaustiveAndRejectUnknownOrIncompleteTriggers() {
-        assertEquals(listOf("trigger.manual"), TriggerNode(id = "manual", triggerType = "MANUAL").requiredTriggerCapabilities())
-        assertEquals(listOf("trigger.event"), TriggerNode(id = "push", triggerType = "EVENT", event = "push").requiredTriggerCapabilities())
-        assertEquals(listOf("trigger.webhook"), TriggerNode(id = "hook", triggerType = "WEBHOOK").requiredTriggerCapabilities())
-        assertEquals(listOf("trigger.schedule.interval"), TriggerNode(id = "often", triggerType = "SCHEDULE",
-            schedule = ScheduleNode(kind = "INTERVAL", expression = "PT15M")).requiredTriggerCapabilities())
-        assertFailsWith<IllegalArgumentException> { TriggerNode(id = "poll", triggerType = "POLL").requiredTriggerCapabilities() }
-        assertFailsWith<IllegalArgumentException> { TriggerNode(id = "nightly", triggerType = "SCHEDULE").requiredTriggerCapabilities() }
+    @Test fun compilerDefectsAndCancellationPropagateInsteadOfBecomingInputRejections() {
+        val request = expressionRequest()
+        listOf(
+            UnsupportedOperationException("Expression port defect"),
+            NullPointerException("Missing internal value"),
+            CancellationException("Compilation cancelled")
+        ).forEach { failure ->
+            val thrown = assertFailsWith<Exception> {
+                compiler(IntentExpressionParser { throw failure }).compile(request)
+            }
+            assertSame(failure, thrown)
+        }
+    }
 
+    @Test fun directPlanningAndCompilationAgreeOnTriggerCapabilities() {
         val document = approval("Review")
-        val unknown = document.copy(flow = document.flow.copy(triggers = listOf(TriggerNode(id = "poll", triggerType = "POLL"))))
-        val rejected = assertIs<CompilationResult.Rejected>(compiler().compile(input(unknown)))
-        assertEquals(CompilationStage.PLANNING, rejected.rejection.stage)
-        assertTrue(rejected.rejection.diagnostics.any { "unsupported type 'POLL'" in it.message })
+        val triggers = listOf(
+            TriggerNode(id = "manual", triggerType = "MANUAL"),
+            TriggerNode(id = "change", triggerType = "EVENT", event = "change"),
+            TriggerNode(id = "hook", triggerType = "WEBHOOK", event = "received"),
+            TriggerNode(id = "often", triggerType = "SCHEDULE",
+                schedule = ScheduleNode(kind = "INTERVAL", expression = "PT15M")),
+            TriggerNode(id = "nightly", triggerType = "SCHEDULE",
+                schedule = ScheduleNode(kind = "CRON", expression = "0 1 * * *")),
+            TriggerNode(id = "monthly", triggerType = "SCHEDULE",
+                schedule = ScheduleNode(kind = "CALENDAR", expression = "first day of the month"))
+        )
+        val source = document.copy(flow = document.flow.copy(triggers = triggers))
+        val expected = mapOf(
+            "manual" to "trigger.manual", "change" to "trigger.event", "hook" to "trigger.webhook",
+            "often" to "trigger.schedule.interval", "nightly" to "trigger.schedule.cron",
+            "monthly" to "trigger.schedule.calendar"
+        )
+        val direct = FlowPlanner(modules).plan(source)
+        assertEquals(expected, direct.triggers.associate { it.id to it.requiredCapabilities.single() })
+        assertTrue(direct.requiredCapabilities.containsAll(expected.values))
+        val reversed = source.copy(flow = source.flow.copy(triggers = triggers.reversed()))
+        for (request in listOf(source, reversed)) {
+            val plan = compiler().compile(input(request)).requireAccepted().executionPlan
+            assertEquals(direct.triggers, plan.triggers)
+            assertEquals(direct.requiredCapabilities, plan.requiredCapabilities)
+        }
+    }
+
+    @Test fun malformedTriggerEvidenceCannotCreateCapabilities() {
+        val document = approval("Review")
+        listOf(
+            TriggerNode(id = "poll", triggerType = "POLL"),
+            TriggerNode(id = "manual", triggerType = "MANUAL", event = "change"),
+            TriggerNode(id = "missing", triggerType = "EVENT", event = " "),
+            TriggerNode(id = "hook", triggerType = "WEBHOOK"),
+            TriggerNode(id = "nightly", triggerType = "SCHEDULE"),
+            TriggerNode(id = "badKind", triggerType = "SCHEDULE",
+                schedule = ScheduleNode(kind = "UNSUPPORTED", expression = "PT15M")),
+            TriggerNode(id = "blank", triggerType = "SCHEDULE",
+                schedule = ScheduleNode(kind = "INTERVAL", expression = " "))
+        ).forEach { trigger ->
+            val source = document.copy(flow = document.flow.copy(triggers = listOf(trigger)))
+            assertFailsWith<IllegalArgumentException> { FlowPlanner(modules).plan(source) }
+            val rejected = assertIs<CompilationResult.Rejected>(compiler().compile(input(source)))
+            assertEquals(CompilationStage.PLANNING, rejected.rejection.stage)
+            assertTrue(rejected.rejection.diagnostics.any { trigger.id in it.message })
+        }
     }
 
     private fun catalogDocument() = FlowDocument(

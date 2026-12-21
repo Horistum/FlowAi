@@ -1,0 +1,21 @@
+version: architecture-review-consolidation
+name: Preserve compilation and verification boundaries
+status: candidate
+stream: architecture-recovery
+roadmapReference: .flow-agent/roadmap-architecture-recovery.yaml
+baseline: 8be7300c97036f649f71f0718d385acbd44e6beb
+objective: Consolidate independently reviewable maintenance fixes from PRs 296 through 299.
+architecturePurpose: Keep validation and planning target neutral and raw-plan entry explicit.
+invariants:
+  - Distinguish invalid input from cancellation and unexpected compiler failures.
+  - Use one trigger projection for single and multiple workflows.
+  - Require a Kotlin opt-in for every retained compatibility plan entry.
+  - Keep concrete adapters available at runtime and outside the product CLI compile classpath.
+  - Release SQLite handles deterministically without losing transaction semantics.
+verification:
+  - Run the tooling suite and validate the repository and generated context.
+  - Check independent compiler probes, isolation, JVM tests and installed conformance.
+  - Inspect live and archived authoring evidence separately from compiler validation.
+limits:
+  - No change to the authoring provider, model, evaluator, artifact versions or release gates.
+  - No AR-07 removal or new runtime authorization mechanism.
