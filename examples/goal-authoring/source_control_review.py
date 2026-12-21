@@ -6,7 +6,7 @@
 import json
 import re
 
-from operations_profile import GroundedArguments, record
+from operations_profile import QUOTED_DATA, GroundedArguments, record
 from source_identity import object_fields
 
 
@@ -59,13 +59,12 @@ OUTCOME = re.compile(
     r"fahre(?: mit (?:der|dem) nächsten [\w-]+)? fort))\s*\.?\s*$", re.I)
 
 
-_DATA = re.compile(
-    r'''(?<!\w)(?:"[^"\n]*"|'[^'\n]*'|\x60[^\x60\n]*\x60|«[^»\n]*»|„[^“\n]*“|“[^”\n]*”|‘[^’\n]*’|‹[^›\n]*›|‚[^‘\n]*‘|「[^」\n]*」|『[^』\n]*』)'''
-    r"|(?<!\S)\S*[/=@]\S*?(?=[.,;]?(?:\s|$))")
+_TOKEN_DATA = re.compile(r"(?<!\S)\S*[/=@]\S*?(?=[.,;]?(?:\s|$))")
 
 
 def mask_data(text, *, keep_offsets=False):
-    return _DATA.sub((lambda m: "…" * len(m[0])) if keep_offsets else "…", text)
+    replace = (lambda m: "…" * len(m[0])) if keep_offsets else "…"
+    return _TOKEN_DATA.sub(replace, QUOTED_DATA.sub(replace, text))
 
 
 def explicit_outcome(text):

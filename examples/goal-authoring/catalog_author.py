@@ -19,7 +19,8 @@ from record_integrity import occurrences
 from source_control_review import explicit_launch, review_control_policy
 from source_http import RouteCoverage, UnresolvedRecordIdentity, source_requests
 from source_occurrences import reconcile_occurrences
-from source_retry import confirm_quantities, distributed_policy, number_pair, source_retries, split_quantities
+from source_retry import (check_policy_qualifiers, confirm_quantities, distributed_policy, number_pair,
+                          source_retries, split_quantities)
 from source_operands import review_source_operands
 from source_slots import bind_source_slots, needs_source_binding, review_result_descriptions
 from staged_profile import ClauseSelection, StagedDialogue
@@ -683,6 +684,8 @@ def catalog_completion(llm, payload, output_tokens):
             packet = json.loads(ask(prompts, 180, phase="control selection", grammar=grammar))
             resolved = ControlSelection.resolve_controls(packet, review.clauses, dialogue, selection, structured,
                                                          confirmed_gates.values())
+            if "bounded retry" in resolved["controls"] and draft.source_retries:
+                check_policy_qualifiers(review.clauses, draft.source_retries)
             if "bounded retry" in resolved["controls"] and not draft.source_retries:
                 source = review.clauses
                 anchor = packet["bounded retry"]

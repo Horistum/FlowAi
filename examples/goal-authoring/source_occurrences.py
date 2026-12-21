@@ -200,7 +200,9 @@ def repeated_calls(proposal, dialogue, ask, policies):
                 (len(matches) > 1 or competing_bounds and matches and policies)):
             # A count alone cannot erase a second instruction on the same inputs.
             options = declaration_options(dialogue, group, clauses, values, matches, policies, ask)
-        elif result == {"placement": "single retried operation"}:
+        elif result == {"placement": "single retried operation"} and matches:
+            # Absence of complete literal evidence cannot establish uniqueness.
+            # In particular, generated result references never appear in the source.
             options = [{call.node["id"] for call in group if call is not survivor} for survivor in retried]
         else:
             options = []

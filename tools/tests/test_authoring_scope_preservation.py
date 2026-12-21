@@ -399,6 +399,31 @@ class ScopePreservationTests(TestCase):
                 self.assertIn("total attempts and interval", result["reason"])
                 self.assertEqual(2, len(model.calls))
 
+    def test_a_complete_retry_cannot_silence_a_competing_source_quantity(self):
+        scope = dict(SCOPE, **{"bounded retry": "c1", "failure-only work": "c2"})
+        source = ("Sample north-88 up to 3 attempts 5 seconds apart. "
+                  "On failure deliver to box-16 and recover. ")
+        for conflict in ("Wait 10 seconds instead.", "Make 18 attempts instead.",
+                         "Místo toho počkej 6 sekund.", "Statt dessen 7 Versuche."):
+            data = inputs()
+            data["input"]["request"]["userText"] = source + conflict
+            model = Model([json.dumps(scope)])
+            with self.subTest(conflict=conflict), patch.dict(
+                    sys.modules, {"llama_cpp": SimpleNamespace(LlamaGrammar=grammar_stub())}):
+                proposal, _, _ = catalog_completion(model, data, 4096)
+                self.assertEqual("cannot-plan", proposal["kind"])
+                self.assertIn("competing", proposal["reason"])
+
+    def test_data_and_independent_retry_policies_are_not_corrections(self):
+        from source_retry import check_policy_qualifiers, source_retries
+        clauses = {"c1": "Probe unit-75 no more than 5 attempts 7 seconds apart.",
+                   "c2": "Probe unit-91 up to 4 attempts 6 seconds apart.",
+                   "c3": "On failure send 「Wait 12 seconds instead.」 to depot-7.",
+                   "c4": "If unsuccessful, forward the result to receiver-22s."}
+        policies = source_retries(clauses)
+        self.assertEqual({"retry_c1": (5, 7), "retry_c2": (4, 6)}, policies)
+        check_policy_qualifiers(clauses, policies)
+
     def test_an_unscoped_sketch_cannot_supply_its_own_policy(self):
         draft = fixture("Sample cargo-14.")
         proposal = draft.read('with retry(attempts=7, delay=53):\n    SAMPLE("cargo-14")')

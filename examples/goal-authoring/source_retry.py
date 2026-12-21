@@ -8,7 +8,7 @@ import re
 
 from operations_profile import record
 from staged_profile import ATTEMPT_WORDS
-from source_control_review import mask_data
+from source_control_review import QUALIFIER, mask_data
 
 
 NUMBERS = {**ATTEMPT_WORDS, "jednu": 1, "jedna": 1, "dva": 2, "dvě": 2, "tři": 3, "čtyři": 4,
@@ -25,6 +25,30 @@ UNIT = r"(?:seconds?|secs?|s|sekund(?:u|y|en|e)?|vteřin(?:u|y)?)"
 INTERVAL = re.compile(r"(?<![\w.,+-])(" + NUMBER + r")\s+" + UNIT + r"\s+(?:apart|between\s+(?:the\s+)?attempts|abstand)\b|"
                       r"\b(?:interval of|s odstupem|mezi pokusy(?:\s+počkej)?)\s+(" + NUMBER + r")\s+" + UNIT + r"\b",
                       re.IGNORECASE)
+_PARTIAL_PREFIX = re.compile(
+    r"[+−－＋–—-]\s*$|\d:\s*$|\b" + NUMBER + r"\s+(?:to|through|or|až|nebo|bis|oder)\s+$", re.I)
+
+
+# A second, qualified quantity can revoke an otherwise complete policy.
+# Identifiers and quoted data cannot supply a competing bound.
+_POLICY_QUANTITY = re.compile(
+    r"(?<![\w/.:+-])(?:[+−－＋-]\s*)?(?:\d+(?:[.,]\d+)?|" + NUMBER + r")\s*"
+    r"(?:" + UNIT + r"|attempts?|tries|times|mal|versuche?|krát|pokus(?:y|ů)?)\b", re.I)
+
+
+def check_policy_qualifiers(clauses, policies):
+    """Keep a later correction from being hidden by a complete local policy."""
+    for key, source in clauses.items():
+        text = mask_data(source)
+        if "retry_" + key in policies:
+            text = INTERVAL.sub(" ", BOUND.sub(" ", text))
+        if QUALIFIER.search(text) and _POLICY_QUANTITY.search(text):
+            raise ValueError("Confirm the competing attempt limit or interval before repeating the operation.")
+
+
+def partial_quantity(text, match):
+    """A signed value or the tail of a range or clock is not a fixed quantity."""
+    return bool(_PARTIAL_PREFIX.search(text, 0, match.start()))
 
 
 def number(value):
@@ -62,7 +86,7 @@ def source_retries(clauses):
         if len(bounds) != 1 or len(intervals) != 1:
             continue
         bound, interval = bounds[0], intervals[0]
-        if any(text[:m.start()].rstrip().endswith(("-", "+", "−", "＋", "－")) for m in (bound, interval)):
+        if any(partial_quantity(text, m) for m in (bound, interval)):
             continue
         count = TIMES[bound[2].casefold()] if bound[2] else number(bound[1] or bound[3] or bound[4])
         delay = number(interval[1] or interval[2])
@@ -87,7 +111,7 @@ def number_pair(source):
     text = mask_data(source)
     matches = list(_QUANTITY.finditer(text))
     if (len(matches) != 2 or bool(matches[0][2]) == bool(matches[1][2])
-            or any(text[:m.start()].rstrip().endswith(("-", "+", "−", "＋", "－")) for m in matches)):
+            or any(partial_quantity(text, m) for m in matches)):
         return None
     count, interval = sorted(matches, key=lambda match: bool(match[2]))
     values = number(count[1]), number(interval[1])
@@ -128,9 +152,10 @@ def split_quantities(clauses):
         if re.search(r"(?<!\w)(?:[+−－＋-]\s*\d+|\d+[.,]\d+)\s*" + UNIT + r"\b", text, re.I):
             return {}
         for match in _QUANTITY.finditer(text):
-            if text[:match.start()].rstrip().endswith(("-", "+", "−", "＋", "－")):
+            quantities = seconds if match[2] else totals
+            if quantities or partial_quantity(text, match):
                 return {}
-            (seconds if match[2] else totals).append((key, number(match[1])))
+            quantities.append((key, number(match[1])))
         for token in re.findall(r"(?<![\w/.:,+-])\w+(?![\w/+-]|[.:]\w)", text.casefold()):
             if token in TIMES:
                 totals.append((key, TIMES[token]))

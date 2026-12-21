@@ -8,7 +8,7 @@ from dataclasses import dataclass
 import json
 import re
 
-from operations_profile import (GroundedArguments, OperationDialogue, StepChoice, bound_choices,
+from operations_profile import (QUOTED_DATA, GroundedArguments, OperationDialogue, StepChoice, bound_choices,
                                 clause_literal_schema, literal_value, record)
 
 
@@ -544,8 +544,7 @@ class ClauseSelection:
         text = outline.inputs["request"]["userText"]
         # Split at sentence/paragraph boundaries, retaining punctuation and URLs.
         # A quoted label can itself contain a sentence. Keep it intact as evidence.
-        quoted = re.compile(r'''"[^"\n]+"|`[^`\n]+`|«[^»\n]+»|„[^“\n]+“|“[^”\n]+”|‘[^’\n]+’''')
-        protected = list(quoted.finditer(text))
+        protected = list(QUOTED_DATA.finditer(text))
         start = 0
         clauses = []
         for boundary in re.finditer(r"(?<=[.!?;])\s+|\n+", text):

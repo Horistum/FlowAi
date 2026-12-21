@@ -10,6 +10,14 @@ import math
 import re
 
 
+# A quoted label is one source span for extraction, sentence splitting and
+# control recognition. Apostrophes inside words do not delimit labels.
+QUOTED_DATA = re.compile(
+    r'''(?<!\w)'(?:[^'\n]|(?<=\w)'(?=\w))*'(?!\w)|"[^"\n]*"|\x60[^\x60\n]*\x60|'''
+    r'''«[^»\n]*»|‹[^›\n]*›|„[^“\n]*“|“[^”\n]*”|‚[^‘\n]*‘|‘(?:[^’\n]|(?<=\w)’(?=\w))*’|「[^」\n]*」|『[^』\n]*』''')
+_STANDALONE_QUOTE = re.compile(r"(?<!\w)(?:" + QUOTED_DATA.pattern + r")(?!\w)")
+
+
 def record(fields, required=None):
     return {"type": "object", "properties": fields, "additionalProperties": False,
             "required": list(fields) if required is None else required}
@@ -52,11 +60,8 @@ class GroundedArguments:
                     ends.update((match.end(), start + len(bare)))
                     self.atoms.add(bare)
             self.spans.append((text, starts, ends))
-            for opening, closing in (('"', '"'), ("'", "'"), ("`", "`"), ("«", "»"), ("‹", "›"),
-                                     ("„", "“"), ("“", "”"), ("‚", "‘"), ("‘", "’"), ("「", "」"), ("『", "』")):
-                quoted = rf"(?<!\w){re.escape(opening)}([^{re.escape(closing)}\n]+){re.escape(closing)}(?!\w)"
-                for match in re.finditer(quoted, text):
-                    phrase = match.group(1)
+            for match in _STANDALONE_QUOTE.finditer(text):
+                if phrase := match[0][1:-1]:
                     self.atoms.add(phrase)
                     self.quoted.add(phrase)
                     if "{" in phrase:

@@ -15,7 +15,7 @@ from operations_profile import clause_literal_schema
 from record_integrity import occurrences
 from source_control_review import review_control_policy
 from source_occurrences import reconcile_occurrences
-from source_retry import source_retries
+from source_retry import number_pair, source_retries, split_quantities
 from source_slots import bind_source_slots
 from staged_profile import ClauseSelection, StagedDialogue
 from workflow_draft import repair_literals
@@ -36,6 +36,41 @@ UNCLEAR = {"placement": "unclear"}
 
 
 class DeclarationEvidenceTests(TestCase):
+    def test_instruction_boundaries_respect_quoted_retry_and_failure_text(self):
+        body = "Status. Retry up to 7 attempts 6 seconds apart. On failure stop."
+        real = "Probe tap-27 at most 3 times, 8 seconds apart."
+        for pair in ('""', "''", "``", "«»", "‹›", "„“", "“”", "‚‘", "‘’", "「」", "『』"):
+            message = "Relay " + pair[0] + body + pair[1] + "."
+            for first in (True, False):
+                texts = [message, real] if first else [real, message]
+                draft = fixture(" ".join(texts))
+                with self.subTest(pair=pair, first=first):
+                    self.assertIn(body, draft.dialogue.arguments.quoted)
+                    self.assertEqual(texts, list(ClauseSelection(draft.dialogue).clauses.values()))
+                    self.assertEqual({"retry_c2" if first else "retry_c1": (3, 8)}, draft.source_retries)
+
+    def test_partial_quantities_do_not_authorize_fixed_retry_bounds(self):
+        for value in ("2–5", "2 — 5", "2:15", "2 or 5", "one to five", "2 až 5", "2 bis 5"):
+            limit, pause = "Read tap-38 at most 4 times", f"{value} seconds apart."
+            text = f"{limit}, {pause}"
+            with self.subTest(value=value):
+                self.assertFalse(source_retries({"c1": text}))
+                self.assertIsNone(number_pair(text))
+                self.assertFalse(split_quantities({"c1": limit, "c2": pause}))
+                self.assertFalse(source_retries({"c1": f"Read tap-38 {value} times in total, 5 seconds apart."}))
+
+    def test_generated_references_cannot_prove_two_consumers_are_one_invocation(self):
+        draft = fixture("Probe tower-37. Deliver its output to cell-43 at most 3 times, 8 seconds apart. "
+                        "Deliver its output to cell-43.")
+        plan = draft.read('a = PROBE("tower-37")\nwith retry_c2():\n    DELIVER("cell-43", content=a)\n'
+                          'DELIVER("cell-43", content=a)')
+        before = deepcopy(plan)
+        with self.assertRaisesRegex(ValueError, "clarification or correction"):
+            reconcile_occurrences(plan, draft.dialogue, Mock(return_value={"placement": "single retried operation"}))
+        self.assertEqual(before, plan)
+        answers = Mock(side_effect=[{"placement": "independent operations"}, {"occurrences": "2"}])
+        self.assertEqual(before, reconcile_occurrences(plan, draft.dialogue, answers))
+
     def test_disputed_count_uses_a_localized_word_only_for_its_declared_role(self):
         import json
         for source, word in (("Prüfe funk-25 auf bereit höchstens 4 Versuche mit 7 Sekunden Abstand.", "bereit"),
