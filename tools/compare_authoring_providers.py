@@ -12,7 +12,7 @@ import subprocess
 import sys
 import tempfile
 
-from authoring_host.contracts import canonical, digest, loads, read, require, reservation, validate_config
+from authoring_host.contracts import HostError, canonical, digest, loads, read, require, reservation, validate_config
 from authoring_host.presentation import load_session
 from authoring_host.transport import compiler_fingerprint, read_capability_catalog
 from evaluate_goal_scenarios import scenario_trials, select_trials
@@ -22,6 +22,26 @@ from evaluate_goal_scenarios import scenario_trials, select_trials
 MISSES = {"provider-cannot-plan", "awaiting-user", "repair-limit", "budget-exhausted", "unchanged-proposal",
           "scope-mismatch", "properties-failed", "review-required", "plan-outcomes-failed",
           "fidelity-violation", "unsupported"}
+
+
+# Only these fixed labels may leave an invalid measurement. An exception,
+# diagnostic, trial ID or arbitrary provider message can contain the private goal.
+UNAVAILABLE = {
+    "Provider timed out": "provider-timeout",
+    "Provider execution failed": "provider-error",
+    "Provider exceeded its budget": "provider-overrun",
+    "Evaluator failed": "evaluator-error",
+    "Incomplete measurement": "incomplete-report",
+    "Invalid plan measurement": "invalid-trial",
+    "Missing compiled proposal": "missing-review",
+    "Session and reported outcome disagree": "session-mismatch",
+    "Unverified refusal": "refusal-mismatch",
+    "Unverified pending review": "pending-review-mismatch",
+    "Inconsistent dispatch budget": "budget-mismatch",
+    "Unexpected dispatch sequence": "invalid-dispatch",
+    "Unmatched session": "session-mismatch",
+    "Providers changed or received different inputs": "input-mismatch",
+}
 
 
 def outcome(row, trial_dir):
@@ -119,6 +139,13 @@ def dispatch(session, config, compiler, request, row):
                 "Missing compiled proposal")
     else:
         require(state["status"] == status, "Session and reported outcome disagree")
+    if status == "awaiting-user":
+        last = attempts[-1]
+        review = last.get("review", {})
+        blocked = review.get("semanticAcceptance") == "rejected" and any(
+            item["severity"] in {"REQUIRED", "HIGH"} for item in review["reviewItems"])
+        compiler_question = last["status"] == "reviewed" and (review.get("exitCode") == 3 or blocked)
+        require(last["status"] == "clarification-requested" or compiler_question, "Unverified pending review")
     if status == "provider-cannot-plan":
         require(attempts[-1]["status"] == status and attempts[-1]["reason"] == row["reason"],
                 "Unverified refusal")
@@ -167,6 +194,10 @@ def measure(root, author, config, compiler, portfolio, trials, *, selection=None
     calls = 0
     for row, trial in zip(rows, trials, strict=True):
         expected = "plan-simulated" if trial.plan_probe else "plan-verified"
+        if row["status"] == "provider-error":
+            raise HostError("Provider timed out" if row.get("reason") == "process-timeout"
+                            else "Provider execution failed")
+        require(row["status"] != "provider-budget-overrun", "Provider exceeded its budget")
         require(row["status"] == expected or row["status"] in MISSES, "Invalid plan measurement")
         fingerprint, attempts = dispatch(out / trial.name / "session", config, compiler, trial.criteria["request"], row)
         fingerprints.append(fingerprint)
@@ -234,9 +265,10 @@ def main(args, *, selection=None, expected_inputs=None):
         result = compare(args, selection=selection, expected_inputs=expected_inputs)
         with args.out.open("xb") as output:
             output.write(canonical(result))
-    except Exception:
-        # Even exception messages and evaluator progress can contain private text.
-        print("Comparison unavailable. Check the provider configuration and measurement integrity.", file=sys.stderr)
+    except Exception as error:
+        # Never pass through arbitrary exception text, even from a validation failure.
+        code = UNAVAILABLE.get(str(error), "invalid-evidence") if type(error) is HostError else "invalid-evidence"
+        print(f"Comparison unavailable ({code}).", file=sys.stderr)
         return 1
     print(canonical(result).decode(), end="")
     return 0 if result["candidate"]["passed"] == result["planned"] else 4

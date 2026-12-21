@@ -206,10 +206,15 @@ repair counts, paired gains, losses and the full transition counts. Each trial h
 | `refusal` | Another refusal or unsupported request |
 
 These categories describe observed outcomes. The provider can return free-form reasons.
+A pending decision stays an ambiguity even when a provisional graph is available.
+The evaluator checks the host status before assessing a plan. The separate negative
+scenarios still require their exact compiler block and a matching question.
 Only recognized ambiguity and budget messages refine a refusal. Unknown statuses, incomplete
 sessions, changed inputs and infrastructure errors invalidate the comparison. A refused
 reservation before the first dispatch provides no comparable input. An actual overrun
-violates the measurement contract. Both invalidate the comparison. A gain cannot
+violates the measurement contract. Both invalidate the comparison. The log identifies
+unavailable measurements with a fixed reason code. A provider process timeout is an
+incomplete comparison and cannot be scored as an ordinary refusal. A gain cannot
 offset a regression. The job fails on any candidate miss, including a failure on both sides.
 
 The workflow publishes only `comparison.json` for independent jobs for 30 days. It does

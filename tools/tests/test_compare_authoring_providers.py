@@ -83,6 +83,8 @@ class ProviderComparisonTests(unittest.TestCase):
                 attempts.append(dict(kind="repair", provider=identity, status="reviewed"))
             for attempt in attempts:
                 attempt.update(reservedTokens=2000, reservedCostMicrousd=0, usage=dict(input_tokens=100, output_tokens=20))
+            if row["status"] == "awaiting-user":
+                attempts[-1].update(status="clarification-requested")
             if row["status"] == MISS:
                 attempts[-1].update(status=MISS, reason=row["reason"])
             assessed = row["status"] in {PASS, "plan-outcomes-failed"}
@@ -114,7 +116,8 @@ class ProviderComparisonTests(unittest.TestCase):
                 return_value=[dict(capability="VERIFY"), dict(capability="BACKUP")]), \
                 patch.object(subprocess, "run", self.fake_evaluation), redirect_stdout(stream), redirect_stderr(stream):
             code = compare.main(self.args, selection=self.selection, expected_inputs=expected_inputs)
-        self.assertNotIn("private", stream.getvalue())
+        self.diagnostic = stream.getvalue()
+        self.assertNotIn("private", self.diagnostic)
         self.assertTrue(all(not out.exists() for _, _, out in self.calls))
         if code == 1:
             self.assertFalse(self.args.out.exists())
@@ -222,6 +225,35 @@ class ProviderComparisonTests(unittest.TestCase):
             with self.subTest(line=mutate.__code__.co_firstlineno):
                 self.mutate = mutate
                 self.assertEqual(self.evaluate(), (1, None))
+
+    def test_compiler_request_for_user_decision_remains_an_ambiguity_and_blocks_a_pass(self):
+        self.statuses[0] = [PASS] * 4
+        self.statuses[1] = [PASS] * 3 + ["awaiting-user"]
+
+        def pending(report, state, payload):
+            state["attempts"][-1].update(status="reviewed", review=dict(exitCode=3, semanticAcceptance="accepted"))
+
+        self.mutate = pending
+        code, result = self.evaluate()
+        self.assertEqual(4, code)
+        self.assertEqual({"correct": 3, "ambiguity": 1}, result["candidate"]["countsByOutcome"])
+        self.assertEqual(1, result["pairs"]["regressed"])
+        self.args.out.unlink()
+        self.mutate = lambda r, s, p: s["attempts"][-1].update(
+            status="reviewed", review=dict(exitCode=0, semanticAcceptance="accepted"))
+        self.assertEqual((1, None), self.evaluate())
+        self.assertIn("pending-review-mismatch", self.diagnostic)
+
+    def test_only_fixed_codes_leave_an_invalid_comparison(self):
+        for status, reason, label in [
+                ("provider-error", "process-timeout", "provider-timeout"),
+                ("provider-error", "private text", "provider-error"),
+                ("provider-budget-overrun", "private text", "provider-overrun"),
+                ("private status", "private text", "invalid-trial")]:
+            self.statuses[1][-1] = status
+            self.mutate = lambda r, s, p: r["trials"][-1].update(reason=reason)
+            self.assertEqual((1, None), self.evaluate())
+            self.assertEqual(f"Comparison unavailable ({label}).\n", self.diagnostic)
 
     def test_infrastructure_errors_and_unknown_labels_cannot_be_counted_as_improvements(self):
         self.statuses[1] = [PASS] * 4

@@ -71,9 +71,47 @@ keeps promotion blocked. New joins remain deferred.
 
 The local offline Gradle build ran 2,678 JVM tests across 436 suites with no
 failures or skips. The installed distribution passed all 326 conformance checks.
-Of 898 Python tooling tests, 883 passed, three were skipped and the same 12
+Of 901 Python tooling tests, 886 passed, three were skipped and the same 12
 observer tests failed on this host. All 130 planning worker tests passed.
 Agent validation, context generation and workflow matrix checks passed.
 A separate deterministic process test exercised the installed host ledger for
 refusal, ambiguity and budget exhaustion using synthetic responses.
-These checks do not replace the live comparison.
+An additional synthetic trial through the installed compiler returned exit 3
+and an admitted graph with an unanswered required question. The scenario
+evaluator kept the pending decision and the paired evaluator classified it
+as ambiguous. These checks do not replace the live comparison.
+
+## Live evidence before the evaluator correction
+
+On [ae37a0ac](https://github.com/Horistum/FlowAi/commit/ae37a0ac78904b12fce9584aec78293d98149375),
+[Flow CI](https://github.com/Horistum/FlowAi/actions/runs/50860159747) and
+[adapter certification](https://github.com/Horistum/FlowAi/actions/runs/50860160042)
+passed. The [live workflow](https://github.com/Horistum/FlowAi/actions/runs/50860159771)
+ran all 32 public scenarios successfully. Both providers passed the
+[six fresh independent trials](https://github.com/Horistum/FlowAi/actions/runs/50860159771/job/156979841378)
+without repairs. The previously failed cases were measured separately.
+
+The [final retry](https://github.com/Horistum/FlowAi/actions/runs/50860159771/job/157073150227)
+completed the comparison across all six archives. Each side ran the same
+seven previously unsuccessful trials.
+
+| Provider | Correct | Incorrect plan | Refusal | Ambiguity | Exhausted budget |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Merged base | 2 | 0 | 2 | 3 | 0 |
+| Candidate | 2 | 0 | 3 | 2 | 0 |
+
+Both sides passed the same two trials. Two refusals and two ambiguous outcomes
+remained unchanged. One ambiguity became a refusal. The seven cases were
+selected for earlier failures, so these counts cannot estimate the success
+rate on all earlier inputs. No gain or pass-to-fail regression was observed.
+The five common misses block promotion.
+
+Two previous attempts on one archive produced no valid aggregate. The old diagnostic
+did not distinguish a provider error from an integrity failure. The evaluator
+now reports fixed non-content labels. A separate synthetic test found a pending
+decision could be overwritten by a second review. The information available
+from those runs does not establish that this caused either interruption.
+
+The evaluator changes leave provider tree `0f3deaca88e23e84cd96894565b8345dcb4b507d`
+unchanged. See [PR #300](https://github.com/Horistum/FlowAi/pull/300) for
+the results by revision. A valid comparison requires all selected trials.

@@ -711,6 +711,8 @@ Set `FLOW_AUTHOR_CONFIG` to a configured provider JSON file. The default total c
 
 | Scenario result | Evidence |
 | --- | --- |
+| `awaiting-user` | The host still needs a decision. A provisional graph cannot pass a positive trial or trigger simulation or export. |
+| `clarification-verified` | A negative trial matched its declared compiler block and its required question with no admitted plan. |
 | `plan-verified` | The compiled plan satisfies the specified properties. For recovery this includes the protected operations, failure-only handler, retry bounds and terminal disposition. |
 | `plan-not-reproduced` | The independent compiler review produced a different plan-set digest, or supplied no digest. The report keeps both values and withholds the simulation verdict. |
 | `plan-simulated` | The compiled operations and control flow satisfied the specified requirements and all service simulation worlds. |

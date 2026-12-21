@@ -284,12 +284,16 @@ def _assess(author, root, session, process, criteria, target, worlds, action_dir
     for field in ("providerReturnCode", "failurePhase"):
         if field in proposed:
             row[field] = proposed[field]
+    if ledger.get("status", proposed["status"]) != proposed["status"]:
+        return dict(status="session-changed")
     if clarification is not None:
         catalog = loads(read(session / "contracts.json"))["capabilityCatalog"]
         verified = verified_clarification(proposed, ledger, catalog, clarification)
         return dict(row, status="clarification-verified" if verified else "clarification-mismatch",
                     sessionStatus=proposed["status"], expectedDiagnostic=clarification["diagnostic"])
-    if not proposed.get("proposalFile"):
+    # A compiler-admitted draft can still require a decision. A second review
+    # must not turn a pending question into a completed plan or a different miss.
+    if proposed["status"] == "awaiting-user" or not proposed.get("proposalFile"):
         return row
     proposal_bytes = read(proposed["proposalFile"])
     proposal_sha = digest(proposal_bytes)

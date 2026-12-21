@@ -43,6 +43,27 @@ class ClarificationScenarioTests(unittest.TestCase):
                        {"diagnostics": [*review["diagnostics"], {"code": "UNRELATED", "severity": "ERROR"}]}):
             self.assertFalse(verifies(pending, review, dict(review, **change)))
 
+    def test_pending_decision_precedes_plan_scoring_even_with_a_compiler_admitted_graph(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            saved = root / "saved"
+            saved.mkdir()
+            request = {"userText": "Inspect the supplied record"}
+            (saved / "request.json").write_bytes(canonical(request))
+            review = dict(exitCode=3, semanticAcceptance="accepted", graphDigest="retained")
+            state = dict(status="awaiting-user", attempts=[dict(status="reviewed", review=review)])
+            (saved / "state.json").write_bytes(canonical(state))
+            view = dict(status="awaiting-user", evidenceKind="live", questions=[dict(question="Which record?")],
+                        proposalFile=str(saved / "proposal.json"), planFile=str(saved / "plan.json"),
+                        graphDigest=review["graphDigest"])
+            for index, status in enumerate(("awaiting-user", "plan-ready-for-review")):
+                with patch("evaluate_goal_scenarios.call", return_value=(3, json.dumps(dict(view, status=status)), "")) as call:
+                    result = trial("flow-author", root / str(index), None, {"request": request}, None, saved=saved)
+                self.assertEqual(("awaiting-user", "session-changed")[index], result["status"])
+                self.assertEqual(1, call.call_count)
+                if index == 0:
+                    self.assertEqual(view["questions"], result["questions"])
+
     def test_a_negative_trial_cannot_skip_positive_checks_or_carry_a_target(self):
         example = {"id": "missing-input", "goals": ["Prune the archive."],
                    "expectedClarification": {"capability": "PRUNE", "diagnostic": "RETENTION_MISSING"}}
