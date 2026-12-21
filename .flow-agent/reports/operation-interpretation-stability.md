@@ -18,11 +18,16 @@ AI-A3, AR-06, AR-07, F-16 and F-20 remain open. EF-09 stays paused.
 | Corrected portable sketches | Rebuild the same operation tree after removing duplicates | Require separate evidence for deletion, retain explicit data dependencies |
 | Typed guarded declarations | Existing structured operation tree and compiler review | Read declared Boolean inputs and bindings |
 
-One lowering function now retains complete source outlines across all four
+The shared operation model now retains complete source outlines across all four
 free-text entry paths. The structural check compares occurrence identity and
 control regions before matching fields to local literals or produced values.
-A producer's position and output survive identifier allocation. One visible
-result cannot silently replace a different result of the same type. This
+A producer's identity and output survive identifier allocation. One visible
+result cannot silently replace a different result of the same type. An
+independent operation can move to another legal position with its source
+object and its data edges intact. The original
+clause key identifies a disputed result after temporal wording is removed.
+Reconciled sketches retain the reviewed retry and failure policy. Verifying a
+partial handler phrase must preserve additional reviewed fields. This
 does not establish that the initial interpretation was correct. A free sketch
 can still lack complete source evidence.
 
@@ -66,6 +71,9 @@ keeps promotion blocked. New joins remain deferred.
 
 The local offline Gradle build ran 2,678 JVM tests across 436 suites with no
 failures or skips. The installed distribution passed all 326 conformance checks.
-Of 894 Python tooling tests, 879 passed, three were skipped and the same 12
-observer tests failed on this host. Agent validation, context generation and
-workflow matrix checks passed. These checks do not replace the live comparison.
+Of 898 Python tooling tests, 883 passed, three were skipped and the same 12
+observer tests failed on this host. All 130 planning worker tests passed.
+Agent validation, context generation and workflow matrix checks passed.
+A separate deterministic process test exercised the installed host ledger for
+refusal, ambiguity and budget exhaustion using synthetic responses.
+These checks do not replace the live comparison.

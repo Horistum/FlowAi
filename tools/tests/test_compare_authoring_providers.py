@@ -81,8 +81,15 @@ class ProviderComparisonTests(unittest.TestCase):
             attempts = [dict(kind="initial", id=payload["effect_id"], provider=identity, status="reviewed")]
             if repair:
                 attempts.append(dict(kind="repair", provider=identity, status="reviewed"))
+            for attempt in attempts:
+                attempt.update(reservedTokens=2000, reservedCostMicrousd=0, usage=dict(input_tokens=100, output_tokens=20))
+            if row["status"] == MISS:
+                attempts[-1].update(status=MISS, reason=row["reason"])
+            assessed = row["status"] in {PASS, "plan-outcomes-failed"}
             state = dict(provider={k: config["provider"][k] for k in ("id", "model", "version")}, answers=[],
-                         status="plan-ready-for-review" if row["status"] == PASS else row["status"],
+                         status="plan-ready-for-review" if assessed else row["status"],
+                         reservedTokens=2000 * len(attempts), reservedCostMicrousd=0,
+                         reportedUsage=[dict(a["usage"]) for a in attempts],
                          compilerDigest=self.compiler, compilerCommit=config["compiler"]["commit"],
                          files={}, requirementsFile=None, repairCount=int(repair), evidenceKind="live",
                          attempts=attempts, settings={"configSha256": digest(canonical(config))})
@@ -157,7 +164,12 @@ class ProviderComparisonTests(unittest.TestCase):
     def test_count_ambiguity_budget_and_refusal_separately_and_preserve_transitions(self):
         self.statuses[0] = [PASS, "awaiting-user", "repair-limit", MISS]
         self.statuses[1] = ["plan-outcomes-failed", MISS, PASS, MISS]
-        self.mutate = lambda r, s, p: r["trials"][-1].update(reason="The model reached its response limit during private.")
+        def set_budget_reason(r, s, p):
+            reason = "The model reached its response limit during private."
+            r["trials"][-1].update(reason=reason)
+            s["attempts"][-1].update(reason=reason)
+
+        self.mutate = set_budget_reason
         code, result = self.evaluate()
         self.assertEqual(code, 4)
         self.assertEqual(result["transitions"], {"correct": {"incorrectPlan": 1}, "ambiguity": {"refusal": 1},
@@ -170,6 +182,14 @@ class ProviderComparisonTests(unittest.TestCase):
         for reason, expected in [
                 ("The source does not uniquely identify the retry placement.", "ambiguity"),
                 ("The number of requested SOMETHING operations needs clarification or correction.", "ambiguity"),
+                ("A local retry needs one unambiguous total and interval.", "ambiguity"),
+                ("An ordered source operation requires one unambiguous occurrence.", "ambiguity"),
+                ("Ambiguous source result identifier.", "ambiguity"),
+                ("Ambiguous failure ownership.", "ambiguity"),
+                ("Ambiguous service route assignment.", "ambiguity"),
+                ("Ambiguous instruction for a returned value.", "ambiguity"),
+                ("Ambiguous record tables for the requested fields.", "ambiguity"),
+                ("Ambiguous arbitrary provider text.", "refusal"),
                 ("Insufficient remaining output budget for private details.", "budgetExhausted"),
                 ("A user mentioned 'Insufficient remaining output budget for private details.'", "refusal")]:
             self.assertEqual(compare.outcome(dict(status=MISS, reason=reason), root), expected)
@@ -190,6 +210,13 @@ class ProviderComparisonTests(unittest.TestCase):
                 lambda r, s, p: s["settings"].update(configSha256="b" * 64),
                 lambda r, s, p: s.update(answers=["private"]),
                 lambda r, s, p: s.update(repairCount=2),
+                lambda r, s, p: s.update(status="provider-error"),
+                lambda r, s, p: s["attempts"][-1].update(reason="Ambiguous failure ownership."),
+                lambda r, s, p: s.update(reservedTokens=4000),
+                lambda r, s, p: s["attempts"][0].update(reservedCostMicrousd=1),
+                lambda r, s, p: s["reportedUsage"].clear(),
+                lambda r, s, p: [usage.update(output_tokens=201) for usage in
+                                 (s["reportedUsage"][0], s["attempts"][0]["usage"])],
                 lambda r, s, p: p["input"].update(capabilityCatalog=["different"]),
                 lambda r, s, p: p["input"]["request"].update(userText="private alteration")]:
             with self.subTest(line=mutate.__code__.co_firstlineno):

@@ -12,7 +12,7 @@ import subprocess
 import sys
 import tempfile
 
-from authoring_host.contracts import canonical, digest, loads, read, require, validate_config
+from authoring_host.contracts import canonical, digest, loads, read, require, reservation, validate_config
 from authoring_host.presentation import load_session
 from authoring_host.transport import compiler_fingerprint, read_capability_catalog
 from evaluate_goal_scenarios import scenario_trials, select_trials
@@ -58,6 +58,13 @@ def outcome(row, trial_dir):
                   "The source does not establish an unambiguous object for this operation.",
                   "The source does not distinguish the supplied operand from a produced value.",
                   "A source input has no unambiguous binding.", "Ambiguous source identifier.",
+                  "A local retry needs one unambiguous total and interval.",
+                  "An ordered source operation requires one unambiguous occurrence.",
+                  "Ambiguous source result identifier.",
+                  "Ambiguous failure ownership.",
+                  "Ambiguous service route assignment.",
+                  "Ambiguous instruction for a returned value.",
+                  "Ambiguous record tables for the requested fields.",
                   "The order of the final actions is ambiguous."} or re.fullmatch(
                       r"The number of requested \w+ operations needs clarification or correction\.", reason):
         return "ambiguity"
@@ -101,14 +108,29 @@ def validate_attempts(state, provider):
     return attempts
 
 
-def dispatch(session, config, compiler, request, status):
+def dispatch(session, config, compiler, request, row):
     """Match the first public input. Later repair feedback may depend on the proposal."""
     state = load_session(session)
     provider = config["provider"]
     attempts = validate_attempts(state, provider)
-    if status in {"plan-verified", "plan-simulated"}:
+    status = row["status"]
+    if status in {"plan-verified", "plan-simulated", "properties-failed", "review-required", "plan-outcomes-failed"}:
         require(state["status"] == "plan-ready-for-review" and attempts[-1]["status"] == "reviewed",
                 "Missing compiled proposal")
+    else:
+        require(state["status"] == status, "Session and reported outcome disagree")
+    if status == "provider-cannot-plan":
+        require(attempts[-1]["status"] == status and attempts[-1]["reason"] == row["reason"],
+                "Unverified refusal")
+    tokens, cost = reservation(config)
+    budget = config["budget"]
+    require(state["reservedTokens"] == len(attempts) * tokens <= budget["maxTotalTokens"]
+            and state["reservedCostMicrousd"] == len(attempts) * cost <= budget["maxCostMicrousd"]
+            and all(a["reservedTokens"] == tokens and a["reservedCostMicrousd"] == cost for a in attempts)
+            and state["reportedUsage"] == [a["usage"] for a in attempts]
+            and all(0 <= u.get("input_tokens", 0) <= budget["maxInputTokensPerCall"]
+                    and 0 <= u.get("output_tokens", 0) <= budget["maxOutputTokensPerCall"]
+                    for u in state["reportedUsage"]), "Inconsistent dispatch budget")
     require(state["compilerDigest"] == compiler and state["compilerCommit"] == config["compiler"]["commit"]
             and len(attempts) <= config["budget"]["maxCalls"] and state["repairCount"] <= config["budget"]["maxRepairs"]
             and state["settings"]["configSha256"] == digest(canonical(config))
@@ -146,8 +168,7 @@ def measure(root, author, config, compiler, portfolio, trials, *, selection=None
     for row, trial in zip(rows, trials, strict=True):
         expected = "plan-simulated" if trial.plan_probe else "plan-verified"
         require(row["status"] == expected or row["status"] in MISSES, "Invalid plan measurement")
-        fingerprint, attempts = dispatch(out / trial.name / "session", config, compiler, trial.criteria["request"],
-                                         row["status"])
+        fingerprint, attempts = dispatch(out / trial.name / "session", config, compiler, trial.criteria["request"], row)
         fingerprints.append(fingerprint)
         calls += attempts
         outcomes.append(outcome(row, out / trial.name))
