@@ -12,7 +12,7 @@ from dataclasses import dataclass, replace
 from anchored_arguments import bind_anchored_arguments
 from staged_profile import OperationFields
 from source_actions import requested_actions
-from source_identity import occurrence_objects
+from source_identity import source_bindings
 
 
 @dataclass(frozen=True)
@@ -163,8 +163,13 @@ def declared_program(layout, calls):
     return program
 
 
-def compile_operations(draft, operations, *, manual=False, ask=None):
-    plan, fields, systems = operation_plan(draft, operations, manual=manual)
+def compile_operations(draft, operations, *, manual=False, ask=None, selection=None, rows=None):
+    """Lower every source reader through the same inventory before any argument repair."""
+    program = tuple(operations)
+    materialized = (ForEach(tuple(rows), program),) if rows is not None else program
+    plan, fields, systems = operation_plan(draft, materialized, manual=manual)
+    if selection is not None:
+        selection.pin_program(program, {slot.choice.selector["capability"] for slot in plan.slots.values()})
     if fields is None:
         return bind_anchored_arguments(draft, plan, ask)
     return plan.reply(fields, system_config=systems)
@@ -193,7 +198,7 @@ def check_program(program, workflows, rows, dialogue, *, systems=()):
     row order for portable steps too, without relying on generated operation IDs.
     """
     if not program:
-        return {}
+        return frozenset()
     if rows is None:
         rows = (None,)  # A non-iterated source outline is executed once.
     allocated = iter(systems)
@@ -248,4 +253,4 @@ def check_program(program, workflows, rows, dialogue, *, systems=()):
         check_group(program, body[offset:offset + len(program)], row)
     if next(allocated, None) is not None:
         raise ValueError("Unclaimed system in a source program.")
-    return occurrence_objects(dialogue, aligned)
+    return source_bindings(dialogue, aligned)

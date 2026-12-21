@@ -4,13 +4,14 @@
 
 """Compile sequential work, optionally inside a shared failure boundary, from source clauses."""
 from collections import Counter
-from dataclasses import replace
-from itertools import groupby
+from dataclasses import dataclass, replace
+from graphlib import CycleError, TopologicalSorter
+from itertools import groupby, pairwise
 import json
 import re
 
 from operations_profile import GroundedArguments, record
-from operation_graph import Call, ForEach, Region, compile_operations, declared_program, supported_handlers
+from operation_graph import Call, Region, compile_operations, declared_program, supported_handlers
 from record_integrity import occurrences
 from record_inputs import bind_record_call, prepare_records
 from source_outline import Block, read_blocks
@@ -24,53 +25,85 @@ _WHEN = re.compile(r"\s+(?P<direction>after|before|po|před|nach|vor|después de
                    r"(?P<other>[^\W\d_]+)[.!;]?\s*$", re.I)
 
 
-def temporal_order(calls):
-    """Resolve unambiguous cross-references between imperative clauses before assigning result IDs.
+@dataclass(frozen=True)
+class Precedence:
+    earlier: int
+    later: int
+    instruction: int
+    operands: str
 
-    Only a trailing timing phrase naming a unique command in this sequence is
-    considered. A partial ordering must not silently order independent work.
-    """
-    heads = {}
-    for call in calls:
-        verb = re.match(r"([^\W\d_]+)\s+", call.evidence)
-        if (not verb or verb[1].casefold() in heads or QUALIFIER.search(call.evidence)
-                or call.arguments is not None or call.system is not None):
-            return None
-        heads[verb[1].casefold()] = call
-    edges = {key: set() for key in heads}
-    for key, call in heads.items():
-        match = _WHEN.search(call.evidence)
+
+def temporal_edges(sentences, *, inventory=()):
+    """Resolve references against the full source inventory before projecting onto a candidate."""
+    def head(text):
+        verb = re.match(r"([^\W\d_]+)\s+", text)
+        return verb[1].casefold() if verb and not QUALIFIER.search(text) else None
+
+    heads = list(map(head, sentences))
+    counts = Counter(heads) | Counter(map(head, inventory))
+    targets = {verb: index for index, verb in enumerate(heads) if verb and counts[verb] == 1}
+    for index, verb in enumerate(heads):
+        match = _WHEN.search(sentences[index]) if verb else None
         if not match:
             continue
-        target = match["other"].casefold()
-        operands = call.evidence[:match.start()].rstrip()
-        if (key == target or target not in heads or len(operands.split()) < 2
+        target = targets.get(match["other"].casefold())
+        operands = sentences[index][:match.start()].rstrip()
+        if (target is None or target == index or len(operands.split()) < 2
                 or _WHEN.search(operands) or any(c in operands for c in '"«»„“”‘’' + "'" + chr(96))):
-            return None
-        earlier, later = (key, target) if match["direction"].casefold() in {
-            "before", "před", "vor", "antes de"} else (target, key)
-        edges[later].add(earlier)
-        # The complete sentence remains available to the independent review.
-        # Only pass its operand-bearing prefix to the data extractor.
-        heads[key] = replace(call, evidence=operands)
-    if not any(edges.values()):
+            continue
+        before = match["direction"].casefold() in {"before", "před", "vor", "antes de"}
+        earlier, later = (index, target) if before else (target, index)
+        yield Precedence(earlier, later, index, operands)
+
+
+def dependency_graph(edges, vertices, *, observed=()):
+    """Combine source edges with a projection of the order actually observed.
+
+    A path through an operation without a literal anchor still orders its two
+    endpoints. The projection is admissible exactly when the union is acyclic.
+    """
+    graph = TopologicalSorter({i: () for i in vertices})
+    for edge in edges:
+        graph.add(edge.later, edge.earlier)
+    for earlier, later in pairwise(observed):
+        graph.add(later, earlier)
+    try:
+        # Check the whole graph before a tie among unrelated roots can obscure a cycle.
+        graph.prepare()
+    except CycleError as error:
+        if observed:
+            raise ValueError("Preserve the explicit source dependencies between the requested operations.") from error
+        raise ValueError("The requested operation order contains a cycle.") from error
+    return graph
+
+
+def temporal_order(calls, *, inventory=(), check_partial=False, selection=None):
+    """Return a total ordering only when the explicit dependencies uniquely determine it."""
+    calls = list(calls)
+    texts = [call.evidence if call.arguments is None and call.system is None else "" for call in calls]
+    edges = tuple(temporal_edges(texts, inventory=inventory))
+    if not edges:
         return None
+    if selection is not None:
+        selection.pin_precedence(calls, edges)
+    indices = range(len(calls))
+    graph = dependency_graph(edges, indices)
     ordered = []
-    while edges:
-        ready = [key for key, dependencies in edges.items() if not dependencies]
-        if not ready:
-            raise ValueError("The requested operation order contains a cycle.")
+    while graph.is_active():
+        ready = graph.get_ready()
         if len(ready) > 1:
+            if check_partial:
+                dependency_graph(edges, indices, observed=indices)
             return None
-        key, = ready
-        ordered.append(heads[key])
-        del edges[key]
-        for dependencies in edges.values():
-            dependencies.discard(key)
-    return tuple(ordered)
+        ordered.extend(ready)
+        graph.done(*ready)
+    # Keep full clauses for independent review. Bind only the operand-bearing prefixes.
+    for edge in edges:
+        calls[edge.instruction] = replace(calls[edge.instruction], evidence=edge.operands)
+    return tuple(calls[index] for index in ordered)
 
 
-def rebind_reconciled(draft, proposal, clauses, ask):
+def rebind_reconciled(draft, proposal, clauses, ask, selection):
     """Bind a corrected portable layout again without trusting the discarded sketch's arguments."""
     intent = proposal["normalizedIntent"]
     ordered = list(occurrences(intent))
@@ -93,7 +126,7 @@ def rebind_reconciled(draft, proposal, clauses, ask):
 
     program = declared_program({"body": layout(intent["workflows"][0]["body"])}, calls)
     draft.terms.clear()
-    return compile_operations(draft, program, manual=bool(intent.get("triggers")), ask=ask)
+    return compile_operations(draft, program, manual=bool(intent.get("triggers")), ask=ask, selection=selection)
 
 
 def single_occurrences(draft, labels, clauses, manual, ask, *, selection=None):
@@ -134,10 +167,8 @@ def single_occurrences(draft, labels, clauses, manual, ask, *, selection=None):
                 return None
             group.sort(key=lambda step: step.label != order["first"])
         steps.extend(group)
-    steps = temporal_order(steps) or steps
-    if selection is not None:
-        selection.pin_program(tuple(steps), {labels[step.label].selector["capability"] for step in steps})
-    return compile_operations(draft, steps, manual=manual, ask=ask)
+    steps = temporal_order(steps, inventory=clauses.values(), check_partial=True, selection=selection) or steps
+    return compile_operations(draft, steps, manual=manual, ask=ask, selection=selection)
 
 
 def distinct_occurrences(draft, blocks, clauses, ask):
@@ -260,6 +291,9 @@ def source_sequence(draft, selection, selected, clauses, manual, ask, *, protect
             if failure_clause not in clauses.values():
                 raise ValueError("Failure action evidence must be an original source clause.")
             recovered = requested_actions(draft.dialogue, failure_clause, ask, evidence=failure_action)
+            # A failed outline can fall back to a free sketch. Keep the independent
+            # action decision even when there is no complete program to compare.
+            selection.failure_actions = frozenset(recovered)
         choices = {name: draft.choices[name] for name, cap in selection.labels.items()
                    if (cap in selected | recovered or protected and failure_clause is None) and name in draft.choices}
         if not protected and not policies and len(choices) == len(selected) and 2 <= len(choices) <= 8:
@@ -301,7 +335,9 @@ def source_sequence(draft, selection, selected, clauses, manual, ask, *, protect
             if len(names) != len(set(names)):
                 return None
     else:
-        handlers = (Call(s.label, clauses[s.clause]) for b in blocks for s in b.handlers)
+        handlers = [Call(s.label, clauses[s.clause]) for b in blocks for s in b.handlers]
+        if not recovered <= {selection.labels[call.label] for call in handlers if call.evidence == failure_clause}:
+            return None
         if not supported_handlers(draft, handlers, selected, observed, ask, reviewed={failure_clause: recovered}):
             return None
     if protected:
@@ -322,11 +358,8 @@ def source_sequence(draft, selection, selected, clauses, manual, ask, *, protect
         return Call(step.label, clauses[step.clause])
 
     program = build_program(blocks, policies, bind)
-    if routes or policies:
-        selection.pin_program(tuple(program), observed)
-    if routes:
-        program = [ForEach(tuple(rows), tuple(program))]
-    return compile_operations(draft, program, manual=manual, ask=ask), observed
+    return compile_operations(draft, program, manual=manual, ask=ask, selection=selection,
+                              rows=rows if routes else None), observed
 
 
 def bare_identifier(instruction):
@@ -362,7 +395,7 @@ def atomic_inventory(draft, selected, clauses, confirmed, ask):
     return inventory if selected <= inventory and len(inventory) == len(clauses) else selected
 
 
-def instruction_order(draft, selected, clauses, confirmed, ask):
+def instruction_order(draft, selected, clauses, confirmed, ask, *, selection=None):
     """Resolve one command per sentence before drafting.
 
     None means this decoder is inapplicable. An empty tuple means the evidence
@@ -395,7 +428,8 @@ def instruction_order(draft, selected, clauses, confirmed, ask):
             and Counter(actions.values()) == Counter(names + ["prohibition only"] * (len(clauses) - len(names)))
             and all(actions.get(key) == name for name, key in confirmed.items())):
         calls = tuple(Call(actions[key], clause) for key, clause in clauses.items() if actions[key] in selected)
-        if ordered := temporal_order(calls):
+        if ordered := temporal_order(calls, inventory=clauses.values(), selection=selection,
+                                     check_partial=answer["sequence"] == modes[0]):
             return ordered
         if answer["sequence"] == modes[0]:
             return calls

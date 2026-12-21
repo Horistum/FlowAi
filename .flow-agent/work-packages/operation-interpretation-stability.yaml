@@ -1,0 +1,23 @@
+version: AI-A3-S4.12
+name: Stabilize operation interpretation and compare provider revisions
+status: candidate
+stream: architecture-recovery
+roadmapReference: .flow-agent/roadmap-architecture-recovery.yaml#AI-A3
+baseline: 0a049a6ed3e8827e1c6c89e35276bcdf0e1ba0de
+predecessorPullRequest: 299
+predecessorWorkPackage: .flow-agent/work-packages/path-sensitive-operation-review.yaml
+objective: Preserve source constraints even when an instruction leaves some operation pairs unordered. Measure provider changes on matched independent inputs before adding joins.
+architecturePurpose: Keep source interpretation in the external provider and independent acceptance in the existing evaluator and compiler.
+finding: A third unrelated instruction masks a reversed explicit dependency and can hide a cycle. Independent live samples from different revisions do not establish improvement.
+invariants:
+  - Keep every unambiguous precedence relation and reject cycles without choosing an unsupported order.
+  - Preserve operation identity, local operands and existing compiler authority.
+  - Compare all planned trials under one request set, model, budget and compiler. Separate regressions, gains and unresolved outcomes.
+  - Keep private criteria outside provider requests and publish only aggregate independent results.
+verification:
+  - Generate new operation names, permutations, extra independent steps and contradictions.
+  - Exercise actual provider construction with controlled replies and mutate paired evidence.
+  - Verify the installed authoring host, offline suites and hosted checks.
+limits:
+  - No new adapter, grammar, join support or milestone closure.
+  - A fresh comparison cannot clear historical failures or establish general live acceptance.

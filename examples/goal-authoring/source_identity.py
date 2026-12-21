@@ -4,6 +4,7 @@
 
 """Keep a portable operation's object attached to its own occurrence across repairs."""
 from collections import Counter
+from dataclasses import dataclass
 import json
 import re
 
@@ -69,19 +70,50 @@ def review_object(dialogue, choice, instruction, local, args, ask):
     args[field] = {"quote": local.resolve({"quote": term})}
 
 
-def occurrence_objects(dialogue, aligned):
-    """Index by structural traversal, since a repair can reallocate every generated ID."""
+@dataclass(frozen=True)
+class ResultOrigin:
+    position: int
+    output: str
+
+
+@dataclass(frozen=True)
+class InputBinding:
+    """A field of one source call in the structurally checked program."""
+    position: int
+    clause: str
+    field: str
+    origin: str | ResultOrigin
+
+
+def source_bindings(dialogue, aligned):
+    """Use traversal identity after checking each path. Generated labels can change on repair."""
+    producers = {}
+    for index, (_, node) in enumerate(aligned):
+        key = node["id"].replace("-", "_")
+        if key in producers:
+            raise ValueError("Ambiguous source result identifier.")
+        producers[key] = index
     counts = Counter(call.label for call, _ in aligned)
     sources = {}
     for call, _ in aligned:
         if call.evidence not in sources:
             sources[call.evidence] = GroundedArguments(
                 {"request": {"userText": call.evidence, "context": {}}, "userAnswers": []})
-    objects = {}
+    bindings = set()
     for index, (call, node) in enumerate(aligned):
         source = sources[call.evidence]
         params = node.get("params", {})
-        for field, aliases in object_roles(dialogue, call.label).items():
+        roles = object_roles(dialogue, call.label)
+        canonical = {alias: field for field, aliases in roles.items() for alias in aliases}
+        for field, value in params.items():
+            if not isinstance(value, str) or not value.startswith("ref:"):
+                continue
+            producer, _, output = value[4:].partition(".")
+            position = producers.get(producer)
+            if position is None or position >= index:
+                raise ValueError("An input needs an earlier source result.")
+            bindings.add(InputBinding(index, call.evidence, canonical.get(field, field), ResultOrigin(position, output)))
+        for field, aliases in roles.items():
             values = [params[key] for key in (field, *aliases) if key in params]
             if not values:
                 continue
@@ -91,10 +123,10 @@ def occurrence_objects(dialogue, aligned):
             if not isinstance(value, str) or value.startswith("ref:"):
                 continue
             if value in source.atoms:
-                objects[index, field] = value
+                bindings.add(InputBinding(index, call.evidence, field, value))
             elif (counts[call.label] > 1 and value not in dialogue.arguments.context.values()
                   and not dialogue.inputs["userAnswers"] and any(
                       sibling.label == call.label and value in sources[sibling.evidence].atoms
                       for sibling, _ in aligned)):
                 raise ValueError(f"{call.label}.{field} was copied from a different source occurrence.")
-    return objects
+    return frozenset(bindings)

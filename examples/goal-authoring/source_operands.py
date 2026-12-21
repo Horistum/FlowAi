@@ -8,8 +8,7 @@ import re
 
 from operations_profile import GroundedArguments, clause_literal_schema, record
 from source_control_review import QUALIFIER, walk
-from source_sequence import temporal_order
-from operation_graph import Call
+from source_sequence import dependency_graph, temporal_edges
 
 
 def instruction_for(params, clauses):
@@ -22,18 +21,25 @@ def instruction_for(params, clauses):
 
 def check_temporal_edges(body, evidence):
     """Recheck straight-line repairs independently of the model's occurrence labels."""
-    if len(body) < 2 or any(n["kind"] != "operation" or "uses" in n for n in body):
+    if len(body) < 2:
         return
     unqualified = [(source, words) for source, words in evidence if not QUALIFIER.search(source)]
-    anchored = []
-    for node in body:
+    edges = list(temporal_edges([source for source, _ in unqualified]))
+    if not edges:
+        return
+    # A missing or ambiguous anchor affects only its own edges. Include every source
+    # clause above so that dropping an unbound homonym cannot make a reference unique.
+    assigned = {}
+    for position, node in enumerate(body):
+        if node["kind"] != "operation" or "uses" in node:
+            continue
         instruction = instruction_for(node.get("params", {}), unqualified)
-        if not instruction:
-            return
-        anchored.append(Call(node["id"], instruction[0]))
-    ordered = temporal_order(anchored)
-    if ordered and [call.label for call in ordered] != [call.label for call in anchored]:
-        raise ValueError(f"Preserve the explicit source dependencies in order {[call.label for call in ordered]}.")
+        if instruction:
+            source = instruction[0]
+            assigned[source] = position if source not in assigned else None
+    positions = {i: assigned[source] for i, (source, _) in enumerate(unqualified)
+                 if assigned.get(source) is not None}
+    dependency_graph(edges, range(len(unqualified)), observed=sorted(positions, key=positions.get))
 
 
 def review_result(dialogue, node, field, field_type, reference, producer, source, words, ask):
