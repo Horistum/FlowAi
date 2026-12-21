@@ -91,25 +91,31 @@ class LiteralRecoveryTests(TestCase):
         from workflow_source_review import review_expected_states
         from source_operands import review_source_operands
 
-        pairs = (("bereit", "ready"), ("offen", "open"), ("belegt", "occupied"))
         labels = ("Anlage-23", "Anlage-74", "Anlage-12")
-        text = " ".join(f"Prüfe {name} auf {pair[0]}." for name, pair in zip(labels, pairs, strict=True))
-        for order in permutations(pairs):
-            data = inventory(text)
-            draft = catalog_draft(StagedDialogue(data))
-            clauses = ClauseSelection(draft.dialogue).clauses
-            plan = draft.read("\n".join(f'PROBE(resource="{name}", criteria=term("{source}", "{state}"))'
-                                        for name, (source, state) in zip(labels, order, strict=True)))
-            ask = Mock(return_value={"meaning": "expected condition"})
-            review_source_operands(draft.dialogue, plan["normalizedIntent"], clauses, ask)
-            with self.subTest(order=order):
-                if order != pairs:
-                    with self.assertRaisesRegex(ValueError, "different source occurrence"):
+        unique = (("bereit", "ready"), ("offen", "open"), ("belegt", "occupied"))
+        repeated = (("připraven", "ready"), ("připraven", "ready"), ("geschlossen", "closed"))
+        for pairs, field in ((unique, "criteria"), (repeated, "criteria"), (repeated, "desired")):
+            text = " ".join(f"Prüfe {name} auf {pair[0]}." for name, pair in zip(labels, pairs, strict=True))
+            for order in sorted(set(permutations(pairs))):
+                data = inventory(text)
+                data["input"]["capabilityCatalog"][0].update(optionalParams=[field], localizableParams=[field])
+                if field == "desired":
+                    data["input"]["request"]["context"] = {"unrelated": "ready"}
+                draft = catalog_draft(StagedDialogue(data))
+                clauses = ClauseSelection(draft.dialogue).clauses
+                plan = draft.read("\n".join(f'PROBE(resource="{name}", {field}=term("{source}", "{state}"))'
+                                            for name, (source, state) in zip(labels, order, strict=True)))
+                ask = Mock(return_value={"meaning": "expected condition"})
+                with self.subTest(order=order, field=field):
+                    if order != pairs:
+                        with self.assertRaisesRegex(ValueError, "different source occurrence"):
+                            review_source_operands(draft.dialogue, plan["normalizedIntent"], clauses, ask)
+                        ask.assert_not_called()
+                    else:
+                        review_source_operands(draft.dialogue, plan["normalizedIntent"], clauses, ask)
                         review_expected_states(draft, clauses, plan, ask)
-                else:
-                    review_expected_states(draft, clauses, plan, ask)
-                    nodes = plan["normalizedIntent"]["workflows"][0]["body"]
-                    self.assertEqual([n["params"]["criteria"] for n in nodes], [state for _, state in pairs])
+                        nodes = plan["normalizedIntent"]["workflows"][0]["body"]
+                        self.assertEqual([n["params"][field] for n in nodes], [state for _, state in pairs])
 
     def test_an_invented_translation_is_absent_from_review_and_the_proposal(self):
         data = inventory("Probe meter-82.")

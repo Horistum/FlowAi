@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
 
 """Disambiguate competing input sources against a uniquely identified operation instruction."""
+from collections import Counter
 import json
 import re
 
@@ -186,6 +187,40 @@ def source_spelling(entry, params, field, evidence, spellings, meaning):
     return source, words, term
 
 
+def check_translation_owners(dialogue, nodes, evidence):
+    """Reject uniquely evidenced swaps before duplicate removal can erase an operand."""
+    if not getattr(dialogue, "localized_terms", None):
+        return
+    groups = {}
+    for node in nodes:
+        if "uses" in node:
+            continue
+        cap, params = node["capability"], node.get("params", {})
+        entry = dialogue.capabilities[cap]
+        for field in params.keys() & set(entry.get("localizableParams", ())):
+            value = params[field]
+            if (value in dialogue.localized_terms.values()
+                    and not supplied_role(dialogue, field, value)):
+                groups.setdefault((cap, field), []).append(params)
+    for (cap, field), rows in groups.items():
+        values = [row[field] for row in rows]
+        choices = set(values)
+        if not 2 <= len(rows) <= 16 or len(choices) < 2:
+            continue
+        entry = dialogue.capabilities[cap]
+        assigned = []
+        for row in rows:
+            # One translation may be requested for several objects. A shared
+            # or ambiguous instruction cannot establish an exchange.
+            owners = [value for value in choices if local_translation(
+                dialogue, entry, {**row, field: value}, field, evidence)]
+            if len(owners) != 1:
+                break
+            assigned.append(owners[0])
+        if Counter(assigned) == Counter(values) and assigned != values:
+            raise ValueError(f"{cap}.{field} was copied from a different source occurrence.")
+
+
 def review_additional_inputs(dialogue, node, evidence, nodes, ask, instructions):
     """Check optional duplicate names and references competing with a named object."""
     name, params = node["capability"], node["params"]
@@ -296,6 +331,7 @@ def review_source_operands(dialogue, intent, sentences, ask):
     for workflow in intent["workflows"]:
         check_temporal_edges(workflow["body"], evidence)
         nodes = {node["id"]: node for node in walk(workflow["body"]) if node["kind"] == "operation"}
+        check_translation_owners(dialogue, nodes.values(), evidence[:len(sentences)])
         for node in nodes.values():
             params = node.get("params", {})
             if params and "uses" not in node:

@@ -202,46 +202,12 @@ def review_repeated_roles(draft, proposal, evidence, supplied, ask):
                         params[target] = resolved
 
 
-def check_translation_owners(draft, proposal, evidence):
-    """Reject a proven permutation without guessing the owners of shared or implicit states."""
-    from source_control_review import walk
-
-    if not draft.terms or draft.dialogue.arguments.context or draft.dialogue.inputs["userAnswers"]:
-        return
-    for workflow in proposal.get("normalizedIntent", {}).get("workflows", ()):
-        groups = {}
-        for node in walk(workflow["body"]):
-            if node["kind"] != "operation" or "uses" in node:
-                continue
-            cap, params = node["capability"], node["params"]
-            for field in draft.translatable_fields(draft.dialogue.choices[cap]) & params.keys():
-                if params[field] in draft.terms.values():
-                    groups.setdefault((cap, field), []).append(params)
-        for (cap, field), rows in groups.items():
-            values = [row[field] for row in rows]
-            if not 2 <= len(rows) <= 16 or len(set(values)) != len(rows):
-                continue
-            entry = draft.dialogue.capabilities[cap]
-            assigned = []
-            for row in rows:
-                # Test all supplied meanings against this object's own clause.
-                # A shared or ambiguous reading cannot establish an exchange.
-                owners = [value for value in values if local_translation(
-                    draft.dialogue, entry, {**row, field: value}, field, evidence.items())]
-                if len(owners) != 1:
-                    break
-                assigned.append(owners[0])
-            if set(assigned) == set(values) and assigned != values:
-                raise ValueError(f"{cap}.{field} was copied from a different source occurrence.")
-
-
 def review_expected_states(draft, clauses, proposal, ask):
     """Review proposed check conditions and approval wording against the user's instructions."""
     evidence = clause_evidence(clauses.values())
     supplied = {turn["answer"] for turn in draft.dialogue.inputs["userAnswers"]}
     supplied.update(x for x in draft.dialogue.arguments.context.values() if isinstance(x, str))
     review_repeated_roles(draft, proposal, evidence, supplied, ask)
-    check_translation_owners(draft, proposal, evidence)
     for params, field, choice, _, _ in draft.optional_text(proposal):
         cap = choice.selector["capability"]
         if draft.display_roles.get((cap, field)) == "approvalWording":
