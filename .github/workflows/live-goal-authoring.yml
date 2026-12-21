@@ -13,34 +13,62 @@ permissions:
   contents: read
 
 jobs:
-  measure:
+  select:
     if: github.event_name == 'workflow_dispatch' || (!github.event.pull_request.draft && contains(github.event.pull_request.labels.*.name, 'live-authoring') && (github.event.action != 'labeled' || github.event.label.name == 'live-authoring'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      suites: ${{ steps.plan.outputs.suites }}
+    steps:
+      - name: Select fresh measurements and optional pinned regressions
+        id: plan
+        run: |
+          python3 -I - <<'PY'
+          import json, os, re
+          with open(os.environ["GITHUB_EVENT_PATH"]) as stream:
+              pr = json.load(stream).get("pull_request", {})
+          cases = [dict(suite="heldout", index=1)]
+          pins = set()
+          for line in (pr.get("body") or "").splitlines():
+              if not line.startswith(("Replay-Archive:", "Replay-Batch:")):
+                  continue
+              match = re.fullmatch(r"Replay-(?:Archive|Batch): ([1-9][0-9]{0,18}) sha256:([a-f0-9]{64})", line)
+              if not match or match[1] in pins or len(pins) >= 6:
+                  raise SystemExit("Expected up to six unique replay IDs and SHA-256 digests")
+              if pr["head"]["repo"]["full_name"] != os.environ["GITHUB_REPOSITORY"]:
+                  raise SystemExit("Archived comparisons require a same-repository branch")
+              pins.add(match[1])
+              suite = "archive" if line.startswith("Replay-Archive:") else "repeat"
+              cases.append(dict(suite=suite, index=match[1], digest=match[2]))
+          for suite, total in (("instruction-order", 1), ("portfolio", 4),
+                               ("authoring-transfer", 2), ("authoring-generalization", 2)):
+              cases.extend(dict(suite=suite, shard=f"{i}/{total}", index=i) for i in range(1, total + 1))
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              print("suites=" + json.dumps(cases), file=out)
+          PY
+
+  measure:
+    needs: select
+    permissions:
+      contents: read
+      actions: read
     concurrency:
       group: live-authoring-${{ github.event.pull_request.number || github.ref }}-${{ matrix.suite }}-${{ matrix.index }}
       cancel-in-progress: true
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: ${{ matrix.shard && 90 || 180 }}
     strategy:
       fail-fast: false
       max-parallel: 4
       matrix:
-        include:
-          - {suite: heldout, shard: 1/1, index: 1}
-          - {suite: instruction-order, shard: 1/1, index: 1}
-          - {suite: portfolio, shard: 1/4, index: 1}
-          - {suite: portfolio, shard: 2/4, index: 2}
-          - {suite: portfolio, shard: 3/4, index: 3}
-          - {suite: portfolio, shard: 4/4, index: 4}
-          - {suite: authoring-transfer, shard: 1/2, index: 1}
-          - {suite: authoring-transfer, shard: 2/2, index: 2}
-          - {suite: authoring-generalization, shard: 1/2, index: 1}
-          - {suite: authoring-generalization, shard: 2/2, index: 2}
+        include: ${{ fromJSON(needs.select.outputs.suites) }}
     steps:
       - uses: actions/checkout@v6
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - uses: actions/checkout@v6
+        if: matrix.shard
         with:
           repository: actions/checkout
           ref: 11d5960a326750d5838078e36cf38b85af677262
@@ -54,31 +82,72 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
+      - name: Fetch pinned evidence from this repository
+        if: matrix.suite == 'archive'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT: ${{ matrix.index }}
+          DIGEST: ${{ matrix.digest }}
+        run: |
+          set -euo pipefail
+          url="repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT"
+          run=$(gh api "$url" | jq -er --arg digest "sha256:$DIGEST" \
+            'select(.name == "live-heldout-1" and .expired == false and .size_in_bytes <= 8388608
+                    and .digest == $digest) | .workflow_run.id')
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" | jq -e --arg repo "$GITHUB_REPOSITORY" \
+            '.path == ".github/workflows/live-goal-authoring.yml" and .head_repository.full_name == $repo' >/dev/null
+          gh api "$url/zip" > "$RUNNER_TEMP/archive.zip"
       - name: Install compiler and local inference
         run: |
           ./gradlew --no-daemon :flow-cli:installDist
           python -m pip install --only-binary=llama-cpp-python --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu llama-cpp-python==0.3.38 PyYAML==6.0.3
           python examples/goal-authoring/local_gguf.py configure --download-example qwen3.5-9b --profile composed --out "$RUNNER_TEMP/author.json"
-      - name: Author and independently evaluate fresh sessions
+      - uses: actions/checkout@v6
+        if: ${{ !matrix.shard }}
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.event.repository.default_branch }}
+          path: base-source
+          sparse-checkout: examples/goal-authoring
+          persist-credentials: false
+      - name: Compare both provider trees on identical private inputs
+        if: ${{ !matrix.shard }}
+        env:
+          SUITE: ${{ matrix.suite }}
+          DIGEST: ${{ matrix.digest }}
+          REPLAY: ${{ matrix.index }}
+          OPENBLAS_NUM_THREADS: 1
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/live-results"
+          flags=(--author flow-cli/build/install/flow-core/bin/flow-author
+                 --config "$RUNNER_TEMP/author.json"
+                 --base-provider base-source/examples/goal-authoring/local_gguf.py
+                 --out "$RUNNER_TEMP/live-results/comparison.json")
+          if [[ "$SUITE" == archive ]]; then
+            python tools/compare_archived_authoring.py "${flags[@]}" --archive "$RUNNER_TEMP/archive.zip" --sha256 "$DIGEST"
+          else
+            batch=(--run-id "$GITHUB_RUN_ID")
+            if [[ "$SUITE" == repeat ]]; then
+              batch=(--run-id "$REPLAY" --expect-sha256 "$DIGEST")
+            fi
+            python -I tools/heldout_authoring.py "${batch[@]}" > "$RUNNER_TEMP/heldout.json"
+            python tools/compare_authoring_providers.py "${flags[@]}" --portfolio "$RUNNER_TEMP/heldout.json"
+          fi
+      - name: Evaluate public scenarios
+        if: matrix.shard
         env:
           SUITE: ${{ matrix.suite }}
           SHARD: ${{ matrix.shard }}
           OPENBLAS_NUM_THREADS: 1
         run: |
           portfolio="conformance/goal-scenarios/$SUITE.json"
-          if [[ "$SUITE" == heldout ]]; then
-            portfolio="$RUNNER_TEMP/heldout.json"
-            git rev-parse HEAD:examples/goal-authoring > "$RUNNER_TEMP/provider-tree.txt"
-            python -I tools/heldout_authoring.py > "$portfolio"
-            trap 'mkdir -p "$RUNNER_TEMP/live-results" && cp "$portfolio" "$RUNNER_TEMP/provider-tree.txt" "$RUNNER_TEMP/live-results/"' EXIT
-          fi
           python -u tools/evaluate_goal_scenarios.py --author flow-cli/build/install/flow-core/bin/flow-author \
             --config "$RUNNER_TEMP/author.json" --portfolio "$portfolio" \
             --shard "$SHARD" --action-dir native-checkout --out "$RUNNER_TEMP/live-results"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: live-${{ matrix.suite }}-${{ matrix.index }}
-          path: ${{ runner.temp }}/live-results
+          name: ${{ matrix.shard && 'live' || 'paired' }}-${{ matrix.suite }}-${{ matrix.index }}
+          path: ${{ runner.temp }}/live-results${{ !matrix.shard && '/comparison.json' || '' }}
           if-no-files-found: warn
-          retention-days: 7
+          retention-days: ${{ matrix.shard && 7 || 30 }}

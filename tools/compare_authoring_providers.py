@@ -1,0 +1,228 @@
+# Copyright (c) 2026 Milan Kucera.
+# Horistum — All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
+"""Compare two local providers on one private, plan-only portfolio. Publish aggregates only."""
+import argparse
+from collections import Counter
+import copy
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+from authoring_host.contracts import canonical, digest, loads, read, require, validate_config
+from authoring_host.presentation import load_session
+from authoring_host.transport import compiler_fingerprint, read_capability_catalog
+from evaluate_goal_scenarios import scenario_trials, select_trials
+
+
+# Unrecognized outcomes, infrastructure errors and interrupted sessions invalidate the comparison.
+MISSES = {"provider-cannot-plan", "awaiting-user", "repair-limit", "budget-exhausted", "unchanged-proposal",
+          "scope-mismatch", "properties-failed", "review-required", "plan-outcomes-failed",
+          "fidelity-violation", "unsupported"}
+
+
+def outcome(row, trial_dir):
+    """Classify the reported symptom once. Never publish a diagnostic, quote or selector."""
+    status = row["status"]
+    if status in {"plan-verified", "plan-simulated"}:
+        return "correct"
+    require(status in MISSES, "Invalid plan measurement")
+    if status in {"properties-failed", "review-required"}:
+        review = loads(read(trial_dir / "review.json"))
+        if (any(item.get("code") in {"FIDELITY_AMBIGUOUS_PRODUCER", "FIDELITY_AMBIGUOUS_OPERATION"}
+                for item in review["requirements"])
+                or any(name.startswith("ambiguous-operand:") for name in row.get("unmet", []))):
+            return "ambiguity"
+        return "incorrectPlan"
+    if status in {"scope-mismatch", "plan-outcomes-failed", "unchanged-proposal", "fidelity-violation"}:
+        return "incorrectPlan"
+    if status in {"repair-limit", "budget-exhausted"}:
+        return "budgetExhausted"
+    if status == "awaiting-user":
+        return "ambiguity"
+    if status != "provider-cannot-plan":
+        return "refusal"
+    reason = row.get("reason")
+    if not isinstance(reason, str) or not 1 <= len(reason) <= 1000:
+        return "refusal"
+    if reason.startswith(("Insufficient remaining output budget for ", "The model reached its response limit during ",
+                          "The local model reached its output token limit ", "The local model exhausted its output token budget ",
+                          "Insufficient output budget to complete source review.", "The output budget is exhausted.")):
+        return "budgetExhausted"
+    if reason in {"The source does not uniquely identify the retry placement.",
+                  "Too many possible retry placements. Supply an explicit operation layout.",
+                  "The number of declarations around a retry needs clarification or correction.",
+                  "The source does not establish an unambiguous object for this operation.",
+                  "The source does not distinguish the supplied operand from a produced value.",
+                  "A source input has no unambiguous binding.", "Ambiguous source identifier.",
+                  "The order of the final actions is ambiguous."} or re.fullmatch(
+                      r"The number of requested \w+ operations needs clarification or correction\.", reason):
+        return "ambiguity"
+    return "refusal"
+
+
+def revision(script):
+    tree = "examples/goal-authoring"
+    root = script.parents[2]
+    require(script == root / tree / "local_gguf.py" and script.is_file(), "Expected the local provider checkout")
+
+    def git(*args):
+        return subprocess.check_output(["git", "-C", root, *args], stderr=subprocess.DEVNULL, text=True).strip()
+
+    require(Path(git("rev-parse", "--show-toplevel")) == root
+            and not git("status", "--porcelain", "--untracked-files=all", "--", tree), "Modified provider checkout")
+    commit, provider_tree = git("rev-parse", "HEAD", "HEAD:" + tree).splitlines()
+    require(all(re.fullmatch("[0-9a-f]{40}", sha) for sha in (commit, provider_tree)), "Invalid checkout")
+    return dict(commit=commit, providerTree=provider_tree)
+
+
+def initial_input(data, provider, attempts, request):
+    """Only the effect ID is specific to one dispatch."""
+    payload = loads(data)
+    require(digest(data) == attempts[0]["requestSha256"] and payload.pop("effect_id") == attempts[0]["id"]
+            and payload["model"] == provider["model"] and canonical(payload["input"]["request"]) == canonical(request),
+            "Changed public request")
+    return digest(canonical(payload))
+
+
+def validate_attempts(state, provider):
+    """Only unassisted live trials with the configured provider can be paired."""
+    attempts = state["attempts"]
+    require(state["evidenceKind"] == "live" and not state["answers"] and state["requirementsFile"] is None
+            and state["provider"] == {key: provider[key] for key in ("id", "model", "version")}
+            and attempts and type(state["repairCount"]) is int and len(attempts) - 1 == state["repairCount"]
+            and all(a["provider"]["id"] == provider["id"] and a["provider"]["model"] == provider["model"]
+                    for a in attempts)
+            and [a["kind"] for a in attempts] == ["initial"] + ["repair"] * (len(attempts) - 1),
+            "Unexpected dispatch sequence")
+    return attempts
+
+
+def dispatch(session, config, compiler, request, status):
+    """Match the first public input. Later repair feedback may depend on the proposal."""
+    state = load_session(session)
+    provider = config["provider"]
+    attempts = validate_attempts(state, provider)
+    if status in {"plan-verified", "plan-simulated"}:
+        require(state["status"] == "plan-ready-for-review" and attempts[-1]["status"] == "reviewed",
+                "Missing compiled proposal")
+    require(state["compilerDigest"] == compiler and state["compilerCommit"] == config["compiler"]["commit"]
+            and len(attempts) <= config["budget"]["maxCalls"] and state["repairCount"] <= config["budget"]["maxRepairs"]
+            and state["settings"]["configSha256"] == digest(canonical(config))
+            and read(session / "config.json") == canonical(config)
+            and canonical(loads(read(session / "request.json"))) == canonical(request), "Unmatched session")
+    data = read(session / "attempt-000/provider-request.json")
+    return initial_input(data, provider, attempts, request), len(attempts)
+
+
+def measure(root, author, config, compiler, portfolio, trials, *, selection=None):
+    settings, inputs, out = root / "config.json", root / "portfolio.json", root / "results"
+    settings.write_bytes(canonical(config))
+    inputs.write_bytes(portfolio)
+    command = [sys.executable, Path(__file__).with_name("evaluate_goal_scenarios.py"), "--author", author,
+               "--config", settings, "--portfolio", inputs, "--out", out]
+    total = len(trials)
+    if selection is not None:
+        require(isinstance(selection, (set, frozenset)) and selection, "Missing historical selection")
+        trials = select_trials(trials, selection)
+        for trial in trials:
+            command.extend(["--trial", trial.name])
+    code = subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
+    require(code in (0, 4), "Evaluator failed")
+    report = loads(read(out / "report.json"))
+    rows = report["trials"]
+    counts = Counter(row["status"] for row in rows)
+    require(report["mode"] == "live" and report["portfolioSha256"] == digest(portfolio)
+            and type(report["planned"]) is type(report["portfolioTrials"]) is int
+            and all(type(value) is int for value in report["countsByStatus"].values())
+            and report["planned"] == len(trials) and report["portfolioTrials"] == total
+            and report["selectedTrialIds"] == [row["id"] for row in rows] == [trial.name for trial in trials]
+            and counts == report["countsByStatus"], "Incomplete measurement")
+    fingerprints, outcomes = [], []
+    calls = 0
+    for row, trial in zip(rows, trials, strict=True):
+        expected = "plan-simulated" if trial.plan_probe else "plan-verified"
+        require(row["status"] == expected or row["status"] in MISSES, "Invalid plan measurement")
+        fingerprint, attempts = dispatch(out / trial.name / "session", config, compiler, trial.criteria["request"],
+                                         row["status"])
+        fingerprints.append(fingerprint)
+        calls += attempts
+        outcomes.append(outcome(row, out / trial.name))
+    passed = outcomes.count("correct")
+    require((code == 0) == (passed == len(rows)), "Inconsistent evaluator exit code")
+    return (dict(passed=passed, countsByStatus=dict(counts), countsByOutcome=dict(Counter(outcomes)),
+                 dispatches=calls, repairs=calls - len(rows)),
+            fingerprints, outcomes)
+
+
+def compare(args, *, selection=None, expected_inputs=None):
+    config = validate_config(loads(read(args.config)))
+    provider = config["provider"]
+    argv = provider["argv"]
+    require(provider["id"] == "local-gguf" and provider["evidenceKind"] == "live" and not provider["credentialEnv"]
+            and not config.get("investigation") and config["budget"]["maxCostMicrousd"] == 0
+            and re.fullmatch("sha256:[0-9a-f]{64}", provider["model"])
+            and len(argv) in (4, 6) and Path(argv[0]).resolve() == Path(sys.executable).resolve()
+            and argv[2] == "generate" and (len(argv) == 4 or argv[4] == "--profile")
+            and config["compiler"]["argv"] == [str(args.author.resolve().with_name("flow-core"))],
+            "Expected a local live configuration")
+    scripts = [args.base_provider.resolve(), Path(argv[1]).resolve()]
+    revisions = [revision(script) for script in scripts]
+    require(revisions[1]["commit"] == config["compiler"]["commit"], "Wrong candidate revision")
+    compiler = compiler_fingerprint(config)
+    portfolio = read(args.portfolio)
+    catalog = read_capability_catalog(config["compiler"]["argv"], 120)
+    trials = list(scenario_trials(loads(portfolio), {op["capability"] for op in catalog}))
+    require(trials and all(t.target is None and t.clarification is None and not t.native_probe and not t.worlds
+                           for t in trials), "Use a plan-only portfolio")
+    planned = len(trials) if selection is None else len(selection)
+    summary = dict(formatVersion=1, planned=planned, selected=planned, total=len(trials),
+                   portfolioSha256=digest(portfolio), compilerDigest=compiler,
+                   modelSha256=provider["model"].split(":")[1], budgetSha256=digest(canonical(config["budget"])),
+                   profileSha256=digest(canonical([provider["version"], argv[4:], provider.get("includeModuleBindings")])))
+    evidence = []
+    for side, script, source in zip(("base", "candidate"), scripts, revisions, strict=True):
+        selected = copy.deepcopy(config)
+        selected["provider"]["argv"][1] = str(script)
+        # Discard all requests, private checks and replies before starting the other provider.
+        with tempfile.TemporaryDirectory() as work:
+            result, fingerprints, outcomes = measure(Path(work), args.author, selected, compiler, portfolio, trials,
+                                                     selection=selection)
+        summary[side] = {**source, **result}
+        evidence.append((fingerprints, outcomes))
+    require(revisions == [revision(script) for script in scripts] and evidence[0][0] == evidence[1][0]
+            and (expected_inputs is None or evidence[0][0] == expected_inputs),
+            "Providers changed or received different inputs")
+    transitions = {}
+    pairs = Counter()
+    for before, after in zip(evidence[0][1], evidence[1][1], strict=True):
+        transitions.setdefault(before, Counter())[after] += 1
+        pairs[before == "correct", after == "correct"] += 1
+    summary["transitions"] = transitions
+    summary["pairs"] = dict(bothPassed=pairs[True, True], gained=pairs[False, True],
+                            regressed=pairs[True, False], bothFailed=pairs[False, False])
+    return summary
+
+
+def main(args, *, selection=None, expected_inputs=None):
+    try:
+        require(not args.out.exists(), "Use a new report file")
+        result = compare(args, selection=selection, expected_inputs=expected_inputs)
+        with args.out.open("xb") as output:
+            output.write(canonical(result))
+    except Exception:
+        # Even exception messages and evaluator progress can contain private text.
+        print("Comparison unavailable. Check the provider configuration and measurement integrity.", file=sys.stderr)
+        return 1
+    print(canonical(result).decode(), end="")
+    return 0 if result["candidate"]["passed"] == result["planned"] else 4
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    for argument in ("config", "author", "portfolio", "base-provider", "out"):
+        parser.add_argument("--" + argument, type=Path, required=True)
+    sys.exit(main(parser.parse_args()))

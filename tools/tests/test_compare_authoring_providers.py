@@ -1,0 +1,215 @@
+# Copyright (c) 2026 Milan Kucera.
+# Horistum — All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
+from collections import Counter
+from contextlib import redirect_stderr, redirect_stdout
+import io
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import compare_authoring_providers as compare
+from authoring_host.contracts import canonical, digest, loads, save
+
+
+PASS = "plan-verified"
+MISS = "provider-cannot-plan"
+
+
+class ProviderComparisonTests(unittest.TestCase):
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        root = Path(work.name).resolve()
+        self.args = SimpleNamespace(config=root / "config", author=root / "flow-author", portfolio=root / "input",
+                                    base_provider=root / "base.py", out=root / "aggregate.json")
+        self.candidate = root / "candidate.py"
+        self.config = dict(formatVersion=1,
+                           compiler=dict(argv=[str(root / "flow-core")], commit="c" * 40, contracts=str(root)),
+                           provider=dict(id="local-gguf", model="sha256:" + "d" * 64, version="local/v1",
+                                         evidenceKind="live", credentialEnv=[], includeModuleBindings=True,
+                                         argv=[sys.executable, str(self.candidate), "generate", "model", "--profile", "demo"]),
+                           budget=dict(maxCalls=3, maxRepairs=1, timeoutSeconds=80, maxTotalTokens=6000,
+                                       maxInputTokensPerCall=1800, maxOutputTokensPerCall=200,
+                                       inputMicrousdPerMillionTokens=0, outputMicrousdPerMillionTokens=0, maxCostMicrousd=0))
+        self.args.config.write_bytes(canonical(self.config))
+        self.case = dict(id="private-name", goals=[f"private goal {i}" for i in range(4)], counts={"VERIFY": 1},
+                         checks={"private-rule": {"kind": "forbid-capability", "capability": "BACKUP"}})
+        self.args.portfolio.write_bytes(canonical(dict(formatVersion=1, scenarios=[self.case])))
+        (root / "flow-core").write_bytes(b"synthetic compiler")
+        self.compiler = compare.compiler_fingerprint(self.config)
+        self.statuses = [[PASS, PASS, MISS, MISS], [PASS, MISS, PASS, MISS]]
+        self.calls = []
+        self.mutate = lambda report, state, payload: None
+        self.selection = None
+
+    def fake_evaluation(self, command, stdout, stderr):
+        self.assertEqual((stdout, stderr), (subprocess.DEVNULL, subprocess.DEVNULL))
+        self.assertNotIn("--shard", command)
+        self.assertNotIn("--sessions", command)
+
+        def option(name):
+            return command[command.index(name) + 1]
+
+        config = loads(option("--config").read_bytes())
+        portfolio = option("--portfolio").read_bytes()
+        out = option("--out")
+        side = len(self.calls)
+        self.calls.append((config, portfolio, out))
+        identifiers = [f"private-name-{i}" for i in range(1, 5)]
+        selected = [command[i + 1] for i, flag in enumerate(command) if flag == "--trial"]
+        self.assertEqual(selected, [name for name in identifiers if self.selection and name in self.selection])
+        indices = [identifiers.index(name) for name in selected or identifiers]
+        statuses = [self.statuses[side][i] for i in indices]
+        rows = [dict(id=identifiers[i], status=self.statuses[side][i], reason="private refusal") for i in indices]
+        report = dict(mode="live", selectedTrialIds=[r["id"] for r in rows], portfolioSha256=digest(portfolio),
+                      countsByStatus=Counter(statuses), planned=len(rows), portfolioTrials=4, trials=rows)
+        for i, row in zip(indices, rows, strict=True):
+            session = out / row["id"] / "session"
+            request = dict(userText=self.case["goals"][i], context={}, mode="DRAFT")
+            payload = dict(input=dict(request=request, capabilityCatalog=["public"]), model=config["provider"]["model"],
+                           effect_id=f"private-{side}-{i}")
+            repair = bool(side and i == 1)
+            identity = {k: config["provider"][k] for k in ("id", "model")}
+            attempts = [dict(kind="initial", id=payload["effect_id"], provider=identity, status="reviewed")]
+            if repair:
+                attempts.append(dict(kind="repair", provider=identity, status="reviewed"))
+            state = dict(provider={k: config["provider"][k] for k in ("id", "model", "version")}, answers=[],
+                         status="plan-ready-for-review" if row["status"] == PASS else row["status"],
+                         compilerDigest=self.compiler, compilerCommit=config["compiler"]["commit"],
+                         files={}, requirementsFile=None, repairCount=int(repair), evidenceKind="live",
+                         attempts=attempts, settings={"configSha256": digest(canonical(config))})
+            if side and i == indices[-1]:
+                self.mutate(report, state, payload)
+            attempts[0]["requestSha256"] = digest(canonical(payload))
+            save(session, "attempt-000/provider-request.json", canonical(payload), state["files"])
+            save(session, "config.json", canonical(config), state["files"])
+            save(session, "request.json", canonical(request), state["files"])
+            (session / "state.json").write_bytes(canonical(state))
+        (out / "report.json").write_bytes(canonical(report))
+        return SimpleNamespace(returncode=0 if all(s == PASS for s in statuses) else 4)
+
+    def evaluate(self, expected_inputs=None):
+        self.calls.clear()
+
+        def revision(script):
+            return dict(commit=("c" if script == self.candidate else "a") * 40, providerTree="f" * 40)
+
+        stream = io.StringIO()
+        with patch.object(compare, "revision", revision), patch.object(compare, "read_capability_catalog",
+                return_value=[dict(capability="VERIFY"), dict(capability="BACKUP")]), \
+                patch.object(subprocess, "run", self.fake_evaluation), redirect_stdout(stream), redirect_stderr(stream):
+            code = compare.main(self.args, selection=self.selection, expected_inputs=expected_inputs)
+        self.assertNotIn("private", stream.getvalue())
+        self.assertTrue(all(not out.exists() for _, _, out in self.calls))
+        if code == 1:
+            self.assertFalse(self.args.out.exists())
+            return code, None
+        self.assertEqual(self.args.out.read_text(), stream.getvalue())
+        return code, loads(self.args.out.read_bytes())
+
+    def test_equal_totals_do_not_mask_regressions_and_repair_budgets_are_preserved(self):
+        code, result = self.evaluate()
+        self.assertEqual(code, 4)
+        self.assertEqual(result["pairs"], dict(bothPassed=1, gained=1, regressed=1, bothFailed=1))
+        self.assertEqual(result["base"]["dispatches"], 4)
+        self.assertEqual(result["candidate"]["dispatches"], 5)
+        self.assertEqual(result["candidate"]["repairs"], 1)
+        self.assertEqual(result["candidate"]["countsByStatus"], {PASS: 2, MISS: 2})
+        self.assertEqual(result["candidate"]["countsByOutcome"], {"correct": 2, "refusal": 2})
+        self.assertEqual(result["transitions"]["correct"], {"correct": 1, "refusal": 1})
+        for (config, portfolio, _), script in zip(self.calls, (self.args.base_provider, self.candidate), strict=True):
+            self.assertEqual(config["provider"]["argv"][1], str(script))
+            config["provider"]["argv"][1] = str(self.candidate)
+            self.assertEqual(config, self.config)
+            self.assertEqual(portfolio, self.args.portfolio.read_bytes())
+
+    def test_complete_candidate_passes_even_if_baseline_refused(self):
+        self.statuses[1] = [PASS] * 4
+        code, result = self.evaluate()
+        self.assertEqual(code, 0)
+        self.assertEqual(result["pairs"]["gained"], 2)
+
+    def test_selects_only_named_historical_cases_in_original_order_on_both_sides(self):
+        self.selection = frozenset({"private-name-3", "private-name-2"})
+        inputs = [digest(canonical(dict(input=dict(request=dict(userText=goal, context={}, mode="DRAFT"),
+                                                    capabilityCatalog=["public"]), model=self.config["provider"]["model"])))
+                  for goal in self.case["goals"][1:3]]
+        self.assertEqual(self.evaluate(inputs[::-1]), (1, None))
+        code, result = self.evaluate(inputs)
+        self.assertEqual(code, 4)
+        self.assertEqual((result["planned"], result["selected"], result["total"]), (2, 2, 4))
+        self.assertEqual(result["pairs"], dict(bothPassed=0, bothFailed=0, gained=1, regressed=1))
+        self.assertEqual(result["candidate"]["dispatches"], 3)
+
+    def test_never_expands_a_missing_or_invalid_historical_selection_to_a_full_run(self):
+        for self.selection in (set(), {"private-unknown"}, ["private-name-1", "private-name-1"]):
+            self.assertEqual(self.evaluate(), (1, None))
+            self.assertEqual(self.calls, [])
+
+    def test_count_ambiguity_budget_and_refusal_separately_and_preserve_transitions(self):
+        self.statuses[0] = [PASS, "awaiting-user", "repair-limit", MISS]
+        self.statuses[1] = ["plan-outcomes-failed", MISS, PASS, MISS]
+        self.mutate = lambda r, s, p: r["trials"][-1].update(reason="The model reached its response limit during private.")
+        code, result = self.evaluate()
+        self.assertEqual(code, 4)
+        self.assertEqual(result["transitions"], {"correct": {"incorrectPlan": 1}, "ambiguity": {"refusal": 1},
+                                                 "budgetExhausted": {"correct": 1}, "refusal": {"budgetExhausted": 1}})
+        self.assertEqual(result["base"]["countsByOutcome"],
+                         dict(correct=1, ambiguity=1, budgetExhausted=1, refusal=1))
+
+    def test_classification_uses_only_known_diagnostics_and_leaves_free_text_private(self):
+        root = self.args.out.parent
+        for reason, expected in [
+                ("The source does not uniquely identify the retry placement.", "ambiguity"),
+                ("The number of requested SOMETHING operations needs clarification or correction.", "ambiguity"),
+                ("Insufficient remaining output budget for private details.", "budgetExhausted"),
+                ("A user mentioned 'Insufficient remaining output budget for private details.'", "refusal")]:
+            self.assertEqual(compare.outcome(dict(status=MISS, reason=reason), root), expected)
+        for code, expected in [("FIDELITY_AMBIGUOUS_PRODUCER", "ambiguity"), ("private", "incorrectPlan")]:
+            (root / "review.json").write_bytes(canonical(dict(requirements=[dict(code=code)])))
+            self.assertEqual(compare.outcome(dict(status="properties-failed"), root), expected)
+
+    def test_changed_evidence_is_never_scored(self):
+        for mutate in [
+                lambda r, s, p: r.update(mode="recheck"),
+                lambda r, s, p: r.update(portfolioSha256="0" * 64),
+                lambda r, s, p: r["trials"].pop(),
+                lambda r, s, p: r["trials"][-1].update(id=r["trials"][-2]["id"]),
+                lambda r, s, p: r.update(countsByStatus={PASS: 4}),
+                lambda r, s, p: s.update(compilerDigest="b" * 64),
+                lambda r, s, p: s["provider"].update(version="another"),
+                lambda r, s, p: s["attempts"][0]["provider"].update(model="other"),
+                lambda r, s, p: s["settings"].update(configSha256="b" * 64),
+                lambda r, s, p: s.update(answers=["private"]),
+                lambda r, s, p: s.update(repairCount=2),
+                lambda r, s, p: p["input"].update(capabilityCatalog=["different"]),
+                lambda r, s, p: p["input"]["request"].update(userText="private alteration")]:
+            with self.subTest(line=mutate.__code__.co_firstlineno):
+                self.mutate = mutate
+                self.assertEqual(self.evaluate(), (1, None))
+
+    def test_infrastructure_errors_and_unknown_labels_cannot_be_counted_as_improvements(self):
+        self.statuses[1] = [PASS] * 4
+        for status in ("provider-error", "private error", "plan-simulated", "review-error"):
+            with self.subTest(status=status):
+                self.statuses[0][0] = status
+                self.assertEqual(self.evaluate(), (1, None))
+
+    def test_pass_row_requires_completed_compiler_review(self):
+        self.statuses[1] = [PASS] * 4
+        self.mutate = lambda r, s, p: s.update(status="provider-cannot-plan")
+        self.assertEqual(self.evaluate(), (1, None))
+
+    def test_refuse_non_plan_portfolios_before_running_providers(self):
+        self.case["target"] = "private-target"
+        self.args.portfolio.write_bytes(canonical(dict(formatVersion=1, scenarios=[self.case])))
+        self.assertEqual(self.evaluate(), (1, None))
+        self.assertEqual(self.calls, [])

@@ -111,8 +111,10 @@ python3 tools/evaluate_goal_scenarios.py --author "$(command -v flow-author)" \
 
 Apply the `live-authoring` label to a pull request, or dispatch the **Live goal
 authoring** workflow manually, to run the primary, transfer and generalization
-portfolios on GitHub Actions. Each shard retains its fresh sessions and review
-reports, including failed cases. Remove the label to opt out of future pushes.
+portfolios on GitHub Actions. Public shards retain their sessions and review
+reports for seven days. The [independent comparison](GOAL_AUTHORING_GROUNDING.md#paired-provider-measurement)
+runs both provider trees against one fresh batch and retains only aggregate
+evidence. Remove the label to opt out of future pushes.
 
 The reviewer reads expected properties after the authoring session. For an
 executable target, inspect the export and its runtime evidence. A portable

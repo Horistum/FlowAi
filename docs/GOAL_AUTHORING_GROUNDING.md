@@ -178,14 +178,54 @@ of three dynamically named operations in four languages. For each permutation, t
 object and moves each operation in turn, adding 144 negative checks. These tests inject model decisions and evaluate
 the resulting plans. They measure compilation and validation. The live workflow measures model decisions.
 
-The public instruction-order suite preserves four earlier failures as permanent regressions. The independent
-heldout job generates six fresh requests after checkout using a random seed. It uses two opposite orders
-of three commands and a bounded retry with failure-only work, each in English and Czech. It checks for
-collisions with public portfolios. The provider receives only the public request. The evaluator supplies
-counts, forbidden extra fields, order, trigger, retry and outcome assertions to the compiler separately.
+The public instruction-order suite preserves four earlier failures as permanent regressions.
+The separate evaluator checks fresh inputs for collisions with public portfolios. Providers
+receive the request and public contracts. Independent criteria remain in the evaluator.
 
-The live-heldout-1 artifact contains heldout.json, provider-tree.txt, report.json and the sessions. Use the
-saved portfolio with the evaluator's --sessions option to replay a run. Keep concrete holdout requests out
-of prompts, decoder development and regression fixtures. Use independent development examples for diagnosis
-and generate a new holdout for every changed revision. The evaluation families are visible in the repository.
-The actual inputs are fresh, and this finite sample cannot establish accuracy on arbitrary unseen tasks.
+## Paired provider measurement
+
+On a labeled PR the [live workflow](../.github/workflows/live-goal-authoring.yml) checks out
+the event base and head. A manual dispatch uses the default branch as its reference.
+[The comparison](../tools/compare_authoring_providers.py) runs each provider in turn on
+the same runner with the candidate host, compiler, model, profile, limits and evaluator.
+Only the path to the provider changes in the configuration. The first dispatch must match
+byte for byte after canonicalization and removal of the per-call ID. Subsequent repair
+feedback depends on the proposal. This isolates provider changes. It does not compare
+different compilers or measure the behavior of deployed systems.
+
+The fresh job scores every trial. The run ID selects the batch after checkout. The aggregate
+records its digest, both commit and provider tree IDs, model and settings digests, dispatch and
+repair counts, paired gains, losses and the full transition counts. Each trial has one outcome.
+
+| Outcome | Meaning |
+| --- | --- |
+| `correct` | All requested plan checks passed, including a simulation if specified |
+| `incorrectPlan` | The plan failed independent checks or an explicit plan violation was reported |
+| `ambiguity` | The host requested clarification or the evaluator recognized ambiguous evidence |
+| `budgetExhausted` | A repair, token or call limit was reached |
+| `refusal` | Another refusal or unsupported request |
+
+These categories describe observed outcomes. The provider can return free-form reasons.
+Only recognized ambiguity and budget messages refine a refusal. Unknown statuses, incomplete
+sessions, changed inputs and infrastructure errors invalidate the comparison. A gain cannot
+offset a regression. The job fails on any candidate miss, including a failure on both sides.
+
+The workflow publishes only `comparison.json` for independent jobs for 30 days. It does
+not upload the request, private checks, provider response or session. Batch reproducibility
+is a procedural separation from development. Anyone with the generator and run ID could
+regenerate the batch. Keep those inputs out of provider development and public discussion.
+
+To include earlier evidence, add up to six unique pins on separate lines in the PR body
+before triggering the workflow. Use actual decimal IDs and 64 lowercase hexadecimal digits.
+
+- `Replay-Batch: <run ID> sha256:<portfolio digest>` checks the entire regenerated batch.
+  Changed bytes stop the comparison before inference.
+- `Replay-Archive: <artifact ID> sha256:<artifact digest>` selects every recorded failure
+  in an unexpired, original `live-heldout-1` archive. The [archive reader](../tools/compare_archived_authoring.py)
+  verifies the report and initial public inputs. It never runs archived code or configuration.
+  The archive job reports a failure cohort separately and cannot measure regressions among
+  excluded historical successes.
+
+Each comparison starts new authoring sessions for both revisions. The evaluator's
+`--sessions` option only reassesses old proposals. An expired archive or mismatched digest
+leaves that cohort unverified. A new random sample cannot clear an earlier failure.
