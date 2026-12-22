@@ -1,5 +1,5 @@
 roadmap: "ARCHITECTURE-RECOVERY"
-revision: 105
+revision: 106
 status: "active"
 purpose: "Restore Flow to one target-neutral compiler architecture, move concrete target implementations behind enforced adapter boundaries, and close all 22 findings from the project-wide production-code audit without turning them into 22 disconnected roadmap items."
 
@@ -37,7 +37,7 @@ authoringDevelopment:
   selectedFollowupWorkPackage: .flow-agent/work-packages/operation-interpretation-stability.yaml
   selectedFollowupCorrection: Preserve partial precedence and failure-only work through proposal repairs and compare provider revisions on matching independent trials.
   previousFollowupCorrection: S4.11 checked occurrence identity and value availability in explicit control regions.
-  nextFollowupSlice: Assess paired provider regressions and outstanding historical failures before S4 explicit joins with verified output origins.
+  nextFollowupSlice: Verify the corrected provider on the pinned archives, the reproducible regression batch and fresh independent trials before S4 explicit joins.
   outcome: Whole environment changes across infrastructure, DevOps, identity, data, recovery and retirement; delivery is one use case.
   parentMilestone: AR-07
   status: active

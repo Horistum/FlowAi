@@ -1,5 +1,5 @@
 project: Flow
-stateVersion: 166
+stateVersion: 167
 
 currentVersion: "0.9.5"
 currentPackage: "flow-core-prod-v0_9_5_universal_model_completion.zip"
@@ -918,7 +918,9 @@ recoveryBoundedAuthoring:
     workPackage: .flow-agent/work-packages/operation-interpretation-stability.yaml
     report: .flow-agent/reports/operation-interpretation-stability.md
     previousReport: .flow-agent/reports/path-sensitive-operation-review.md
-    nextSlice: Assess paired provider regressions and outstanding historical failures before S4 explicit joins with verified output origins.
+    nextSlice: Verify the corrected provider on the pinned archives, the reproducible regression batch and fresh independent trials before S4 explicit joins.
+    previousMeasurement: https://github.com/Horistum/FlowAi/actions/runs/50899283151
+    promotionBlocked: true
     recoveryClosure: false
   goalAuthoringBindings:
     selectedSlice: AI-A3-S4.5

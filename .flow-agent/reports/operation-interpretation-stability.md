@@ -9,6 +9,74 @@ The candidate keeps precedence and handler constraints in the external provider.
 The public Intent, compiler, adapter and authorization contracts are unchanged.
 AI-A3, AR-06, AR-07, F-16 and F-20 remain open. EF-09 stays paused.
 
+## Follow-up verification
+
+The [previous comparison](https://github.com/Horistum/FlowAi/actions/runs/50899283151)
+on 68e89012 passed the nine public shards. On the [fresh batch](https://github.com/Horistum/FlowAi/actions/runs/50899283151/job/157115371453)
+both providers returned five correct plans and one ambiguous outcome. On the five
+historical trials with valid initial measurements, each side passed one and missed
+four. A [timeout](https://github.com/Horistum/FlowAi/actions/runs/50899283151/job/157115371115)
+left two trials unmeasured on that attempt. These numbers belong to the previous
+provider. The full fresh batch is pinned alongside the six archives for the next run.
+
+### Source corrections
+
+Synthetic counterexamples showed that the first extraction could discard an
+available input, lock in a disputed literal or omit a different operation's
+verified optional field. A handler and ordinary work could trade objects.
+An independent step could become immovable when a handler used the same
+capability. The [provider correction](https://github.com/Horistum/FlowAi/commit/452a6ebae489bb27dbc6c61eb27a3443206069da)
+retains the selector and ordinal of each occurrence. New assignments require
+a complete review before they can constrain later proposals. A disputed
+assignment must change, with evidence local to the same clause or a visible
+result. A direct unambiguous object and previously verified inputs stay fixed.
+Clause-level verdicts do not localize a mistake to a specific field.
+
+The order check follows possible normal and exceptional paths. A failure can
+follow any prefix of a protected sequence. An inner handler that propagates
+can constrain its enclosing handler without constraining a subsequent success
+step. Repeated literal anchors alone cannot establish a unique source mapping.
+
+### Independent measurement
+
+The [paired evaluator](https://github.com/Horistum/FlowAi/commit/c4af30001f3be19bb2465f1b996ce77e653dab30)
+checks the retained provider and compiler evidence for each dispatch. The
+positive verdict also needs the same independent criteria and successful plan
+review. Missing counters, contradictory review states and infrastructure errors
+invalidate a comparison. The report separates all selected requests, assessed
+plans and [robustness across equivalent formulations](../../docs/GOAL_AUTHORING_GROUNDING.md#paired-provider-measurement).
+The all-trials acceptance rule is unchanged.
+
+### Follow-up tests
+
+The probes below used new synthetic data. They isolate one behavior at a time.
+None estimates live model accuracy.
+
+| Experiment | 68e89012 | Updated provider |
+| --- | ---: | ---: |
+| Generated nested control trees, seed 235653 | 773 / 2,500 | 2,500 / 2,500 |
+| Three commands in four languages, complete extraction | 24 / 24 | 24 / 24 |
+| Same construction with at least one required input omitted | 0 / 168 | 168 / 168 |
+
+The first experiment independently enumerated success and failure traces inside
+a single top-level region. The previous checker accepted all 1,727 inversions.
+The second and third used scripted model replies with generated operation,
+argument and resource names. A missing input previously led to a question.
+The checked-in [control tests](../../tools/tests/test_scoped_operation_order.py)
+and [generated input tests](../../tools/tests/test_operation_properties.py)
+cover these behaviors. The earlier order probes also passed all 4,224, 1,200
+and 1,200 decisions on the updated provider.
+
+Local verification on provider tree `43cf0ddf20285c74d0e622ec999ad838cac57a93`
+passed 2,678 JVM tests across 436 suites, all 326 installed conformance checks
+and 130 planning worker tests. Python tooling passed 912 of 927 tests. Three
+were skipped. The 12 failures match the clean baseline observer suite because
+this host denies Unix socket creation. Agent validation and context generation
+passed. Six additional synthetic sessions with the installed compiler exercised
+first-pass success, a repaired plan, a repeated proposal, repair exhaustion,
+clarification and a call limit. These fixtures skipped the live-provider identity
+requirement for the local probe only. No live result is claimed here.
+
 ## Changes and remaining boundaries
 
 | Input | Shared evidence | Remaining specialized responsibility |
@@ -36,7 +104,7 @@ compares both provider trees on identical public input with private criteria.
 The historical cohort and fresh measurement have separate outcomes. No original
 held-out request or expected answer was used to develop the provider.
 
-## Deterministic evidence
+## Initial deterministic evidence
 
 The checked-in [order tests](../../tools/tests/test_partial_operation_order.py)
 compare 2,880 permutations and projections against independently enumerated legal
@@ -112,6 +180,6 @@ now reports fixed non-content labels. A separate synthetic test found a pending
 decision could be overwritten by a second review. The information available
 from those runs does not establish that this caused either interruption.
 
-The evaluator changes leave provider tree `0f3deaca88e23e84cd96894565b8345dcb4b507d`
+The evaluator correction at 68e89012 left provider tree `0f3deaca88e23e84cd96894565b8345dcb4b507d`
 unchanged. See [PR #300](https://github.com/Horistum/FlowAi/pull/300) for
 the results by revision. A valid comparison requires all selected trials.
