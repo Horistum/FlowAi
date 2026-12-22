@@ -122,20 +122,32 @@ procedure generators have been removed. The HTTP reader still interprets service
 quantity reader recognizes explicit retry totals. Both supply evidence to the shared decoder.
 The decoder can request just the missing facts, such as the order of row operations or the clauses
 attached to a known retry policy. These answers pass through the same block validation and lowering.
-An accepted retry or record outline stays fixed through argument repairs. An additional operation
-outside the reviewed region, a moved handler or a changed continuation policy invalidates the plan.
+Retry and record boundaries stay fixed through argument repairs. Explicit temporal constraints
+apply inside protected work and handlers. A handler cannot trade places with ordinary work.
+The order check allows only precedence relations supported by the source and control paths.
 
 A general sketch can express additional structures, including Boolean branches. Both paths use the
 same control and input checks before independent source review. Approval wording does not implicitly
 consume an earlier result. A confirmed single-command instruction with a direct identifier can supply
 the catalog's canonical input even when the first proposal omitted it. Conflicting bindings require repair.
+A null extraction can still be resolved against the same occurrence. The provider checks
+required fields after local recovery and preserves compatible visible results. An unresolved
+field still blocks that outline. When a review disputes a new argument, a correction must
+use evidence from that clause or a visible result. A review identifying an extra argument
+can justify its removal. A clause verdict alone cannot identify a particular field.
+The provider checks the corrected plan again. Earlier verified inputs remain fixed.
+
+For a selected operation, a proposed clarification requires a matching finding of missing
+essential information. A limitation requires a finding of unsupported work. Conflicts return
+to the existing bounded drafting loop. A failed model call or invalid inference receipt
+invalidates the dispatch.
+
 Before narrowing the catalog, an incomplete inventory of short, independent commands can be checked
 one clause at a time. Every clause must identify a distinct installed operation and all original
 selections must survive. Order is determined before generation. When the initial ordering answer is
 inconclusive, independently recognized commands retain their source positions, including standalone
 approvals. A relative prerequisite or a compound clause leaves the ordinary outline path in charge.
-A manual start
-requires evidence about launching the workflow, including when no approval gate was requested.
+A manual start requires evidence about launching the workflow, including when no approval gate was requested.
 For compound instructions with a shared named object and multiple descriptions of returned values,
 the provider can request field and producer pairs from the visible output inventory. Only compatible
 earlier results are eligible. Separate approval steps remain ordering prerequisites. If the source
@@ -197,6 +209,20 @@ The fresh job scores every trial. The run ID selects the batch after checkout. T
 records its digest, both commit and provider tree IDs, model and settings digests, dispatch and
 repair counts, paired gains, losses and the full transition counts. Each trial has one outcome.
 
+The aggregate separates three questions.
+
+- `passed / planned` measures success across all selected requests, including refusals.
+- `passed / assessedPlans` measures correctness among plans reaching independent assessment.
+  No rate is defined when the denominator is zero.
+- `variantRobustness` counts scenarios with multiple formulations. A complete group can
+  pass every formulation, pass some or pass none. A partial or unselected group counts as
+  incomplete. Single-formulation scenarios provide no evidence of robustness to paraphrase.
+
+The evaluator checks each attempt against its request, response, token counters and
+compiler receipt. Only retryable attempts can precede a repair. A passing row must also
+match the independent requirements, plan, graph and successful review. A terminal
+decision cannot coexist with an outstanding question on a passing row.
+
 | Outcome | Meaning |
 | --- | --- |
 | `correct` | All requested plan checks passed, including a simulation if specified |
@@ -222,8 +248,10 @@ not upload the request, private checks, provider response or session. Batch repr
 is a procedural separation from development. Anyone with the generator and run ID could
 regenerate the batch. Keep those inputs out of provider development and public discussion.
 
-To include earlier evidence, add up to six unique pins on separate lines in the PR body
-before triggering the workflow. Use actual decimal IDs and 64 lowercase hexadecimal digits.
+To include earlier evidence, add up to seven unique pins on separate lines in the PR body
+before triggering the workflow. At most six can be archives. This leaves room to replay
+a full reproducible batch alongside all six original archives. Use decimal IDs and
+64 lowercase hexadecimal digits.
 
 - `Replay-Batch: <run ID> sha256:<portfolio digest>` checks the entire regenerated batch.
   Changed bytes stop the comparison before inference.

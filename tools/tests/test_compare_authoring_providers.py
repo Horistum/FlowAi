@@ -48,7 +48,43 @@ class ProviderComparisonTests(unittest.TestCase):
         self.statuses = [[PASS, PASS, MISS, MISS], [PASS, MISS, PASS, MISS]]
         self.calls = []
         self.mutate = lambda report, state, payload: None
+        self.alter_ledger = lambda row, state: None
+        self.alter_review = lambda row, criteria, review: None
+        self.repeat = True
         self.selection = None
+
+    def record_attempts(self, session, state, row, payload):
+        """Write separate provider and compiler receipts, as the host does for each dispatch."""
+        files = state["files"]
+        for number, attempt in enumerate(state["attempts"]):
+            folder = attempt["directory"]
+            sent = canonical(dict(payload, effect_id=attempt["id"]))
+            save(session, folder + "/provider-request.json", sent, files)
+            attempt["requestSha256"] = digest(sent)
+            if attempt["status"] == MISS:
+                result = dict(kind="cannot-plan", reason=attempt["reason"])
+            elif attempt["status"] == "clarification-requested":
+                result = dict(kind="clarify", questions=[dict(question="Which record?")])
+            else:
+                review = attempt["review"]
+                index = 0 if self.repeat and row["status"] == "unchanged-proposal" else number
+                result = dict(normalizedIntent=dict(revision=index), report={})
+                if review["exitCode"] == 3:
+                    result["report"]["missingDecisions"] = ["Which record?"]
+                proposal = canonical(dict(formatVersion=1, providerId=state["provider"]["id"],
+                                          request=payload["input"]["request"], response=result))
+                attempt["proposalResponseSha256"] = digest(canonical(result))
+                review["inputSource"] = dict(sha256=digest(proposal))
+                save(session, folder + "/proposal.json", proposal, files)
+                save(session, folder + "/review/proposal-review.json", canonical(review), files)
+                if review.get("graphDigest"):
+                    plans = canonical(dict(workflows=[result["normalizedIntent"]]))
+                    save(session, folder + "/review/workflow-execution-plan-set.json", plans, files)
+                    row.update(graphDigest=review["graphDigest"], proposalSha256=digest(proposal), planSetSha256=digest(plans))
+            data = canonical(dict(schema="command-reasoning/v2", result=result,
+                                  provider=attempt["provider"], usage=attempt["usage"]))
+            save(session, folder + "/provider-response.json", data, files)
+            attempt["responseSha256"] = digest(data)
 
     def fake_evaluation(self, command, stdout, stderr):
         self.assertEqual((stdout, stderr), (subprocess.DEVNULL, subprocess.DEVNULL))
@@ -63,7 +99,8 @@ class ProviderComparisonTests(unittest.TestCase):
         out = option("--out")
         side = len(self.calls)
         self.calls.append((config, portfolio, out))
-        identifiers = [f"private-name-{i}" for i in range(1, 5)]
+        trials = list(compare.scenario_trials(loads(portfolio), {"VERIFY", "BACKUP"}))
+        identifiers = [t.name for t in trials]
         selected = [command[i + 1] for i, flag in enumerate(command) if flag == "--trial"]
         self.assertEqual(selected, [name for name in identifiers if self.selection and name in self.selection])
         indices = [identifiers.index(name) for name in selected or identifiers]
@@ -76,19 +113,29 @@ class ProviderComparisonTests(unittest.TestCase):
             request = dict(userText=self.case["goals"][i], context={}, mode="DRAFT")
             payload = dict(input=dict(request=request, capabilityCatalog=["public"]), model=config["provider"]["model"],
                            effect_id=f"private-{side}-{i}")
-            repair = bool(side and i == 1)
-            identity = {k: config["provider"][k] for k in ("id", "model")}
-            attempts = [dict(kind="initial", id=payload["effect_id"], provider=identity, status="reviewed")]
-            if repair:
-                attempts.append(dict(kind="repair", provider=identity, status="reviewed"))
-            for attempt in attempts:
-                attempt.update(reservedTokens=2000, reservedCostMicrousd=0, usage=dict(input_tokens=100, output_tokens=20))
+            repair = bool(side and i == 1) or row["status"] in {"repair-limit", "unchanged-proposal"}
+            assessed = row["status"] in {PASS, "plan-outcomes-failed"}
+            attempts = []
+            for number in range(int(repair) + 1):
+                ready = assessed and number == int(repair)
+                identity = {k: config["provider"][k] for k in ("id", "model")}
+                review = dict(exitCode=0 if ready else 4, semanticAcceptance="accepted" if ready else "rejected",
+                              graphDigest="a" * 64 if ready else None, requestFidelity="unassessed", reviewItems=[],
+                              diagnostics=[], stage="INTENT_VALIDATION", targetDisposition="not-requested",
+                              renderAuthorized=False, renderRequested=False)
+                attempts.append(dict(kind="repair" if number else "initial", directory=f"attempt-{number:03d}",
+                                     id=f"{payload['effect_id']}-{number}", status="reviewed", review=review,
+                                     provider=dict(identity, request_id=str(number)), reservedTokens=2000,
+                                     reservedCostMicrousd=0, usage=dict(input_tokens=100, output_tokens=20)))
             if row["status"] == "awaiting-user":
                 attempts[-1].update(status="clarification-requested")
+                attempts[-1].pop("review")
+                row["questions"] = [dict(id=f"{len(attempts)}:decision-1", question="Which record?")]
             if row["status"] == MISS:
                 attempts[-1].update(status=MISS, reason=row["reason"])
-            assessed = row["status"] in {PASS, "plan-outcomes-failed"}
+                attempts[-1].pop("review")
             state = dict(provider={k: config["provider"][k] for k in ("id", "model", "version")}, answers=[],
+                         dialogueProtocol="goal-dialogue/2", pending=row.get("questions", []),
                          status="plan-ready-for-review" if assessed else row["status"],
                          reservedTokens=2000 * len(attempts), reservedCostMicrousd=0,
                          reportedUsage=[dict(a["usage"]) for a in attempts],
@@ -97,10 +144,25 @@ class ProviderComparisonTests(unittest.TestCase):
                          attempts=attempts, settings={"configSha256": digest(canonical(config))})
             if side and i == indices[-1]:
                 self.mutate(report, state, payload)
-            attempts[0]["requestSha256"] = digest(canonical(payload))
-            save(session, "attempt-000/provider-request.json", canonical(payload), state["files"])
+            self.record_attempts(session, state, row, payload)
+            if row["status"] == PASS:
+                criteria = trials[i].criteria
+                review = dict(exitCode=0, sessionStatus="plan-ready-for-review", criteria="independent",
+                              state="REQUIREMENTS_SATISFIED", reviewItems=[], unmetChecks={},
+                              requirements=[dict(id=r["id"], state="SATISFIED") for r in criteria["requirements"]])
+                for key in ("graphDigest", "proposalSha256", "planSetSha256"):
+                    review[key] = row[key]
+                row["unmet"] = []
+                if side and i == indices[-1]:
+                    self.alter_review(row, criteria, review)
+                data = canonical(criteria)
+                row["requirementsSha256"] = review["requirementsSha256"] = digest(data)
+                (session.parent / "requirements.json").write_bytes(data)
+                (session.parent / "review.json").write_bytes(canonical(review))
             save(session, "config.json", canonical(config), state["files"])
             save(session, "request.json", canonical(request), state["files"])
+            if side and i == indices[-1]:
+                self.alter_ledger(row, state)
             (session / "state.json").write_bytes(canonical(state))
         (out / "report.json").write_bytes(canonical(report))
         return SimpleNamespace(returncode=0 if all(s == PASS for s in statuses) else 4)
@@ -132,7 +194,12 @@ class ProviderComparisonTests(unittest.TestCase):
         self.assertEqual(result["base"]["dispatches"], 4)
         self.assertEqual(result["candidate"]["dispatches"], 5)
         self.assertEqual(result["candidate"]["repairs"], 1)
+        self.assertEqual(result["candidate"]["assessedPlans"], 2)
+        self.assertEqual(result["candidate"]["variantRobustness"],
+                         dict(allPassed=0, nonePassed=0, mixed=1, incomplete=0))
         self.assertEqual(result["candidate"]["countsByStatus"], {PASS: 2, MISS: 2})
+        self.assertEqual(result["candidate"]["assessedPlans"], 2)
+        self.assertEqual(result["candidate"]["variantRobustness"]["mixed"], 1)
         self.assertEqual(result["candidate"]["countsByOutcome"], {"correct": 2, "refusal": 2})
         self.assertEqual(result["transitions"]["correct"], {"correct": 1, "refusal": 1})
         for (config, portfolio, _), script in zip(self.calls, (self.args.base_provider, self.candidate), strict=True):
@@ -146,6 +213,7 @@ class ProviderComparisonTests(unittest.TestCase):
         code, result = self.evaluate()
         self.assertEqual(code, 0)
         self.assertEqual(result["pairs"]["gained"], 2)
+        self.assertEqual(result["candidate"]["variantRobustness"]["allPassed"], 1)
 
     def test_selects_only_named_historical_cases_in_original_order_on_both_sides(self):
         self.selection = frozenset({"private-name-3", "private-name-2"})
@@ -158,6 +226,9 @@ class ProviderComparisonTests(unittest.TestCase):
         self.assertEqual((result["planned"], result["selected"], result["total"]), (2, 2, 4))
         self.assertEqual(result["pairs"], dict(bothPassed=0, bothFailed=0, gained=1, regressed=1))
         self.assertEqual(result["candidate"]["dispatches"], 3)
+        self.assertEqual(result["candidate"]["variantRobustness"]["incomplete"], 1)
+        self.assertEqual(result["candidate"]["variantRobustness"],
+                         dict(allPassed=0, nonePassed=0, mixed=0, incomplete=1))
 
     def test_never_expands_a_missing_or_invalid_historical_selection_to_a_full_run(self):
         for self.selection in (set(), {"private-unknown"}, ["private-name-1", "private-name-1"]):
@@ -231,7 +302,10 @@ class ProviderComparisonTests(unittest.TestCase):
         self.statuses[1] = [PASS] * 3 + ["awaiting-user"]
 
         def pending(report, state, payload):
-            state["attempts"][-1].update(status="reviewed", review=dict(exitCode=3, semanticAcceptance="accepted"))
+            state["pending"][0]["id"] = "1:decision-0"
+            review = dict(exitCode=3, semanticAcceptance="accepted", diagnostics=[], reviewItems=[],
+                          requestFidelity="unassessed", stage="INTENT_VALIDATION")
+            state["attempts"][-1].update(status="reviewed", review=review)
 
         self.mutate = pending
         code, result = self.evaluate()
@@ -239,8 +313,13 @@ class ProviderComparisonTests(unittest.TestCase):
         self.assertEqual({"correct": 3, "ambiguity": 1}, result["candidate"]["countsByOutcome"])
         self.assertEqual(1, result["pairs"]["regressed"])
         self.args.out.unlink()
-        self.mutate = lambda r, s, p: s["attempts"][-1].update(
-            status="reviewed", review=dict(exitCode=0, semanticAcceptance="accepted"))
+
+        def completed(report, state, payload):
+            pending(report, state, payload)
+            state["attempts"][-1]["review"].update(exitCode=0, graphDigest="a" * 64,
+                                                   targetDisposition="not-requested")
+
+        self.mutate = completed
         self.assertEqual((1, None), self.evaluate())
         self.assertIn("pending-review-mismatch", self.diagnostic)
 
@@ -264,8 +343,108 @@ class ProviderComparisonTests(unittest.TestCase):
 
     def test_pass_row_requires_completed_compiler_review(self):
         self.statuses[1] = [PASS] * 4
-        self.mutate = lambda r, s, p: s.update(status="provider-cannot-plan")
-        self.assertEqual(self.evaluate(), (1, None))
+        for mutate in [
+                lambda r, s, p: s.update(status="provider-cannot-plan"),
+                lambda r, s, p: s.update(pending=[dict(question="Which record?")]),
+                lambda r, s, p: s["attempts"][-1]["review"].update(exitCode=3),
+                lambda r, s, p: s["attempts"][-1]["review"].update(reviewItems=[dict(severity="HIGH")]),
+                lambda r, s, p: s["attempts"][-1]["review"].update(semanticAcceptance="rejected"),
+                lambda r, s, p: s["attempts"][-1]["review"].update(requestFidelity="violated")]:
+            with self.subTest(line=mutate.__code__.co_firstlineno):
+                self.mutate = mutate
+                self.assertEqual(self.evaluate(), (1, None))
+                self.assertRegex(self.diagnostic, "missing-review|session-mismatch")
+
+    def test_attempts_and_final_score_must_match_retained_receipts(self):
+        self.selection = {"private-name-2"}  # The candidate repairs a rejected draft.
+        self.statuses[1] = [PASS] * 4
+        for change in [
+                lambda row, s: row.update(graphDigest="b" * 64),
+                lambda row, s: row.update(proposalSha256="b" * 64),
+                lambda row, s: row.update(planSetSha256="b" * 64),
+                lambda row, s: s["attempts"][0]["review"].update(exitCode=0),
+                lambda row, s: s["attempts"][1].update(id=s["attempts"][0]["id"]),
+                lambda row, s: s["attempts"][1].update(requestSha256="b" * 64),
+                lambda row, s: s["attempts"][0].update(responseSha256="b" * 64),
+                lambda row, s: s["attempts"][1].update(proposalResponseSha256="b" * 64),
+                lambda row, s: s["files"].pop("attempt-001/review/proposal-review.json"),
+                lambda row, s: [usage.update(output_tokens=0)
+                                for usage in (s["reportedUsage"][0], s["attempts"][0]["usage"])]]:
+            with self.subTest(line=change.__code__.co_firstlineno):
+                self.alter_ledger = change
+                self.assertEqual((1, None), self.evaluate())
+
+    def test_a_completed_trial_cannot_hide_a_later_dispatch(self):
+        self.selection = {"private-name-2"}
+        self.statuses[1] = [PASS] * 4
+
+        def finish_first(report, state, payload):
+            state["attempts"][0]["review"].update(exitCode=0, semanticAcceptance="accepted", graphDigest="b" * 64)
+
+        self.mutate = finish_first
+        self.assertEqual((1, None), self.evaluate())
+        self.assertIn("invalid-dispatch", self.diagnostic)
+
+        def extra_dispatch(row, state):
+            session = self.calls[-1][2] / row["id"] / "session"
+            save(session, "attempt-002/provider-request.json", canonical({"extra": True}), state["files"])
+
+        self.mutate = lambda report, state, payload: None
+        self.alter_ledger = extra_dispatch
+        self.assertEqual((1, None), self.evaluate())
+        self.assertIn("invalid-dispatch", self.diagnostic)
+
+    def test_live_usage_requires_both_integer_counters_even_when_ledger_and_response_agree(self):
+        self.statuses[1] = [PASS] * 4
+        for usage in ({}, dict(input_tokens=42), dict(output_tokens=0), dict(input_tokens=True, output_tokens=1),
+                      dict(input_tokens=3, output_tokens=False), dict(input_tokens=1, output_tokens=1.5),
+                      dict(input_tokens=1, output_tokens=1, cached_input_tokens=2)):
+            with self.subTest(usage=usage):
+                def incomplete(report, state, payload):
+                    state["attempts"][-1]["usage"] = state["reportedUsage"][-1] = usage
+
+                self.mutate = incomplete
+                self.assertEqual(self.evaluate(), (1, None))
+
+    def test_a_pass_cannot_replace_the_independent_criteria_or_contradict_their_verdict(self):
+        self.statuses[1] = [PASS] * 4
+        for change in [
+                lambda row, criteria, review: row.update(unmet=["private-rule"]),
+                lambda row, criteria, review: criteria["requirements"].pop(),
+                lambda row, criteria, review: criteria["requirements"][0].update(check={"kind": "other"}),
+                lambda row, criteria, review: review["requirements"].pop(),
+                lambda row, criteria, review: review["requirements"][0].update(state="VIOLATED"),
+                lambda row, criteria, review: review.update(graphDigest="d" * 64),
+                lambda row, criteria, review: review.update(exitCode=3),
+                lambda row, criteria, review: review.update(reviewItems=[dict(severity="REQUIRED")]),
+                lambda row, criteria, review: review.update(unmetSourceRequirements=["private-source"]),
+                lambda row, criteria, review: review.update(state="REVIEW_REQUIRED")]:
+            with self.subTest(line=change.__code__.co_firstlineno):
+                self.alter_review = change
+                self.assertEqual((1, None), self.evaluate())
+                self.assertIn("review-mismatch", self.diagnostic)
+
+    def test_a_premature_limit_or_unchanged_result_cannot_create_a_gain(self):
+        self.selection = {"private-name-4"}
+        self.statuses[1] = [PASS] * 4
+        self.statuses[0][-1] = "budget-exhausted"
+        self.assertEqual((1, None), self.evaluate())
+        self.config["budget"].update(maxCalls=1)
+        self.args.config.write_bytes(canonical(self.config))
+        self.assertEqual(0, self.evaluate()[0])
+        self.args.out.unlink()
+
+        self.config["budget"].update(maxCalls=3, maxRepairs=2)
+        self.args.config.write_bytes(canonical(self.config))
+        self.statuses[0][-1] = "repair-limit"
+        self.assertEqual((1, None), self.evaluate())
+        self.statuses[0][-1] = "unchanged-proposal"
+        self.assertEqual(0, self.evaluate()[0])
+        self.args.out.unlink()
+
+        self.repeat = False
+        self.assertEqual((1, None), self.evaluate())
+        self.assertIn("session-mismatch", self.diagnostic)
 
     def test_refuse_non_plan_portfolios_before_running_providers(self):
         self.case["target"] = "private-target"

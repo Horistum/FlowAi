@@ -12,16 +12,18 @@ import subprocess
 import sys
 import tempfile
 
+from authoring_host import dialogue, session as host
 from authoring_host.contracts import HostError, canonical, digest, loads, read, require, reservation, validate_config
 from authoring_host.presentation import load_session
 from authoring_host.transport import compiler_fingerprint, read_capability_catalog
-from evaluate_goal_scenarios import scenario_trials, select_trials
+from evaluate_goal_scenarios import bind_parameter_names, compiled_operations, scenario_trials, select_trials
 
 
 # Unrecognized outcomes, infrastructure errors and interrupted sessions invalidate the comparison.
 MISSES = {"provider-cannot-plan", "awaiting-user", "repair-limit", "budget-exhausted", "unchanged-proposal",
           "scope-mismatch", "properties-failed", "review-required", "plan-outcomes-failed",
           "fidelity-violation", "unsupported"}
+ASSESSED_PLANS = {"plan-verified", "plan-simulated", "properties-failed", "review-required", "plan-outcomes-failed"}
 
 
 # Only these fixed labels may leave an invalid measurement. An exception,
@@ -34,6 +36,7 @@ UNAVAILABLE = {
     "Incomplete measurement": "incomplete-report",
     "Invalid plan measurement": "invalid-trial",
     "Missing compiled proposal": "missing-review",
+    "Unverified independent review": "review-mismatch",
     "Session and reported outcome disagree": "session-mismatch",
     "Unverified refusal": "refusal-mismatch",
     "Unverified pending review": "pending-review-mismatch",
@@ -107,9 +110,13 @@ def revision(script):
 
 
 def initial_input(data, provider, attempts, request):
+    return _dispatch_input(data, provider, attempts[0], request)
+
+
+def _dispatch_input(data, provider, attempt, request):
     """Only the effect ID is specific to one dispatch."""
     payload = loads(data)
-    require(digest(data) == attempts[0]["requestSha256"] and payload.pop("effect_id") == attempts[0]["id"]
+    require(digest(data) == attempt["requestSha256"] and payload.pop("effect_id") == attempt["id"]
             and payload["model"] == provider["model"] and canonical(payload["input"]["request"]) == canonical(request),
             "Changed public request")
     return digest(canonical(payload))
@@ -128,43 +135,160 @@ def validate_attempts(state, provider):
     return attempts
 
 
+def _verified_reply(session, state, config, number, request):
+    """Match the live ledger to the bytes actually sent and received, including repairs."""
+    attempt = state["attempts"][number]
+    folder = f"attempt-{number:03d}"
+    files = state["files"]
+    require(attempt["directory"] == folder
+            and files[folder + "/provider-request.json"] == attempt["requestSha256"]
+            and files[folder + "/provider-response.json"] == attempt["responseSha256"],
+            "Unexpected dispatch sequence")
+    sent = read(session / folder / "provider-request.json")
+    fingerprint = _dispatch_input(sent, config["provider"], attempt, request)
+    reply = host._provider_result(read(session / folder / "provider-response.json"), config)
+    usage = reply["usage"]
+    budget = config["budget"]
+    # Counts are optional in the general protocol. Both local GGUF providers report them.
+    require(reply["provider"] == attempt["provider"]
+            and canonical(usage) == canonical(attempt["usage"]) == canonical(state["reportedUsage"][number])
+            and 0 <= usage.get("input_tokens", -1) <= budget["maxInputTokensPerCall"]
+            and 0 <= usage.get("output_tokens", -1) <= budget["maxOutputTokensPerCall"],
+            "Inconsistent dispatch budget")
+    return fingerprint, reply["result"]
+
+
+def _attempt_status(session, state, number, request, reply):
+    """Use the host's decision rules. Only a retryable result may precede a repair."""
+    attempt = state["attempts"][number]
+    status = attempt["status"]
+    if status == "provider-cannot-plan":
+        require(attempt["reason"] == dialogue.read_limitation(reply), "Unverified refusal")
+        return status
+    if status == "clarification-requested":
+        return "awaiting-user"
+    if status == "goal-repeated-as-question":
+        questions = dialogue.read_questions(reply, state["dialogueProtocol"], state["answers"])
+        require(not dialogue.without_request_echo(questions, request["userText"]), "Unexpected dispatch sequence")
+        return None
+
+    require(status == "reviewed" and "review" in attempt, "Missing compiled proposal")
+    folder = attempt["directory"]
+    review = attempt["review"]
+    receipt = folder + "/review/proposal-review.json"
+    proposal = dict(formatVersion=1, providerId=state["provider"]["id"], request=request, response=reply)
+    require(receipt in state["files"] and canonical(loads(read(session / receipt))) == canonical(review)
+            and type(review["exitCode"]) is int and review["exitCode"] in (0, 2, 3, 4)
+            and review["inputSource"]["sha256"] == state["files"][folder + "/proposal.json"] == digest(canonical(proposal))
+            and attempt["proposalResponseSha256"] == digest(canonical(reply)), "Missing compiled proposal")
+    verdict = host._reviewed_status(review, state)
+    if state["status"] == "scope-mismatch" and number == len(state["attempts"]) - 1:
+        require("infrastructureReview" in state and review["semanticAcceptance"] == "accepted"
+                and review.get("graphDigest") and attempt.get("reason"), "Session and reported outcome disagree")
+        return "scope-mismatch"
+    if verdict is not None:
+        return verdict
+    if host._needs_answers(review, None):
+        return "awaiting-user"
+    if any(a.get("proposalResponseSha256") == attempt["proposalResponseSha256"] for a in state["attempts"][:number]):
+        return "unchanged-proposal"
+    return None
+
+
 def dispatch(session, config, compiler, request, row):
     """Match the first public input. Later repair feedback may depend on the proposal."""
     state = load_session(session)
-    provider = config["provider"]
-    attempts = validate_attempts(state, provider)
-    status = row["status"]
-    if status in {"plan-verified", "plan-simulated", "properties-failed", "review-required", "plan-outcomes-failed"}:
-        require(state["status"] == "plan-ready-for-review" and attempts[-1]["status"] == "reviewed",
-                "Missing compiled proposal")
-    else:
-        require(state["status"] == status, "Session and reported outcome disagree")
-    if status == "awaiting-user":
-        last = attempts[-1]
-        review = last.get("review", {})
-        blocked = review.get("semanticAcceptance") == "rejected" and any(
-            item["severity"] in {"REQUIRED", "HIGH"} for item in review["reviewItems"])
-        compiler_question = last["status"] == "reviewed" and (review.get("exitCode") == 3 or blocked)
-        require(last["status"] == "clarification-requested" or compiler_question, "Unverified pending review")
-    if status == "provider-cannot-plan":
-        require(attempts[-1]["status"] == status and attempts[-1]["reason"] == row["reason"],
-                "Unverified refusal")
+    attempts = validate_attempts(state, config["provider"])
     tokens, cost = reservation(config)
     budget = config["budget"]
-    require(state["reservedTokens"] == len(attempts) * tokens <= budget["maxTotalTokens"]
+    require(len(attempts) <= budget["maxCalls"] and state["repairCount"] <= budget["maxRepairs"]
+            and type(state["reservedTokens"]) is type(state["reservedCostMicrousd"]) is int
+            and state["reservedTokens"] == len(attempts) * tokens <= budget["maxTotalTokens"]
             and state["reservedCostMicrousd"] == len(attempts) * cost <= budget["maxCostMicrousd"]
-            and all(a["reservedTokens"] == tokens and a["reservedCostMicrousd"] == cost for a in attempts)
-            and state["reportedUsage"] == [a["usage"] for a in attempts]
-            and all(0 <= u.get("input_tokens", 0) <= budget["maxInputTokensPerCall"]
-                    and 0 <= u.get("output_tokens", 0) <= budget["maxOutputTokensPerCall"]
-                    for u in state["reportedUsage"]), "Inconsistent dispatch budget")
+            and all(type(a["reservedTokens"]) is type(a["reservedCostMicrousd"]) is int
+                    and a["reservedTokens"] == tokens and a["reservedCostMicrousd"] == cost for a in attempts)
+            and len(state["reportedUsage"]) == len(attempts), "Inconsistent dispatch budget")
     require(state["compilerDigest"] == compiler and state["compilerCommit"] == config["compiler"]["commit"]
-            and len(attempts) <= config["budget"]["maxCalls"] and state["repairCount"] <= config["budget"]["maxRepairs"]
             and state["settings"]["configSha256"] == digest(canonical(config))
             and read(session / "config.json") == canonical(config)
             and canonical(loads(read(session / "request.json"))) == canonical(request), "Unmatched session")
-    data = read(session / "attempt-000/provider-request.json")
-    return initial_input(data, provider, attempts, request), len(attempts)
+    receipts = ("provider-request.json", "provider-response.json")
+    captured = {key for key in state["files"] if key.endswith(receipts)}
+    require(len({a["id"] for a in attempts}) == len(attempts)
+            and captured == {a["directory"] + "/" + name for a in attempts for name in receipts},
+            "Unexpected dispatch sequence")
+    terminal = None
+    for number in range(len(attempts)):
+        require(terminal is None, "Unexpected dispatch sequence")
+        fingerprint, reply = _verified_reply(session, state, config, number, request)
+        if number == 0:
+            initial = fingerprint
+        terminal = _attempt_status(session, state, number, request, reply)
+    if terminal is None:
+        terminal = host._dispatch_limit(state, config, "repair")
+    status = row["status"]
+    last = attempts[-1]
+    if status == "awaiting-user":
+        require(terminal == status and state["pending"] == host._captured_questions(session, state, None),
+                "Unverified pending review")
+    if status == "provider-cannot-plan":
+        require(terminal == status and last["reason"] == row["reason"], "Unverified refusal")
+    if status in ASSESSED_PLANS:
+        require(terminal == "plan-ready-for-review" and last["review"]["graphDigest"] == row["graphDigest"]
+                and last["review"]["inputSource"]["sha256"] == row["proposalSha256"]
+                and state["files"][last["directory"] + "/review/workflow-execution-plan-set.json"] == row["planSetSha256"],
+                "Missing compiled proposal")
+        status = "plan-ready-for-review"
+    require(terminal == state["status"] == status and state["pending"] == row.get("questions", [])
+            and (status == "awaiting-user" or state["pending"] == []), "Session and reported outcome disagree")
+    return initial, len(attempts)
+
+
+def _verify_success(folder, trial, row, aliases, attempts):
+    """A positive score needs a complete independent review of the same compiled plan."""
+    criteria = trial.criteria
+    if aliases:
+        plans = folder / "session" / f"attempt-{attempts - 1:03d}" / "review/workflow-execution-plan-set.json"
+        criteria, ambiguous = bind_parameter_names(criteria, aliases, list(compiled_operations(loads(read(plans)))))
+        require(not ambiguous, "Unverified independent review")
+    data = read(folder / "requirements.json")
+    review = loads(read(folder / "review.json"))
+    require(data == canonical(criteria) and digest(data) == row["requirementsSha256"]
+            and all(review[key] == row[key] for key in ("requirementsSha256", "graphDigest", "proposalSha256", "planSetSha256"))
+            and review["sessionStatus"] == "plan-ready-for-review" and review["criteria"] == "independent"
+            and type(review["exitCode"]) is int and review["exitCode"] == 0
+            and review["state"] == "REQUIREMENTS_SATISFIED" and row["unmet"] == [] and review["unmetChecks"] == {}
+            and [r["id"] for r in review["requirements"]] == [r["id"] for r in criteria["requirements"]]
+            and all(r["state"] == "SATISFIED" for r in review["requirements"])
+            and review.get("sourceGoalState") == row.get("sourceGoalState")
+            and review.get("sourceGoalState", "REQUIREMENTS_SATISFIED") == "REQUIREMENTS_SATISFIED"
+            and not review.get("unmetSourceRequirements")
+            and not any(item["severity"] in {"REQUIRED", "HIGH"} for item in review["reviewItems"]),
+            "Unverified independent review")
+    if trial.plan_probe:
+        worlds = loads(read(folder / "plan-outcomes.json"))["worlds"]
+        require(type(row["simulatedWorlds"]) is int and row["simulatedWorlds"] == len(worlds) > 0,
+                "Unverified independent review")
+
+
+def variant_robustness(portfolio, rows, outcomes):
+    """Count complete groups of equivalent prompts. Never infer coverage from a failure subset."""
+    observed = {row["id"]: outcome == "correct" for row, outcome in zip(rows, outcomes, strict=True)}
+    totals = dict(allPassed=0, mixed=0, nonePassed=0, incomplete=0)
+    for case in portfolio["scenarios"]:
+        size = len(case["goals"])
+        if size < 2:
+            continue
+        variants = [observed.get(f"{case['id']}-{i}") for i in range(1, size + 1)]
+        if None in variants:
+            totals["incomplete"] += 1
+        elif all(variants):
+            totals["allPassed"] += 1
+        elif any(variants):
+            totals["mixed"] += 1
+        else:
+            totals["nonePassed"] += 1
+    return totals
 
 
 def measure(root, author, config, compiler, portfolio, trials, *, selection=None):
@@ -191,6 +315,8 @@ def measure(root, author, config, compiler, portfolio, trials, *, selection=None
             and report["selectedTrialIds"] == [row["id"] for row in rows] == [trial.name for trial in trials]
             and counts == report["countsByStatus"], "Incomplete measurement")
     fingerprints, outcomes = [], []
+    batch = loads(portfolio)
+    aliases = batch.get("parameterAliases", {})
     calls = 0
     for row, trial in zip(rows, trials, strict=True):
         expected = "plan-simulated" if trial.plan_probe else "plan-verified"
@@ -200,12 +326,16 @@ def measure(root, author, config, compiler, portfolio, trials, *, selection=None
         require(row["status"] != "provider-budget-overrun", "Provider exceeded its budget")
         require(row["status"] == expected or row["status"] in MISSES, "Invalid plan measurement")
         fingerprint, attempts = dispatch(out / trial.name / "session", config, compiler, trial.criteria["request"], row)
+        if row["status"] == expected:
+            _verify_success(out / trial.name, trial, row, aliases, attempts)
         fingerprints.append(fingerprint)
         calls += attempts
         outcomes.append(outcome(row, out / trial.name))
     passed = outcomes.count("correct")
     require((code == 0) == (passed == len(rows)), "Inconsistent evaluator exit code")
     return (dict(passed=passed, countsByStatus=dict(counts), countsByOutcome=dict(Counter(outcomes)),
+                 assessedPlans=sum(counts[key] for key in ASSESSED_PLANS),
+                 variantRobustness=variant_robustness(batch, rows, outcomes),
                  dispatches=calls, repairs=calls - len(rows)),
             fingerprints, outcomes)
 

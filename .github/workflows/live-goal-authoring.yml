@@ -28,17 +28,18 @@ jobs:
           with open(os.environ["GITHUB_EVENT_PATH"]) as stream:
               pr = json.load(stream).get("pull_request", {})
           cases = [dict(suite="heldout", index=1)]
-          pins = set()
+          pins = {}
           for line in (pr.get("body") or "").splitlines():
               if not line.startswith(("Replay-Archive:", "Replay-Batch:")):
                   continue
               match = re.fullmatch(r"Replay-(?:Archive|Batch): ([1-9][0-9]{0,18}) sha256:([a-f0-9]{64})", line)
-              if not match or match[1] in pins or len(pins) >= 6:
-                  raise SystemExit("Expected up to six unique replay IDs and SHA-256 digests")
+              suite = "archive" if line.startswith("Replay-Archive:") else "repeat"
+              if (not match or match[1] in pins or len(pins) >= 7
+                      or (suite == "archive" and list(pins.values()).count("archive") >= 6)):
+                  raise SystemExit("Expected up to seven unique replay pins including at most six archives")
               if pr["head"]["repo"]["full_name"] != os.environ["GITHUB_REPOSITORY"]:
                   raise SystemExit("Archived comparisons require a same-repository branch")
-              pins.add(match[1])
-              suite = "archive" if line.startswith("Replay-Archive:") else "repeat"
+              pins[match[1]] = suite
               cases.append(dict(suite=suite, index=match[1], digest=match[2]))
           for suite, total in (("instruction-order", 1), ("portfolio", 4),
                                ("authoring-transfer", 2), ("authoring-generalization", 2)):
