@@ -38,16 +38,23 @@ phrase can establish an omitted action and its object. A fragment alone cannot
 remove other arguments or authorize an approval gate.
 
 A complete replacement must match that structure. [Input bindings](../examples/goal-authoring/source_identity.py)
-associate a consumer and canonical field with its local object or the source and
-output of a producer. Repeated calls use their position in the checked tree.
-A one-to-one inventory with a partial order keeps each catalog selector attached
-to its original instruction even when an independent operation moves. Generated
-IDs may change. The original clause key survives removal of temporal wording.
-It permits correction of a disputed new result on that clause while retaining
-previously verified bindings.
+identify each occurrence by catalog selector and ordinal within that selector.
+For example, moving a measurement past an unrelated notification preserves
+both the measurement and the notification in a separate failure handler.
+The consumer's canonical field retains its typed value or a particular producer
+occurrence and output. Allocated node names may change. The original clause key
+survives removal of temporal wording. Only newly disputed bindings on that
+clause are open to correction. A malformed review cannot verify a new value.
 
-Cycle detection covers the entire graph, including paths through operations with
-no unique literal match. A partial order constrains only the proven pairs. Trigger selection,
+The order check includes dependencies through steps with no unique literal match.
+It evaluates mutually exclusive branches separately. A failure handler follows
+a failing prefix of the protected body. A recovering handler can precede later
+ordinary work. Propagated failures can reach an enclosing handler. A partial
+order permits an independent operation to move within its arm when each selector
+there identifies one occurrence. Repeated ambiguous anchors provide no independent
+proof of a source mapping.
+
+Trigger selection,
 service declarations and record discovery still need their own evidence. A free sketch
 without an established outline has fewer provider checks. The [independent evaluator](GOAL_AUTHORING_GROUNDING.md#paired-provider-measurement)
 checks the resulting plan against separate criteria.

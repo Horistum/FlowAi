@@ -14,7 +14,7 @@ from types import MappingProxyType
 from anchored_arguments import bind_anchored_arguments
 from staged_profile import OperationFields
 from source_actions import requested_actions
-from source_identity import source_bindings
+from source_identity import literal_identity, source_bindings
 
 
 @dataclass(frozen=True)
@@ -53,6 +53,9 @@ class SourceOrder:
         """Carry the source clauses into any legal order without relying on candidate operands."""
         workflows = intent["workflows"]
         nodes = workflows[0]["body"] if len(workflows) == 1 else ()
+        return self.project_group(nodes)
+
+    def project_group(self, nodes):
         order = [(node.get("capability"), node.get("uses")) for node in nodes]
         positions = {key: i for i, key in enumerate(order)}
         if (len(positions) != len(nodes) or positions.keys() != self.sources.keys()
@@ -63,8 +66,8 @@ class SourceOrder:
 
 @dataclass(frozen=True)
 class Region:
-    body: tuple
-    failure: tuple = ()
+    body: tuple | SourceOrder
+    failure: tuple | SourceOrder = ()
     disposition: str | None = None
     retry: tuple | None = None
 
@@ -105,6 +108,8 @@ def _outline(dialogue, operations, manual, inputs):
     bound = []
 
     def group(items, row=None):
+        if isinstance(items, SourceOrder):
+            raise ValueError("A partial source order needs a concrete operation sequence.")
         body = []
         for item in items:
             if isinstance(item, ForEach):
@@ -201,11 +206,13 @@ def declared_program(layout, calls):
     return program
 
 
-def compile_operations(draft, operations, *, manual=False, ask=None, selection=None, rows=None):
+def compile_operations(draft, operations, *, manual=False, ask=None, selection=None, rows=None, check_outline=None):
     """Lower every source reader through the same inventory before any argument repair."""
     program = tuple(operations)
     materialized = (ForEach(tuple(rows), program),) if rows is not None else program
     plan, fields, systems = operation_plan(draft, materialized, manual=manual)
+    if check_outline is not None:
+        check_outline(plan)
     if selection is not None:
         selection.pin_program(program, {slot.choice.selector["capability"] for slot in plan.slots.values()})
     if fields is None:
@@ -229,7 +236,7 @@ def supported_handlers(draft, handlers, selected, observed, ask, *, reviewed=Non
     return True
 
 
-def check_program(program, workflows, rows, dialogue, *, systems=(), by_label=False):
+def check_program(program, workflows, rows, dialogue, *, systems=()):
     """Keep control regions and row expressions intact across sketch repairs.
 
     Route association and membership have already been checked. Use the resulting
@@ -243,6 +250,8 @@ def check_program(program, workflows, rows, dialogue, *, systems=(), by_label=Fa
     aligned = []
 
     def check_group(expected, actual, row):
+        if isinstance(expected, SourceOrder):
+            expected = expected.project_group(actual)
         if len(expected) != len(actual):
             raise ValueError("Changed the number of source operations.")
         for item, node in zip(expected, actual, strict=True):
@@ -280,7 +289,7 @@ def check_program(program, workflows, rows, dialogue, *, systems=(), by_label=Fa
                     if not system or system.get("type") != choice.selector["systemType"]:
                         raise ValueError("Missing or incompatible system for a source operation.")
                     expected_inputs["system"] = system["name"]
-                if node["params"] != expected_inputs:
+                if literal_identity(node["params"]) != literal_identity(expected_inputs):
                     raise ValueError("The operation must use its own record's input values.")
 
     if len(workflows) != 1 or len(workflows[0]["body"]) != len(rows) * len(program):
@@ -291,4 +300,4 @@ def check_program(program, workflows, rows, dialogue, *, systems=(), by_label=Fa
         check_group(program, body[offset:offset + len(program)], row)
     if next(allocated, None) is not None:
         raise ValueError("Unclaimed system in a source program.")
-    return source_bindings(dialogue, aligned, by_label=by_label)
+    return source_bindings(dialogue, aligned)

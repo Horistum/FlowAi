@@ -10,7 +10,7 @@ from dataclasses import replace
 from operations_profile import record
 from operation_graph import SourceOrder, bound_program, check_program, compile_operations
 from source_guards import guarded_program
-from source_identity import ResultOrigin
+from source_identity import BindingReview
 from source_sequence import (aligned_program, atomic_inventory, check_instruction_order, check_source_object,
                              instruction_order, rebind_reconciled, source_sequence)
 from source_actions import failure_action_phrase
@@ -155,7 +155,7 @@ class RequestedOperations:
         self.route_coverage = RouteCoverage(self.routes)
         self.expected_program = None
         self.precedence = None
-        self.expected_bindings = frozenset()
+        self.input_review = BindingReview()
         self.confirmed_operations = set()
         self.failure_call = None
         self.labels = {name: name for name in self.catalog}
@@ -265,17 +265,16 @@ class RequestedOperations:
                         and any(kind == "attempt" and arm == "onFailure" for kind, arm, *_ in call.scope)]
             if not handlers:
                 raise ValueError("Keep the requested failure action in its handler.")
-            if final and draft and not self.expected_program:
-                check_source_object(draft, self.failure_call, handlers, ask)
         if final:
             ordered = self.precedence.project(intent) if self.precedence else None
             if draft:
                 check_instruction_order(draft, intent, ordered or commands, ask)
-            bindings = check_program(ordered or self.expected_program, intent["workflows"], rows, self.dialogue,
-                                     by_label=bool(ordered))
-            if not self.expected_bindings <= bindings:
-                raise ValueError("A repair cannot discard or replace a source-bound object or result.")
-            self.expected_bindings = bindings
+            bindings = check_program(ordered or self.expected_program, intent["workflows"], rows, self.dialogue)
+            if self.failure_call and draft:
+                # A known outline locates the handler but may have failed before
+                # binding its inputs. Keep its independently confirmed phrase.
+                check_source_object(draft, self.failure_call, handlers, ask)
+            self.input_review.check(bindings)
 
 
 class ControlSelection:
@@ -572,22 +571,44 @@ def catalog_completion(llm, payload, output_tokens):
     draft = catalog_draft(dialogue)
     usage = {"prompt_tokens": 0, "completion_tokens": 0}
     request_id = "catalog-author"
+
+    def compile_grammar(definition):
+        try:
+            if isinstance(definition, str):
+                return LlamaGrammar.from_string(definition, verbose=False)
+            return LlamaGrammar.from_json_schema(json.dumps(definition), verbose=False)
+        except (ValueError, KeyError, TypeError, RuntimeError) as error:
+            raise OSError("Local inference failed while compiling a grammar.") from error
+
     def ask(messages, limit, *, phase="workflow drafting", **options):
         nonlocal request_id
         remaining = min(limit, output_tokens - usage["completion_tokens"])
         if remaining < 24:
             raise ValueError(f"Insufficient remaining output budget for {phase}.")
-        answer = llm.create_chat_completion(messages=messages, temperature=0, seed=42, max_tokens=remaining, **options)
-        request_id = answer["id"]
-        for key in usage:
-            usage[key] += answer["usage"][key]
-        choice = answer["choices"][0]
-        if choice["finish_reason"] != "stop":
+        # Only model content is eligible for a semantic repair. A failed
+        # backend or a broken inference receipt invalidates the dispatch.
+        try:
+            answer = llm.create_chat_completion(messages=messages, temperature=0, seed=42,
+                                                max_tokens=remaining, **options)
+            request_id = answer["id"]
+            counts = {key: answer["usage"][key] for key in usage}
+            choice = answer["choices"][0]
+            finish = choice["finish_reason"]
+            content = choice["message"]["content"]
+            if (not isinstance(request_id, str) or not request_id or finish not in ("stop", "length")
+                    or not isinstance(content, str) or any(type(n) is not int or n < 0 for n in counts.values())
+                    or counts["completion_tokens"] > remaining):
+                raise ValueError("Invalid inference receipt")
+        except (ValueError, KeyError, IndexError, TypeError, RuntimeError) as error:
+            raise OSError("Local inference failed during completion.") from error
+        for key, count in counts.items():
+            usage[key] += count
+        if finish == "length":
             raise IncompleteCompletion(f"The model reached its response limit during {phase}.")
-        return choice["message"]["content"]
+        return content
 
     def structured(messages, schema, limit, phase):
-        grammar = LlamaGrammar.from_json_schema(json.dumps(schema), verbose=False)
+        grammar = compile_grammar(schema)
         return json.loads(ask(messages, limit, phase=phase, grammar=grammar))
 
     description = ""
@@ -606,13 +627,13 @@ def catalog_completion(llm, payload, output_tokens):
             return response, usage, request_id
         selection = RequestedOperations(dialogue)
         review = SourceReview(dialogue)
-        select_grammar = LlamaGrammar.from_json_schema(json.dumps(selection.schema()), verbose=False)
+        select_grammar = compile_grammar(selection.schema())
         reply = ask(selection.messages(), 32 + 14 * len(selection.catalog), phase="operation selection", grammar=select_grammar)
         selected = selection.read(json.loads(reply))
         gate_schema, gate_messages = selection.gate_evidence(review.clauses)
         confirmed_gates = {}
         if gate_schema:
-            grammar = LlamaGrammar.from_json_schema(json.dumps(gate_schema), verbose=False)
+            grammar = compile_grammar(gate_schema)
             gates = json.loads(ask(gate_messages, 32 + 12 * len(gate_schema["properties"]), phase="approval evidence", grammar=grammar))
             if (not isinstance(gates, dict) or gates.keys() != gate_schema["properties"].keys()
                     or any(clause != "none" and clause not in review.clauses for clause in gates.values())):
@@ -622,7 +643,7 @@ def catalog_completion(llm, payload, output_tokens):
                     selected.discard(name)
                 elif name not in selected:
                     schema, prompts = selection.human_decision(review.clauses[clause])
-                    check = LlamaGrammar.from_json_schema(json.dumps(schema), verbose=False)
+                    check = compile_grammar(schema)
                     answer = json.loads(ask(prompts, 32, phase="approval responsibility review", grammar=check))
                     if (not isinstance(answer, dict) or answer.keys() != {"responsibility"}
                             or answer["responsibility"] not in schema["properties"]["responsibility"]["enum"]):
@@ -635,7 +656,7 @@ def catalog_completion(llm, payload, output_tokens):
                                   if dialogue.choices[name].selector["capability"] in selected}
         if blocking := blocking_source_decision(dialogue, selected, review.clauses):
             questions, schema, prompts = blocking
-            grammar = LlamaGrammar.from_json_schema(json.dumps(schema), verbose=False)
+            grammar = compile_grammar(schema)
             decision = json.loads(ask(prompts, 32, phase="compiler diagnostic review", grammar=grammar))
             if not isinstance(decision, dict) or decision.keys() != {"decision"} or decision["decision"] not in schema["properties"]["decision"]["enum"]:
                 raise ValueError("Invalid source decision for the blocking compiler diagnostic.")
@@ -643,7 +664,7 @@ def catalog_completion(llm, payload, output_tokens):
                 return dialogue.clarification([questions[decision["decision"]]]), usage, request_id
         if selection.routes:
             coverage = selection.route_coverage
-            grammar = LlamaGrammar.from_json_schema(json.dumps(coverage.schema()), verbose=False)
+            grammar = compile_grammar(coverage.schema())
             packet = json.loads(ask(coverage.messages(dialogue), 24 + 16 * len(selection.routes),
                                     phase="service route selection", grammar=grammar))
             coverage.read(packet)
@@ -657,7 +678,7 @@ def catalog_completion(llm, payload, output_tokens):
         def read_scope():
             nonlocal failure_clause
             schema, prompts = ControlSelection.evidence(dialogue, review.clauses)
-            grammar = LlamaGrammar.from_json_schema(json.dumps(schema), verbose=False)
+            grammar = compile_grammar(schema)
             packet = json.loads(ask(prompts, 180, phase="control selection", grammar=grammar))
             resolved = ControlSelection.resolve_controls(packet, review.clauses, dialogue, selection, structured,
                                                          confirmed_gates.values())
@@ -666,26 +687,25 @@ def catalog_completion(llm, payload, output_tokens):
                 failure_clause = review.clauses[packet['failure-only work']]
             return resolved
 
-        review_grammar = LlamaGrammar.from_json_schema(json.dumps(review.schema()), verbose=False)
+        review_grammar = compile_grammar(review.schema())
+
         def checked(proposal, operations):
             ControlSelection.check(proposal["normalizedIntent"], scope)
             review_source_operands(dialogue, proposal["normalizedIntent"], review.clauses, structured)
             review_literal_assignments(dialogue, proposal["normalizedIntent"])
             review_expected_states(draft, review.clauses, proposal, structured)
             # Operand and policy reviews can modify the plan. Validate the final materialized values.
-            retained = selection.expected_bindings
             selection.check(proposal["normalizedIntent"], operations, draft=draft, commands=commands, ask=structured)
-            verdict = ask(review.messages(proposal["normalizedIntent"]), 32 + 70 * len(review.clauses), phase="source review", grammar=review_grammar)
-            packet = json.loads(verdict)
-            issues = review.corrections(packet)
+            try:
+                verdict = ask(review.messages(proposal["normalizedIntent"]), 32 + 70 * len(review.clauses),
+                              phase="source review", grammar=review_grammar)
+                packet = json.loads(verdict)
+                issues = review.corrections(packet)
+            except ValueError:
+                selection.input_review.discard_unreviewed()
+                raise
             if issues:
-                # A disputed new result needs correction. It cannot revoke an earlier
-                # binding or release another operation's source evidence.
-                disputed = {key for key, row in packet.items()
-                            if row["verdict"] in ("wrong operand or result", "extra operation or argument")}
-                selection.expected_bindings = retained | frozenset(
-                    b for b in selection.expected_bindings
-                    if not isinstance(b.origin, ResultOrigin) or b.clause_id not in disputed)
+                selection.input_review.dispute(packet)
                 raise ValueError("Correct these source discrepancies: " + "\n".join(issues))
             response = complete_full_proposal(proposal, dialogue.inputs["request"])
             response["report"]["explanation"] = ["The model authored the workflow from the request and reviewed "
@@ -745,7 +765,7 @@ def catalog_completion(llm, payload, output_tokens):
         initial = draft
         if scope is not None:
             initial = ControlSelection.project(draft, {}, scope)
-            decoding = {"grammar": LlamaGrammar.from_string(initial.grammar(), verbose=False)}
+            decoding = {"grammar": compile_grammar(initial.grammar())}
         messages = dialogue.conversation(instructions(initial))
         if compact_error:
             messages[-1]["content"] += "\nA source-checked outline was rejected: " + compact_error
@@ -773,11 +793,17 @@ def catalog_completion(llm, payload, output_tokens):
                     if not selected:
                         return proposal, usage, request_id
                     schema, audit = terminal_review(draft, proposal)
-                    audit_grammar = LlamaGrammar.from_json_schema(json.dumps(schema), verbose=False)
+                    audit_grammar = compile_grammar(schema)
                     decision = json.loads(ask(audit, 36, phase="clarification review", grammar=audit_grammar))
                     if decision == {"decision": "plan with supplied data"}:
                         raise ValueError("The request supplies the essential information. Omit unnecessary optional fields.")
-                    if decision not in ({"decision": "essential information missing"}, {"decision": "unsupported operation"}):
+                    if decision == {"decision": "essential information missing"}:
+                        if proposal.get("kind") != "clarify":
+                            raise ValueError("Ask a question about the missing essential information.")
+                    elif decision == {"decision": "unsupported operation"}:
+                        if proposal.get("kind") != "cannot-plan":
+                            raise ValueError("Describe the unsupported operation as a limitation.")
+                    else:
                         raise ValueError("Invalid source decision about the missing information.")
                     return proposal, usage, request_id
                 selection.check(proposal["normalizedIntent"], selected, final=False)
@@ -788,7 +814,7 @@ def catalog_completion(llm, payload, output_tokens):
                     proposal = scoped
                 elif optional:
                     fields = LiteralReview(optional, dialogue.arguments)
-                    grammar = LlamaGrammar.from_json_schema(json.dumps(fields.schema()), verbose=False)
+                    grammar = compile_grammar(fields.schema())
                     replies = ask(fields.messages(dialogue, proposal["normalizedIntent"]), 32 + 22 * len(optional), phase="optional input review", grammar=grammar)
                     bindings = fields.decide(json.loads(replies))
                     if bindings:
@@ -827,7 +853,7 @@ def catalog_completion(llm, payload, output_tokens):
                     # Widen field and operation suggestions after an unsuccessful repair.
                     roles = {}
                 projected = ControlSelection.project(draft, roles, scope)
-                decoding = {"grammar": LlamaGrammar.from_string(projected.grammar(source_literals=True), verbose=False)}
+                decoding = {"grammar": compile_grammar(projected.grammar(source_literals=True))}
                 messages = dialogue.conversation(instructions(projected) +
                     "\nAssign result1, result2, etc. to returned data. Use item1, item2, etc. in source-record loops. "
                     "The source control selection is: " + json.dumps(scope))

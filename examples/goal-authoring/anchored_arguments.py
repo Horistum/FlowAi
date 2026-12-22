@@ -11,7 +11,7 @@ import re
 from operations_profile import GroundedArguments, clause_literal_schema, record
 from source_slots import shared_result_inputs
 from source_result_roles import review_literal_roles, review_result_roles
-from source_identity import review_object
+from source_identity import direct_operand, identifiers, review_object
 
 
 def operand_instructions(plan, ask):
@@ -63,8 +63,7 @@ def recover_empty_inputs(draft, slot, local, localizable, ask):
         return {}
     operation = ("notification" if entry.get("category") == "communication" else
                  "verification" if "criteria" in localizable else "operation")
-    terms = sorted(word for word in local.atoms if word in slot.evidence and
-                   (word in local.quoted or re.search(r"[./:@_-]", word) and any(c.isalpha() for c in word)))
+    terms = sorted(word for word in identifiers(local) if word in slot.evidence)
     if not 1 <= len(terms) <= 8:
         return {}
     args = {}
@@ -219,8 +218,6 @@ def bind_anchored_arguments(draft, plan, ask):
         args = {}
         for field, value in packet.items():
             if value is None:
-                if field in choice.required:
-                    raise ValueError(f"The source clause does not supply {key}.{field}.")
                 continue
             if isinstance(value, dict) and value.keys() == {"from"} and value["from"] in plan.sources(slot, field):
                 args[field] = value
@@ -246,14 +243,25 @@ def bind_anchored_arguments(draft, plan, ask):
             if (capability, field) in draft.display_roles and echoes_clause and value not in local.quoted:
                 raise ValueError(f"{key}.{field} repeats the instruction as display text.")
             args[field] = {"quote": value}
-        args = args or recover_empty_inputs(draft, slot, local, localizable, ask)
-        if (args or draft.source_retries) and (sharing[slot.evidence] == 1 or key in focused):
+        # A null extraction is provisional. Use the same evidence as the final
+        # source check, without borrowing an identifier from a sibling command.
+        separate = sharing[slot.evidence] == 1 or key in focused
+        if not args and choice.required and separate and not context and not inputs["userAnswers"]:
+            direct = direct_operand(draft, capability, slot.evidence) if not choice.selector.get("uses") else None
+            if direct and set(choice.required) == {direct[0]}:
+                args[direct[0]] = {"quote": direct[1]}
+        if not args and (separate or not choice.required):
+            args = recover_empty_inputs(draft, slot, local, localizable, ask)
+        if (args or draft.source_retries) and separate:
             review_object(draft.dialogue, choice, slot.evidence, local, args, ask)
         if args and "criteria" in localizable and "criteria" not in args and any("quote" in v for v in args.values()):
             recover_condition(draft, slot, args, local, ask)
         bind_described_results(draft, plan, slot, args, local, ask, slot_key=key)
         review_result_roles(draft.dialogue, plan, slot, args, ask)
         review_literal_roles(draft.dialogue, slot, args, ask)
+        for field in choice.required:
+            if field not in args:
+                raise ValueError(f"The source clause does not supply {key}.{field}.")
         fields[key] = args
     return plan.reply(fields)
 

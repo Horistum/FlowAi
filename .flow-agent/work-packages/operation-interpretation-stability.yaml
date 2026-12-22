@@ -14,7 +14,11 @@ invariants:
   - Preserve operation identity, local operands and existing compiler authority.
   - Compare all planned trials under one request set, model, budget and compiler. Separate regressions, gains and unresolved outcomes.
   - Keep private criteria outside provider requests and publish only aggregate independent results.
+  - Preserve all independently grounded inputs while allowing a disputed assignment to be corrected within its source occurrence.
+  - Check temporal edges within control regions without ordering mutually exclusive paths.
+  - Reject contradictory terminal reviews and invalid local inference accounting before scoring either provider.
 verification:
+  - Reproduce disputed literals, non-object fields, protected order and inconsistent ledgers using new synthetic inputs.
   - Generate new operation names, permutations, extra independent steps and contradictions.
   - Exercise actual provider construction with controlled replies and mutate paired evidence.
   - Verify the installed authoring host, offline suites and hosted checks.

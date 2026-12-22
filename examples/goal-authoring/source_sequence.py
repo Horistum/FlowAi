@@ -11,13 +11,13 @@ import json
 import re
 
 from operations_profile import GroundedArguments, record
-from operation_graph import Call, Region, compile_operations, declared_program, supported_handlers
+from operation_graph import Call, Region, SourceOrder, compile_operations, declared_program, supported_handlers
 from record_integrity import occurrences
 from record_inputs import bind_record_call, prepare_records
 from source_outline import Block, read_blocks
-from source_control_review import QUALIFIER, resolve_outcomes
+from source_control_review import QUALIFIER, resolve_outcomes, walk
 from source_actions import requested_actions
-from source_identity import object_roles
+from source_identity import bare_identifier, direct_operand, object_roles
 from source_slots import align_clause_ids
 
 
@@ -77,16 +77,85 @@ def dependency_graph(edges, vertices, *, observed=()):
     return graph
 
 
-def temporal_order(calls, *, inventory=(), check_partial=False, selection=None):
-    """Return a total ordering only when the explicit dependencies uniquely determine it."""
+def check_scoped_order(body, sentences, anchor):
+    """Compare only operations that can occur on the same path through the control tree."""
+    edges = tuple(temporal_edges(sentences))
+    if not edges:
+        return
+    graph = dependency_graph(edges, range(len(sentences)))
+    # A missing anchor must not erase a dependency through the missing operation.
+    before = [set() for _ in sentences]
+    for edge in edges:
+        before[edge.later].add(edge.earlier)
+    while graph.is_active():
+        ready = graph.get_ready()
+        for key in ready:
+            for parent in tuple(before[key]):
+                before[key].update(before[parent])
+        graph.done(*ready)
+
+    # Do not let a repeated object pick which of several calls a clause identifies.
+    calls = [(node, anchor(node)) for node in walk(body) if node["kind"] == "operation"]
+    counts = Counter(text for _, text in calls) | Counter(sentences)
+    unique = {text: i for i, text in enumerate(sentences) if counts[text] == 1}
+    # Use the node itself to match the two traversals. Generated IDs may be absent.
+    positions = {id(node): unique.get(text) for node, text in calls}
+
+    def visit(group, prohibited):
+        # A handler runs after any failing prefix. Keep those constraints separate
+        # from normal continuation, including failures escaping nested handlers.
+        prohibited = prohibited.copy()
+        failures = set()
+        for node in group:
+            kind = node["kind"]
+            if kind == "operation":
+                index = positions[id(node)]
+                if index in prohibited:
+                    raise ValueError("Preserve the explicit source dependencies between the requested operations.")
+                if index is not None:
+                    prohibited.update(before[index])
+                failures.update(prohibited)
+            elif kind == "branch":
+                yes, true_failures = visit(node["then"], prohibited)
+                no, false_failures = visit(node.get("otherwise", ()), prohibited)
+                prohibited = yes | no
+                failures.update(true_failures, false_failures)
+            elif kind == "attempt":
+                prohibited, prefixes = visit(node["body"], prohibited)
+                handled, errors = visit(node["onFailure"], prefixes)
+                failures.update(errors)
+                if node["disposition"] == "recover":
+                    prohibited.update(handled)
+                else:
+                    failures.update(handled)
+            elif kind == "retry":
+                prohibited, errors = visit(node["body"], prohibited)
+                failures.update(errors)
+        return prohibited, failures
+
+    visit(body, set())
+
+
+def check_outline_order(plan, clauses):
+    """Reject an inverted outline before it can become a constraint on subsequent repairs."""
+    check_scoped_order(plan.body, list(clauses.values()), lambda node: plan.slots[node["id"]].evidence)
+
+
+def ordered_sources(calls, inventory):
+    """Keep full clauses for review. Bind only the operand-bearing prefixes."""
     calls = list(calls)
     texts = [call.evidence if call.arguments is None and call.system is None else "" for call in calls]
     edges = tuple(temporal_edges(texts, inventory=inventory))
-    if not edges:
-        return None
-    # Keep full clauses for independent review. Bind only the operand-bearing prefixes.
     for edge in edges:
         calls[edge.instruction] = replace(calls[edge.instruction], evidence=edge.operands)
+    return calls, edges
+
+
+def temporal_order(calls, *, inventory=(), check_partial=False, selection=None):
+    """Return a total ordering only when the explicit dependencies uniquely determine it."""
+    calls, edges = ordered_sources(calls, inventory)
+    if not edges:
+        return None
     if selection is not None:
         selection.pin_precedence(calls, edges)
     indices = range(len(calls))
@@ -101,6 +170,17 @@ def temporal_order(calls, *, inventory=(), check_partial=False, selection=None):
         ordered.extend(ready)
         graph.done(*ready)
     return tuple(calls[index] for index in ordered)
+
+
+def project_regions(dialogue, group, clauses):
+    """Retain the source owners of a rejected order. Only unambiguous calls in one arm may move."""
+    if group and all(isinstance(item, Call) for item in group):
+        calls, edges = ordered_sources(group, clauses.values())
+        if edges and len({call.label for call in calls}) == len(calls):
+            return SourceOrder.from_calls(dialogue, calls, edges)
+    return tuple(replace(item, body=project_regions(dialogue, item.body, clauses),
+                         failure=project_regions(dialogue, item.failure, clauses))
+                 if isinstance(item, Region) else item for item in group)
 
 
 def rebind_reconciled(draft, proposal, clauses, ask):
@@ -119,7 +199,8 @@ def rebind_reconciled(draft, proposal, clauses, ask):
         raise ValueError("Each retained occurrence needs its own source instruction.")
     program = aligned_program(intent, calls)
     draft.terms.clear()
-    return compile_operations(draft, program, manual=bool(intent.get("triggers")), ask=ask), calls
+    return compile_operations(draft, program, manual=bool(intent.get("triggers")), ask=ask,
+                              check_outline=lambda plan: check_outline_order(plan, clauses)), calls
 
 
 def aligned_program(intent, calls):
@@ -364,17 +445,21 @@ def source_sequence(draft, selection, selected, clauses, manual, ask, *, protect
             return bind_record_call(draft, routes, columns, step.label, arm, ask, evidence)
         return Call(step.label, clauses[step.clause], clause_id=step.clause)
 
-    program = build_program(blocks, policies, bind)
-    return compile_operations(draft, program, manual=manual, ask=ask, selection=selection,
-                              rows=rows if routes else None), observed
+    program = tuple(build_program(blocks, policies, bind))
 
+    def review_order(plan):
+        # The same source constraints apply whether the first proposal was
+        # admissible or inverted. A legal repair can move independent calls
+        # within an arm, without changing who owns a handler or retry.
+        constrained = project_regions(draft.dialogue, program, clauses) if protected or policies else program
+        if constrained != program:
+            selection.pin_program(constrained, observed)
+        check_outline_order(plan, clauses)
+        if constrained == program:
+            selection.pin_program(program, observed)
 
-def bare_identifier(instruction):
-    parts = instruction.strip().rstrip(".!?;").split()
-    if len(parts) != 2 or not parts[0].isalpha():
-        return None
-    identifier = parts[1].strip('"‘’„“”«»' + "'" + chr(96))
-    return identifier if re.fullmatch(r"[\w]+(?:[-_./:@][\w]+)+", identifier) else None
+    return compile_operations(draft, program, manual=manual, ask=ask,
+                              rows=rows if routes else None, check_outline=review_order), observed
 
 
 def atomic_inventory(draft, selected, clauses, confirmed, ask):
@@ -476,23 +561,6 @@ def independent_commands(draft, selected, clauses, confirmed, ask):
             return ()
         anchored[key] = name
     return tuple(Call(anchored[key], text, clause_id=key) for key, text in clauses.items())
-
-
-def direct_operand(draft, name, instruction):
-    """Recognize the narrow command form 'verb identifier' after source alignment."""
-    choice = draft.choices.get(name)
-    if choice is None or choice.selector.get("uses"):
-        return None
-    primary = object_roles(draft.dialogue, name)
-    if len(primary) != 1:
-        return None
-    field, = primary
-    if field not in choice.fields:
-        return None
-    identifier = bare_identifier(instruction)
-    if not identifier or identifier not in draft.dialogue.arguments.atoms:
-        return None
-    return field, identifier
 
 
 def check_directional_pair(choice, primary, instruction, local, params):
