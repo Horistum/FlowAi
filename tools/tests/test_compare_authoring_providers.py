@@ -294,6 +294,11 @@ class ProviderComparisonTests(unittest.TestCase):
                 ("The model reached its response limit during source review.", "budgetExhausted", "sourceReview"),
                 ("Insufficient remaining output budget for source review private.", "budgetExhausted", "unclassified"),
                 ("Source operations missing: private", "refusal", "operationInventory"),
+                ("private.destination contradicts its direct source operand.", "refusal", "inputBinding"),
+                ("Changed the source retry boundary or policy.", "refusal", "retryPlacement"),
+                ("The workflow needs the retry around the work requested in: private", "refusal", "retryPlacement"),
+                ("Every retry region must be backed by an active source policy.", "refusal", "retryPlacement"),
+                ("Invalid clause verdicts. private", "refusal", "unclassified"),
                 ("Correct these source discrepancies: private", "refusal", "sourceReview")):
             def set_reason(report, state, payload):
                 report["trials"][-1].update(reason=reason)
@@ -307,6 +312,45 @@ class ProviderComparisonTests(unittest.TestCase):
                 self.assertEqual({expected: 1}, group["providerSignals"])
                 self.assertNotIn("private", str(result))
                 self.args.out.unlink()
+
+    def test_refusal_signals_require_a_complete_diagnostic_and_do_not_change_scoring(self):
+        examples = {
+            "inputBinding": (
+                "The disputed source inputs require a complete matching source reading.",
+                "A quoted operand cannot supply another input from only part of its wording.",
+                "A result review cannot replace an independently bound input.",
+                "A required input has no source-supported result binding.",
+                "A repair cannot discard or replace a source-bound input or result.",
+                "The source clause does not supply s12.delivery_address.",
+                "Unknown source or output for s1.path.",
+                "SEND.channel was copied from a different source occurrence.",
+                "SEND.channel needs an exact supplied value. Omit an unspecified optional field.",
+            ),
+            "sourceReview": ("Invalid clause verdicts.", "An operation in the workflow lacks a source instruction."),
+            "operationInventory": ("Changed the selected source operation.",
+                                   "No supported operation was identified in the request."),
+            "operationOrder": ("The requested operation order contains a cycle.",),
+            "controlSelection": ("Keep the requested failure action in its handler.",),
+            "retryPlacement": ("Changed the source retry boundary or policy.",),
+            "drafting": ("The workflow exceeds the statement limit.",),
+            "clarificationReview": ("Ask a question about the missing essential information.",),
+        }
+        for label, reasons in examples.items():
+            for reason in reasons:
+                with self.subTest(reason=reason):
+                    self.assertEqual("refusal", compare.outcome(dict(status=MISS, reason=reason)))
+                    self.assertEqual(label, compare._provider_signal(reason))
+                    for altered in ("Quoted " + reason, reason + " private", reason + "\n"):
+                        self.assertEqual("unclassified", compare._provider_signal(altered))
+
+    def test_free_form_and_malformed_refusals_are_not_diagnostic_keys(self):
+        for reason in (None, {}, "", "Someone requires assistance.", "A corrected input needs private data.",
+                       "The source clause does not supply literal text.",
+                       "The source clause does not supply s1.private.data.",
+                       "The source clause does not supply s1.\nprivate.",
+                       "Source operations missing: " + "x" * 1000):
+            with self.subTest(reason=reason):
+                self.assertEqual("unclassified", compare._provider_signal(reason))
 
     def test_limit_signals_use_fixed_labels_and_usage_follows_the_verified_dispatches(self):
         self.selection = {"private-name-2"}  # Two candidate dispatches with distinct usage.

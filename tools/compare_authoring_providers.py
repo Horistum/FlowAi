@@ -121,20 +121,113 @@ def _ambiguous_source(reason):
     return next((label for label, messages in _AMBIGUITY.items() if reason in messages), None)
 
 
+# Keep this allowlist independent from scoring. The installed provider and a
+# historical checkout can use different messages for the same symptom.
+_REFUSAL_SIGNALS = {
+    "sourceReview": {
+        "Invalid clause verdicts.",
+        "Incomplete source review.",
+        "Missing or unexpected source review fields.",
+        "Source review requires one to sixty-four clauses.",
+        "Invalid source alignment for workflow operations.",
+        "An operation in the workflow lacks a source instruction.",
+        "The source-bound workflow could not be completed.",
+    },
+    "inputBinding": {
+        "A corrected input needs its own source clause or a visible result.",
+        "Correct the disputed source inputs before resubmitting the workflow.",
+        "A repair cannot discard or replace a source-bound input or result.",
+        "The disputed source inputs require a complete matching source reading.",
+        "A quoted operand cannot supply another input from only part of its wording.",
+        "An omitted input has no source-supported assignment.",
+        "Incomplete source decisions about omitted inputs.",
+        "A required source input belongs to another operation or control.",
+        "The source instruction does not supply a required operation input.",
+        "The source supplier was unresolved and the operation selected no explicit source identifier.",
+        "A required input has no source-supported literal binding.",
+        "A required input has no source-supported result binding.",
+        "Distinct supplied values compete for one input.",
+        "An input needs a visible earlier source result.",
+        "An input needs a compatible visible source result.",
+        "A result review cannot replace an independently bound input.",
+        "The source requests output data but no compatible producer was selected.",
+        "Conflicting input bindings for a requested result.",
+        "Resolve the returned values as references to their visible producers, not copied phrases.",
+        "A valid operation result cannot be replaced by optional input review.",
+        "The generated argument does not reference a supplied literal.",
+    },
+    "operationInventory": {
+        "No supported operation was identified in the request.",
+        "Incomplete source operation inventory.",
+        "Unexpected operation in the source inventory.",
+        "Unexpected operation in the source outline.",
+        "Changed the number of source operations.",
+        "Changed the selected source operation.",
+        "A repeated operation requires a catalog definition.",
+        "An operation occurrence with explicit source operands is missing.",
+        "A repair cannot replace the original source outline.",
+    },
+    "operationOrder": {
+        "A repair cannot replace the original source dependencies.",
+        "Preserve the explicit source dependencies between the requested operations.",
+        "The requested operation order contains a cycle.",
+        "The chosen source occurrences must be distinct and in execution order.",
+        "The workflow must preserve the complete source procedure.",
+    },
+    "controlSelection": {
+        "Invalid source control evidence.",
+        "Invalid source control selection.",
+        "Changed the source branch predicate.",
+        "Changed the source failure boundary or disposition.",
+        "Keep the requested failure action in its handler.",
+        "Missing or additional failure outcome.",
+        "The cited clause does not confirm unconditional recovery.",
+    },
+    "retryPlacement": {
+        "Changed the source retry boundary or policy.",
+        "Invalid source alignment for a retry policy.",
+        "Two active source policies cannot claim the same retry region.",
+        "Every retry region must be backed by an active source policy.",
+    },
+    "drafting": {
+        "The workflow sketch contains an invalid statement.",
+        "The workflow exceeds the nesting limit.",
+        "The workflow exceeds the statement limit.",
+        "Only catalog calls and declared workflow controls are supported.",
+        "Unexpected or missing catalog parameter.",
+    },
+    "clarificationReview": {
+        "The request supplies the essential information. Omit unnecessary optional fields.",
+        "Ask a question about the missing essential information.",
+        "Describe the unsupported operation as a limitation.",
+        "Invalid source decision about the missing information.",
+    },
+}
+
+
 def _provider_signal(reason):
     if not isinstance(reason, str) or not 1 <= len(reason) <= 1000:
         return "unclassified"
     if signal := _ambiguous_source(reason):
         return signal
-    if reason.startswith(("Correct these source discrepancies:", "Invalid clause verdicts.")):
+    for label, messages in _REFUSAL_SIGNALS.items():
+        if reason in messages:
+            return label
+    # Reserve prefix checks for variable lists of discrepancies.
+    if reason.startswith("Correct these source discrepancies: "):
         return "sourceReview"
-    if reason.startswith(("A corrected input needs ", "Correct the disputed source inputs ",
-                          "A repair cannot discard or replace ", "An omitted input has no source-supported assignment.",
-                          "The source clause does not supply ")):
-        return "inputBinding"
-    if reason.startswith(("No supported operation was identified ", "Source operations missing:",
-                          "Use the requested installed operations:")):
+    if reason.startswith(("Source operations missing: ", "Use the requested installed operations: ")):
         return "operationInventory"
+    if reason.startswith("The workflow needs the retry around the work requested in: "):
+        return "retryPlacement"
+    # Only match complete, domain-specific templates. Generic text such as
+    # "<name> requires <field>." can be ordinary prose.
+    slot = r"[A-Za-z_]\w*\.[A-Za-z_]\w*"
+    if (re.fullmatch(rf"(?:The source clause does not supply|Unknown source or output for|"
+                     rf"Distinct operands compete for) {slot}\.", reason, re.ASCII)
+            or re.fullmatch(rf"{slot} (?:contradicts its direct source operand|was copied from a different source occurrence|"
+                            r"needs an exact supplied value\. Omit an unspecified optional field)\.", reason, re.ASCII)):
+        return "inputBinding"
     # Never use the provider's suffix as a key, even for an apparently valid phase.
     match = re.fullmatch(r"(?:The model reached its response limit during |Insufficient remaining output budget for )(.+)\.",
                          reason)

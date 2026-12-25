@@ -34,9 +34,9 @@ jobs:
                   continue
               match = re.fullmatch(r"Replay-(?:Archive|Batch): ([1-9][0-9]{0,18}) sha256:([a-f0-9]{64})", line)
               suite = "archive" if line.startswith("Replay-Archive:") else "repeat"
-              if (not match or match[1] in pins or len(pins) >= 8
+              if (not match or match[1] in pins or len(pins) >= 9
                       or (suite == "archive" and list(pins.values()).count("archive") >= 6)):
-                  raise SystemExit("Expected up to eight unique replay pins including at most six archives")
+                  raise SystemExit("Expected up to nine unique replay pins including at most six archives")
               if pr["head"]["repo"]["full_name"] != os.environ["GITHUB_REPOSITORY"]:
                   raise SystemExit("Archived comparisons require a same-repository branch")
               pins[match[1]] = suite
