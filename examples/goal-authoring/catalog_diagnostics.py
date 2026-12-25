@@ -20,10 +20,13 @@ class Decision(IntEnum):
     INPUT_UNSUPPORTED = 3
     INPUT_RECOVERED = 4
     RETRY_INFEASIBLE = 5
-    RETRY_AMBIGUOUS = 6
+    RETRY_AMBIGUOUS = 6  # Reserved for v1, which combined declaration and placement ambiguity.
     RETRY_CONFLICT = 7
     RETRY_LIMIT = 8
     RETRY_RESOLVED = 9
+    RETRY_COUNT_UNCLEAR = 10
+    RETRY_COUNT_CONFLICT = 11
+    RETRY_PLACEMENT_AMBIGUOUS = 12
 
 
 # Numeric codes and column positions are stable within the private frame version.
@@ -115,7 +118,7 @@ class CatalogCounters:
         # The host provides a private descriptor. Only the aggregate passes through it.
         if fd <= 2 or not stat.S_ISFIFO(os.fstat(fd).st_mode):
             raise ValueError("Invalid measurement channel.")
-        frame = dict(formatVersion=1, effect=effect, responseSha256=hashlib.sha256(response).hexdigest(),
+        frame = dict(formatVersion=2, effect=effect, responseSha256=hashlib.sha256(response).hexdigest(),
                      phases=[[code, *counts] for code, counts in sorted(self.phases.items())],
                      events=[self.events[code] for code in Decision])
         data = (json.dumps(frame, separators=(",", ":")) + "\n").encode("ascii")

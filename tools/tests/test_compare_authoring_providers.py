@@ -271,6 +271,21 @@ class ProviderComparisonTests(unittest.TestCase):
         self.assertEqual({"refusal": 1}, result["candidate"]["countsByOutcome"])
         self.assertNotIn("effect", self.diagnostic)
 
+    def test_retry_evidence_never_relabels_a_legacy_ambiguity_as_a_known_cause(self):
+        self.selection = {"private-name-2"}
+        for version, events, expected in (
+                (1, [0] * 6 + [1, 0, 0, 0], {"retryAmbiguous": 2}),
+                (2, [0] * 10 + [1, 2, 3], {"retryCountUnclear": 2, "retryCountConflict": 4,
+                                             "retryPlacementAmbiguous": 6})):
+            self.args.out = self.args.out.with_name(f"comparison-v{version}.json")
+
+            def update(frame):
+                frame.update(formatVersion=version, events=events)
+            self.alter_ledger = lambda row, state: self.observe_last(row, state, change=update)
+            code, result = self.evaluate()
+            self.assertEqual(4, code)
+            self.assertEqual(expected, result["candidate"]["turnDiagnosticsByOutcome"]["refusal"]["events"])
+
     def test_unmatched_and_corrupt_turn_frames_cannot_be_credited_as_a_success_or_a_miss(self):
         self.statuses = [[PASS] * 4, [PASS] * 4]
         self.selection = {"private-name-2"}

@@ -307,6 +307,9 @@ offset a regression.
 In paired local-model runs, `turnDiagnosticsByOutcome` separates host dispatches
 from model turns by phase. It includes cap stops, early stops, structured
 restarts, enlarged final drafts and fixed input and retry decision counts.
+The second frame version distinguishes uncertainty about the number of
+declarations, a conflicting count, and several feasible retry placements.
+The older combined `retryAmbiguous` signal cannot establish which occurred.
 A bounded 4 KiB frame is tied to one dispatch and its response digest. Both
 token totals must match the host ledger. Missing instrumentation counts as
 `unobservedDispatches`, including for older providers. Never treat missing

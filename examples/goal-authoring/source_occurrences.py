@@ -74,11 +74,11 @@ def repeated_calls(proposal, dialogue, ask):
             messages[-1] = dict(messages[-1], content=messages[-1]["content"] + "\nCandidate inputs: " + params)
             count = ask(messages, record({"occurrences": {"enum": counts}}), 32, "independent retry declarations")
             if count != {"occurrences": str(len(group))}:
-                record_decision(Decision.RETRY_CONFLICT)
+                record_decision(Decision.RETRY_COUNT_CONFLICT)
                 raise ValueError("The sketch must preserve the independent source declarations.")
             continue
         if result != {"placement": "single retried operation"}:
-            record_decision(Decision.RETRY_AMBIGUOUS if result == {"placement": "unclear"} else Decision.RETRY_CONFLICT)
+            record_decision(Decision.RETRY_COUNT_UNCLEAR if result == {"placement": "unclear"} else Decision.RETRY_COUNT_CONFLICT)
             raise ValueError("The number of declarations around a retry needs clarification or correction.")
         alternatives.append([{call.node["id"] for call in group if call is not survivor}
                              for survivor in retried])
@@ -117,7 +117,7 @@ def repeated_calls(proposal, dialogue, ask):
         if len(candidates) > 1:
             break
     if len(candidates) != 1:
-        record_decision(Decision.RETRY_AMBIGUOUS if candidates else Decision.RETRY_INFEASIBLE)
+        record_decision(Decision.RETRY_PLACEMENT_AMBIGUOUS if candidates else Decision.RETRY_INFEASIBLE)
         raise ValueError("The source does not uniquely identify the retry placement.")
     record_decision(Decision.RETRY_RESOLVED)
     return next(iter(candidates.values()))

@@ -148,11 +148,17 @@ class TurnObservationTests(TestCase):
     def test_counter_mutations_and_cross_dispatch_frames_fail_closed(self):
         attempt = dict(id="test", responseSha256="a" * 64, usage=dict(input_tokens=34, output_tokens=89))
         row = [Phase.INVENTORY, 2, 34, 89, 180, 1, 0, 1, 0]
-        frame = dict(formatVersion=1, effect="test", responseSha256="a" * 64,
+        frame = dict(formatVersion=2, effect="test", responseSha256="a" * 64,
                      phases=[row], events=[0] * len(Decision))
         data = canonical(frame)
         self.assertEqual(frame, observations.validated(data, attempt, self.budget))
-        invalid = [data.replace(b'"effect":', b'"effect":"test","effect":'), data + data,
+        legacy = dict(frame, formatVersion=1, events=[0] * observations.LEGACY_EVENT_COUNT)
+        legacy["events"][6] = 1
+        self.assertEqual(legacy, observations.validated(canonical(legacy), attempt, self.budget))
+        invalid = [canonical(dict(frame, formatVersion=1)), canonical(dict(legacy, formatVersion=2)),
+                   canonical(dict(frame, formatVersion=3)),
+                   canonical(dict(frame, events=legacy["events"] + [0] * 3)),
+                   data.replace(b'"effect":', b'"effect":"test","effect":'), data + data,
                    data + b" " * observations.MAX_FRAME]
         for field, value in (("effect", "private"), ("responseSha256", "b" * 64), ("formatVersion", True),
                              ("extra", []), ("phases", [row, row]), ("events", [0]), ("events", {"private": 2}),

@@ -416,7 +416,8 @@ def dispatch(session, config, compiler, request, row):
 TURN_PHASES = ("other", "inventory", "control", "binding", "retry", "review", "interpretation",
                "initialDraft", "repairedDraft", "finalDraft", "inputRecovery", "inputDispute", "records")
 DECISIONS = ("inputInfeasible", "inputAmbiguous", "inputConflict", "inputUnsupported", "inputRecovered",
-             "retryInfeasible", "retryAmbiguous", "retryConflict", "retryLimit", "retryResolved")
+             "retryInfeasible", "retryAmbiguous", "retryConflict", "retryLimit", "retryResolved",
+             "retryCountUnclear", "retryCountConflict", "retryPlacementAmbiguous")
 
 
 def _verified_observations(session, files, attempts, budget):
@@ -435,7 +436,10 @@ def _verified_observations(session, files, attempts, budget):
         frame = observations.validated(raw, attempt, budget)
         phases = {TURN_PHASES[index]: observations.TurnCounts(*row) for index, *row in frame["phases"]}
         _check_catalog_phases(phases)
-        frames.append((phases, frame["events"]))
+        events = frame["events"]
+        if frame["formatVersion"] == 1:
+            events = events + [0] * (len(DECISIONS) - observations.LEGACY_EVENT_COUNT)
+        frames.append((phases, events))
     return frames
 
 
