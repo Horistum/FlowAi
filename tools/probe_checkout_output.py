@@ -13,10 +13,14 @@ import subprocess
 import tempfile
 
 from authoring_host.contracts import MAX_BYTES, HostError, digest, keys, loads, read, require
-from probe_outcome import expect_outcome
+from probe_outcome import RuntimeMismatch, expect_outcome
 
 # The executable is the reviewed upstream action bundle, never code from the candidate workflow.
 CHECKOUT_JS = "ff743df9891fd49ffdf6e6bb11ad574bce26a13862ede59474201ef4c9ae029e"
+
+
+class CheckoutPayloadMismatch(RuntimeMismatch):
+    """The native action checked out known bytes different from the requested file."""
 
 
 def checkout_inputs(workflow):
@@ -91,6 +95,7 @@ def probe(workflow, action_dir, worlds):
     require(isinstance(worlds, list) and worlds, "Missing local checkout worlds")
     results = []
     all_match = True
+    wrong_bytes = False
     for world in worlds:
         keys(world, ("id", "repositories", "expectedPayload"))
         # No inherited credentials, real Git configuration, network protocols or candidate commands.
@@ -122,6 +127,7 @@ def probe(workflow, action_dir, worlds):
                         "Unknown checkout payload")
                 outcome = digest(content)
                 matches = expected is not None and content == expected.encode()
+                wrong_bytes |= expected is not None and not matches
             else:
                 require(run.returncode == 1 and marker in run.stdout + run.stderr and not payload.exists()
                         and not payload.is_symlink() and args["ref"] not in world["repositories"][args["repository"]],
@@ -132,7 +138,9 @@ def probe(workflow, action_dir, worlds):
             results.append(dict(id=world["id"], outcome=outcome, actionExit=run.returncode))
     # Never score an incomplete execution as a mismatch, even if an earlier
     # world produced the wrong file.
-    expect_outcome(all_match, "Native checkout outcome differs from the expected payload")
+    if wrong_bytes:
+        raise CheckoutPayloadMismatch("Native checkout file bytes differ")
+    expect_outcome(all_match, "Native checkout presence differs from the expected outcome")
     return dict(artifactSha256=digest(workflow), actionBundleSha256=CHECKOUT_JS, worlds=results)
 
 

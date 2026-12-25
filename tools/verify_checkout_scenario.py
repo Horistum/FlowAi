@@ -10,10 +10,10 @@ import subprocess
 import tempfile
 
 import yaml
-from authoring_host.contracts import HostError, canonical, loads, read, require
+from authoring_host.contracts import canonical, loads, read
 from evaluate_goal_scenarios import cases
 from authoring_host.transport import read_capability_catalog
-from probe_checkout_output import probe
+from probe_checkout_output import CheckoutPayloadMismatch, probe
 
 
 def verify(author, action_dir):
@@ -30,18 +30,21 @@ def verify(author, action_dir):
                         "--target", target, "--out", root / "export"], check=True, timeout=120)
         actual = (root / "export/github-actions.yml").read_bytes()
         observations = probe(actual, action_dir, worlds)
-        for option, substitute in (("repository", "orchard-lab/sensors-archive"), ("ref", "main")):
-            mutant = yaml.load(actual, Loader=yaml.BaseLoader)
-            job, = mutant["jobs"].values()
-            job["steps"][0]["with"][option] = substitute
-            try:
-                probe(yaml.safe_dump(mutant).encode(), action_dir, worlds)
-            except HostError as error:
-                # The mutant must reach the native action and fail the independent output oracle.
-                require("file bytes differ" in str(error), f"The {option} mutant did not reach the output check")
-            else:
-                raise AssertionError(f"Undetected checkout {option} substitution")
+        verify_substitutions(actual, action_dir, worlds)
         print(json.dumps(observations, indent=2))
+
+
+def verify_substitutions(actual, action_dir, worlds):
+    """A missing file or infrastructure failure cannot prove either substitution."""
+    for option, substitute in (("repository", "orchard-lab/sensors-archive"), ("ref", "main")):
+        mutant = yaml.load(actual, Loader=yaml.BaseLoader)
+        job, = mutant["jobs"].values()
+        job["steps"][0]["with"][option] = substitute
+        try:
+            probe(yaml.safe_dump(mutant).encode(), action_dir, worlds)
+        except CheckoutPayloadMismatch:
+            continue
+        raise AssertionError(f"Undetected checkout {option} substitution")
 
 
 if __name__ == "__main__":

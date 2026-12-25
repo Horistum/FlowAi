@@ -14,6 +14,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from authoring_host.contracts import HostError, digest
 from evaluate_goal_scenarios import native_result
 from probe_outcome import RuntimeMismatch
+from probe_checkout_output import CheckoutPayloadMismatch, checkout_inputs
+from verify_checkout_scenario import verify_substitutions
 
 
 class NativeProbeOutcomes(unittest.TestCase):
@@ -43,6 +45,27 @@ class NativeProbeOutcomes(unittest.TestCase):
             with patch(probe + ".probe", return_value=dict(artifactSha256=digest(b"foreign"), worlds=[{}])):
                 row = native_result(self.row, self.root, self.content, self.root, worlds)
                 self.assertEqual("runtime-unavailable", row["status"])
+
+    def test_checkout_substitutions_require_observed_different_bytes(self):
+        actual = b"""on: workflow_dispatch
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+      with: {repository: orchard-lab/sensors, ref: release/west}
+"""
+        with patch("verify_checkout_scenario.probe", side_effect=CheckoutPayloadMismatch("new diagnostic")) as run:
+            verify_substitutions(actual, self.root, [])
+        self.assertEqual([{"repository": "orchard-lab/sensors-archive", "ref": "release/west"},
+                          {"repository": "orchard-lab/sensors", "ref": "main"}],
+                         [checkout_inputs(call.args[0]) for call in run.call_args_list])
+        for failure in (HostError("file bytes differ"), RuntimeMismatch("missing ref"), OSError("no runner")):
+            with self.subTest(failure=failure), patch("verify_checkout_scenario.probe",
+                    side_effect=[CheckoutPayloadMismatch("first"), failure]), self.assertRaises(type(failure)):
+                verify_substitutions(actual, self.root, [])
+        with patch("verify_checkout_scenario.probe", return_value={}), self.assertRaises(AssertionError):
+            verify_substitutions(actual, self.root, [])
 
     def test_checkout_scores_only_known_outcomes_after_all_worlds_complete(self):
         world = dict(id="w", repositories={"test/project": {"main": "expected", "other": "different"}},
