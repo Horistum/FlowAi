@@ -317,40 +317,17 @@ def _assess(author, root, session, process, criteria, target, worlds, action_dir
     if review.get("planSetSha256") != plan_sha:
         return dict(row, status="plan-not-reproduced", savedPlanSetSha256=plan_sha,
                     reviewedPlanSetSha256=review.get("planSetSha256"))
-    row.update(status="properties-failed", planSetSha256=plan_sha, graphDigest=review["graphDigest"],
-               proposalSha256=review["proposalSha256"], requirementsSha256=review["requirementsSha256"],
-               unmet=[r["id"] for r in review["requirements"] if r["state"] != "SATISFIED"])
-    if "sourceGoalState" in review:
-        row["sourceGoalState"] = review["sourceGoalState"]
-        if review["sourceGoalState"] != "REQUIREMENTS_SATISFIED":
-            source_ids = review.get("unmetSourceRequirements") or [review["sourceGoalState"]]
-            row["unmet"].extend("source:" + name for name in source_ids)
-    row["unmet"].extend("ambiguous-operand:" + field for field in ambiguous)
+    if type(review.get("exitCode")) is not int or review["exitCode"] != code:
+        return dict(row, status="review-error", detail="The review receipt and process status disagree")
     intent = loads(proposal_bytes)["response"]["normalizedIntent"] if allowed_parameters or plan_probe else None
-    if allowed_parameters:
-        extra = list(unexpected_parameters(intent, allowed_parameters, aliases or {}))
-        if extra:
-            row["unexpectedParameters"] = extra
-            row["unmet"].extend(sorted({f"unexpected-parameter:{x['capability']}.{x['parameter']}" for x in extra}))
-    if declared is not None:
-        row["declaredOperations"] = dict(Counter(cap for cap, _ in operations))
-        if row["declaredOperations"] != declared:
-            row["unmet"].append("declared-operation-counts")
-    if row["unmet"] or code or review["state"] != "REQUIREMENTS_SATISFIED":
-        return row
-    if any(item["severity"] in ("HIGH", "REQUIRED") for item in review["reviewItems"]):
-        return dict(row, status="review-required")
-    if plan_probe:
-        try:
-            observation = probe_plan(plans, plan_probe, intent)
-        except UnsupportedPlan as error:
-            return dict(row, status="plan-simulation-unsupported", reason=str(error))
-        except HostError as error:
-            return dict(row, status="plan-outcomes-failed", reason=str(error))
+    assessment, observation = assess_plan(review, plans, operations, intent=intent, declared=declared,
+                                          aliases=aliases or {}, allowed_parameters=allowed_parameters,
+                                          ambiguous=ambiguous, plan_probe=plan_probe)
+    row.update(assessment)
+    if observation is not None:
         (root / "plan-outcomes.json").write_bytes(canonical(observation))
-        row["simulatedWorlds"] = len(observation["worlds"])
-    if not target:
-        return dict(row, status="plan-simulated" if plan_probe else "plan-verified")
+    if not target or row["status"] not in ("plan-verified", "plan-simulated"):
+        return row
     destination = root / "export"
     code, stdout, stderr = call(author, "export", "--run", session, "--target", target, "--requirements", private, "--out", destination)
     (root / "export.log").write_text(stdout + stderr)
@@ -381,6 +358,41 @@ def _assess(author, root, session, process, criteria, target, worlds, action_dir
         return dict(row, status="runtime-unverified",
                     reason=f"Compiled-plan simulation passed. No native {target} probe verified this exported workflow.")
     return row
+
+
+def assess_plan(review, plans, operations, *, intent, declared, aliases, allowed_parameters, ambiguous, plan_probe):
+    """Derive the same plan decision from in-memory facts during evaluation and receipt verification."""
+    row = dict(status="properties-failed", planSetSha256=review["planSetSha256"], graphDigest=review["graphDigest"],
+               proposalSha256=review["proposalSha256"], requirementsSha256=review["requirementsSha256"],
+               unmet=[r["id"] for r in review["requirements"] if r["state"] != "SATISFIED"])
+    if "sourceGoalState" in review:
+        row["sourceGoalState"] = review["sourceGoalState"]
+        if review["sourceGoalState"] != "REQUIREMENTS_SATISFIED":
+            source_ids = review.get("unmetSourceRequirements") or [review["sourceGoalState"]]
+            row["unmet"].extend("source:" + name for name in source_ids)
+    row["unmet"].extend("ambiguous-operand:" + field for field in ambiguous)
+    if allowed_parameters:
+        extra = list(unexpected_parameters(intent, allowed_parameters, aliases or {}))
+        if extra:
+            row["unexpectedParameters"] = extra
+            row["unmet"].extend(sorted({f"unexpected-parameter:{x['capability']}.{x['parameter']}" for x in extra}))
+    if declared is not None:
+        row["declaredOperations"] = dict(Counter(cap for cap, _ in operations))
+        if row["declaredOperations"] != declared:
+            row["unmet"].append("declared-operation-counts")
+    if row["unmet"] or review["exitCode"] or review["state"] != "REQUIREMENTS_SATISFIED":
+        return row, None
+    if any(item["severity"] in ("HIGH", "REQUIRED") for item in review["reviewItems"]):
+        return dict(row, status="review-required"), None
+    if plan_probe:
+        try:
+            observation = probe_plan(plans, plan_probe, intent)
+        except UnsupportedPlan as error:
+            return dict(row, status="plan-simulation-unsupported", reason=str(error)), None
+        except HostError as error:
+            return dict(row, status="plan-outcomes-failed", reason=str(error)), None
+        return dict(row, status="plan-simulated", simulatedWorlds=len(observation["worlds"])), observation
+    return dict(row, status="plan-verified"), None
 
 
 def shard_trials(trials, shard):

@@ -16,7 +16,7 @@ from authoring_host import dialogue, session as host
 from authoring_host.contracts import HostError, canonical, digest, loads, read, require, reservation, validate_config
 from authoring_host.presentation import load_session
 from authoring_host.transport import compiler_fingerprint, read_capability_catalog
-from evaluate_goal_scenarios import bind_parameter_names, compiled_operations, scenario_trials, select_trials
+from evaluate_goal_scenarios import assess_plan, bind_parameter_names, compiled_operations, scenario_trials, select_trials
 
 
 # Unrecognized outcomes, infrastructure errors and interrupted sessions invalidate the comparison.
@@ -42,19 +42,33 @@ UNAVAILABLE = {
     "Unverified pending review": "pending-review-mismatch",
     "Inconsistent dispatch budget": "budget-mismatch",
     "Unexpected dispatch sequence": "invalid-dispatch",
+    "Changed public request": "input-mismatch",
+    "Inconsistent repair history": "invalid-dispatch",
     "Unmatched session": "session-mismatch",
     "Providers changed or received different inputs": "input-mismatch",
 }
 
 
-def outcome(row, trial_dir):
+def _provider_limit(reason):
+    """Keep the phase's response cap separate from the provider's remaining output budget."""
+    if reason.startswith("The model reached its response limit during "):
+        return "phaseOutputLimit"
+    if reason.startswith(("Insufficient remaining output budget for ", "Insufficient output budget to complete source review.")):
+        return "insufficientOutput"
+    if reason.startswith(("The local model reached its output token limit ", "The local model exhausted its output token budget ",
+                          "The output budget is exhausted.")):
+        return "providerOutputLimit"
+    return None
+
+
+def outcome(row, review=None):
     """Classify the reported symptom once. Never publish a diagnostic, quote or selector."""
     status = row["status"]
     if status in {"plan-verified", "plan-simulated"}:
         return "correct"
     require(status in MISSES, "Invalid plan measurement")
     if status in {"properties-failed", "review-required"}:
-        review = loads(read(trial_dir / "review.json"))
+        require(review is not None, "Unverified independent review")
         if (any(item.get("code") in {"FIDELITY_AMBIGUOUS_PRODUCER", "FIDELITY_AMBIGUOUS_OPERATION"}
                 for item in review["requirements"])
                 or any(name.startswith("ambiguous-operand:") for name in row.get("unmet", []))):
@@ -71,27 +85,66 @@ def outcome(row, trial_dir):
     reason = row.get("reason")
     if not isinstance(reason, str) or not 1 <= len(reason) <= 1000:
         return "refusal"
-    if reason.startswith(("Insufficient remaining output budget for ", "The model reached its response limit during ",
-                          "The local model reached its output token limit ", "The local model exhausted its output token budget ",
-                          "Insufficient output budget to complete source review.", "The output budget is exhausted.")):
+    if _provider_limit(reason):
         return "budgetExhausted"
-    if reason in {"The source does not uniquely identify the retry placement.",
-                  "Too many possible retry placements. Supply an explicit operation layout.",
-                  "The number of declarations around a retry needs clarification or correction.",
-                  "The source does not establish an unambiguous object for this operation.",
-                  "The source does not distinguish the supplied operand from a produced value.",
-                  "A source input has no unambiguous binding.", "Ambiguous source identifier.",
-                  "A local retry needs one unambiguous total and interval.",
-                  "An ordered source operation requires one unambiguous occurrence.",
-                  "Ambiguous source result identifier.",
-                  "Ambiguous failure ownership.",
-                  "Ambiguous service route assignment.",
-                  "Ambiguous instruction for a returned value.",
-                  "Ambiguous record tables for the requested fields.",
-                  "The order of the final actions is ambiguous."} or re.fullmatch(
-                      r"The number of requested \w+ operations needs clarification or correction\.", reason):
-        return "ambiguity"
-    return "refusal"
+    return "ambiguity" if _ambiguous_source(reason) else "refusal"
+
+
+# Labels describe reported symptoms. They do not prove the internal cause of
+# a refusal. A provider can supply arbitrary wording, including a known phrase.
+_AMBIGUITY = {
+    "retryPlacement": {
+        "The source does not uniquely identify the retry placement.",
+        "Too many possible retry placements. Supply an explicit operation layout.",
+        "The number of declarations around a retry needs clarification or correction.",
+        "A local retry needs one unambiguous total and interval.",
+    },
+    "inputBinding": {
+        "The source does not establish an unambiguous object for this operation.",
+        "The source does not distinguish the supplied operand from a produced value.",
+        "An omitted input has no unambiguous source.",
+        "A source input has no unambiguous binding.", "Ambiguous source identifier.",
+        "Ambiguous source result identifier.", "Ambiguous instruction for a returned value.",
+        "Ambiguous record tables for the requested fields.",
+    },
+    "operationOrder": {
+        "An ordered source operation requires one unambiguous occurrence.",
+        "Ambiguous failure ownership.", "Ambiguous service route assignment.",
+        "The order of the final actions is ambiguous.",
+    },
+}
+
+
+def _ambiguous_source(reason):
+    if re.fullmatch(r"The number of requested \w+ operations needs clarification or correction\.", reason):
+        return "operationInventory"
+    return next((label for label, messages in _AMBIGUITY.items() if reason in messages), None)
+
+
+def _provider_signal(reason):
+    if not isinstance(reason, str) or not 1 <= len(reason) <= 1000:
+        return "unclassified"
+    if signal := _ambiguous_source(reason):
+        return signal
+    if reason.startswith(("Correct these source discrepancies:", "Invalid clause verdicts.")):
+        return "sourceReview"
+    if reason.startswith(("A corrected input needs ", "Correct the disputed source inputs ",
+                          "A repair cannot discard or replace ", "An omitted input has no source-supported assignment.",
+                          "The source clause does not supply ")):
+        return "inputBinding"
+    if reason.startswith(("No supported operation was identified ", "Source operations missing:",
+                          "Use the requested installed operations:")):
+        return "operationInventory"
+    # Never use the provider's suffix as a key, even for an apparently valid phase.
+    match = re.fullmatch(r"(?:The model reached its response limit during |Insufficient remaining output budget for )(.+)\.",
+                         reason)
+    if match:
+        return {"source review": "sourceReview", "operation selection": "operationInventory",
+                "control selection": "controlSelection", "workflow drafting": "drafting",
+                "operation interpretation": "interpretation", "clarification review": "clarificationReview",
+                "source operation inputs": "inputBinding", "disputed input inventory": "inputBinding",
+                "omitted input evidence": "inputBinding"}.get(match[1], "unclassified")
+    return "unclassified"
 
 
 def revision(script):
@@ -110,7 +163,7 @@ def revision(script):
 
 
 def initial_input(data, provider, attempts, request):
-    return _dispatch_input(data, provider, attempts[0], request)
+    return digest(canonical(_dispatch_input(data, provider, attempts[0], request)))
 
 
 def _dispatch_input(data, provider, attempt, request):
@@ -119,13 +172,14 @@ def _dispatch_input(data, provider, attempt, request):
     require(digest(data) == attempt["requestSha256"] and payload.pop("effect_id") == attempt["id"]
             and payload["model"] == provider["model"] and canonical(payload["input"]["request"]) == canonical(request),
             "Changed public request")
-    return digest(canonical(payload))
+    return payload
 
 
 def validate_attempts(state, provider):
     """Only unassisted live trials with the configured provider can be paired."""
     attempts = state["attempts"]
-    require(state["evidenceKind"] == "live" and not state["answers"] and state["requirementsFile"] is None
+    require(state["evidenceKind"] == "live" and not state["answers"] and not state.get("reviewerRevisions")
+            and state["requirementsFile"] is None
             and state["provider"] == {key: provider[key] for key in ("id", "model", "version")}
             and attempts and type(state["repairCount"]) is int and len(attempts) - 1 == state["repairCount"]
             and all(a["provider"]["id"] == provider["id"] and a["provider"]["model"] == provider["model"]
@@ -145,17 +199,17 @@ def _verified_reply(session, state, config, number, request):
             and files[folder + "/provider-response.json"] == attempt["responseSha256"],
             "Unexpected dispatch sequence")
     sent = read(session / folder / "provider-request.json")
-    fingerprint = _dispatch_input(sent, config["provider"], attempt, request)
+    payload = _dispatch_input(sent, config["provider"], attempt, request)
     reply = host._provider_result(read(session / folder / "provider-response.json"), config)
     usage = reply["usage"]
     budget = config["budget"]
     # Counts are optional in the general protocol. Both local GGUF providers report them.
-    require(reply["provider"] == attempt["provider"]
+    require(len(sent) <= budget["maxInputTokensPerCall"] and reply["provider"] == attempt["provider"]
             and canonical(usage) == canonical(attempt["usage"]) == canonical(state["reportedUsage"][number])
             and 0 <= usage.get("input_tokens", -1) <= budget["maxInputTokensPerCall"]
             and 0 <= usage.get("output_tokens", -1) <= budget["maxOutputTokensPerCall"],
             "Inconsistent dispatch budget")
-    return fingerprint, reply["result"]
+    return payload, reply["result"]
 
 
 def _attempt_status(session, state, number, request, reply):
@@ -165,14 +219,15 @@ def _attempt_status(session, state, number, request, reply):
     if status == "provider-cannot-plan":
         require(attempt["reason"] == dialogue.read_limitation(reply), "Unverified refusal")
         return status
-    if status == "clarification-requested":
-        return "awaiting-user"
-    if status == "goal-repeated-as-question":
+    if status in {"clarification-requested", "goal-repeated-as-question"}:
         questions = dialogue.read_questions(reply, state["dialogueProtocol"], state["answers"])
-        require(not dialogue.without_request_echo(questions, request["userText"]), "Unexpected dispatch sequence")
-        return None
+        pending = dialogue.without_request_echo(questions, request["userText"])
+        require(bool(pending) == (status == "clarification-requested")
+                and attempt.get("filteredRequestEcho", False) is (len(pending) < len(questions)),
+                "Unexpected dispatch sequence")
+        return "awaiting-user" if pending else None
 
-    require(status == "reviewed" and "review" in attempt, "Missing compiled proposal")
+    require(status == "reviewed" and "review" in attempt and "kind" not in reply, "Missing compiled proposal")
     folder = attempt["directory"]
     review = attempt["review"]
     receipt = folder + "/review/proposal-review.json"
@@ -206,6 +261,7 @@ def dispatch(session, config, compiler, request, row):
             and state["reservedTokens"] == len(attempts) * tokens <= budget["maxTotalTokens"]
             and state["reservedCostMicrousd"] == len(attempts) * cost <= budget["maxCostMicrousd"]
             and all(type(a["reservedTokens"]) is type(a["reservedCostMicrousd"]) is int
+                    and type(a.get("latencyMs")) is int and a["latencyMs"] >= 0
                     and a["reservedTokens"] == tokens and a["reservedCostMicrousd"] == cost for a in attempts)
             and len(state["reportedUsage"]) == len(attempts), "Inconsistent dispatch budget")
     require(state["compilerDigest"] == compiler and state["compilerCommit"] == config["compiler"]["commit"]
@@ -218,12 +274,28 @@ def dispatch(session, config, compiler, request, row):
             and captured == {a["directory"] + "/" + name for a in attempts for name in receipts},
             "Unexpected dispatch sequence")
     terminal = None
-    for number in range(len(attempts)):
+    previous = feedback = None
+    for number, attempt in enumerate(attempts):
         require(terminal is None, "Unexpected dispatch sequence")
-        fingerprint, reply = _verified_reply(session, state, config, number, request)
+        payload, reply = _verified_reply(session, state, config, number, request)
         if number == 0:
-            initial = fingerprint
+            initial = digest(canonical(payload))
+        # A repair must use the previous proposal and the host's public feedback.
+        # After removing those two fields even the repair payload must be stable.
+        inputs = payload["input"]
+        require(inputs["userAnswers"] == [] and canonical(inputs["previousResponse"]) == canonical(previous)
+                and canonical(inputs["compilerFeedback"]) == canonical(feedback), "Inconsistent repair history")
+        del inputs["previousResponse"], inputs["compilerFeedback"]
+        if number == 0:
+            frozen = digest(canonical(payload))
+        else:
+            require(digest(canonical(payload)) == frozen, "Inconsistent repair history")
         terminal = _attempt_status(session, state, number, request, reply)
+        if terminal is None and number + 1 < len(attempts):
+            if attempt["status"] == "goal-repeated-as-question":
+                feedback = {**(feedback or {}), "dialogue": attempt["reason"]}
+            else:
+                previous, feedback = reply, host._feedback(attempt["review"])
     if terminal is None:
         terminal = host._dispatch_limit(state, config, "repair")
     status = row["status"]
@@ -241,34 +313,92 @@ def dispatch(session, config, compiler, request, row):
         status = "plan-ready-for-review"
     require(terminal == state["status"] == status and state["pending"] == row.get("questions", [])
             and (status == "awaiting-user" or state["pending"] == []), "Session and reported outcome disagree")
-    return initial, len(attempts)
+    return initial, attempts
 
 
-def _verify_success(folder, trial, row, aliases, attempts):
-    """A positive score needs a complete independent review of the same compiled plan."""
-    criteria = trial.criteria
-    if aliases:
-        plans = folder / "session" / f"attempt-{attempts - 1:03d}" / "review/workflow-execution-plan-set.json"
-        criteria, ambiguous = bind_parameter_names(criteria, aliases, list(compiled_operations(loads(read(plans)))))
-        require(not ambiguous, "Unverified independent review")
+def _verify_assessment(folder, trial, row, aliases, last):
+    """Reconstruct passes and misses from the same rules, compiled plan and simulated effects."""
+    attempt = folder / "session" / last["directory"]
+    plans = loads(read(attempt / "review/workflow-execution-plan-set.json"))
+    operations = list(compiled_operations(plans))
+    criteria, ambiguous = bind_parameter_names(trial.criteria, aliases, operations)
     data = read(folder / "requirements.json")
     review = loads(read(folder / "review.json"))
+    rules = criteria["requirements"]
+    findings = review["requirements"]
     require(data == canonical(criteria) and digest(data) == row["requirementsSha256"]
-            and all(review[key] == row[key] for key in ("requirementsSha256", "graphDigest", "proposalSha256", "planSetSha256"))
             and review["sessionStatus"] == "plan-ready-for-review" and review["criteria"] == "independent"
-            and type(review["exitCode"]) is int and review["exitCode"] == 0
-            and review["state"] == "REQUIREMENTS_SATISFIED" and row["unmet"] == [] and review["unmetChecks"] == {}
-            and [r["id"] for r in review["requirements"]] == [r["id"] for r in criteria["requirements"]]
-            and all(r["state"] == "SATISFIED" for r in review["requirements"])
-            and review.get("sourceGoalState") == row.get("sourceGoalState")
-            and review.get("sourceGoalState", "REQUIREMENTS_SATISFIED") == "REQUIREMENTS_SATISFIED"
-            and not review.get("unmetSourceRequirements")
-            and not any(item["severity"] in {"REQUIRED", "HIGH"} for item in review["reviewItems"]),
+            and type(review["exitCode"]) is int and review["exitCode"] in (0, 3, 4)
+            and [r["id"] for r in findings] == [r["id"] for r in rules],
             "Unverified independent review")
-    if trial.plan_probe:
-        worlds = loads(read(folder / "plan-outcomes.json"))["worlds"]
-        require(type(row["simulatedWorlds"]) is int and row["simulatedWorlds"] == len(worlds) > 0,
-                "Unverified independent review")
+    # These are confirmed criteria evaluated against a compiled graph. A missing
+    # or unevaluated rule cannot stand in for either a gain or a regression.
+    states = {item["state"] for item in findings}
+    priorities = ("VIOLATED", "UNSUPPORTED", "REVIEW_REQUIRED")
+    verdict = next((name for name in priorities if name in states), "REQUIREMENTS_SATISFIED")
+    unmet = {r["id"]: r["check"] for r, f in zip(rules, findings, strict=True) if f["state"] != "SATISFIED"}
+    source = review.get("sourceGoalState", "REQUIREMENTS_SATISFIED")
+    blocked = {source, verdict} & {"VIOLATED", "UNSUPPORTED"}
+    pending = ("REVIEW_REQUIRED" in (source, verdict)
+               or any(item["severity"] in {"REQUIRED", "HIGH"} for item in review["reviewItems"]))
+    expected_exit = 4 if blocked else 3 if pending else 0
+    require(states <= {"SATISFIED", *priorities} and review["state"] == verdict
+            and canonical(review["unmetChecks"]) == canonical(unmet)
+            and source in {"REQUIREMENTS_SATISFIED", *priorities}
+            and bool(review.get("unmetSourceRequirements")) == (source != "REQUIREMENTS_SATISFIED")
+            and review["exitCode"] == expected_exit,
+            "Unverified independent review")
+    intent = loads(read(attempt / "proposal.json"))["response"]["normalizedIntent"]
+    expected, observation = assess_plan(review, plans, operations, intent=intent, declared=trial.declared,
+                                        aliases=aliases, allowed_parameters=trial.allowed_parameters,
+                                        ambiguous=ambiguous, plan_probe=trial.plan_probe)
+    optional = {"unexpectedParameters", "declaredOperations", "sourceGoalState", "simulatedWorlds"}
+    require(row.keys() & optional == expected.keys() & optional
+            and canonical({k: row.get(k) for k in expected}) == canonical(expected),
+            "Unverified independent review")
+    simulation = folder / "plan-outcomes.json"
+    if observation is None:
+        require(not simulation.exists(), "Unverified independent review")
+    else:
+        require(observation["worlds"] and read(simulation) == canonical(observation), "Unverified independent review")
+    return review
+
+
+def _terminal_stage(status, last):
+    if status in {"plan-simulated", "plan-outcomes-failed"}:
+        return "simulation"
+    if status in ASSESSED_PLANS:
+        return "assessment"
+    if status in {"budget-exhausted", "repair-limit", "unchanged-proposal"}:
+        return "host"
+    return "compiler" if last["status"] == "reviewed" else "provider"
+
+
+def _record_diagnostics(groups, category, row, attempts, budget):
+    """Only field names and labels fixed here can leave the verified ledger."""
+    group = groups.setdefault(category, dict(dispatches=0, repairs=0, inputTokens=0, outputTokens=0,
+                                             reservedTokens=0, providerLatencyMs=0, atOutputLimit=0,
+                                             terminalStages=Counter()))
+    group["terminalStages"][_terminal_stage(row["status"], attempts[-1])] += 1
+    group["dispatches"] += len(attempts)
+    group["repairs"] += len(attempts) - 1
+    for attempt in attempts:
+        usage = attempt["usage"]
+        group["providerLatencyMs"] += attempt["latencyMs"]
+        group["inputTokens"] += usage["input_tokens"]
+        group["outputTokens"] += usage["output_tokens"]
+        group["reservedTokens"] += attempt["reservedTokens"]
+        group["atOutputLimit"] += usage["output_tokens"] == budget["maxOutputTokensPerCall"]
+    if row["status"] == "provider-cannot-plan":
+        group.setdefault("providerSignals", Counter())[_provider_signal(row["reason"])] += 1
+    if category == "budgetExhausted":
+        if row["status"] == "budget-exhausted":
+            signal = "hostCalls" if len(attempts) >= budget["maxCalls"] else "hostReservation"
+        elif row["status"] == "repair-limit":
+            signal = "hostRepairs"
+        else:
+            signal = _provider_limit(row["reason"])
+        group.setdefault("limitSignals", Counter())[signal] += 1
 
 
 def variant_robustness(portfolio, rows, outcomes):
@@ -317,7 +447,7 @@ def measure(root, author, config, compiler, portfolio, trials, *, selection=None
     fingerprints, outcomes = [], []
     batch = loads(portfolio)
     aliases = batch.get("parameterAliases", {})
-    calls = 0
+    diagnostics = {}
     for row, trial in zip(rows, trials, strict=True):
         expected = "plan-simulated" if trial.plan_probe else "plan-verified"
         if row["status"] == "provider-error":
@@ -326,17 +456,20 @@ def measure(root, author, config, compiler, portfolio, trials, *, selection=None
         require(row["status"] != "provider-budget-overrun", "Provider exceeded its budget")
         require(row["status"] == expected or row["status"] in MISSES, "Invalid plan measurement")
         fingerprint, attempts = dispatch(out / trial.name / "session", config, compiler, trial.criteria["request"], row)
-        if row["status"] == expected:
-            _verify_success(out / trial.name, trial, row, aliases, attempts)
+        review = None
+        if row["status"] in ASSESSED_PLANS:
+            review = _verify_assessment(out / trial.name, trial, row, aliases, attempts[-1])
         fingerprints.append(fingerprint)
-        calls += attempts
-        outcomes.append(outcome(row, out / trial.name))
+        category = outcome(row, review)
+        outcomes.append(category)
+        _record_diagnostics(diagnostics, category, row, attempts, config["budget"])
+    calls = sum(group["dispatches"] for group in diagnostics.values())
     passed = outcomes.count("correct")
     require((code == 0) == (passed == len(rows)), "Inconsistent evaluator exit code")
     return (dict(passed=passed, countsByStatus=dict(counts), countsByOutcome=dict(Counter(outcomes)),
                  assessedPlans=sum(counts[key] for key in ASSESSED_PLANS),
                  variantRobustness=variant_robustness(batch, rows, outcomes),
-                 dispatches=calls, repairs=calls - len(rows)),
+                 dispatches=calls, repairs=calls - len(rows), diagnosticsByOutcome=diagnostics),
             fingerprints, outcomes)
 
 

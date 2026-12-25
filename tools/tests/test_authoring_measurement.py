@@ -52,6 +52,7 @@ class AuthoringMeasurementTests(unittest.TestCase):
     def test_repeat_and_fresh_batches_can_coexist_with_every_archive(self):
         pins = [f"Replay-Archive: {i} sha256:" + str(i) * 64 for i in range(1, 7)]
         repeat = "Replay-Batch: 8 sha256:" + "a" * 64
+        second = "Replay-Batch: 9 sha256:" + "b" * 64
         default = self.matrix([])
         for lines in ([repeat, *pins], [*pins, repeat]):
             matrix = self.matrix(lines)
@@ -60,7 +61,12 @@ class AuthoringMeasurementTests(unittest.TestCase):
             self.assertEqual(9, sum("shard" in m for m in matrix))
             self.assertEqual(set(map(str, range(1, 7))), {m["index"] for m in matrix if m["suite"] == "archive"})
             self.assertIn(dict(suite="repeat", index="8", digest="a" * 64), matrix)
+        matrix = self.matrix([*pins, repeat, second])
+        self.assertEqual({"8": "a" * 64, "9": "b" * 64},
+                         {m["index"]: m["digest"] for m in matrix if m["suite"] == "repeat"})
+        self.assertEqual(6, sum(m["suite"] == "archive" for m in matrix))
+        self.assertEqual(default, [m for m in matrix if "digest" not in m])
         self.assertIsNone(self.matrix(pins, fork=True))
         for bad in ([repeat, repeat], [repeat[:-1]], [*pins, pins[-1].replace(": 6 ", ": 7 ")],
-                    [*pins, repeat, repeat.replace(": 8 ", ": 9 ")]):
+                    [*pins, repeat, second, repeat.replace(": 8 ", ": 10 ")]):
             self.assertIsNone(self.matrix(bad))

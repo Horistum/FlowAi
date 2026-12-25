@@ -34,9 +34,9 @@ jobs:
                   continue
               match = re.fullmatch(r"Replay-(?:Archive|Batch): ([1-9][0-9]{0,18}) sha256:([a-f0-9]{64})", line)
               suite = "archive" if line.startswith("Replay-Archive:") else "repeat"
-              if (not match or match[1] in pins or len(pins) >= 7
+              if (not match or match[1] in pins or len(pins) >= 8
                       or (suite == "archive" and list(pins.values()).count("archive") >= 6)):
-                  raise SystemExit("Expected up to seven unique replay pins including at most six archives")
+                  raise SystemExit("Expected up to eight unique replay pins including at most six archives")
               if pr["head"]["repo"]["full_name"] != os.environ["GITHUB_REPOSITORY"]:
                   raise SystemExit("Archived comparisons require a same-repository branch")
               pins[match[1]] = suite
@@ -92,9 +92,12 @@ jobs:
         run: |
           set -euo pipefail
           url="repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT"
-          run=$(gh api "$url" | jq -er --arg digest "sha256:$DIGEST" \
+          if ! run=$(gh api "$url" | jq -er --arg digest "sha256:$DIGEST" \
             'select(.name == "live-heldout-1" and .expired == false and .size_in_bytes <= 8388608
-                    and .digest == $digest) | .workflow_run.id')
+                    and .digest == $digest) | .workflow_run.id'); then
+            echo "::error::Comparison unavailable (archive unavailable or identity mismatch)."
+            exit 1
+          fi
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" | jq -e --arg repo "$GITHUB_REPOSITORY" \
             '.path == ".github/workflows/live-goal-authoring.yml" and .head_repository.full_name == $repo' >/dev/null
           gh api "$url/zip" > "$RUNNER_TEMP/archive.zip"
