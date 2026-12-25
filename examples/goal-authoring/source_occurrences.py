@@ -9,10 +9,12 @@ from itertools import product
 from math import prod
 import json
 
+from catalog_diagnostics import Decision, record_decision
 from operations_profile import record
 from record_integrity import occurrences
-from source_control_review import walk
+from source_control_review import constrain_retry_candidate, walk
 from source_operands import check_temporal_edges, source_evidence
+from source_retry import retry_policies
 from staged_profile import ClauseSelection
 
 
@@ -72,9 +74,11 @@ def repeated_calls(proposal, dialogue, ask):
             messages[-1] = dict(messages[-1], content=messages[-1]["content"] + "\nCandidate inputs: " + params)
             count = ask(messages, record({"occurrences": {"enum": counts}}), 32, "independent retry declarations")
             if count != {"occurrences": str(len(group))}:
+                record_decision(Decision.RETRY_CONFLICT)
                 raise ValueError("The sketch must preserve the independent source declarations.")
             continue
         if result != {"placement": "single retried operation"}:
+            record_decision(Decision.RETRY_AMBIGUOUS if result == {"placement": "unclear"} else Decision.RETRY_CONFLICT)
             raise ValueError("The number of declarations around a retry needs clarification or correction.")
         alternatives.append([{call.node["id"] for call in group if call is not survivor}
                              for survivor in retried])
@@ -82,16 +86,21 @@ def repeated_calls(proposal, dialogue, ask):
         return proposal
     count = prod(map(len, alternatives))
     if count > 64:
+        record_decision(Decision.RETRY_LIMIT)
         raise ValueError("Too many possible retry placements. Supply an explicit operation layout.")
-    evidence = source_evidence(dialogue, ClauseSelection(dialogue).clauses) if count > 1 else ()
+    clauses = ClauseSelection(dialogue).clauses
+    evidence = source_evidence(dialogue, clauses) if count > 1 else ()
+    policies = retry_policies(clauses)
     candidates = {}
     for option in product(*alternatives):
         try:
             candidate = remove_copies(proposal, set.union(*option))
+            body = candidate["normalizedIntent"]["workflows"][0]["body"]
+            constrain_retry_candidate(dialogue, policies, body)
             if evidence:
                 # Apply the same source-order constraints used by final operand
                 # review before counting distinct placements as ambiguous.
-                check_temporal_edges(candidate["normalizedIntent"]["workflows"][0]["body"], evidence)
+                check_temporal_edges(body, evidence)
         except ValueError:
             continue
         # Identical adjacent copies can leave the same graph under different
@@ -108,7 +117,9 @@ def repeated_calls(proposal, dialogue, ask):
         if len(candidates) > 1:
             break
     if len(candidates) != 1:
+        record_decision(Decision.RETRY_AMBIGUOUS if candidates else Decision.RETRY_INFEASIBLE)
         raise ValueError("The source does not uniquely identify the retry placement.")
+    record_decision(Decision.RETRY_RESOLVED)
     return next(iter(candidates.values()))
 
 

@@ -7,11 +7,12 @@ from dataclasses import dataclass
 import json
 import re
 
+from catalog_diagnostics import Decision, record_decision
 from operation_graph import Branch, Call, Region
 from operations_profile import record
 from source_control_review import FAILURE, OUTCOME, explicit_outcome
 from source_http import relative_request
-from source_retry import BOUND, INTERVAL, source_retries
+from source_retry import BOUND, INTERVAL, policy_text, retry_policies
 from staged_profile import SourceLiteral
 
 
@@ -35,11 +36,14 @@ class Instruction:
 def _instruction(text):
     """Remove only complete local policies. Never attach a bound from an adjacent operation."""
     policy = None
-    if BOUND.search(text) or INTERVAL.search(text):
-        policy = source_retries({"local": text}).get("retry_local")
-        if not policy:
+    unquoted = policy_text(text)
+    if BOUND.search(unquoted) or INTERVAL.search(unquoted):
+        source = retry_policies({"local": text}).get("retry_local")
+        if not source:
+            record_decision(Decision.RETRY_AMBIGUOUS)
             raise ValueError("A local retry needs one unambiguous total and interval.")
-        text = INTERVAL.sub("", BOUND.sub("", text)).rstrip(" ,")
+        policy = source.bounds
+        text = source.instruction()
     text = re.sub(r"\s+(?:once|jednou|einmal)$", "", text, flags=re.I)
     if not text:
         raise ValueError("Missing action in a control arm.")

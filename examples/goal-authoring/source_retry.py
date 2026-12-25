@@ -2,11 +2,12 @@
 # Horistum — All rights reserved.
 # SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
 
-"""Recognize explicit total-attempt and interval quantities without guessing whether a retry is wanted."""
+"""Represent explicit local retry evidence separately from proposed retry regions."""
+from dataclasses import dataclass
 import re
 
 from operations_profile import quoted_ranges
-from source_identity import bare_identifier
+from source_identity import bare_identifier, object_roles
 from staged_profile import ATTEMPT_WORDS
 
 
@@ -54,24 +55,48 @@ def only_retry_policy(text):
     return all(word in connectors for word in words)
 
 
-def inline_retry_operand(text):
-    """Recognize a direct command with a complete policy suffix, never a separate policy."""
-    plain = policy_text(text)
-    bound, interval = BOUND.search(plain), INTERVAL.search(plain)
-    if not bound or not interval:
-        return None
-    offset = min(bound.start(), interval.start())
-    if not only_retry_policy(text[offset:]):
-        return None
-    return bare_identifier(text[:offset].rstrip(" ,"))
+@dataclass(frozen=True)
+class RetryPolicy:
+    """Source identity and quantities. A direct suffix can also identify the retried object."""
+    clause: str
+    text: str
+    bounds: tuple[int, int]
+    spans: tuple[tuple[int, int], ...]
+    operand: str | None
+
+    def instruction(self):
+        # Splice by offsets in the original text. A second regex pass can
+        # accidentally delete an example quoted inside a message argument.
+        first, second = self.spans
+        if only_retry_policy(self.text[first[0]:]):
+            return self.text[:first[0]].rstrip(" ,")
+        return (self.text[:first[0]] + self.text[first[1]:second[0]] + self.text[second[1]:]).rstrip(" ,")
+
+    def owner(self, dialogue, nodes):
+        """Only one unambiguous primary role can constrain ownership without model alignment."""
+        if not self.operand or dialogue.arguments.context or dialogue.inputs["userAnswers"]:
+            return None
+        owners = []
+        for node in nodes:
+            if node["kind"] != "operation" or node.get("uses"):
+                continue
+            name = node["capability"]
+            if name not in dialogue.choices or name not in dialogue.capabilities:
+                continue
+            roles = object_roles(dialogue, name)
+            if len(roles) == 1:
+                field, = roles
+                if any(node.get("params", {}).get(key) == self.operand for key in (field, *roles[field])):
+                    owners.append(node)
+        return owners[0] if len(owners) == 1 else None
 
 
-def source_retries(clauses):
+def retry_policies(clauses):
     policies = {}
-    for key, text in clauses.items():
-        if not BOUND.search(text) or not INTERVAL.search(text):
+    for key, original in clauses.items():
+        if not BOUND.search(original) or not INTERVAL.search(original):
             continue
-        text = policy_text(text)
+        text = policy_text(original)
         bounds, intervals = list(BOUND.finditer(text)), list(INTERVAL.finditer(text))
         if len(bounds) != 1 or len(intervals) != 1:
             continue
@@ -79,5 +104,13 @@ def source_retries(clauses):
         count = TIMES[bound[2].casefold()] if bound[2] else number(bound[1] or bound[3] or bound[4])
         delay = number(interval[1] or interval[2])
         if 1 <= count <= 100 and 0 <= delay <= 3600:
-            policies["retry_" + key] = (count, delay)
+            spans = tuple(sorted((bound.span(), interval.span())))
+            offset = spans[0][0]
+            operand = (bare_identifier(original[:offset].rstrip(" ,"))
+                       if only_retry_policy(original[offset:]) else None)
+            policies["retry_" + key] = RetryPolicy(key, original, (count, delay), spans, operand)
     return policies
+
+
+def source_retries(clauses):
+    return {name: policy.bounds for name, policy in retry_policies(clauses).items()}
