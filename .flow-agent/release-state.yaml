@@ -1,5 +1,5 @@
 project: Flow
-stateVersion: 167
+stateVersion: 168
 
 currentVersion: "0.9.5"
 currentPackage: "flow-core-prod-v0_9_5_universal_model_completion.zip"
@@ -918,8 +918,8 @@ recoveryBoundedAuthoring:
     workPackage: .flow-agent/work-packages/operation-interpretation-stability.yaml
     report: .flow-agent/reports/operation-interpretation-stability.md
     previousReport: .flow-agent/reports/path-sensitive-operation-review.md
-    nextSlice: Compare both reproducible batches, a fresh batch and the six historical cohorts before S4 explicit joins. Record expired or timed-out cohorts as unresolved.
-    previousMeasurement: https://github.com/Horistum/FlowAi/actions/runs/50991435166
+    nextSlice: Require complete replay coverage and passing measured quality before S4 explicit joins. Compare all registered batches, one fresh batch and six historical cohorts. Keep unavailable cohorts open.
+    previousMeasurement: https://github.com/Horistum/FlowAi/actions/runs/51821801189
     promotionBlocked: true
     recoveryClosure: false
   goalAuthoringBindings:

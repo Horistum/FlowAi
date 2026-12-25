@@ -137,10 +137,14 @@ use evidence from that clause or a visible result. A review identifying an extra
 can justify its removal. A clause verdict alone cannot identify a particular field.
 The provider checks the corrected plan again. Earlier verified inputs remain fixed.
 
-For operations with multiple required inputs, one bounded review maps unused
-local identifiers and compatible visible outputs to missing fields. A complete
-extraction skips that review. The review cannot assign an occupied field, borrow
-another clause's identifier or use a result local to another arm. This fallback
+Both anchored extraction and explicit omissions in an operation sketch use
+[one typed inventory](../examples/goal-authoring/input_evidence.py). This
+includes a missing required field when an optional argument is already bound.
+One bounded review maps unused local identifiers and compatible visible outputs
+to missing fields. A complete extraction skips that review. An augmenting path
+check first rules out inventories that cannot cover all required fields. Only
+explicit decisions can bind a field. The review cannot assign an occupied field,
+borrow another clause's identifier or use a result local to another arm. This fallback
 is limited to a separately identified instruction without context or submitted
 answers. It requires at most eight candidate values. When the evidence does not
 resolve every required field, the outline remains incomplete.
@@ -296,26 +300,65 @@ reservation before the first dispatch provides no comparable input. An actual ov
 violates the measurement contract. Both invalidate the comparison. The log identifies
 unavailable measurements with a fixed reason code. A provider process timeout is an
 incomplete comparison and cannot be scored as an ordinary refusal. A gain cannot
-offset a regression. The job fails on any candidate miss, including a failure on both sides.
+offset a regression.
 
-The workflow publishes only `comparison.json` for independent jobs for 30 days. It does
-not upload the request, private checks, provider response or session. Batch reproducibility
-is a procedural separation from development. Anyone with the generator and run ID could
-regenerate the batch. Keep those inputs out of provider development and public discussion.
+### Evidence and promotion
 
-To include earlier evidence, add up to nine unique pins on separate lines in the PR body
-before triggering the workflow. At most six can be archives. This leaves room to replay
-three full reproducible batches alongside all six original archives. Use decimal IDs and
-64 lowercase hexadecimal digits.
+In paired local-model runs, `turnDiagnosticsByOutcome` separates host dispatches
+from model turns by phase. It includes cap stops, early stops, structured
+restarts, enlarged final drafts and fixed input and retry decision counts.
+A bounded 4 KiB frame is tied to one dispatch and its response digest. Both
+token totals must match the host ledger. Missing instrumentation counts as
+`unobservedDispatches`, including for older providers. Never treat missing
+counters as zero model activity or use these observations to determine a score.
 
-- `Replay-Batch: <run ID> sha256:<portfolio digest>` checks the entire regenerated batch.
-  Changed bytes stop the comparison before inference.
-- `Replay-Archive: <artifact ID> sha256:<artifact digest>` selects every recorded failure
-  in an unexpired, original `live-heldout-1` archive. The [archive reader](../tools/compare_archived_authoring.py)
-  verifies the report and initial public inputs. It never runs archived code or configuration.
-  The archive job reports a failure cohort separately and cannot measure regressions among
-  excluded historical successes.
+Each worker writes a receipt. A completed evaluation may return 0 (pass) or
+4 (measured miss). The [checks](../tools/authoring_checks.py) require a report
+consistent with that exit code, the selected trials and their intended checks.
+A native probe must distinguish observed incorrect behavior from missing runtime
+evidence. Operational failures and invalid results cannot supply a score.
 
-Each comparison starts new authoring sessions for both revisions. The evaluator's
-`--sessions` option only reassesses old proposals. An expired archive or mismatched digest
-leaves that cohort unverified. A new random sample cannot clear an earlier failure.
+- **Measurement coverage** requires every planned cohort, matching run and
+  commit identities, distinct portfolios and common paired conditions.
+  An unavailable archive leaves a visible gap outside the score denominator.
+- **Measurement quality** requires every measured candidate trial to pass,
+  including trials also missed by the reference provider. Both public and
+  independent measurements must be present. Both checks must pass for promotion.
+
+Independent jobs publish only `comparison.json` and a bounded receipt for
+30 days. No requests, checks, provider responses or sessions are uploaded.
+Batch reproducibility is a procedural separation from development. Anyone
+with the generator and run ID could regenerate a batch. Keep those inputs
+out of provider development and public discussion.
+
+### Registering and replaying evidence
+
+The [registry](../.flow-agent/evidence/authoring-replays.json) supplies required
+pins even on manual runs. The PR body may add pins before triggering a run.
+A matching registry entry is counted once. Duplicate lines and conflicts fail
+selection. The combined limit is 16 references including at most six archives.
+Use decimal IDs and 64 lowercase hexadecimal digits, one pin per line.
+
+- `Replay-Batch: <run ID> sha256:<portfolio digest>` checks the entire regenerated
+  batch. The runtime family, generator digest and resulting bytes must match.
+- `Replay-Archive: <artifact ID> sha256:<artifact digest>` selects every recorded
+  failure in the original `live-heldout-1` archive. The workflow checks origin,
+  size and digest. The [reader](../tools/compare_archived_authoring.py) verifies
+  the report and initial public inputs. It never runs archived code or
+  configuration. Excluded historical successes cannot be assessed for regressions.
+
+To register a reviewed fresh measurement in an isolated evaluation checkout,
+use the run ID and portfolio digest from the job summary. Commit only the
+registry change after verifying it.
+
+```sh
+python3.12 tools/authoring_replays.py register --run-id "$RUN_ID" --sha256 "$PORTFOLIO_SHA256"
+```
+
+Registration verifies byte equality before replacing the registry. Retain the
+pinned generator until all registered batches can be reproduced under a new
+version. Each comparison starts new authoring sessions for both revisions.
+The evaluator's `--sessions` option only reassesses old proposals. An expired
+archive, HTTP 404 or mismatched digest leaves that cohort unverified. Only the
+original bytes can restore a non-reproducible archive. A new random sample
+cannot clear an earlier failure.

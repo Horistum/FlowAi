@@ -9,6 +9,12 @@ The candidate keeps precedence and handler constraints in the external provider.
 The public Intent, compiler, adapter and authorization contracts are unchanged.
 AI-A3, AR-06, AR-07, F-16 and F-20 remain open. EF-09 stays paused.
 
+## Follow-up after de4b7c7f
+
+[Independent measurement and source decisions](authoring-replay-and-decisions.md)
+records the P0–P4 design, the five missing archives, the five measured misses
+and the scope of local regression evidence. Neither gate may be waived.
+
 ## Review after 0d7e1665
 
 [Matched measurement](https://github.com/Horistum/FlowAi/actions/runs/51807523106)

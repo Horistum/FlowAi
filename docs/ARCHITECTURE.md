@@ -66,6 +66,19 @@ own process timeouts and external dispatch reservations. The paired evaluator
 uses the host ledger and rechecks independent plan evidence on both passes
 and failures. No private criteria are sent to the provider.
 
+[Input recovery](../examples/goal-authoring/input_evidence.py) and retry placement
+share a bounded bipartite matching check. It can disprove a proposed assignment
+or establish that an ownership edge is mandatory in every feasible placement.
+A compatible edge alone never supplies a value. Direct retry ownership constrains
+the operation and its producer dependencies before equivalent placements collapse.
+Record procedures repeat the same ordered columns for each verified row.
+
+The [measurement registry](../.flow-agent/evidence/authoring-replays.json)
+pins required cohorts outside the PR description. Paired runs can collect bounded
+per-dispatch counters on a private channel. These have no effect on provider
+responses, scoring or compiler decisions. The workflow checks coverage and
+measured quality separately. Both are required for promotion.
+
 Trigger selection, service declarations and record discovery still need their own evidence. A free sketch
 without an established outline has fewer provider checks. The [independent evaluator](GOAL_AUTHORING_GROUNDING.md#paired-provider-measurement)
 checks the resulting plan against separate criteria.
