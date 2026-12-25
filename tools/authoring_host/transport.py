@@ -15,7 +15,10 @@ import tempfile
 import time
 
 from .contracts import MAX_BYTES, canonical, digest, loads, require
-from .observations import MAX_FRAME
+
+# Transport is also shipped in the standalone observer, without the
+# authoring diagnostic decoder. Enforce the wire limit before decoding.
+MAX_FRAME = 4096
 
 
 def credentials(config):

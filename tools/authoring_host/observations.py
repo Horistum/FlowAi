@@ -6,8 +6,8 @@
 from typing import NamedTuple
 
 from .contracts import HostError, integer, keys, loads, require
+from .transport import MAX_FRAME
 
-MAX_FRAME = 4096
 MAX_TURNS = 4096
 PHASE_COUNT = 13
 EVENT_COUNT = 10

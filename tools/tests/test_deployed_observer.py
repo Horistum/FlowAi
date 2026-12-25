@@ -23,6 +23,7 @@ TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 from authoring_host.contracts import HostError, canonical, digest
 from observation_host import channel, deployment, journal, witness
+from verify_deployed_observer import install_observer
 
 START = "2020-01-01T00:00:00Z"
 END = "2020-01-01T00:00:01Z"
@@ -54,6 +55,21 @@ class DeployedObserverTests(unittest.TestCase):
             if process.poll() is None:
                 process.kill()
             process.communicate(timeout=5)
+
+    def test_isolated_observer_enrolls_without_authoring_instrumentation(self):
+        package = self.root / "installed"
+        install_observer(TOOLS.parent, package)
+        self.assertEqual({"__init__.py", "contracts.py", "transport.py"},
+                         {f.name for f in (package / "authoring_host").iterdir()})
+        store = self.root / "isolated"
+        # Run the installed entry point without site packages or the source
+        # checkout on the module search path, before binding any sockets.
+        result = subprocess.run([sys.executable, "-ES", str(package / "observe.py"), "enroll-witness",
+                                 "--store", str(store), "--genesis", str(self.genesis_path)],
+                                cwd=self.root, capture_output=True, timeout=15)
+        self.assertEqual(0, result.returncode, result.stderr.decode())
+        self.assertEqual(self.genesis, json.loads(result.stdout))
+        self.assertEqual(self.genesis, witness.current(store, self.genesis["sessionId"]))
 
     def launch(self, role, script=None):
         args = (["serve-witness", "--store", str(self.store), "--socket", str(self.witness_socket)] if role == "witness" else
