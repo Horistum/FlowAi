@@ -4,11 +4,12 @@
 
 """Keep source arguments attached to their own occurrences across repairs."""
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 import re
 
-from operations_profile import GroundedArguments, record
+from operations_profile import GroundedArguments, clause_literal_schema, record
+from staged_profile import OperationFields
 
 
 def object_roles(dialogue, name):
@@ -103,6 +104,12 @@ class SourceOccurrence:
     """The nth use of one catalog selector in the verified source structure."""
     label: str
     ordinal: int
+    # Position is evidence for visibility, never the identity of a movable call.
+    instruction: str = field(compare=False, repr=False)
+    scope: tuple = field(compare=False, repr=False)
+
+    def visible_to(self, consumer):
+        return consumer.scope[:len(self.scope)] == self.scope
 
 
 @dataclass(frozen=True)
@@ -124,6 +131,86 @@ class InputBinding:
     @property
     def slot(self):
         return self.occurrence, self.clause_id, self.field
+
+
+def argument_signature(plan, slot, local, *, context=(), localizable=()):
+    """Share the slot's declared inputs and typed visible results across extraction and review."""
+    outputs = {ref: {"operation": plan.slots[ref.partition(".")[0]].choice.selector,
+                     "instruction": plan.slots[ref.partition(".")[0]].evidence,
+                     "type": kind} for ref, kind in slot.sources.items()}
+    schema = {}
+    literal = {"$ref": "#/$defs/copied"}
+    for name in slot.choice.fields:
+        forms = [{"type": "null"}, literal]
+        if visible := plan.sources(slot, name):
+            forms.append(record({"from": {"enum": visible}}))
+        if context:
+            forms.append(record({"context": {"enum": sorted(context)}}))
+        if name in localizable:
+            forms.append(record({"sourceTerm": literal, "meaning": {"type": "string"}}))
+        schema[name] = {"oneOf": forms}
+    return outputs, {"$defs": {"copied": clause_literal_schema(local)}, **record(schema)}
+
+
+@dataclass(frozen=True)
+class SourceBindings:
+    assignments: frozenset[InputBinding]
+    occurrences: tuple[SourceOccurrence, ...]
+
+    def confirms_inputs(self, position, dialogue, ask):
+        """Recover an omission only if the entire call matches a fresh reading of the source."""
+        # Rebuild the visible signature from the source inventory. Neither the old
+        # assignment nor the proposed field, producer or output is shown to the model.
+        owner = self.occurrences[position]
+        visible = [item for item in self.occurrences[:position + 1] if item.visible_to(owner)]
+        body = [{"do": item.label, "for": item.instruction} for item in visible]
+        plan = OperationFields(dialogue, {"manual": False, "body": body})
+        slot = plan.slots[next(reversed(plan.slots))]
+        local = GroundedArguments({"request": {"userText": owner.instruction, "context": {}}, "userAnswers": []})
+        outputs, signature = argument_signature(plan, slot, local)
+        focus = {"instruction": owner.instruction, "operation": slot.choice.row(), "visibleResults": outputs}
+        prompt = ("Which exact inputs does the source request for this operation? Account for each field. "
+                  "Copy literal values from this instruction. Choose from only for data explicitly supplied "
+                  "by a visible producer. Ordering alone never supplies data. Use null for absent or unclear inputs.")
+        values = ask(dialogue.conversation(prompt, goal=json.dumps(focus, ensure_ascii=False)),
+                     signature, 64 + 24 * len(slot.choice.fields), "disputed input inventory")
+        if not isinstance(values, dict) or values.keys() != slot.choice.fields.keys():
+            return False
+        sources = dict(zip(plan.slots, visible, strict=True))
+        aliases = {name: key for key, names in object_roles(dialogue, owner.label).items() for name in names}
+        observed = {}
+        for name, value in values.items():
+            if value is None:
+                continue
+            canonical = aliases.get(name, name)
+            if canonical in observed:
+                return False
+            if isinstance(value, str) and local.independent_literal(value):
+                observed[canonical] = literal_identity(dialogue.argument_value(slot.choice, name, {"quote": value}))
+            elif isinstance(value, dict) and value.keys() == {"from"} and value["from"] in plan.sources(slot, name):
+                producer, _, output = value["from"].partition(".")
+                observed[canonical] = ResultOrigin(sources[producer], output)
+            else:
+                return False
+        return observed == {item.field: item.origin for item in self.assignments if item.occurrence == owner}
+
+
+@dataclass(frozen=True)
+class Dispute:
+    assignments: frozenset[InputBinding]
+    previous_slots: frozenset
+    verdict: str
+
+    def possible_omission(self, current):
+        if self.verdict != "wrong operand or result":
+            return None
+        owners = {item.occurrence for item in self.assignments}
+        if len(owners) != 1:
+            return None
+        owner, = owners
+        if any(item.occurrence == owner and item.slot not in self.previous_slots and item.local for item in current):
+            return owner
+        return None
 
 
 class BindingReview:
@@ -149,25 +236,40 @@ class BindingReview:
                 continue
             disputed = frozenset(b for b in self.added if b.clause_id == key and not b.direct)
             if disputed:
+                slots = frozenset(b.slot for b in self.pinned if b.clause_id == key)
                 self.pinned -= disputed
-                self.disputes.append((disputed, verdict == "extra operation or argument"))
+                self.disputes.append(Dispute(disputed, slots, verdict))
         self.added = frozenset()
 
-    def check(self, current):
+    def check(self, snapshot, *, dialogue=None, ask=None):
         # Use the occurrence, canonical field and producer position, never a
         # generated node ID. Revisiting an earlier rejection is not a correction.
+        current = snapshot.assignments
         if not self.pinned <= current:
             raise ValueError("A repair cannot discard or replace a source-bound input or result.")
         slots = {binding.slot: binding for binding in current}
-        for disputed, removable in self.disputes:
+        pending = set()
+        for dispute in self.disputes:
+            disputed = dispute.assignments
+            if disputed <= self.pinned:
+                # The last complete review accepted the restored call. Its inputs
+                # are already pinned while the remaining clauses are repaired.
+                continue
             if disputed <= current:
-                raise ValueError("Correct the disputed source inputs before resubmitting the workflow.")
+                owner = dispute.possible_omission(current)
+                if owner is None or dialogue is None or ask is None:
+                    raise ValueError("Correct the disputed source inputs before resubmitting the workflow.")
+                pending.add(owner)
             for binding in disputed - current:
                 replacement = slots.get(binding.slot)
-                if replacement is None and removable:
+                if replacement is None and dispute.verdict == "extra operation or argument":
                     continue
                 if replacement is None or not replacement.local:
                     raise ValueError("A corrected input needs its own source clause or a visible result.")
+        # Complete every structural check before spending another model turn.
+        for position, owner in enumerate(snapshot.occurrences):
+            if owner in pending and not snapshot.confirms_inputs(position, dialogue, ask):
+                raise ValueError("The disputed source inputs require a complete matching source reading.")
         self.added = current - self.pinned
         self.pinned = current
 
@@ -177,14 +279,15 @@ def literal_identity(value):
     return json.dumps(value, sort_keys=True, ensure_ascii=False, allow_nan=False)
 
 
-def source_bindings(dialogue, aligned):
+def source_bindings(dialogue, aligned, *, paths=None):
     """A movable group has unique selectors. Repetitions in other arms keep their own ordinal."""
     identities = []
     counts = Counter()
     producers = {}
     for index, (call, node) in enumerate(aligned):
         counts[call.label] += 1
-        identities.append(SourceOccurrence(call.label, counts[call.label]))
+        scope = paths[node["id"]] if paths is not None else ()
+        identities.append(SourceOccurrence(call.label, counts[call.label], call.evidence, scope))
         key = node["id"].replace("-", "_")
         if key in producers:
             raise ValueError("Ambiguous source result identifier.")
@@ -220,8 +323,8 @@ def source_bindings(dialogue, aligned):
             if isinstance(value, str) and value.startswith("ref:"):
                 producer, _, output = value[4:].partition(".")
                 position = producers.get(producer)
-                if position is None or position >= index:
-                    raise ValueError("An input needs an earlier source result.")
+                if position is None or position >= index or not identities[position].visible_to(identities[index]):
+                    raise ValueError("An input needs a visible earlier source result.")
                 bindings.add(InputBinding(*key, ResultOrigin(identities[position], output)))
                 continue
             literal = literal_identity(value)
@@ -232,4 +335,4 @@ def source_bindings(dialogue, aligned):
                             for sibling, _ in aligned)):
                 raise ValueError(f"{call.label}.{field} was copied from a different source occurrence.")
             bindings.add(InputBinding(*key, literal, local, fixed))
-    return frozenset(bindings)
+    return SourceBindings(frozenset(bindings), tuple(identities))

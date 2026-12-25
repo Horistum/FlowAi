@@ -7,6 +7,7 @@ import json
 import re
 from dataclasses import replace
 
+from catalog_inference import CatalogInference, InferenceLimit, compile_grammar
 from operations_profile import record
 from operation_graph import SourceOrder, bound_program, check_program, compile_operations
 from source_guards import guarded_program
@@ -274,7 +275,7 @@ class RequestedOperations:
                 # A known outline locates the handler but may have failed before
                 # binding its inputs. Keep its independently confirmed phrase.
                 check_source_object(draft, self.failure_call, handlers, ask)
-            self.input_review.check(bindings)
+            self.input_review.check(bindings, dialogue=self.dialogue, ask=ask)
 
 
 class ControlSelection:
@@ -559,58 +560,13 @@ class SourceReview:
         return [f"{value['verdict']}: {self.clauses[key]}" for key, value in packet.items() if value["verdict"] != "satisfied"]
 
 
-class IncompleteCompletion(ValueError):
-    """No prefix of an incomplete model answer can be used as a proposal."""
-
-
-def catalog_completion(llm, payload, output_tokens):
-    from llama_cpp import LlamaGrammar
+def catalog_completion(llm, payload, output_tokens, *, observe=None):
     from local_gguf import complete_full_proposal
 
+    inference = CatalogInference(llm, output_tokens, observe=observe)
+    structured = inference.structured
     dialogue = StagedDialogue(payload)
     draft = catalog_draft(dialogue)
-    usage = {"prompt_tokens": 0, "completion_tokens": 0}
-    request_id = "catalog-author"
-
-    def compile_grammar(definition):
-        try:
-            if isinstance(definition, str):
-                return LlamaGrammar.from_string(definition, verbose=False)
-            return LlamaGrammar.from_json_schema(json.dumps(definition), verbose=False)
-        except (ValueError, KeyError, TypeError, RuntimeError) as error:
-            raise OSError("Local inference failed while compiling a grammar.") from error
-
-    def ask(messages, limit, *, phase="workflow drafting", **options):
-        nonlocal request_id
-        remaining = min(limit, output_tokens - usage["completion_tokens"])
-        if remaining < 24:
-            raise ValueError(f"Insufficient remaining output budget for {phase}.")
-        # Only model content is eligible for a semantic repair. A failed
-        # backend or a broken inference receipt invalidates the dispatch.
-        try:
-            answer = llm.create_chat_completion(messages=messages, temperature=0, seed=42,
-                                                max_tokens=remaining, **options)
-            request_id = answer["id"]
-            counts = {key: answer["usage"][key] for key in usage}
-            choice = answer["choices"][0]
-            finish = choice["finish_reason"]
-            content = choice["message"]["content"]
-            if (not isinstance(request_id, str) or not request_id or finish not in ("stop", "length")
-                    or not isinstance(content, str) or any(type(n) is not int or n < 0 for n in counts.values())
-                    or counts["completion_tokens"] > remaining):
-                raise ValueError("Invalid inference receipt")
-        except (ValueError, KeyError, IndexError, TypeError, RuntimeError) as error:
-            raise OSError("Local inference failed during completion.") from error
-        for key, count in counts.items():
-            usage[key] += count
-        if finish == "length":
-            raise IncompleteCompletion(f"The model reached its response limit during {phase}.")
-        return content
-
-    def structured(messages, schema, limit, phase):
-        grammar = compile_grammar(schema)
-        return json.loads(ask(messages, limit, phase=phase, grammar=grammar))
-
     description = ""
     decoding = {}
     try:
@@ -624,17 +580,17 @@ def catalog_completion(llm, payload, output_tokens):
             response["report"]["explanation"] = [
                 "The source declared the input conditions and operations. The model selected installed bindings. "
                 "The compiler must check the complete proposal. Confidence is unmeasured."]
-            return response, usage, request_id
+            return inference.finish(response)
         selection = RequestedOperations(dialogue)
         review = SourceReview(dialogue)
-        select_grammar = compile_grammar(selection.schema())
-        reply = ask(selection.messages(), 32 + 14 * len(selection.catalog), phase="operation selection", grammar=select_grammar)
-        selected = selection.read(json.loads(reply))
+        reply = structured(selection.messages(), selection.schema(), 32 + 14 * len(selection.catalog),
+                           "operation selection")
+        selected = selection.read(reply)
         gate_schema, gate_messages = selection.gate_evidence(review.clauses)
         confirmed_gates = {}
         if gate_schema:
-            grammar = compile_grammar(gate_schema)
-            gates = json.loads(ask(gate_messages, 32 + 12 * len(gate_schema["properties"]), phase="approval evidence", grammar=grammar))
+            gates = structured(gate_messages, gate_schema, 32 + 12 * len(gate_schema["properties"]),
+                               "approval evidence")
             if (not isinstance(gates, dict) or gates.keys() != gate_schema["properties"].keys()
                     or any(clause != "none" and clause not in review.clauses for clause in gates.values())):
                 raise ValueError("Invalid source approval evidence.")
@@ -643,8 +599,7 @@ def catalog_completion(llm, payload, output_tokens):
                     selected.discard(name)
                 elif name not in selected:
                     schema, prompts = selection.human_decision(review.clauses[clause])
-                    check = compile_grammar(schema)
-                    answer = json.loads(ask(prompts, 32, phase="approval responsibility review", grammar=check))
+                    answer = structured(prompts, schema, 32, "approval responsibility review")
                     if (not isinstance(answer, dict) or answer.keys() != {"responsibility"}
                             or answer["responsibility"] not in schema["properties"]["responsibility"]["enum"]):
                         raise ValueError("Invalid source decision about the approval prerequisite.")
@@ -656,17 +611,15 @@ def catalog_completion(llm, payload, output_tokens):
                                   if dialogue.choices[name].selector["capability"] in selected}
         if blocking := blocking_source_decision(dialogue, selected, review.clauses):
             questions, schema, prompts = blocking
-            grammar = compile_grammar(schema)
-            decision = json.loads(ask(prompts, 32, phase="compiler diagnostic review", grammar=grammar))
+            decision = structured(prompts, schema, 32, "compiler diagnostic review")
             if not isinstance(decision, dict) or decision.keys() != {"decision"} or decision["decision"] not in schema["properties"]["decision"]["enum"]:
                 raise ValueError("Invalid source decision for the blocking compiler diagnostic.")
             if decision["decision"] in questions:
-                return dialogue.clarification([questions[decision["decision"]]]), usage, request_id
+                return inference.finish(dialogue.clarification([questions[decision["decision"]]]))
         if selection.routes:
             coverage = selection.route_coverage
-            grammar = compile_grammar(coverage.schema())
-            packet = json.loads(ask(coverage.messages(dialogue), 24 + 16 * len(selection.routes),
-                                    phase="service route selection", grammar=grammar))
+            packet = structured(coverage.messages(dialogue), coverage.schema(), 24 + 16 * len(selection.routes),
+                                "service route selection")
             coverage.read(packet)
             coverage.bind_shared_values(dialogue, review.clauses, structured)
             for key in coverage.selected:
@@ -678,16 +631,13 @@ def catalog_completion(llm, payload, output_tokens):
         def read_scope():
             nonlocal failure_clause
             schema, prompts = ControlSelection.evidence(dialogue, review.clauses)
-            grammar = compile_grammar(schema)
-            packet = json.loads(ask(prompts, 180, phase="control selection", grammar=grammar))
+            packet = structured(prompts, schema, 180, "control selection")
             resolved = ControlSelection.resolve_controls(packet, review.clauses, dialogue, selection, structured,
                                                          confirmed_gates.values())
             failure_clause = None
             if 'failure-only work' in resolved['controls']:
                 failure_clause = review.clauses[packet['failure-only work']]
             return resolved
-
-        review_grammar = compile_grammar(review.schema())
 
         def checked(proposal, operations):
             ControlSelection.check(proposal["normalizedIntent"], scope)
@@ -697,11 +647,10 @@ def catalog_completion(llm, payload, output_tokens):
             # Operand and policy reviews can modify the plan. Validate the final materialized values.
             selection.check(proposal["normalizedIntent"], operations, draft=draft, commands=commands, ask=structured)
             try:
-                verdict = ask(review.messages(proposal["normalizedIntent"]), 32 + 70 * len(review.clauses),
-                              phase="source review", grammar=review_grammar)
-                packet = json.loads(verdict)
+                packet = structured(review.messages(proposal["normalizedIntent"]), review.schema(),
+                                    32 + 70 * len(review.clauses), "source review")
                 issues = review.corrections(packet)
-            except ValueError:
+            except (ValueError, InferenceLimit):
                 selection.input_review.discard_unreviewed()
                 raise
             if issues:
@@ -710,7 +659,7 @@ def catalog_completion(llm, payload, output_tokens):
             response = complete_full_proposal(proposal, dialogue.inputs["request"])
             response["report"]["explanation"] = ["The model authored the workflow from the request and reviewed "
                 "its source meaning. The provider validated its operands and result scope. Confidence is unmeasured."]
-            return response, usage, request_id
+            return inference.finish(response)
 
         if not selection.bindings and not draft.source_calls and not draft.source_retries:
             selected = atomic_inventory(draft, selected, review.clauses, confirmed_gates, structured)
@@ -743,7 +692,7 @@ def catalog_completion(llm, payload, output_tokens):
                 # Preserve them for the independent whole-request review.
                 return checked(compact, operations)
         except UnresolvedRecordIdentity as error:
-            return dialogue.clarification([error.question]), usage, request_id
+            return inference.finish(dialogue.clarification([error.question]))
         except ValueError as error:
             compact_error = str(error)
         if selection.confirmed_operations:
@@ -757,9 +706,9 @@ def catalog_completion(llm, payload, output_tokens):
         if "for each record" in selection.route_coverage.selected.values():
             try:
                 if coverage.expected_rows is None and prepare_records(draft, coverage, structured) is None:
-                    return dialogue.clarification(["Which exact records and field values should be processed?"]), usage, request_id
+                    return inference.finish(dialogue.clarification(["Which exact records and field values should be processed?"]))
             except UnresolvedRecordIdentity as error:
-                return dialogue.clarification([error.question]), usage, request_id
+                return inference.finish(dialogue.clarification([error.question]))
         draft.choices = {name: choice for name, choice in draft.choices.items()
                          if name in selection.labels and choice.selector["capability"] in selected}
         initial = draft
@@ -772,7 +721,7 @@ def catalog_completion(llm, payload, output_tokens):
         for attempt in range(3):
             try:
                 draft_limit = min(1200, 256 + len(review.clauses) * 70 + len(selected) * 60)
-                program = ask(messages, draft_limit, repeat_penalty=1.08, **decoding)
+                program = inference.text(messages, draft_limit, repeat_penalty=1.08, **decoding)
                 draft.terms.clear()
                 optional, layout = {}, {}
                 try:
@@ -791,10 +740,9 @@ def catalog_completion(llm, payload, output_tokens):
                     proposal = draft.read(program, optional_literals=optional, capture_layout=layout)
                 if not proposal.get("normalizedIntent"):
                     if not selected:
-                        return proposal, usage, request_id
+                        return inference.finish(proposal)
                     schema, audit = terminal_review(draft, proposal)
-                    audit_grammar = compile_grammar(schema)
-                    decision = json.loads(ask(audit, 36, phase="clarification review", grammar=audit_grammar))
+                    decision = structured(audit, schema, 36, "clarification review")
                     if decision == {"decision": "plan with supplied data"}:
                         raise ValueError("The request supplies the essential information. Omit unnecessary optional fields.")
                     if decision == {"decision": "essential information missing"}:
@@ -805,7 +753,7 @@ def catalog_completion(llm, payload, output_tokens):
                             raise ValueError("Describe the unsupported operation as a limitation.")
                     else:
                         raise ValueError("Invalid source decision about the missing information.")
-                    return proposal, usage, request_id
+                    return inference.finish(proposal)
                 selection.check(proposal["normalizedIntent"], selected, final=False)
                 scoped = None
                 if len(review.clauses) > 1 and needs_source_binding(layout["plan"], layout["fields"], optional):
@@ -814,9 +762,9 @@ def catalog_completion(llm, payload, output_tokens):
                     proposal = scoped
                 elif optional:
                     fields = LiteralReview(optional, dialogue.arguments)
-                    grammar = compile_grammar(fields.schema())
-                    replies = ask(fields.messages(dialogue, proposal["normalizedIntent"]), 32 + 22 * len(optional), phase="optional input review", grammar=grammar)
-                    bindings = fields.decide(json.loads(replies))
+                    replies = structured(fields.messages(dialogue, proposal["normalizedIntent"]), fields.schema(),
+                                         32 + 22 * len(optional), "optional input review")
+                    bindings = fields.decide(replies)
                     if bindings:
                         proposal = draft.read(program, reviewed_literals=bindings)
                 review_result_descriptions(layout, proposal, review.clauses, structured)
@@ -835,17 +783,14 @@ def catalog_completion(llm, payload, output_tokens):
                     selection.pin_program(aligned_program(proposal["normalizedIntent"], aligned), selected)
                 return checked(proposal, selected)
             except UnresolvedRecordIdentity as error:
-                return dialogue.clarification([error.question]), usage, request_id
+                return inference.finish(dialogue.clarification([error.question]))
             except ValueError as error:
                 if attempt == 2:
                     raise
                 if not selected:
                     raise ValueError("No supported operation was identified in the request.") from error
                 if not description:
-                    try:
-                        description = ask(interpretation_messages(draft), 360, phase="operation interpretation")
-                    except IncompleteCompletion:
-                        description = "Use the original request and the installed signatures."
+                    description = inference.interpretation(interpretation_messages(draft), needs_scope=scope is None)
                     if scope is None:
                         scope = read_scope()
                     roles = interpreted_roles(draft, description)
@@ -860,5 +805,5 @@ def catalog_completion(llm, payload, output_tokens):
                 messages[-1] = {**messages[-1], "content": messages[-1]["content"] +
                     "\nIndependent interpretation (check it against the original request):\n" + description +
                     "\nReturn the complete corrected workflow. The previous draft was rejected: " + str(error)}
-    except (ValueError, KeyError) as error:
-        return {"kind": "cannot-plan", "reason": str(error)}, usage, request_id
+    except (ValueError, KeyError, InferenceLimit) as error:
+        return inference.finish({"kind": "cannot-plan", "reason": str(error)})

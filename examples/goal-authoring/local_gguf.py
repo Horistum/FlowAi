@@ -5,6 +5,7 @@
 
 """Configure or run a data-only local model for the installed Horistum authoring host."""
 import argparse
+from email.utils import parsedate_to_datetime
 import hashlib
 from http.client import HTTPException
 from importlib.metadata import version
@@ -16,7 +17,9 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import time
 from typing import NamedTuple
+from urllib.error import HTTPError
 from urllib.request import urlopen
 
 
@@ -63,6 +66,33 @@ def model_identity(path):
     return "sha256-shards:" + digest.hexdigest()
 
 
+def _open_weights(url):
+    """Retry a rate-limited handshake once, before reading any response body."""
+    try:
+        return urlopen(url, timeout=60)
+    except HTTPError as error:
+        error.close()
+        if error.code not in (429, 503):
+            raise
+        delay = (error.headers or {}).get("Retry-After", "15").strip()
+        if delay.isascii() and delay.isdecimal():
+            if len(delay) > 3:
+                raise
+            seconds = int(delay)
+        else:
+            try:
+                when = parsedate_to_datetime(delay)
+                if when.tzinfo is None:
+                    raise ValueError("Missing timezone")
+                seconds = when.timestamp() - time.time()
+            except (TypeError, ValueError, OverflowError, OSError):
+                raise error from None
+        if seconds > 60:
+            raise
+        time.sleep(max(1, seconds))
+    return urlopen(url, timeout=60)
+
+
 def download_example(example):
     cache = Path(os.environ.get("XDG_CACHE_HOME", ""))
     directory = (cache if cache.is_absolute() else Path.home() / ".cache") / "horistum/models"
@@ -77,7 +107,7 @@ def download_example(example):
     with tempfile.TemporaryDirectory(dir=directory) as staging:
         temporary = Path(staging) / example.filename
         digest = hashlib.sha256()
-        with urlopen(example.url, timeout=60) as response, temporary.open("wb") as output:
+        with _open_weights(example.url) as response, temporary.open("wb") as output:
             size = 0
             for block in iter(lambda: response.read(1024 * 1024), b""):
                 size += len(block)

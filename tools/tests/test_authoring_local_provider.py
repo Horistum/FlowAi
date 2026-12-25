@@ -14,6 +14,7 @@ import sys
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 
 SCRIPT = Path(__file__).resolve().parents[2] / "examples/goal-authoring/local_gguf.py"
@@ -50,6 +51,38 @@ class LocalProviderSetupTests(unittest.TestCase):
                 PROVIDER.download_example(example)
             self.assertEqual(b"x" * len(expected), path.read_bytes())
             self.assertEqual([path], list(directory.iterdir()))
+
+    def test_transient_weight_throttling_waits_once_then_verifies_the_same_model(self):
+        raw = b"small verified model"
+        model = PROVIDER.ExampleModel("part.gguf", "https://example.invalid/part", len(raw),
+                                     hashlib.sha256(raw).hexdigest())
+        for status, header, wait in ((429, "21", 21), (503, "Thu, 01 Jan 1970 00:01:07 GMT", 17), (429, None, 15)):
+            headers = {"Retry-After": header} if header else {}
+            error = HTTPError(model.url, status, "busy", headers, io.BytesIO())
+            with self.subTest(header=header), tempfile.TemporaryDirectory() as cache, \
+                    patch.dict(os.environ, XDG_CACHE_HOME=cache), patch.object(PROVIDER.time, "time", return_value=50), \
+                    patch.object(PROVIDER.time, "sleep") as pause, \
+                    patch.object(PROVIDER, "urlopen", side_effect=[error, io.BytesIO(raw)]) as download:
+                self.assertEqual(raw, PROVIDER.download_example(model).read_bytes())
+                pause.assert_called_once_with(wait)
+                self.assertEqual(2, download.call_count)
+                self.assertEqual(download.call_args_list[0], download.call_args_list[1])
+
+    def test_weight_download_cannot_loop_ignore_retry_after_or_skip_integrity(self):
+        model = PROVIDER.ExampleModel("part.gguf", "https://example.invalid/part", 3, "0" * 64)
+        for status, delay, retry, failure in ((403, "1", False, HTTPError), (429, "61", False, HTTPError),
+                                              (429, "unreadable", False, HTTPError), (429, "2", True, HTTPError),
+                                              (503, "2", True, ValueError)):
+            error = HTTPError(model.url, status, "busy", {"Retry-After": delay}, io.BytesIO())
+            second = error if failure is HTTPError else io.BytesIO(b"bad")
+            with self.subTest(status=status, delay=delay), tempfile.TemporaryDirectory() as cache, \
+                    patch.dict(os.environ, XDG_CACHE_HOME=cache), patch.object(PROVIDER.time, "sleep") as pause, \
+                    patch.object(PROVIDER, "urlopen", side_effect=[error, second]) as download:
+                with self.assertRaises(failure):
+                    PROVIDER.download_example(model)
+                self.assertEqual(1 + int(retry), download.call_count)
+                self.assertEqual(int(retry), pause.call_count)
+                self.assertFalse(list((Path(cache) / "horistum/models").iterdir()))
 
     def test_truncated_dialogue_is_reported_before_attempting_to_parse_partial_json(self):
         choice = {"finish_reason": "length", "message": {"content": '{"steps":['}}

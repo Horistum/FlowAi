@@ -12,6 +12,7 @@ from dataclasses import dataclass, replace
 from types import MappingProxyType
 
 from anchored_arguments import bind_anchored_arguments
+from record_integrity import occurrences
 from staged_profile import OperationFields
 from source_actions import requested_actions
 from source_identity import literal_identity, source_bindings
@@ -243,7 +244,7 @@ def check_program(program, workflows, rows, dialogue, *, systems=()):
     row order for portable steps too, without relying on generated operation IDs.
     """
     if not program:
-        return frozenset()
+        return source_bindings(dialogue, ())
     if rows is None:
         rows = (None,)  # A non-iterated source outline is executed once.
     allocated = iter(systems)
@@ -300,4 +301,5 @@ def check_program(program, workflows, rows, dialogue, *, systems=()):
         check_group(program, body[offset:offset + len(program)], row)
     if next(allocated, None) is not None:
         raise ValueError("Unclaimed system in a source program.")
-    return source_bindings(dialogue, aligned)
+    paths = {call.node["id"]: call.path[:-1] for call in occurrences({"workflows": workflows})} if aligned else {}
+    return source_bindings(dialogue, aligned, paths=paths)

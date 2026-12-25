@@ -10,6 +10,7 @@ import re
 
 from operations_profile import GroundedArguments, record
 from source_control_review import walk
+from source_identity import literal_identity
 from staged_profile import SlotArguments
 
 
@@ -107,29 +108,30 @@ def review_result_descriptions(layout, proposal, clauses, ask):
         raise ValueError("Result review requires the original operation occurrences.")
     plan = copy(original)
     plan.slots = {key: replace(slot, evidence="") for key, slot in original.slots.items()}
+    descriptions = {}
     for sentence in sentences:
         words = GroundedArguments({"request": {"userText": sentence, "context": {}}, "userAnswers": []})
         identifiers = named_values(words)
         if len(identifiers) != 1 or words.quoted:
             continue
         identifier, = identifiers
-        consumers, descriptions = [], []
+        consumers = {}
         for key, slot in plan.slots.items():
             entry = dialogue.capabilities[slot.choice.selector["capability"]]
             primary = set(slot.choice.required) | set(entry.get("authoringAliases", {}))
             params = nodes[key]["params"]
             if not any(params.get(role) == identifier for role in primary):
                 continue
-            consumers.append(key)
-            descriptions.extend(value for field, value in params.items()
-                                if field not in primary and isinstance(value, str) and " " in value
-                                and value in sentence and RESULT_MENTION.search(value))
-        if len(consumers) < 2 or not descriptions:
+            consumers[key] = {field for field, value in params.items()
+                              if field not in primary and isinstance(value, str) and " " in value
+                              and words.contains_phrase(value) and RESULT_MENTION.search(value)}
+        if len(consumers) < 2 or not any(consumers.values()):
             continue
         for key in consumers:
             if plan.slots[key].evidence:
                 raise ValueError("Ambiguous instruction for a returned value.")
             plan.slots[key].evidence = sentence
+            descriptions[key] = consumers[key]
     expected = {key for key, slot in plan.slots.items() if slot.evidence}
     if not expected:
         return
@@ -139,6 +141,27 @@ def review_result_descriptions(layout, proposal, clauses, ask):
     rebuilt = plan.reply(layout["fields"] | reviewed)["normalizedIntent"]
     checked = {node["id"]: node for flow in rebuilt["workflows"]
                for node in walk(flow["body"]) if node["kind"] == "operation" and node["id"] in reviewed}
+    # A result decision can replace copied prose. It cannot revoke an
+    # independent input, redirect a real edge or revive a stale sketch value.
+    # Check every replacement before changing even one consumer.
+    for key, replacement in checked.items():
+        previous = nodes[key]
+        sentence = plan.slots[key].evidence
+        identifier, = (value["quote"] for value in reviewed[key].values() if "quote" in value)
+        params = replacement["params"]
+        for field, value in previous["params"].items():
+            if field in descriptions[key]:
+                continue
+            if field in params:
+                if literal_identity(params[field]) != literal_identity(value):
+                    raise ValueError("A result review cannot replace an independently bound input.")
+                continue
+            if (value == identifier and sentence.count(identifier) == 1
+                    and not re.search(r"(?<!\w)" + re.escape(field) + r"(?!\w)", sentence, re.I)):
+                continue  # An unrequested duplicate of the object is not another input.
+            params[field] = value
+        if "requires" in previous:
+            replacement["requires"] = list(dict.fromkeys([*previous["requires"], *replacement.get("requires", ())]))
     for key in reviewed:
         nodes[key].update(checked[key])
 
