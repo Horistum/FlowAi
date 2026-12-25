@@ -3,14 +3,16 @@
 # SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
 
 """Rebind competing portable operands to the source occurrence while preserving the checked control graph."""
+from collections import Counter
 from copy import copy
 from dataclasses import replace
 import json
 import re
 
+from input_evidence import recover_required_inputs
 from operations_profile import GroundedArguments, record
 from source_control_review import walk
-from source_identity import literal_identity
+from source_identity import field_options, literal_identity
 from staged_profile import SlotArguments
 
 
@@ -193,7 +195,8 @@ def needs_source_binding(plan, fields, optional):
 
 def result_inputs(plan, key, ask):
     slot = plan.slots[key]
-    options = {ref: [field for field in slot.choice.fields if ref in plan.sources(slot, field)] for ref in slot.sources}
+    names, hint = field_options(slot.choice.fields, "unused")
+    options = {ref: [code for code, field in names.items() if ref in plan.sources(slot, field)] for ref in slot.sources}
     options = {ref: fields for ref, fields in options.items() if fields}
     if not options:
         raise ValueError(f"{key} requests a result but has no compatible visible producer.")
@@ -204,17 +207,17 @@ def result_inputs(plan, key, ask):
               "or unused. Distinguish the object being operated on from an expected state or condition. "
               "A step that merely precedes another does not supply data. "
               "Read the original source instruction. Output names and producing operations: " + json.dumps(producers)
-              + "\nReceiving operation: " + slot.choice.row())
+              + "\nReceiving operation: " + slot.choice.row() + hint)
     answers = ask(plan.dialogue.conversation(prompt, goal=slot.evidence), schema, 32 + 12 * len(options), "producer input binding")
     if not isinstance(answers, dict) or answers.keys() != options.keys():
         raise ValueError("Incomplete source decisions about available results.")
     bindings = {}
-    for ref, field in answers.items():
-        if field == "unused":
+    for ref, code in answers.items():
+        if code == "unused":
             continue
-        if field not in options[ref] or field in bindings:
+        if code not in options[ref] or names[code] in bindings:
             raise ValueError("Conflicting input bindings for a requested result.")
-        bindings[field] = {"from": ref}
+        bindings[names[code]] = {"from": ref}
     return bindings
 
 
@@ -271,6 +274,44 @@ def align_clause_ids(dialogue, names, clauses, known, ask):
     if "unresolved" in anchors.values():
         raise ValueError("An operation in the workflow lacks a source instruction.")
     return known | anchors
+
+
+def complete_missing_arguments(plan, key, packet, ask):
+    """Recheck explicit missing markers after resolving all producer roles.
+
+    An omitted key or malformed value is not a request to repair the packet.
+    No earlier source decision can be revoked or expanded with another edge.
+    """
+    slot = plan.slots[key]
+    choice = slot.choice
+    dialogue = plan.dialogue
+    if (not choice.required or not slot.evidence or dialogue.arguments.context or dialogue.inputs["userAnswers"]
+            or dialogue.capabilities[choice.selector["capability"]].get("loweringStrategy") == "approval-gate"
+            or not isinstance(packet, dict) or packet.keys() != {key} or not isinstance(packet[key], dict)):
+        return packet
+    fields = packet[key]
+    if not set(choice.required) <= fields.keys() <= choice.fields.keys():
+        return packet
+    missing = {name for name, value in fields.items()
+               if isinstance(value, dict) and value.keys() == {"missing"} and value["missing"] is True}
+    if not missing or not missing <= set(choice.required):
+        return packet
+    local = GroundedArguments({"request": {"userText": slot.evidence, "context": {}}, "userAnswers": []})
+    assigned = {}
+    for name, value in fields.items():
+        if name in missing or (value is None and name not in choice.required):
+            continue
+        if isinstance(value, str):
+            value = {"quote": value}
+        if isinstance(value, dict) and value.keys() == {"quote"}:
+            dialogue.argument_value(choice, name, value)
+        elif not (isinstance(value, dict) and value.keys() == {"from"} and value["from"] in plan.sources(slot, name)):
+            return packet
+        assigned[name] = value
+    # Producer review already settled every eligible result. A second offer
+    # here could resurrect an output explicitly declined by that review.
+    additions = recover_required_inputs(plan, slot, assigned, local, {}, ask)
+    return {key: fields | additions} if additions else packet
 
 
 def bind_source_slots(draft, layout, clauses, ask, *, known_clauses=None):
@@ -333,6 +374,7 @@ def bind_source_slots(draft, layout, clauses, ask, *, known_clauses=None):
                 slot.sources = {}
                 literal_evidence[key] = identifiers
     binder = SlotArguments(plan)
+    sharing = Counter(slot.evidence for slot in plan.slots.values())
     while binder.key is not None:
         key = binder.key
         slot = plan.slots[key]
@@ -355,6 +397,8 @@ def bind_source_slots(draft, layout, clauses, ask, *, known_clauses=None):
                 slot.sources = sources
         if key in result_roles:
             packet = apply_results(slot, key, packet, result_roles[key], dialogue=plan.dialogue, ask=ask)
+        if sharing[slot.evidence] == 1 and key not in result_only:
+            packet = complete_missing_arguments(plan, key, packet, ask)
         response = binder.accept(packet)
         if key in literal_evidence and key in binder.fields:
             named = {v if isinstance(v, str) else v.get("quote") for v in binder.fields[key].values()

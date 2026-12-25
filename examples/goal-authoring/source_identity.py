@@ -5,11 +5,28 @@
 """Keep source arguments attached to their own occurrences across repairs."""
 from collections import Counter
 from dataclasses import dataclass, field
+from itertools import count
 import json
 import re
 
+from catalog_diagnostics import Decision, record_decision
 from operations_profile import GroundedArguments, clause_literal_schema, record
 from staged_profile import OperationFields
+
+
+def field_ids(fields):
+    """Keep installed names distinct even when a catalog already uses generated IDs."""
+    names = set(fields)
+    available = (f"i{index}" for index in count(1) if f"i{index}" not in names)
+    return {next(available): name for name in fields}
+
+
+def field_options(fields, *markers):
+    """Only alias an existing vocabulary if one of its fields is a decision word."""
+    if set(markers).isdisjoint(fields):
+        return {name: name for name in fields}, ""
+    names = field_ids(fields)
+    return names, "\nFor this decision select field IDs from this mapping: " + json.dumps(names)
 
 
 def object_roles(dialogue, name):
@@ -246,6 +263,7 @@ class BindingReview:
         # generated node ID. Revisiting an earlier rejection is not a correction.
         current = snapshot.assignments
         if not self.pinned <= current:
+            record_decision(Decision.INPUT_CONFLICT)
             raise ValueError("A repair cannot discard or replace a source-bound input or result.")
         slots = {binding.slot: binding for binding in current}
         pending = set()
@@ -258,6 +276,7 @@ class BindingReview:
             if disputed <= current:
                 owner = dispute.possible_omission(current)
                 if owner is None or dialogue is None or ask is None:
+                    record_decision(Decision.INPUT_CONFLICT)
                     raise ValueError("Correct the disputed source inputs before resubmitting the workflow.")
                 pending.add(owner)
             for binding in disputed - current:
@@ -265,11 +284,15 @@ class BindingReview:
                 if replacement is None and dispute.verdict == "extra operation or argument":
                     continue
                 if replacement is None or not replacement.local:
+                    record_decision(Decision.INPUT_UNSUPPORTED)
                     raise ValueError("A corrected input needs its own source clause or a visible result.")
         # Complete every structural check before spending another model turn.
         for position, owner in enumerate(snapshot.occurrences):
             if owner in pending and not snapshot.confirms_inputs(position, dialogue, ask):
+                record_decision(Decision.INPUT_CONFLICT)
                 raise ValueError("The disputed source inputs require a complete matching source reading.")
+        if pending:
+            record_decision(Decision.INPUT_RECOVERED)
         self.added = current - self.pinned
         self.pinned = current
 
@@ -328,7 +351,7 @@ def source_bindings(dialogue, aligned, *, paths=None):
                 bindings.add(InputBinding(*key, ResultOrigin(identities[position], output)))
                 continue
             literal = literal_identity(value)
-            local = source.contains_phrase(value if isinstance(value, str) else literal)
+            local = source.independent_literal(value if isinstance(value, str) else literal)
             if (not local and field in roles and counts[call.label] > 1 and isinstance(value, str)
                     and value not in dialogue.arguments.context.values() and not dialogue.inputs["userAnswers"]
                     and any(sibling.label == call.label and value in sources[sibling.evidence].atoms

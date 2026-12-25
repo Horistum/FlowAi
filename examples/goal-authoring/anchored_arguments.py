@@ -8,10 +8,11 @@ from dataclasses import replace
 import json
 import re
 
+from input_evidence import recover_required_inputs, unassigned_terms
 from operations_profile import GroundedArguments, clause_literal_schema, record
 from source_slots import shared_result_inputs
 from source_result_roles import review_literal_roles, review_result_roles
-from source_identity import argument_signature, direct_operand, identifiers, review_object
+from source_identity import argument_signature, direct_operand, field_options, review_object
 
 
 def operand_instructions(plan, ask):
@@ -54,18 +55,8 @@ def operand_instructions(plan, ask):
     return scoped
 
 
-def unassigned_terms(local, args):
-    """Keep quoted compounds intact and distinct identifiers independent."""
-    occupied = {value.get("quote", value.get("sourceTerm")) for value in args.values()} - {None}
-    for phrase in occupied - local.quoted:
-        if len(phrase.split()) > 1:
-            parts = GroundedArguments({"request": {"userText": phrase, "context": {}}, "userAnswers": []})
-            occupied.update(parts.atoms - {phrase})
-    return sorted(word for word in identifiers(local) - occupied if len(word) <= 2048 and local.independent_literal(word))
-
-
 def recover_empty_inputs(draft, slot, local, localizable, ask):
-    """Reverse the extraction question when a model discarded every field of a named operation."""
+    """Keep the per-name review for optional inputs and existing dialogue turns."""
     choice = slot.choice
     capability = choice.selector["capability"]
     entry = draft.dialogue.capabilities[capability]
@@ -73,90 +64,28 @@ def recover_empty_inputs(draft, slot, local, localizable, ask):
         return {}
     operation = ("notification" if entry.get("category") == "communication" else
                  "verification" if "criteria" in localizable else "operation")
-    terms = [word for word in unassigned_terms(local, {}) if word in slot.evidence]
+    if draft.dialogue.inputs["userAnswers"]:
+        # A previous answer may contain a prefix of a different current name.
+        local = GroundedArguments({"request": {"userText": slot.evidence, "context": {}}, "userAnswers": []})
+    terms = unassigned_terms(local, {})
     if not 1 <= len(terms) <= 8:
         return {}
     args = {}
-    options = [*choice.fields, "unused"]
+    names, hint = field_options(choice.fields, "unused")
+    options = [*names, "unused"]
     for term in terms:
         question = (f"Sentence: {slot.evidence}\nTerm: {term}\n"
-                    f"Which {operation} field does this term supply?")
+                    f"Which {operation} field does this term supply?" + hint)
         answer = ask(draft.dialogue.conversation("Identify the argument supplied by the specified term.", goal=question),
                      record({"field": {"enum": options}}), 32, "named input role")
         if not isinstance(answer, dict) or answer.keys() != {"field"} or answer["field"] not in options:
             raise ValueError("Invalid source role for a named input.")
-        field = answer["field"]
-        if field != "unused":
+        if answer["field"] != "unused":
+            field = names[answer["field"]]
             if field in args:
                 raise ValueError(f"Distinct operands compete for {capability}.{field}.")
             args[field] = {"quote": term}
     return args
-
-
-def recover_required_inputs(plan, slot, args, local, outputs, ask):
-    """Review an incomplete multi-input signature once, preserving existing assignments."""
-    choice = slot.choice
-    if any("quote" in value and not local.independent_literal(value["quote"]) for value in args.values()):
-        raise ValueError("A quoted operand cannot supply another input from only part of its wording.")
-    required = set(choice.required) - args.keys()
-    if not required:
-        return {}
-    # Keep names out of the decision vocabulary. An installed field can itself
-    # be called "unused". Each candidate can supply at most one missing field.
-    dialogue = plan.dialogue
-    inputs = {f"i{i}": name for i, name in enumerate(choice.fields, 1) if name not in args}
-    candidates = {}
-    values = {}
-
-    def offer(value, eligible, **details):
-        if eligible and value not in args.values():
-            key = f"v{len(values) + 1}"
-            values[key] = value
-            candidates[key] = {**value, **details, "eligible": eligible}
-
-    for term in unassigned_terms(local, args):
-        literal = {"quote": term}
-        eligible = []
-        for key, name in inputs.items():
-            try:
-                dialogue.argument_value(choice, name, literal)
-            except ValueError:
-                continue
-            eligible.append(key)
-        offer(literal, eligible)
-    sources = {key: set(plan.sources(slot, name)) for key, name in inputs.items() if name in required}
-    for ref, details in outputs.items():
-        offer({"from": ref}, [key for key in sources if ref in sources[key]], **details)
-    # Keep recovery bounded like empty-input review. Larger or incomplete
-    # inventories fall back to ordinary drafting without an inference call.
-    if (not len(required) <= len(candidates) <= 8
-            or not required <= {inputs[key] for row in candidates.values() for key in row["eligible"]}):
-        return {}
-    focus = {"instruction": slot.evidence, "operation": choice.selector, "alreadyAssigned": args,
-             "definition": dialogue.capabilities[choice.selector["capability"]]["description"],
-             "inputs": {key: {"name": name, "type": choice.fields[name], "required": name in required}
-                        for key, name in inputs.items()},
-             "candidates": candidates}
-    prompt = ("Which missing input does each candidate supply in this instruction? Return each candidate ID "
-              "mapped to its eligible input ID only if the instruction explicitly supplies that literal or "
-              "requests that producer's data. Ordering and references to prior work alone do not consume data. "
-              "Use unused for exclusions, timing, background and unrelated values. Use unclear for ambiguous "
-              "roles or competing alternatives. Do not assign by elimination or reuse already assigned values.")
-    schema = record({key: {"enum": [*row["eligible"], "unused", "unclear"]} for key, row in candidates.items()})
-    reply = ask(dialogue.conversation(prompt, goal=json.dumps(focus, ensure_ascii=False)),
-                schema, 32 + 12 * len(candidates), "omitted input evidence")
-    if not isinstance(reply, dict) or reply.keys() != candidates.keys():
-        raise ValueError("Incomplete source decisions about omitted inputs.")
-    additions = {}
-    for key, role in reply.items():
-        if role == "unused":
-            continue
-        if not isinstance(role, str) or role not in candidates[key]["eligible"] or inputs[role] in additions:
-            raise ValueError("An omitted input has no unambiguous source.")
-        additions[inputs[role]] = values[key]
-    if not required <= additions.keys():
-        raise ValueError("An omitted input has no source-supported assignment.")
-    return additions
 
 
 def recover_condition(draft, slot, args, local, ask):
@@ -312,10 +241,12 @@ def bind_anchored_arguments(draft, plan, ask):
             direct = direct_operand(draft, capability, slot.evidence) if not choice.selector.get("uses") else None
             if direct and set(choice.required) == {direct[0]}:
                 args[direct[0]] = {"quote": direct[1]}
-        if (len(choice.required) > 1 and separate and not context and not inputs["userAnswers"]
+        if (choice.required and separate and not context and not inputs["userAnswers"]
                 and draft.dialogue.capabilities[capability].get("loweringStrategy") != "approval-gate"):
             args.update(recover_required_inputs(plan, slot, args, local, outputs, ask))
-        elif not args and len(choice.required) <= 1 and (separate or not choice.required):
+            if not set(choice.required) <= args.keys():
+                raise ValueError("The source instruction does not supply a required operation input.")
+        elif not args and (not choice.required or separate and len(choice.required) == 1):
             args = recover_empty_inputs(draft, slot, local, localizable, ask)
         if (args or draft.source_retries) and separate:
             review_object(draft.dialogue, choice, slot.evidence, local, args, ask)
@@ -417,14 +348,16 @@ def bind_described_results(draft, plan, slot, arguments, source, ask, *, slot_ke
                  ' — ' + entry.get('description', '') + '\nAlready assigned: ' + json.dumps(others, ensure_ascii=False) +
                  '\nVisible results: ' + json.dumps(producers, ensure_ascii=False) +
                  '\nPhrase: ' + value + '\nFields: ' + ', '.join(slot.choice.fields))
-        answer = ask(draft.dialogue.conversation(prompt, goal=focus),
-                     record({'field': {'enum': [*slot.choice.fields, 'absent']}}), 32, 'source input role')
+        names, hint = field_options(slot.choice.fields, "absent")
+        answer = ask(draft.dialogue.conversation(prompt + hint, goal=focus),
+                     record({'field': {'enum': [*names, 'absent']}}), 32, 'source input role')
         if (not isinstance(answer, dict) or answer.keys() != {'field'} or
-                not isinstance(answer['field'], str) or answer['field'] not in [*slot.choice.fields, 'absent']):
+                not isinstance(answer['field'], str) or answer['field'] not in [*names, 'absent']):
             raise ValueError('Invalid source role for a described input.')
-        if answer['field'] == field:
+        target = names.get(answer['field'])
+        if target == field:
             accepted[field] = (value, outputs)
-        elif field in slot.choice.required or answer['field'] not in ['absent', *others]:
+        elif field in slot.choice.required or (target is not None and target not in others):
             raise ValueError('A source input has no unambiguous binding.')
     changes = {}
     if accepted:

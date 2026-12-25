@@ -42,12 +42,12 @@ class CatalogRecoveryTests(TestCase):
             response = compile_operations(draft, [Call("SAMPLE", text)], ask=ask)
             return response["normalizedIntent"]["workflows"][0]["body"][0]["params"]
 
-        self.assertEqual({"resource": "rack-22"}, bind("Sample the active rack-22.", {"field": "resource"}))
-        self.assertEqual({"resource": "Q27"}, bind("Sample the active Q27.", {"field": "resource"}))
+        self.assertEqual({"resource": "rack-22"}, bind("Sample the active rack-22.", {"v1": "i1"}))
+        self.assertEqual({"resource": "Q27"}, bind("Sample the active Q27.", {"v1": "i1"}))
         for text, answers in (("Sample an instrument.", []),
-                              ("Sample a device except rack-22.", [{"field": "unused"}]),
-                              ("Sample rack-22 or rack-31.", [{"field": "resource"}] * 2),
-                              ("Sample the active rack-22.", [{"field": "unknown"}])):
+                              ("Sample a device except rack-22.", [{"v1": "unused"}]),
+                              ("Sample rack-22 or rack-31.", [{"v1": "i1", "v2": "i1"}]),
+                              ("Sample the active rack-22.", [{"v1": "unknown"}])):
             with self.subTest(text=text), self.assertRaises(ValueError):
                 bind(text, *answers)
 
@@ -57,7 +57,7 @@ class CatalogRecoveryTests(TestCase):
         data["input"]["request"]["userText"] = "Sample node-blue. " + text
         draft = catalog_draft(StagedDialogue(data))
         ask = Mock(side_effect=[{"resource": "node-blue"}, {"destination": None, "content": {"from": "s1"}},
-                                {"role": "object"}])
+                                {"v1": "i1"}])
         result = compile_operations(draft, [Call("SAMPLE", "Sample node-blue."), Call("DELIVER", text)], ask=ask)
         producer, consumer = result["normalizedIntent"]["workflows"][0]["body"]
         self.assertEqual({"destination": "parcel-83", "content": "ref:" + producer["id"]}, consumer["params"])
