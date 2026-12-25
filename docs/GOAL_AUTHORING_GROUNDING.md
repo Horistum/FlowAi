@@ -166,6 +166,12 @@ same decision with a fresh grammar and at most twice its earlier allowance.
 No partial text enters the retry. A short context cutoff or another length
 stop ends that decision. The optional interpretation leaves the minimum
 decoding allowance for the next draft, review and any pending scope selection.
+The three workflow drafts share that same dispatch budget. If an earlier
+draft hit its own cap, the last attempt can use up to twice its usual allowance.
+Only surplus beyond the normal source review allowance can fund the increase.
+A later context cutoff cancels the increase. An interpretation cutoff or a
+semantic failure alone cannot activate it. Every completed draft still needs
+all applicable operand, control and source checks.
 A test observer can record phase names, allowances and counts in memory. It
 does not change the provider response or expose prompts and completions.
 
@@ -202,6 +208,14 @@ support up to eight policies per outline. Unsupported shapes go through the chec
 clarification. An ambiguous context table cannot establish membership. Enumerated opaque identifiers
 provide an extra omission check for a single column. Free prose can still be misunderstood by both the
 extractor and the reviewer. Structural agreement alone cannot establish natural-language accuracy.
+
+When repeated calls may represent copies of the same retry, the source must
+first confirm a single declaration. Explicit order constraints eliminate
+infeasible placements before the provider checks for a unique result. A retry
+bound attached to a direct command cannot migrate to a different source
+occurrence. Quoted data cannot declare a retry policy. Each candidate retry
+region needs a matching active policy when explicit policies are present.
+An established record layout can repeat its verified policy for each row.
 
 ## Development tests and live evaluation
 
@@ -289,9 +303,9 @@ not upload the request, private checks, provider response or session. Batch repr
 is a procedural separation from development. Anyone with the generator and run ID could
 regenerate the batch. Keep those inputs out of provider development and public discussion.
 
-To include earlier evidence, add up to eight unique pins on separate lines in the PR body
+To include earlier evidence, add up to nine unique pins on separate lines in the PR body
 before triggering the workflow. At most six can be archives. This leaves room to replay
-two full reproducible batches alongside all six original archives. Use decimal IDs and
+three full reproducible batches alongside all six original archives. Use decimal IDs and
 64 lowercase hexadecimal digits.
 
 - `Replay-Batch: <run ID> sha256:<portfolio digest>` checks the entire regenerated batch.

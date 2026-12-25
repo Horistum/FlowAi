@@ -20,7 +20,11 @@ invariants:
   - Verify complete and partial assignments against the same typed field and visible output signature.
   - Account for truncated decisions without passing partial text to repairs or changing host limits.
   - Reconstruct both successful and failed assessments from retained evidence before scoring.
+  - Apply source order before deciding whether a retry placement is ambiguous. Preserve the owner and bounds of every active policy.
+  - Allow a longer final draft only after a drafting cutoff and only from surplus beyond the normal source review allowance.
 verification:
+  - Generate retry placements with explicit and missing order, wrong owners, extra regions and displaced policies.
+  - Exercise long operands across the draft cap, short context cutoffs and exhausted review budgets.
   - Enumerate all omission masks on generated signatures in four languages, including controls and conflicting candidates.
   - Interrupt each structured decision independently and test immutable repair history, scoring and simulation evidence.
   - Reproduce disputed literals, non-object fields, protected order and inconsistent ledgers using new synthetic inputs.

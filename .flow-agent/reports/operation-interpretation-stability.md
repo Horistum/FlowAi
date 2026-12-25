@@ -9,6 +9,54 @@ The candidate keeps precedence and handler constraints in the external provider.
 The public Intent, compiler, adapter and authorization contracts are unchanged.
 AI-A3, AR-06, AR-07, F-16 and F-20 remain open. EF-09 stays paused.
 
+## Review after 0d7e1665
+
+[Matched measurement](https://github.com/Horistum/FlowAi/actions/runs/51807523106)
+found no gain or regression against main on the 19 measured pairs. Both
+providers passed the same 15 trials. All 15 assessed plans passed on each
+side. Five historical archives were unavailable before inference. Neither
+the four misses nor the unavailable inputs count as passes.
+
+| Cohort | Main | 0d7e1665 | Signal on both providers |
+| --- | ---: | ---: | --- |
+| [Fresh](https://github.com/Horistum/FlowAi/actions/runs/51807523106/job/160164754651) | 5/6 | 5/6 | Unclassified refusal |
+| [Repeat 50899283151](https://github.com/Horistum/FlowAi/actions/runs/51807523106/job/160165132698) | 5/6 | 5/6 | Retry placement ambiguity |
+| [Repeat 50991435166](https://github.com/Horistum/FlowAi/actions/runs/51807523106/job/160165211762) | 5/6 | 5/6 | Workflow drafting phase limit |
+| [Historical selection](https://github.com/Horistum/FlowAi/actions/runs/51807523106/job/160164874451) | 0/1 | 0/1 | Unclassified refusal |
+
+In each complete batch two groups passed both formulations and one group
+was mixed. One draft hit a phase limit after the dispatch had spent 1,517
+output tokens of 4,096. None of the four misses reached the full dispatch
+limit. The provider stopped before assessment in every miss. The aggregates
+cannot establish why the model chose those responses.
+
+Two independent, synthetic experiments identified concrete implementation
+defects in the affected stages. Neither uses the private inputs or answers.
+
+- A controlled character-level decoder (seed 301758) supplied generated
+  operation names and long identifiers in four languages. The earlier
+  provider repeated the same drafting cap three times. With a surplus
+  beyond the review allowance, the last draft recovered 32 of 32 longer
+  programs, up from zero. Both revisions accepted all 32 short controls
+  on the first attempt and rejected all 32 oversized programs. The
+  [tests](../../tools/tests/test_catalog_inference.py) also cover context
+  cutoffs, short budgets and mandatory source review.
+- The retry placement probe (seed 8821733) generated 72 catalog pairs in
+  three languages. The earlier provider rejected all 144 uniquely ordered
+  placements as ambiguous and allowed 216 malformed assignments. Applying
+  source precedence before counting feasible alternatives recovered all
+  144 placements. Checking scope ownership and policy coverage rejected all
+  216 malformed assignments. Both revisions accepted all 72 valid controls
+  and rejected all 72 genuinely ambiguous placements. The [regression
+  suite](../../tools/tests/test_retry_placement_evidence.py) also checks
+  quoted quantities, grouped work, record counts and retained producers.
+
+These are controlled results. The three complete batches remain pinned for
+the next comparison alongside all original archives. The paired evaluator
+classifies known provider diagnostics separately from the acceptance decision.
+Unknown messages remain unclassified. Neither an unavailable archive nor an
+improved synthetic result can clear an independent miss.
+
 ## Review after 61a1db05
 
 [Live measurement on 61a1db05](https://github.com/Horistum/FlowAi/actions/runs/50991435166)
