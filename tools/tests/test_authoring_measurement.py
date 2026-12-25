@@ -17,6 +17,8 @@ import yaml
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 from compare_authoring_providers import variant_robustness
+from authoring_replays import MAX_PINS, REGISTRY, registered, select
+from authoring_host.contracts import HostError
 
 
 class AuthoringMeasurementTests(unittest.TestCase):
@@ -33,21 +35,50 @@ class AuthoringMeasurementTests(unittest.TestCase):
             self.assertEqual(dict(allPassed=0, mixed=0, nonePassed=0, incomplete=3),
                              variant_robustness(portfolio, rows[:2], outcomes[:2]))
 
+    @staticmethod
+    def event(lines, *, fork=False):
+        repo = "other/project" if fork else "owner/project"
+        return dict(pull_request=dict(body="\n".join(lines), head=dict(repo=dict(full_name=repo))))
+
     def matrix(self, lines, *, fork=False):
+        registry = dict(formatVersion=1, python="3.12", generatorSha256="a" * 64, archives=[], batches=[])
+        try:
+            return select(registry, self.event(lines, fork=fork), "owner/project")
+        except HostError:
+            return None
+
+    def test_real_workflow_retains_registered_inputs_without_pr_body_or_with_mirrored_pins(self):
         workflow = TOOLS.parent / ".github/workflows/live-goal-authoring.yml"
-        command = yaml.safe_load(workflow.read_text())["jobs"]["select"]["steps"][0]["run"]
-        with tempfile.TemporaryDirectory() as work:
-            event, output = Path(work) / "event.json", Path(work) / "output"
-            repo = "other/project" if fork else "owner/project"
-            pr = dict(body="\n".join(lines), head=dict(repo=dict(full_name=repo)))
-            event.write_text(json.dumps(dict(pull_request=pr)))
-            proc = subprocess.run(["bash", "-e", "-c", command], capture_output=True,
-                                  env=dict(PATH=os.environ["PATH"], GITHUB_REPOSITORY="owner/project",
-                                           GITHUB_EVENT_PATH=str(event), GITHUB_OUTPUT=str(output)))
-            if proc.returncode:
-                self.assertFalse(output.exists())
-                return None
-            return json.loads(output.read_text().removeprefix("suites="))
+        jobs = yaml.safe_load(workflow.read_text())["jobs"]
+        self.assertEqual(["coverage", "quality"], jobs["assess"]["strategy"]["matrix"]["check"])
+        for job in jobs.values():
+            for step in job["steps"]:
+                if "run" in step:
+                    subprocess.run(["bash", "-n"], input=step["run"], check=True, text=True)
+        command = next(s["run"] for s in jobs["select"]["steps"] if s.get("id") == "plan")
+        registry = json.loads(REGISTRY.read_bytes())
+        pins = registered(registry)
+        self.assertEqual(6, len(registry["archives"]))
+        self.assertGreaterEqual(len(registry["batches"]), 4)
+        lines = [f"Replay-{'Archive' if group == 'archive' else 'Batch'}: {index} sha256:{sha}"
+                 for index, (group, sha) in pins.items()]
+        for body in ([], lines, list(reversed(lines))):
+            with tempfile.TemporaryDirectory() as work:
+                event, output = Path(work) / "event.json", Path(work) / "output"
+                event.write_text(json.dumps(self.event(body)))
+                env = dict(PATH=os.environ["PATH"], GITHUB_REPOSITORY="owner/project",
+                           BASE_SHA="c" * 40, GITHUB_EVENT_PATH=str(event), GITHUB_OUTPUT=str(output))
+                subprocess.run(["bash", "-e", "-c", command], check=True, cwd=TOOLS.parent, env=env)
+                suite, base = output.read_text().splitlines()
+                self.assertEqual("base=" + env["BASE_SHA"], base)
+                result = json.loads(suite.removeprefix("suites="))
+                self.assertEqual(len(pins) + 10, len(result))
+                self.assertEqual(pins, {x["index"]: (x["suite"], x["digest"]) for x in result if "digest" in x})
+        with self.assertRaises(HostError):
+            select(registry, self.event([lines[0][:-1] + "00"]), "owner/project")
+        conflict = lines[0].split(" sha256:")[0] + " sha256:" + "d" * 64
+        with self.assertRaises(HostError):
+            select(registry, self.event([conflict]), "owner/project")
 
     def test_repeat_and_fresh_batches_can_coexist_with_every_archive(self):
         pins = [f"Replay-Archive: {i} sha256:" + str(i) * 64 for i in range(1, 7)]
@@ -69,5 +100,6 @@ class AuthoringMeasurementTests(unittest.TestCase):
         self.assertEqual(default, [m for m in matrix if "digest" not in m])
         self.assertIsNone(self.matrix(pins, fork=True))
         for bad in ([repeat, repeat], [repeat[:-1]], [*pins, pins[-1].replace(": 6 ", ": 7 ")],
-                    [*pins, repeat, second, third, repeat.replace(": 8 ", ": 11 ")]):
+                    [f"Replay-Batch: {i} sha256:{i:064x}" for i in range(1, MAX_PINS + 2)],
+                    [repeat, repeat.replace(": 8 ", ": 11 ")]):
             self.assertIsNone(self.matrix(bad))

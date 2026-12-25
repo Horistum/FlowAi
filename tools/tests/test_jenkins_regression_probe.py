@@ -13,6 +13,7 @@ import subprocess
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from authoring_host.contracts import HostError, digest
 from probe_jenkins_output import WORLDS, assess, probe
+from probe_outcome import RuntimeMismatch
 
 
 class JenkinsRegressionProbeTests(unittest.TestCase):
@@ -33,8 +34,17 @@ class JenkinsRegressionProbeTests(unittest.TestCase):
                                     ('notifications', [dict(job='helm-maintainers', result='SUCCESS')], 0),
                                     ('inputs', ['a cached manifest'], 1), ('testResults', ['SUCCESS'], 2),
                                     ('notifications', [dict(job='wrong-channel', result='SUCCESS')], 3)]:
-            with self.subTest(field=field, index=index), self.assertRaises(HostError):
+            with self.subTest(field=field, index=index), self.assertRaises(RuntimeMismatch):
                 changed = self.observation(); changed['worlds'][index][field] = value; assess(b'pipeline', changed)
+
+    def test_invalid_evidence_precedes_semantic_failure_in_an_earlier_world(self):
+        for changes in (dict(expectedManifest=''), dict(inputs=None), dict(result='ABORTED')):
+            observed = self.observation()
+            observed['worlds'][0]['result'] = 'FAILURE'
+            observed['worlds'][-1].update(changes)
+            with self.subTest(changes=changes), self.assertRaises(HostError) as caught:
+                assess(b'pipeline', observed)
+            self.assertNotIsInstance(caught.exception, RuntimeMismatch)
 
     def test_omitted_world_and_changed_pipeline_cannot_count_as_native_verification(self):
         observed = self.observation(); observed['worlds'].pop()

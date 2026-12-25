@@ -18,6 +18,7 @@ from typing import NamedTuple
 from authoring_host.contracts import validate_goal_context, HostError, canonical, digest, integer, keys, loads, read, require, validate_config
 from authoring_host.presentation import workflow_operations
 from authoring_host.transport import read_capability_catalog
+from probe_outcome import RuntimeMismatch
 from probe_scenario_plan import PROBES, UnsupportedPlan, probe as probe_plan
 
 
@@ -336,28 +337,35 @@ def _assess(author, root, session, process, criteria, target, worlds, action_dir
     artifact, = destination.iterdir()
     content = artifact.read_bytes()
     row.update(status="exported", artifact=str(artifact.relative_to(root)), artifactSha256=digest(content))
-    if worlds is not None:
-        from probe_checkout_output import probe
-        if not action_dir:
-            return dict(row, status="runtime-unverified", reason="No local checkout action supplied")
-        try:
-            observation = probe(content, action_dir, worlds)
-        except (HostError, OSError, ValueError, subprocess.SubprocessError) as error:
-            return dict(row, status="runtime-failed", reason=str(error))
-        (root / "outcomes.json").write_bytes(canonical(observation))
-        row.update(status="checkout-verified", worlds=observation["worlds"])
-    elif native_probe:
-        from probe_jenkins_output import probe
-        try:
-            observation = probe(content, root / "native-runtime")
-        except (HostError, OSError, ValueError, subprocess.SubprocessError) as error:
-            return dict(row, status="runtime-failed", reason=str(error))
-        (root / "outcomes.json").write_bytes(canonical(observation))
-        row.update(status="native-verified", worlds=observation["worlds"])
-    elif plan_probe:
+    if worlds is not None or native_probe:
+        return native_result(row, root, content, action_dir, worlds)
+    if plan_probe:
         return dict(row, status="runtime-unverified",
                     reason=f"Compiled-plan simulation passed. No native {target} probe verified this exported workflow.")
     return row
+
+
+def native_result(row, root, content, action_dir, worlds):
+    """A missing runtime or unverifiable observation cannot lower a provider's score."""
+    try:
+        require(row["artifactSha256"] == digest(content), "Native trial export changed")
+        if worlds is not None:
+            from probe_checkout_output import probe
+            require(action_dir, "No local checkout action supplied")
+            observation = probe(content, action_dir, worlds)
+            status = "checkout-verified"
+        else:
+            from probe_jenkins_output import probe
+            observation = probe(content, root / "native-runtime")
+            status = "native-verified"
+        require(observation["artifactSha256"] == row["artifactSha256"] and isinstance(observation["worlds"], list)
+                and observation["worlds"], "Native export mismatch")
+        (root / "outcomes.json").write_bytes(canonical(observation))
+        return dict(row, status=status, worlds=observation["worlds"])
+    except RuntimeMismatch as error:
+        return dict(row, status="runtime-failed", runtimeMismatch=True, reason=str(error))
+    except Exception as error:  # Fail closed at the native probe boundary.
+        return dict(row, status="runtime-unavailable", reason=str(error))
 
 
 def assess_plan(review, plans, operations, *, intent, declared, aliases, allowed_parameters, ambiguous, plan_probe):
