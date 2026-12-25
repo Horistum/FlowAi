@@ -6,13 +6,14 @@
 import argparse
 from collections import Counter
 import copy
+import os
 from pathlib import Path
 import re
 import subprocess
 import sys
 import tempfile
 
-from authoring_host import dialogue, session as host
+from authoring_host import dialogue, observations, session as host
 from authoring_host.contracts import HostError, canonical, digest, loads, read, require, reservation, validate_config
 from authoring_host.presentation import load_session
 from authoring_host.transport import compiler_fingerprint, read_capability_catalog
@@ -44,6 +45,7 @@ UNAVAILABLE = {
     "Unexpected dispatch sequence": "invalid-dispatch",
     "Changed public request": "input-mismatch",
     "Inconsistent repair history": "invalid-dispatch",
+    observations.INVALID: "invalid-turn-observations",
     "Unmatched session": "session-mismatch",
     "Providers changed or received different inputs": "input-mismatch",
 }
@@ -406,7 +408,77 @@ def dispatch(session, config, compiler, request, row):
         status = "plan-ready-for-review"
     require(terminal == state["status"] == status and state["pending"] == row.get("questions", [])
             and (status == "awaiting-user" or state["pending"] == []), "Session and reported outcome disagree")
-    return initial, attempts
+    return initial, attempts, _verified_observations(session, state["files"], attempts, budget)
+
+
+# The private frame uses numeric slots. Do not load provider code to interpret
+# them or use provider text as report keys. Older providers can omit the frame.
+TURN_PHASES = ("other", "inventory", "control", "binding", "retry", "review", "interpretation",
+               "initialDraft", "repairedDraft", "finalDraft", "inputRecovery", "inputDispute", "records")
+DECISIONS = ("inputInfeasible", "inputAmbiguous", "inputConflict", "inputUnsupported", "inputRecovered",
+             "retryInfeasible", "retryAmbiguous", "retryConflict", "retryLimit", "retryResolved")
+
+
+def _verified_observations(session, files, attempts, budget):
+    observed = {path for path in files if path.endswith("/turn-observations.json")}
+    expected = {a["directory"] + "/turn-observations.json": a["turnObservationSha256"]
+                for a in attempts if "turnObservationSha256" in a}
+    require(observed == expected.keys(), observations.INVALID)
+    frames = []
+    for attempt in attempts:
+        path = attempt["directory"] + "/turn-observations.json"
+        if path not in expected:
+            frames.append(None)
+            continue
+        raw = read(session / path)
+        require(digest(raw) == expected[path] == files[path], observations.INVALID)
+        frame = observations.validated(raw, attempt, budget)
+        phases = {TURN_PHASES[index]: observations.TurnCounts(*row) for index, *row in frame["phases"]}
+        _check_catalog_phases(phases)
+        frames.append((phases, frame["events"]))
+    return frames
+
+
+def _check_catalog_phases(phases):
+    # CatalogInference admits no turn below 24 tokens. When all the turns in
+    # a phase stopped at the cap there cannot be any unused allowance.
+    for row in phases.values():
+        require(row.allowance >= 24 * row.turns and row.outputTokens >= 24 * row.capStops
+                and (row.capStops < row.turns or row.outputTokens == row.allowance), observations.INVALID)
+    # Widening is conditional on an earlier full-cap stop. A later short
+    # context cutoff cancels that signal, a semantic repair alone cannot set it.
+    drafts = ("initialDraft", "repairedDraft", "finalDraft")
+    limited = False
+    for index, name in enumerate(drafts):
+        if name not in phases:
+            continue
+        row = phases[name]
+        require((index == 0 or drafts[index - 1] in phases) and row.turns == 1, observations.INVALID)
+        original = phases["initialDraft"].allowance
+        if row.enlargedDrafts:
+            require(name == "finalDraft" and limited and original < row.allowance <= 2 * original,
+                    observations.INVALID)
+        elif index:
+            require(row.allowance <= phases[drafts[index - 1]].allowance, observations.INVALID)
+        if row.capStops or row.earlyStops:
+            limited = bool(row.capStops)
+    require(all(not row.enlargedDrafts for name, row in phases.items() if name != "finalDraft")
+            and ("interpretation" not in phases or not phases["interpretation"].structuredRestarts),
+            observations.INVALID)
+
+
+def _aggregate_turns(groups, category, frames):
+    group = groups.setdefault(category, dict(observedDispatches=0, unobservedDispatches=0,
+                                             phases={}, events=Counter()))
+    for frame in frames:
+        if frame is None:
+            group["unobservedDispatches"] += 1
+            continue
+        phases, events = frame
+        group["observedDispatches"] += 1
+        for phase, counts in phases.items():
+            group["phases"].setdefault(phase, Counter()).update(counts._asdict())
+        group["events"].update({label: count for label, count in zip(DECISIONS, events, strict=True) if count})
 
 
 def _verify_assessment(folder, trial, row, aliases, last):
@@ -526,7 +598,8 @@ def measure(root, author, config, compiler, portfolio, trials, *, selection=None
         trials = select_trials(trials, selection)
         for trial in trials:
             command.extend(["--trial", trial.name])
-    code = subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
+    code = subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                          env={**os.environ, "FLOW_AUTHORING_COUNT_TURNS": "1"}).returncode
     require(code in (0, 4), "Evaluator failed")
     report = loads(read(out / "report.json"))
     rows = report["trials"]
@@ -540,7 +613,7 @@ def measure(root, author, config, compiler, portfolio, trials, *, selection=None
     fingerprints, outcomes = [], []
     batch = loads(portfolio)
     aliases = batch.get("parameterAliases", {})
-    diagnostics = {}
+    diagnostics, turns = {}, {}
     for row, trial in zip(rows, trials, strict=True):
         expected = "plan-simulated" if trial.plan_probe else "plan-verified"
         if row["status"] == "provider-error":
@@ -548,7 +621,8 @@ def measure(root, author, config, compiler, portfolio, trials, *, selection=None
                             else "Provider execution failed")
         require(row["status"] != "provider-budget-overrun", "Provider exceeded its budget")
         require(row["status"] == expected or row["status"] in MISSES, "Invalid plan measurement")
-        fingerprint, attempts = dispatch(out / trial.name / "session", config, compiler, trial.criteria["request"], row)
+        fingerprint, attempts, frames = dispatch(out / trial.name / "session", config, compiler,
+                                                trial.criteria["request"], row)
         review = None
         if row["status"] in ASSESSED_PLANS:
             review = _verify_assessment(out / trial.name, trial, row, aliases, attempts[-1])
@@ -556,13 +630,15 @@ def measure(root, author, config, compiler, portfolio, trials, *, selection=None
         category = outcome(row, review)
         outcomes.append(category)
         _record_diagnostics(diagnostics, category, row, attempts, config["budget"])
+        _aggregate_turns(turns, category, frames)
     calls = sum(group["dispatches"] for group in diagnostics.values())
     passed = outcomes.count("correct")
     require((code == 0) == (passed == len(rows)), "Inconsistent evaluator exit code")
     return (dict(passed=passed, countsByStatus=dict(counts), countsByOutcome=dict(Counter(outcomes)),
                  assessedPlans=sum(counts[key] for key in ASSESSED_PLANS),
                  variantRobustness=variant_robustness(batch, rows, outcomes),
-                 dispatches=calls, repairs=calls - len(rows), diagnosticsByOutcome=diagnostics),
+                 dispatches=calls, repairs=calls - len(rows), diagnosticsByOutcome=diagnostics,
+                 turnDiagnosticsByOutcome=turns),
             fingerprints, outcomes)
 
 

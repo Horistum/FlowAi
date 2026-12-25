@@ -585,11 +585,18 @@ def generate(model, profile):
     if payload["schema"] != "command-reasoning/v2" or payload["model"] != model_id:
         raise ValueError("Provider protocol or GGUF digest changed.")
     profile = authored_profile(profile, payload["input"])
+    counters = None
     llm = Llama(model_path=str(model), n_ctx=8192 if profile in ("composed", "composed-v2") else 16384, n_threads=min(4, os.cpu_count() or 1),
                 n_threads_batch=min(4, os.cpu_count() or 1), verbose=False)
     if profile == "composed-v2":
         from catalog_author import catalog_completion
-        result, usage, request_id = catalog_completion(llm, payload, 4096)
+        channel = os.environ.get("FLOW_AUTHORING_COUNTER_FD")
+        if channel is None:
+            result, usage, request_id = catalog_completion(llm, payload, 4096)
+        else:
+            from catalog_diagnostics import observe_catalog
+            with observe_catalog() as counters:
+                result, usage, request_id = catalog_completion(llm, payload, 4096, observe=counters)
     elif profile == "composed":
         from composed_profile import composed_completion
         result, usage, request_id = composed_completion(llm, payload)
@@ -622,9 +629,12 @@ def generate(model, profile):
         if schema:
             result = complete_full_proposal(result, payload["input"]["request"])
         usage, request_id = answer["usage"], answer["id"]
-    print(json.dumps({"schema": "command-reasoning/v2", "result": result,
-                      "usage": {"input_tokens": usage["prompt_tokens"], "output_tokens": usage["completion_tokens"]},
-                      "provider": {"id": "local-gguf", "model": model_id, "request_id": request_id}}))
+    response = json.dumps({"schema": "command-reasoning/v2", "result": result,
+                           "usage": {"input_tokens": usage["prompt_tokens"], "output_tokens": usage["completion_tokens"]},
+                           "provider": {"id": "local-gguf", "model": model_id, "request_id": request_id}})
+    if counters is not None:
+        counters.publish(int(channel), payload["effect_id"], (response + "\n").encode("ascii"))
+    print(response)
 
 
 def main():

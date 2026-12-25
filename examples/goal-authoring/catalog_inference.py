@@ -24,6 +24,7 @@ class TurnUsage:
     completion_tokens: int
     truncated: bool
     retry: bool
+    enlarged: bool = False
 
     @property
     def hit_limit(self):
@@ -77,7 +78,7 @@ class CatalogInference:
     def finish(self, result):
         return result, self.usage.copy(), self.request_id
 
-    def _turn(self, messages, limit, phase, *, retry=False, **options):
+    def _turn(self, messages, limit, phase, *, retry=False, enlarged=False, **options):
         cap = min(limit, self.remaining)
         if cap < self.minimum:
             raise InferenceLimit(f"Insufficient remaining output budget for {phase}.")
@@ -98,7 +99,7 @@ class CatalogInference:
         self.request_id = identifier
         for key, count in counts.items():
             self.usage[key] += count
-        turn = TurnUsage(phase, cap, **counts, truncated=finish == "length", retry=retry)
+        turn = TurnUsage(phase, cap, **counts, truncated=finish == "length", retry=retry, enlarged=enlarged)
         if self.observe is not None:
             self.observe(turn)
         return turn, None if turn.truncated else content
@@ -106,9 +107,10 @@ class CatalogInference:
     def draft(self, messages, limit, *, final, review_limit, **options):
         # A longer last sketch can use only the surplus beyond the ordinary
         # review allowance. Never take away an existing short-budget attempt.
+        ordinary = limit
         if final and self.draft_limited:
             limit = max(limit, min(2 * limit, self.remaining - review_limit))
-        turn, content = self._turn(messages, limit, "workflow drafting", **options)
+        turn, content = self._turn(messages, limit, "workflow drafting", enlarged=limit > ordinary, **options)
         if turn.truncated:
             self.draft_limited = turn.hit_limit
             raise IncompleteCompletion("The model reached its response limit during workflow drafting.")

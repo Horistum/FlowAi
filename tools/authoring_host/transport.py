@@ -5,6 +5,7 @@
 """Bounded one-shot processes. Providers are trusted data-only operator infrastructure."""
 from __future__ import annotations
 
+from contextlib import ExitStack
 import os
 from pathlib import Path
 import selectors
@@ -14,6 +15,7 @@ import tempfile
 import time
 
 from .contracts import MAX_BYTES, canonical, digest, loads, require
+from .observations import MAX_FRAME
 
 
 def credentials(config):
@@ -25,20 +27,36 @@ def credentials(config):
     return result
 
 
-def invoke(argv, data, timeout, environment):
+def invoke(argv, data, timeout, environment, *, observe=False):
     """One attempt; capped combined stdout/stderr, empty cwd, no shell or inherited credentials."""
-    with tempfile.TemporaryDirectory(prefix="flow-authoring-") as temp:
+    with tempfile.TemporaryDirectory(prefix="flow-authoring-") as temp, ExitStack() as channel:
         with tempfile.TemporaryFile() as stdin:
             stdin.write(data)
             stdin.seek(0)
             env = {"PATH": os.defpath, "LANG": "C.UTF-8", "HOME": temp, **environment}
+            # A private pipe shares the process deadline. Drain it concurrently
+            # with stdout and stderr. Never parse ordinary stderr as evidence.
+            reader, descriptors = None, ()
+            observation = bytearray()
+            if observe:
+                require(not environment, "Turn observations cannot use credentials")
+                reader, writer = os.pipe()
+                channel.callback(os.close, reader)
+                descriptors = (writer,)
+                env["FLOW_AUTHORING_COUNTER_FD"] = str(writer)
             started = time.monotonic()
-            process = subprocess.Popen(argv, stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                       cwd=temp, env=env, start_new_session=True)
+            try:
+                process = subprocess.Popen(argv, stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                           cwd=temp, env=env, start_new_session=True, pass_fds=descriptors)
+            finally:
+                for descriptor in descriptors:
+                    os.close(descriptor)
             output, count, failure = bytearray(), 0, None
             with selectors.DefaultSelector() as selector:
                 selector.register(process.stdout, selectors.EVENT_READ)
                 selector.register(process.stderr, selectors.EVENT_READ)
+                if reader is not None:
+                    selector.register(reader, selectors.EVENT_READ)
                 try:
                     while selector.get_map():
                         remaining = timeout - (time.monotonic() - started)
@@ -49,6 +67,12 @@ def invoke(argv, data, timeout, environment):
                             chunk = os.read(key.fd, 65536)
                             if not chunk:
                                 selector.unregister(key.fileobj)
+                                continue
+                            if key.fd == reader:
+                                if len(observation) + len(chunk) > MAX_FRAME:
+                                    failure = "process-output-limit"
+                                    break
+                                observation.extend(chunk)
                                 continue
                             count += len(chunk)
                             if key.fileobj is process.stdout:
@@ -72,8 +96,11 @@ def invoke(argv, data, timeout, environment):
                     process.wait()
                     process.stdout.close()
                     process.stderr.close()
-            return {"stdout": bytes(output), "returncode": process.returncode,
-                    "failure": failure, "latencyMs": round((time.monotonic() - started) * 1000)}
+            result = {"stdout": bytes(output), "returncode": process.returncode,
+                      "failure": failure, "latencyMs": round((time.monotonic() - started) * 1000)}
+            if observation and not failure and process.returncode == 0:
+                result["observation"] = bytes(observation)
+            return result
 
 
 def compiler_fingerprint(config):

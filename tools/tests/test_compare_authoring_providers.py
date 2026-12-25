@@ -103,8 +103,9 @@ class ProviderComparisonTests(unittest.TestCase):
             save(session, folder + "/provider-response.json", data, files)
             attempt["responseSha256"] = digest(data)
 
-    def fake_evaluation(self, command, stdout, stderr):
+    def fake_evaluation(self, command, stdout, stderr, env):
         self.assertEqual((stdout, stderr), (subprocess.DEVNULL, subprocess.DEVNULL))
+        self.assertEqual("1", env["FLOW_AUTHORING_COUNT_TURNS"])
         self.assertNotIn("--shard", command)
         self.assertNotIn("--sessions", command)
 
@@ -242,6 +243,58 @@ class ProviderComparisonTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(result["pairs"]["gained"], 2)
         self.assertEqual(result["candidate"]["variantRobustness"]["allPassed"], 1)
+
+    def observe_last(self, row, state, *, change=None):
+        session = self.calls[-1][2] / row["id"] / "session"
+        for attempt in state["attempts"]:
+            frame = dict(formatVersion=1, effect=attempt["id"], responseSha256=attempt["responseSha256"],
+                         phases=[[3, 1, 100, 20, 40, 0, 0, 0, 0]], events=[0, 1] + [0] * 8)
+            if change:
+                change(frame)
+            raw = canonical(frame)
+            save(session, attempt["directory"] + "/turn-observations.json", raw, state["files"])
+            attempt["turnObservationSha256"] = digest(raw)
+
+    def test_paired_turn_counters_cover_repair_dispatches_without_disclosing_effect_ids(self):
+        self.selection = {"private-name-2"}
+        self.alter_ledger = self.observe_last
+        code, result = self.evaluate()
+        self.assertEqual(4, code)
+        baseline = result["base"]["turnDiagnosticsByOutcome"]["correct"]
+        self.assertEqual(dict(observedDispatches=0, unobservedDispatches=1, phases={}, events={}), baseline)
+        measured = result["candidate"]["turnDiagnosticsByOutcome"]["refusal"]
+        self.assertEqual((2, 0), (measured["observedDispatches"], measured["unobservedDispatches"]))
+        self.assertEqual({"inputAmbiguous": 2}, measured["events"])
+        self.assertEqual({"binding": dict(turns=2, inputTokens=200, outputTokens=40, allowance=80,
+                                          capStops=0, earlyStops=0, structuredRestarts=0, enlargedDrafts=0)},
+                         measured["phases"])
+        self.assertEqual({"refusal": 1}, result["candidate"]["countsByOutcome"])
+        self.assertNotIn("effect", self.diagnostic)
+
+    def test_unmatched_and_corrupt_turn_frames_cannot_be_credited_as_a_success_or_a_miss(self):
+        self.statuses = [[PASS] * 4, [PASS] * 4]
+        self.selection = {"private-name-2"}
+        for change in (lambda f: f.update(effect="unrelated"),
+                       lambda f: f.update(responseSha256="a" * 64),
+                       lambda f: f["phases"][0].__setitem__(0, "private"),
+                       lambda f: f["phases"][0].__setitem__(3, 19),
+                       lambda f: f["phases"][0].__setitem__(0, 9),
+                       lambda f: f["phases"][0].__setitem__(8, 1),
+                       lambda f: f.update(events={"private": 1})):
+            self.alter_ledger = lambda row, state: self.observe_last(row, state, change=change)
+            self.assertEqual((1, None), self.evaluate())
+            self.assertIn("invalid-turn-observations", self.diagnostic)
+        for mode in ("remove", "swap"):
+            def detach(row, state):
+                self.observe_last(row, state)
+                first, last = state["attempts"]
+                if mode == "remove":
+                    last.pop("turnObservationSha256")
+                else:
+                    last["turnObservationSha256"] = first["turnObservationSha256"]
+            self.alter_ledger = detach
+            self.assertEqual((1, None), self.evaluate())
+            self.assertIn("invalid-turn-observations", self.diagnostic)
 
     def test_selects_only_named_historical_cases_in_original_order_on_both_sides(self):
         self.selection = frozenset({"private-name-3", "private-name-2"})
