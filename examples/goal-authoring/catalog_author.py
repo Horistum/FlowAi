@@ -7,7 +7,7 @@ import json
 import re
 from dataclasses import replace
 
-from catalog_inference import CatalogInference, InferenceLimit, compile_grammar
+from catalog_inference import CatalogInference, IncompleteCompletion, InferenceLimit, compile_grammar
 from operations_profile import record
 from operation_graph import SourceOrder, bound_program, check_program, compile_operations
 from source_guards import guarded_program
@@ -639,6 +639,8 @@ def catalog_completion(llm, payload, output_tokens, *, observe=None):
                 failure_clause = review.clauses[packet['failure-only work']]
             return resolved
 
+        review_limit = 32 + 70 * len(review.clauses)
+
         def checked(proposal, operations):
             ControlSelection.check(proposal["normalizedIntent"], scope)
             review_source_operands(dialogue, proposal["normalizedIntent"], review.clauses, structured)
@@ -648,7 +650,7 @@ def catalog_completion(llm, payload, output_tokens, *, observe=None):
             selection.check(proposal["normalizedIntent"], operations, draft=draft, commands=commands, ask=structured)
             try:
                 packet = structured(review.messages(proposal["normalizedIntent"]), review.schema(),
-                                    32 + 70 * len(review.clauses), "source review")
+                                    review_limit, "source review")
                 issues = review.corrections(packet)
             except (ValueError, InferenceLimit):
                 selection.input_review.discard_unreviewed()
@@ -718,10 +720,13 @@ def catalog_completion(llm, payload, output_tokens, *, observe=None):
         messages = dialogue.conversation(instructions(initial))
         if compact_error:
             messages[-1]["content"] += "\nA source-checked outline was rejected: " + compact_error
-        for attempt in range(3):
+        draft_limit = min(1200, 256 + len(review.clauses) * 70 + len(selected) * 60)
+        attempts = 3
+        for attempt in range(attempts):
+            final = attempt == attempts - 1
             try:
-                draft_limit = min(1200, 256 + len(review.clauses) * 70 + len(selected) * 60)
-                program = inference.text(messages, draft_limit, repeat_penalty=1.08, **decoding)
+                program = inference.draft(messages, draft_limit, final=final, review_limit=review_limit,
+                                          repeat_penalty=1.08, **decoding)
                 draft.terms.clear()
                 optional, layout = {}, {}
                 try:
@@ -777,7 +782,11 @@ def catalog_completion(llm, payload, output_tokens, *, observe=None):
                     proposal = reconcile_occurrences(original, dialogue, structured)
                     if proposal is not original and any(c.scope for c in occurrences(proposal["normalizedIntent"])):
                         proposal, aligned = rebind_reconciled(draft, proposal, review.clauses, structured)
-                review_control_policy(proposal, draft, review.clauses, structured)
+                coverage = selection.route_coverage
+                pinned_rows = (coverage.expected_rows if repeated and selection.expected_program is not None
+                               and coverage.expected_layout is not None else None)
+                review_control_policy(proposal, draft, review.clauses, structured,
+                                      record_count=len(pinned_rows) if pinned_rows else 1)
                 if aligned:
                     # Only the reviewed retry bounds and disposition are source decisions.
                     selection.pin_program(aligned_program(proposal["normalizedIntent"], aligned), selected)
@@ -785,7 +794,7 @@ def catalog_completion(llm, payload, output_tokens, *, observe=None):
             except UnresolvedRecordIdentity as error:
                 return inference.finish(dialogue.clarification([error.question]))
             except ValueError as error:
-                if attempt == 2:
+                if final or (not selected and isinstance(error, IncompleteCompletion)):
                     raise
                 if not selected:
                     raise ValueError("No supported operation was identified in the request.") from error

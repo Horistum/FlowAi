@@ -273,9 +273,13 @@ def review_duration(dialogue, node, source, words):
     del params["target"]
 
 
+def source_evidence(dialogue, sentences):
+    return [(s, GroundedArguments({"request": {"userText": s, "context": {}}, "userAnswers": []}))
+            for s in [*sentences.values(), *(t["answer"] for t in dialogue.inputs["userAnswers"])]]
+
+
 def review_source_operands(dialogue, intent, sentences, ask):
-    evidence = [(s, GroundedArguments({"request": {"userText": s, "context": {}}, "userAnswers": []}))
-                for s in [*sentences.values(), *(t["answer"] for t in dialogue.inputs["userAnswers"])]]
+    evidence = source_evidence(dialogue, sentences)
     for workflow in intent["workflows"]:
         check_temporal_edges(workflow["body"], evidence)
         nodes = {node["id"]: node for node in walk(workflow["body"]) if node["kind"] == "operation"}

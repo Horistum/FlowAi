@@ -7,6 +7,8 @@ import json
 import re
 
 from operations_profile import record
+from source_identity import object_roles
+from source_retry import inline_retry_operand
 
 
 # A launch mechanism can be an adjective on the whole workflow, with no
@@ -206,7 +208,27 @@ def confirm_recovery(dialogue, evidence, handler, ask):
         raise ValueError("Recovery requires an exact instruction outside parameter values.")
 
 
-def review_control_policy(proposal, draft, clauses, ask):
+def check_retry_owner(dialogue, nodes, region, text):
+    """A uniquely named object of a direct command cannot be retried on a different operation."""
+    operand = inline_retry_operand(text)
+    if not operand or dialogue.arguments.context or dialogue.inputs["userAnswers"]:
+        return
+    owners = []
+    for node in nodes:
+        if (node["kind"] != "operation" or node.get("uses")
+                or node["capability"] not in dialogue.choices or node["capability"] not in dialogue.capabilities):
+            continue
+        roles = object_roles(dialogue, node["capability"])
+        if len(roles) == 1:
+            field, = roles
+            if any(node.get("params", {}).get(key) == operand for key in (field, *roles[field])):
+                owners.append(node)
+    work = [node for node in walk(region["body"]) if node["kind"] == "operation"]
+    if len(owners) == 1 and (len(work) != 1 or work[0] is not owners[0]):
+        raise ValueError("The workflow needs the retry around the work requested in: " + text)
+
+
+def review_control_policy(proposal, draft, clauses, ask, *, record_count=1):
     nodes = [node for flow in proposal["normalizedIntent"]["workflows"] for node in walk(flow["body"])]
     retries = {node["id"]: node for node in nodes if node["kind"] == "retry"}
     failures = {node["id"]: node for node in nodes if node["kind"] == "attempt"}
@@ -232,7 +254,13 @@ def review_control_policy(proposal, draft, clauses, ask):
             bounds = draft.source_retries[policy]
             if region in assigned:
                 raise ValueError("Two active source policies cannot claim the same retry region.")
+            check_retry_owner(draft.dialogue, nodes, retries[region], policies[policy])
             assigned[region] = bounds
+        # A pinned record procedure expands once per row. Its entire repeated
+        # layout and each row's bounds are checked against the source program.
+        if (len(retries) != record_count * len(assigned)
+                or record_count > 1 and len(assigned) != len(policies)):
+            raise ValueError("Every retry region must be backed by an active source policy.")
         for key, (attempts, delay) in assigned.items():
             retries[key].update(maxAttempts=attempts, delaySeconds=delay)
     if failures:

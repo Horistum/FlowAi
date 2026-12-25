@@ -18,6 +18,7 @@ from source_outline import Block, read_blocks
 from source_control_review import QUALIFIER, resolve_outcomes, walk
 from source_actions import requested_actions
 from source_identity import bare_identifier, direct_operand, object_roles
+from source_retry import inline_retry_operand
 from source_slots import align_clause_ids
 
 
@@ -395,11 +396,20 @@ def source_sequence(draft, selection, selected, clauses, manual, ask, *, protect
     if not blocks:
         return None
     if policies:
+        active = {}
         for block in blocks:
             for step in block.ordinary:
                 local = "retry_" + step.clause
                 if local in policies and step.policy not in (local, "once"):
                     return None
+                if step.policy != "once":
+                    active.setdefault(step.policy, []).append(step.clause)
+        # A detached policy can govern several actions. A bound on a single
+        # direct command cannot migrate to a neighbouring clause or expand it.
+        for policy in policies:
+            clause = policy.removeprefix("retry_")
+            if inline_retry_operand(clauses[clause]) and active.get(policy) != [clause]:
+                return None
     if not routes:
         blocks = distinct_occurrences(draft, blocks, clauses, ask)
         if not blocks or any(not b.ordinary or protected and not b.handlers for b in blocks):

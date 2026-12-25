@@ -26,6 +26,17 @@ def literal_value(value):
     return value
 
 
+def quoted_ranges(text):
+    """Identify quoted data spans consistently for operand and policy checks."""
+    ranges = set()
+    for opening, closing in (('"', '"'), ("'", "'"), ("`", "`"), ("«", "»"), ("‹", "›"),
+                             ("„", "“"), ("“", "”"), ("‚", "‘"), ("‘", "’"), ("「", "」"), ("『", "』")):
+        quoted = rf"(?<!\w){re.escape(opening)}([^{re.escape(closing)}\n]+){re.escape(closing)}(?!\w)"
+        for match in re.finditer(quoted, text):
+            ranges.add(match.span(1))
+    return ranges
+
+
 class GroundedArguments:
     """Only the original request, its context and submitted answers can supply a value."""
 
@@ -53,18 +64,14 @@ class GroundedArguments:
                     ends.update((match.end(), start + len(bare)))
                     self.atoms.add(bare)
             self.spans.append((text, starts, ends))
-            ranges = set()
+            ranges = quoted_ranges(text)
             self.quoted_ranges.append(ranges)
-            for opening, closing in (('"', '"'), ("'", "'"), ("`", "`"), ("«", "»"), ("‹", "›"),
-                                     ("„", "“"), ("“", "”"), ("‚", "‘"), ("‘", "’"), ("「", "」"), ("『", "』")):
-                quoted = rf"(?<!\w){re.escape(opening)}([^{re.escape(closing)}\n]+){re.escape(closing)}(?!\w)"
-                for match in re.finditer(quoted, text):
-                    phrase = match.group(1)
-                    ranges.add(match.span(1))
-                    self.atoms.add(phrase)
-                    self.quoted.add(phrase)
-                    if "{" in phrase:
-                        self.templates.add(phrase)
+            for left, right in ranges:
+                phrase = text[left:right]
+                self.atoms.add(phrase)
+                self.quoted.add(phrase)
+                if "{" in phrase:
+                    self.templates.add(phrase)
         self.atoms.discard("")
 
     def _index(self, value, path):

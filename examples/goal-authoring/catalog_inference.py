@@ -25,6 +25,10 @@ class TurnUsage:
     truncated: bool
     retry: bool
 
+    @property
+    def hit_limit(self):
+        return self.truncated and self.completion_tokens == self.limit
+
 
 def compile_grammar(definition):
     from llama_cpp import LlamaGrammar
@@ -63,6 +67,7 @@ class CatalogInference:
         self.usage = {"prompt_tokens": 0, "completion_tokens": 0}
         self.request_id = "catalog-author"
         self.restarted = False
+        self.draft_limited = False
         self.observe = observe
 
     @property
@@ -98,18 +103,22 @@ class CatalogInference:
             self.observe(turn)
         return turn, None if turn.truncated else content
 
-    def text(self, messages, limit, *, phase="workflow drafting", **options):
-        turn, content = self._turn(messages, limit, phase, **options)
+    def draft(self, messages, limit, *, final, review_limit, **options):
+        # A longer last sketch can use only the surplus beyond the ordinary
+        # review allowance. Never take away an existing short-budget attempt.
+        if final and self.draft_limited:
+            limit = max(limit, min(2 * limit, self.remaining - review_limit))
+        turn, content = self._turn(messages, limit, "workflow drafting", **options)
         if turn.truncated:
-            raise IncompleteCompletion(f"The model reached its response limit during {phase}.")
+            self.draft_limited = turn.hit_limit
+            raise IncompleteCompletion("The model reached its response limit during workflow drafting.")
         return content
 
     def structured(self, messages, schema, limit, phase):
         # A length stop below the requested cap may be a context limit. A larger
         # output allowance would not help. Never concatenate model prefixes.
         turn, content = self._turn(messages, limit, phase, grammar=compile_grammar(schema))
-        if (turn.truncated and not self.restarted and turn.completion_tokens == turn.limit
-                and self.remaining > turn.limit):
+        if turn.hit_limit and not self.restarted and self.remaining > turn.limit:
             self.restarted = True
             turn, content = self._turn(messages, 2 * turn.limit, phase, retry=True,
                                        grammar=compile_grammar(schema))
@@ -124,8 +133,7 @@ class CatalogInference:
         reserved = self.minimum * (2 + int(needs_scope))
         cap = min(360, self.remaining - reserved)
         if cap >= self.minimum:
-            try:
-                return self.text(messages, cap, phase="operation interpretation")
-            except IncompleteCompletion:
-                pass
+            turn, content = self._turn(messages, cap, "operation interpretation")
+            if not turn.truncated:
+                return content
         return "Use the original request and the installed signatures."

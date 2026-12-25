@@ -4,6 +4,7 @@
 
 """Exercise inference boundaries through the same provider as the installed host."""
 import json
+from random import Random
 import sys
 import types
 from unittest import TestCase
@@ -31,6 +32,11 @@ class Decoder:
     def create_chat_completion(self, **args):
         self.calls.append(args)
         packet, stop, cost = next(self.packets)
+        if stop == "by-size":
+            # Use a controlled character-level decoder for generated ASCII programs.
+            cost = min(len(packet), args["max_tokens"])
+            stop = "length" if cost < len(packet) else "stop"
+            packet = packet[:cost]
         n = cost if cost is not None else args["max_tokens"]
         self.generated += n
         return dict(id=str(len(self.calls)), usage=dict(prompt_tokens=21, completion_tokens=n),
@@ -134,6 +140,97 @@ class CatalogInferenceTests(TestCase):
         self.assertEqual([60, 120, 58, 45], [t.limit for t in turns])
         for private in ("cradle-84", "SAMPLE", "not a JSON prefix", "The object was recorded"):
             self.assertNotIn(private, repr(turns))
+
+    @staticmethod
+    def repair_sequence(first, second, final):
+        return [(inventory(), "stop", 8), first, ("interpretation", "stop", 16),
+                (json.dumps(catalog.SCOPE), "stop", 22), second, final]
+
+    def test_only_a_real_drafting_cap_can_enlarge_the_final_existing_attempt(self):
+        hit = ("discarded prefix", "length", None)
+        early = ("discarded prefix", "length", 17)
+        bad = ('SAMPLE(unknown="cradle-84")', "stop", 12)
+        for first, second, widen in ((hit, hit, True), (bad, hit, True), (hit, bad, True),
+                                     (early, bad, False), (bad, early, False), (bad, bad, False),
+                                     (hit, early, False)):
+            with self.subTest(first=first[1:], second=second[1:]):
+                turns = []
+                model = Decoder([*self.repair_sequence(first, second, (DRAFT, "stop", 15)),
+                                 (response_packet(), "stop", 23)])
+                result = self.run_model(model, 4096, observe=turns.append)
+                self.assertIn("normalizedIntent", result)
+                a, b, c = [t.limit for t in turns if t.phase == "workflow drafting"]
+                self.assertEqual(a, b)
+                self.assertEqual(2 * a if widen else a, c)
+                self.assertEqual("source review", turns[-1].phase)
+                self.assertNotIn("discarded prefix", str(model.calls))
+                self.assertFalse(any(t.retry for t in turns))
+
+    def test_final_draft_uses_only_surplus_and_keeps_source_review_mandatory(self):
+        hit = ("discarded prefix", "length", None)
+        for spare in (0, 1, 200, 2000):
+            with self.subTest(spare=spare):
+                turns = []
+                model = Decoder([*self.repair_sequence(hit, hit, (DRAFT, "stop", None)),
+                                 (response_packet(), "stop", None)])
+                budget = 8 + 16 + 22 + 3 * 386 + 102 + spare
+                result = self.run_model(model, budget, observe=turns.append)
+                self.assertIn("normalizedIntent", result)
+                self.assertEqual([386, 386, 386 + min(386, spare)],
+                                 [t.limit for t in turns if t.phase == "workflow drafting"])
+                self.assertEqual(("source review", 102), (turns[-1].phase, turns[-1].limit))
+
+    def test_long_generated_operands_cross_the_phase_boundary_intact_or_fail_closed(self):
+        rng = Random(301758)
+        grammar = types.SimpleNamespace(LlamaGrammar=catalog.grammar_stub())
+        with patch.dict(sys.modules, {"llama_cpp": grammar}):
+            for i in range(32):
+                request = catalog.inputs()
+                name = f"X{rng.getrandbits(30):X}"
+                request["input"]["capabilityCatalog"][0]["capability"] = name
+                verb = ("Sample", "Změř", "Messe", "Mide")[i % 4]
+                sizes = (rng.randint(80, 230), rng.randint(395, 672), rng.randint(795, 986))
+                for size, drafts, valid in zip(sizes, (1, 3, 3), (True, True, False), strict=True):
+                    with self.subTest(operation=name, size=size):
+                        value = "key-" + "".join(rng.choices("abcdef0123456789", k=size))
+                        request["input"]["request"]["userText"] = f"{verb} {value}."
+                        program = f'{name}(resource="{value}")'
+                        draft = (program, "by-size", None)
+                        packets = [(json.dumps({"operations": [name]}), "stop", 12), draft]
+                        if drafts > 1:
+                            packets.extend([("Use the supplied value.", "stop", 12),
+                                            (json.dumps(catalog.SCOPE), "stop", 12), draft, draft])
+                        if valid:
+                            packets.append((response_packet(), "stop", 12))
+                        model = Decoder(packets)
+                        turns = []
+                        answer, usage, _ = catalog.catalog_completion(model, request, 4096, observe=turns.append)
+                        self.assertEqual(model.generated, usage["completion_tokens"])
+                        self.assertLessEqual(model.generated, 4096)
+                        self.assertEqual(drafts, sum(t.phase == "workflow drafting" for t in turns))
+                        if valid:
+                            node, = answer["normalizedIntent"]["workflows"][0]["body"]
+                            self.assertEqual((name, {"resource": value}), (node["capability"], node["params"]))
+                            self.assertEqual("source review", turns[-1].phase)
+                        else:
+                            self.assertEqual("cannot-plan", answer["kind"])
+                            self.assertIn("workflow drafting", answer["reason"])
+
+    def test_exhausted_draft_is_never_accepted_or_retried_a_fourth_time(self):
+        hit = (DRAFT, "length", None)
+        turns = []
+        model = Decoder(self.repair_sequence(hit, hit, hit))
+        result = self.run_model(model, 4096, observe=turns.append)
+        self.assertEqual("cannot-plan", result["kind"])
+        self.assertIn("workflow drafting", result["reason"])
+        self.assertEqual(3, sum(t.phase == "workflow drafting" for t in turns))
+        self.assertEqual(6, len(model.calls))
+
+    def test_empty_inventory_cannot_disguise_a_truncated_draft_as_missing_capabilities(self):
+        model = Decoder([('{"operations":[]}', "stop", 8), (DRAFT, "length", None)])
+        result = self.run_model(model)
+        self.assertEqual("cannot-plan", result["kind"])
+        self.assertIn("workflow drafting", result["reason"])
 
     def test_invalid_second_receipt_is_an_inference_error_and_never_a_semantic_refusal(self):
         model = Decoder([(inventory(), "length", None), (inventory(), "stop", 121)])

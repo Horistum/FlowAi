@@ -5,6 +5,8 @@
 """Recognize explicit total-attempt and interval quantities without guessing whether a retry is wanted."""
 import re
 
+from operations_profile import quoted_ranges
+from source_identity import bare_identifier
 from staged_profile import ATTEMPT_WORDS
 
 
@@ -29,9 +31,20 @@ def number(value):
     return int(value) if value.isascii() and value.isdigit() else NUMBERS[value]
 
 
+def policy_text(text):
+    """Keep display data out of retry quantities while retaining source offsets."""
+    ranges = quoted_ranges(text)
+    if not ranges:
+        return text
+    masked = list(text)
+    for start, stop in ranges:
+        masked[start:stop] = "x" * (stop - start)
+    return "".join(masked)
+
+
 def only_retry_policy(text):
     """Identify a standalone bound and interval that cannot identify the work operand."""
-    if not BOUND.search(text) or not INTERVAL.search(text):
+    if not BOUND.search(text) or not INTERVAL.search(text) or quoted_ranges(text):
         return False
     residual = INTERVAL.sub(" ", BOUND.sub(" ", text))
     words = re.findall(r"[\w-]+", residual.casefold())
@@ -41,9 +54,24 @@ def only_retry_policy(text):
     return all(word in connectors for word in words)
 
 
+def inline_retry_operand(text):
+    """Recognize a direct command with a complete policy suffix, never a separate policy."""
+    plain = policy_text(text)
+    bound, interval = BOUND.search(plain), INTERVAL.search(plain)
+    if not bound or not interval:
+        return None
+    offset = min(bound.start(), interval.start())
+    if not only_retry_policy(text[offset:]):
+        return None
+    return bare_identifier(text[:offset].rstrip(" ,"))
+
+
 def source_retries(clauses):
     policies = {}
     for key, text in clauses.items():
+        if not BOUND.search(text) or not INTERVAL.search(text):
+            continue
+        text = policy_text(text)
         bounds, intervals = list(BOUND.finditer(text)), list(INTERVAL.finditer(text))
         if len(bounds) != 1 or len(intervals) != 1:
             continue
