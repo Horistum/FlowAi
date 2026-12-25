@@ -918,8 +918,8 @@ recoveryBoundedAuthoring:
     workPackage: .flow-agent/work-packages/operation-interpretation-stability.yaml
     report: .flow-agent/reports/operation-interpretation-stability.md
     previousReport: .flow-agent/reports/path-sensitive-operation-review.md
-    nextSlice: Verify the corrected provider on the pinned archives, the reproducible regression batch and fresh independent trials before S4 explicit joins.
-    previousMeasurement: https://github.com/Horistum/FlowAi/actions/runs/50899283151
+    nextSlice: Compare both reproducible batches, a fresh batch and the six historical cohorts before S4 explicit joins. Record expired or timed-out cohorts as unresolved.
+    previousMeasurement: https://github.com/Horistum/FlowAi/actions/runs/50991435166
     promotionBlocked: true
     recoveryClosure: false
   goalAuthoringBindings:

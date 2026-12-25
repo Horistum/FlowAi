@@ -137,10 +137,37 @@ use evidence from that clause or a visible result. A review identifying an extra
 can justify its removal. A clause verdict alone cannot identify a particular field.
 The provider checks the corrected plan again. Earlier verified inputs remain fixed.
 
+For operations with multiple required inputs, one bounded review maps unused
+local identifiers and compatible visible outputs to missing fields. A complete
+extraction skips that review. The review cannot assign an occupied field, borrow
+another clause's identifier or use a result local to another arm. This fallback
+is limited to a separately identified instruction without context or submitted
+answers. It requires at most eight candidate values. When the evidence does not
+resolve every required field, the outline remains incomplete.
+
+A dispute can indicate that the right input was omitted. When a single disputed
+occurrence retains its original assignments and adds a field, the provider
+requests an independent inventory of the entire call without showing either
+proposal. Every canonical input, producer and output must agree. Adding an
+argument cannot resolve an exclusion, altered display text or extra argument.
+The whole plan still needs a fresh review. Correcting a result description
+preserves the other inputs and prerequisite edges of each affected consumer.
+
 For a selected operation, a proposed clarification requires a matching finding of missing
 essential information. A limitation requires a finding of unsupported work. Conflicts return
 to the existing bounded drafting loop. A failed model call or invalid inference receipt
 invalidates the dispatch.
+
+The [catalog inference loop](../examples/goal-authoring/catalog_inference.py)
+charges each internal completion to the same output budget. A structured
+response that stops at its phase cap can be restarted once per dispatch,
+provided more output tokens remain than the original cap. This repeats the
+same decision with a fresh grammar and at most twice its earlier allowance.
+No partial text enters the retry. A short context cutoff or another length
+stop ends that decision. The optional interpretation leaves the minimum
+decoding allowance for the next draft, review and any pending scope selection.
+A test observer can record phase names, allowances and counts in memory. It
+does not change the provider response or expose prompts and completions.
 
 Before narrowing the catalog, an incomplete inventory of short, independent commands can be checked
 one clause at a time. Every clause must identify a distinct installed operation and all original
@@ -218,10 +245,24 @@ The aggregate separates three questions.
   pass every formulation, pass some or pass none. A partial or unselected group counts as
   incomplete. Single-formulation scenarios provide no evidence of robustness to paraphrase.
 
-The evaluator checks each attempt against its request, response, token counters and
-compiler receipt. Only retryable attempts can precede a repair. A passing row must also
-match the independent requirements, plan, graph and successful review. A terminal
-decision cannot coexist with an outstanding question on a passing row.
+The evaluator compares every attempted repair with the last proposal and
+the host's public compiler feedback. All other request data must remain stable.
+It validates reported usage against the retained responses and host ledger.
+For both passes and misses, it re-evaluates the saved independent receipt,
+operation counts, parameter checks and any deterministic plan simulation.
+A terminal success cannot coexist with an outstanding question.
+
+Each side's `diagnosticsByOutcome` groups measurements by the outcomes below.
+The totals include host dispatches, repairs, reserved tokens, reported input and
+output tokens, dispatches at the output cap, and host-measured provider process
+time in milliseconds. One dispatch can contain multiple model turns. Reservation
+is an upper bound. Process time includes model startup and depends on the runner.
+`terminalStages` locates the last decision in the provider, host, compiler,
+independent assessment or simulation. `limitSignals` distinguishes a phase cap,
+insufficient remaining output, provider exhaustion, and host call, reservation
+or repair limits. `providerSignals` maps known refusal messages to fixed groups.
+Unknown wording stays unclassified. Message groups describe reported symptoms
+and cannot prove a root cause. No raw text or case ID appears in these fields.
 
 | Outcome | Meaning |
 | --- | --- |
@@ -248,9 +289,9 @@ not upload the request, private checks, provider response or session. Batch repr
 is a procedural separation from development. Anyone with the generator and run ID could
 regenerate the batch. Keep those inputs out of provider development and public discussion.
 
-To include earlier evidence, add up to seven unique pins on separate lines in the PR body
+To include earlier evidence, add up to eight unique pins on separate lines in the PR body
 before triggering the workflow. At most six can be archives. This leaves room to replay
-a full reproducible batch alongside all six original archives. Use decimal IDs and
+two full reproducible batches alongside all six original archives. Use decimal IDs and
 64 lowercase hexadecimal digits.
 
 - `Replay-Batch: <run ID> sha256:<portfolio digest>` checks the entire regenerated batch.

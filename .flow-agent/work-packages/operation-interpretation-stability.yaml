@@ -17,7 +17,12 @@ invariants:
   - Preserve all independently grounded inputs while allowing a disputed assignment to be corrected within its source occurrence.
   - Check temporal edges within control regions without ordering mutually exclusive paths.
   - Reject contradictory terminal reviews and invalid local inference accounting before scoring either provider.
+  - Verify complete and partial assignments against the same typed field and visible output signature.
+  - Account for truncated decisions without passing partial text to repairs or changing host limits.
+  - Reconstruct both successful and failed assessments from retained evidence before scoring.
 verification:
+  - Enumerate all omission masks on generated signatures in four languages, including controls and conflicting candidates.
+  - Interrupt each structured decision independently and test immutable repair history, scoring and simulation evidence.
   - Reproduce disputed literals, non-object fields, protected order and inconsistent ledgers using new synthetic inputs.
   - Generate new operation names, permutations, extra independent steps and contradictions.
   - Exercise actual provider construction with controlled replies and mutate paired evidence.

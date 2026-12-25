@@ -9,6 +9,53 @@ The candidate keeps precedence and handler constraints in the external provider.
 The public Intent, compiler, adapter and authorization contracts are unchanged.
 AI-A3, AR-06, AR-07, F-16 and F-20 remain open. EF-09 stays paused.
 
+## Review after 61a1db05
+
+[Live measurement on 61a1db05](https://github.com/Horistum/FlowAi/actions/runs/50991435166)
+passed 32 public trials across 22 scenarios. In both the fresh and repeated
+batches, each provider passed the same five of six trials. One fresh trial
+exhausted a budget and one repeated trial was ambiguous on both sides.
+Both passed one of five measured historical failures. A further two historical
+trials had no valid aggregate after three provider timeouts. Neither revision
+gained a pass over the other. The 11 assessed plans passed on each side.
+Six measured misses occurred before independent plan assessment.
+
+These aggregates support investigating generation and accounting. They do
+not reveal which private case encountered any particular code defect. The
+following reproductions use new synthetic requests and controlled replies.
+
+| Reproduced defect | Correction | Evidence |
+| --- | --- | --- |
+| An incomplete multi-input extraction discarded recoverable data. | Use the same typed input signature for full and partial omissions. Review only unassigned fields against unused local sources and visible results. | [Generated masks and negative controls](../../tools/tests/test_required_input_evidence.py) |
+| Adding a missing output reference was rejected while the valid recipient stayed unchanged. | For one disputed occurrence, reconstruct its full input inventory independently of the two proposed calls and require an exact match. | [Omission and control visibility tests](../../tools/tests/test_source_omission_review.py) |
+| A correction to one result description could erase another accepted parameter. | Validate every replacement against current assignments and retain unrelated inputs and prerequisites before updating consumers. | [Consumer review](../../examples/goal-authoring/source_slots.py) |
+| A phase limit could trigger a full redraft or a refusal with ample remaining budget. | Restart at most one structured decision with a larger allowance within the same dispatch. Reserve decoding capacity before optional interpretation. | [Limits and receipt mutations](../../tools/tests/test_catalog_inference.py) |
+| A changed repair history or a claim that a nonexistent simulation failed could be counted. | Reconstruct the public repair inputs and replay assessment decisions for both passes and misses. | [Paired measurement mutations](../../tools/tests/test_compare_authoring_providers.py) |
+
+The extraction probe used seed 702105, generated field and operation names,
+two to five required fields, four languages and every omission mask. Both
+versions passed 16 complete and 16 fully empty controls. With some fields
+omitted, 61a1db05 passed 0 of 208 and this change passed 208 of 208.
+A second probe (seed 169744) varied operation and operand names in four
+languages. When a disputed call omitted a result reference, the earlier
+revision recovered 0 of 64 references and the candidate recovered 64 of 64.
+Both accepted all 64 complete controls and rejected all 64 unchanged faulty
+repairs. Across eleven quoting styles, a word inside a quoted operand needs
+its own occurrence to support a separate assignment.
+
+A separate test interrupts each of six structured decisions in four languages.
+All 24 runs retained the intended order, inputs and prerequisite. These tests
+measure handling of controlled model replies. They cannot establish live
+model accuracy or infer the cause of the six earlier misses.
+
+The [paired protocol](../../docs/GOAL_AUTHORING_GROUNDING.md#paired-provider-measurement)
+now reports resource totals and fixed diagnostic groups. Both recent batches
+can be pinned together with the original six archives. Missing or expired
+archives still block promotion, even when every available comparison passes.
+See [PR #300](https://github.com/Horistum/FlowAi/pull/300) for revision-specific
+checks and remaining coverage. The model, public contracts, dispatch budget,
+timeout and all-trials acceptance rule remain unchanged.
+
 ## Follow-up verification
 
 The [previous comparison](https://github.com/Horistum/FlowAi/actions/runs/50899283151)

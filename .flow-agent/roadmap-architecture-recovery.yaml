@@ -35,9 +35,9 @@ authoringDevelopment:
   systemAutomationDirection: docs/SYSTEM_AUTOMATION_DIRECTION.md
   selectedFollowupSlice: AI-A3-S4.12
   selectedFollowupWorkPackage: .flow-agent/work-packages/operation-interpretation-stability.yaml
-  selectedFollowupCorrection: Preserve partial precedence and failure-only work through proposal repairs and compare provider revisions on matching independent trials.
+  selectedFollowupCorrection: Preserve control and input identity through repairs, recover omitted arguments from local evidence and verify matched outcomes and resource usage.
   previousFollowupCorrection: S4.11 checked occurrence identity and value availability in explicit control regions.
-  nextFollowupSlice: Verify the corrected provider on the pinned archives, the reproducible regression batch and fresh independent trials before S4 explicit joins.
+  nextFollowupSlice: Compare both reproducible batches, a fresh batch and the six historical cohorts before S4 explicit joins. Record expired or timed-out cohorts as unresolved.
   outcome: Whole environment changes across infrastructure, DevOps, identity, data, recovery and retirement; delivery is one use case.
   parentMilestone: AR-07
   status: active

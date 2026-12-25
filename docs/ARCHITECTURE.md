@@ -54,8 +54,19 @@ order permits an independent operation to move within its arm when each selector
 there identifies one occurrence. Repeated ambiguous anchors provide no independent
 proof of a source mapping.
 
-Trigger selection,
-service declarations and record discovery still need their own evidence. A free sketch
+Extraction and dispute resolution share the installed input signature and
+the visibility rules of each control arm. A dispute over a missing field
+can be resolved by independently reconstructing a single call from its source.
+A source check may reject a proposed assignment. It cannot author a replacement.
+
+The [catalog inference boundary](../examples/goal-authoring/catalog_inference.py)
+owns internal decoding limits, token accounting and incomplete responses.
+Only complete model decisions reach the semantic checks. The host continues to
+own process timeouts and external dispatch reservations. The paired evaluator
+uses the host ledger and rechecks independent plan evidence on both passes
+and failures. No private criteria are sent to the provider.
+
+Trigger selection, service declarations and record discovery still need their own evidence. A free sketch
 without an established outline has fewer provider checks. The [independent evaluator](GOAL_AUTHORING_GROUNDING.md#paired-provider-measurement)
 checks the resulting plan against separate criteria.
 
