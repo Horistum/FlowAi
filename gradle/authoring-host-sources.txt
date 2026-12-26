@@ -8,6 +8,7 @@ authoring_host/discovery_review.py
 authoring_host/infrastructure.py
 authoring_host/inventory_provenance.py
 authoring_host/investigation.py
+authoring_host/join_review.py
 authoring_host/observations.py
 authoring_host/operation_check.py
 authoring_host/operation_expectations.py

@@ -269,6 +269,51 @@ Name related arguments together, for example `method=POST path=/first`, followed
 
 The host reserves space for the provider envelope, nested controls and argument values before dispatch. With scalar arguments, up to 28 nested Boolean decisions fit the 64-level JSON limit. Indexed arms and nested data consume more space. Input names take precedence over generated identifiers. If an input is named `step_1`, the provider allocates a different result name and uses it consistently for direct references and prerequisites. A scheduled or event-triggered workflow cannot satisfy an ordinary operation scope.
 
+### Joining outputs after a decision
+
+To pass one selected response to a later operation, append this third object to the
+`observations.json` array above. Leave `body` out of the literal inputs.
+
+```json
+{
+  "uses": "rest.call", "capability": "CALL_API",
+  "inputs": {"method": "POST", "path": "/audit"},
+  "valueFrom": {
+    "body": {"join": {
+      "then": {"step": 1, "output": "json"},
+      "otherwise": {"step": 2, "output": "json"}
+    }}
+  }
+}
+```
+
+```sh
+flow-author plan 'Read /active during the window and /queued otherwise. Send the selected JSON to /audit.' \
+  --subject Lab --using rest --scope-file observations.json --target jenkins --out audit-scope
+flow-author answer --run audit-scope --reviewer operator --answer scope-cluster-role runner
+flow-author plan --from-scope audit-scope --config provider.json --out audit-draft
+```
+
+The same objects work as individual answers in a `runner sequence` or `reuse sequence`.
+Each source must be a direct operation in its named arm of the same decision. The
+consumer must follow the decision in its parent region or inside a later sibling.
+When the decision is nested, the joined value stays inside that parent. A retry or
+failure handler cannot export a local value this way.
+
+Both output fields must be public and have the same concrete catalog type, even
+when the destination accepts `any`. A required input needs two guaranteed outputs.
+Here the body is optional and a response can lack JSON. The plan records the selected
+fields without promising a response at runtime. Use literal values for placement.
+Literal arguments cannot contain the Intent interpolation opener `${`, even inside
+a nested list or map. Use an explicit reference for each read.
+
+Each distinct pair adds two local assignments and one merge to the 2,000-statement
+budget. Reuse the same pair on multiple inputs to share a merge. These generated
+statements do not affect `step` or `node` numbers in the scope. The host checks both
+field selections, the merge and each consuming input against the compiled graph.
+This explicit declaration creates a draft for review. It grants no export permission.
+Independent `operation-at` criteria in versions 9 and 10 only support direct reads.
+
 ### Using an explicit Boolean condition in text
 
 The composed catalog profile also accepts a named Boolean decision in English, Czech or German without a scope file. For example, try a read-only request against a catalog offering a method and a relative path.

@@ -1,5 +1,5 @@
 project: Flow
-stateVersion: 169
+stateVersion: 170
 
 currentVersion: "0.9.5"
 currentPackage: "flow-core-prod-v0_9_5_universal_model_completion.zip"
@@ -912,14 +912,14 @@ recoveryBoundedAuthoring:
   workPackage: .flow-agent/work-packages/bounded-authoring-host.yaml
   report: .flow-agent/reports/bounded-authoring-host.md
   sourceGoalFidelity:
-    selectedSlice: AI-A3-S4.12
-    baselineMain: 0a049a6ed3e8827e1c6c89e35276bcdf0e1ba0de
-    predecessorPullRequest: 299
-    workPackage: .flow-agent/work-packages/operation-interpretation-stability.yaml
-    report: .flow-agent/reports/operation-interpretation-stability.md
-    previousReport: .flow-agent/reports/path-sensitive-operation-review.md
-    nextSlice: Require complete replay coverage and passing measured quality before S4 explicit joins. Compare all registered batches, one fresh batch and six historical cohorts. Keep unavailable cohorts open.
-    previousMeasurement: https://github.com/Horistum/FlowAi/actions/runs/51871169397
+    selectedSlice: AI-A3-S4.13
+    baselineMain: a39ab851737c7232dc9c7568d87b6b03593d9cac
+    predecessorPullRequest: 300
+    workPackage: .flow-agent/work-packages/explicit-operation-joins.yaml
+    report: .flow-agent/reports/explicit-operation-joins.md
+    previousReport: .flow-agent/reports/operation-interpretation-stability.md
+    nextSlice: Add independent reviewer criteria for explicit joined field projections in a new requirements version. Preserve direct-only criteria and rerun matched measurement before extending inference.
+    previousMeasurement: https://github.com/Horistum/FlowAi/actions/runs/51908751127
     promotionBlocked: true
     recoveryClosure: false
   goalAuthoringBindings:
