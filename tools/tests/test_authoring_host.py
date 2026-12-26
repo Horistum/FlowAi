@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -18,6 +19,7 @@ from authoring_host.contracts import (HostError, canonical, digest, loads, publi
                                       read, reservation, validate_config, verify_inventory)
 from authoring_host.evaluation import corpus_cases, evaluate, summarize
 from authoring_host.session import resume, revise, start
+from authoring_host import operation_check, transport
 from authoring_host.transport import read_capability_catalog
 
 PEER = Path(__file__).parent / "fixtures/authoring_peer.py"
@@ -62,6 +64,90 @@ class AuthoringHostTests(unittest.TestCase):
         if responses is not None:
             self.responses.write_text(json.dumps(responses))
         return start(self.config, canonical(self.request), canonical(self.requirements), self.out)
+
+    def test_inventory_and_source_inspection_use_one_contract_root_or_installed_defaults(self):
+        argv = ["compiler"]
+        for root in (None, "/external contracts"):
+            compiler = dict(argv=argv)
+            if root is not None:
+                compiler["contracts"] = root
+            config = dict(compiler=compiler, budget=dict(timeoutSeconds=3))
+            with self.subTest(root=root), patch("authoring_host.transport._compiler_list") as listing:
+                listing.side_effect = [[dict(unconsumedClauses=[], partial=False)], ["DispatchLane"], []]
+                transport.source_goal_coverage(argv, self.request, 3, contracts=root)
+                self.assertEqual(["DispatchLane"], transport.target_ids(config))
+                self.assertEqual([], transport.module_bindings(config))
+                commands = [call.args[0] for call in listing.call_args_list]
+                flags = ["--contracts", root] if root is not None else []
+                self.assertEqual([*argv, "goal-contract", commands[0][2], "--explain", *flags], commands[0])
+                self.assertEqual([*argv, "targets", "--ids", *flags], commands[1])
+                self.assertEqual([*argv, "modules", "--bindings", *flags], commands[2])
+
+    def test_configured_root_reaches_goal_and_proposal_only_on_the_compiler(self):
+        with patch("authoring_host.transport.invoke", wraps=transport.invoke) as process, \
+                patch("authoring_host.session.invoke", process):
+            result = start(self.config, canonical(self.request), canonical(self.requirements), self.out, interactive=True)
+        self.assertEqual("accepted", result["status"])
+        commands = [call.args[0] for call in process.call_args_list]
+        for kind in ("goal-contract", "proposal"):
+            command, = [args for args in commands if kind in args]
+            self.assertEqual(1, command.count("--contracts"))
+            self.assertEqual(self.config["compiler"]["contracts"], command[command.index("--contracts") + 1])
+        for kind in ("catalog", "provider"):
+            command, = [args for args in commands if kind in args]
+            self.assertNotIn("--contracts", command)
+
+    def test_invalid_installed_target_ids_are_not_selectable(self):
+        for names in (["foo", "foo"], ["  "], [" leading"], ["trailing "], ["line\nbreak"], [None]):
+            with self.subTest(names=names), patch("authoring_host.transport._compiler_list", return_value=names):
+                with self.assertRaisesRegex(HostError, "Invalid target inventory"):
+                    transport.target_ids(self.config)
+
+    def source_inventory(self, *targets):
+        self.request = {"userText": "Create a bundle.spec with a Git checkout."}
+        operation = dict(capability="CHECKOUT", parameters={})
+        rules = [dict(id="checkout", sourceQuote="Git checkout", check=dict(kind="exact-operations", operations=[operation]))]
+        document = dict(formatVersion=6, request=self.request, origin="SOURCE_DECLARED",
+                        confirmation="SOURCE_DEFINED", requirements=rules)
+        coverage = [dict(unconsumedClauses=[], partial=False, contract=dict(
+            target=target, operation=operation, requirements=document)) for target in targets]
+        return patch("authoring_host.transport._compiler_list",
+                     side_effect=[[dict(capability="CHECKOUT")], *[[item] for item in coverage]])
+
+    def test_source_only_render_keeps_the_captured_identity_without_inventing_a_cli_selection(self):
+        with self.source_inventory("DispatchLane", "DispatchLane") as listing, \
+                patch("authoring_host.session.invoke", wraps=transport.invoke) as dispatch:
+            result = start(self.config, canonical(self.request), None, self.out, render=True)
+        self.assertEqual("DispatchLane", result["target"])
+        self.assertEqual("DispatchLane", loads(read(self.out / "contracts.json"))["sourceTarget"])
+        for call in listing.call_args_list[1:]:
+            self.assertEqual(["--explain", "--contracts", str(ROOT)], call.args[0][-3:])
+        command, = [call.args[0] for call in dispatch.call_args_list if "proposal" in call.args[0]]
+        self.assertIn("--render", command)
+        self.assertNotIn("--target", command)
+        self.assertEqual("target-blocked", result["status"])
+
+    def test_reassigning_an_artifact_name_stops_render_before_proposal_compilation(self):
+        with self.source_inventory("DispatchLane", "AnotherLane"), \
+                patch("authoring_host.session.invoke", wraps=transport.invoke) as dispatch:
+            result = start(self.config, canonical(self.request), None, self.out, render=True)
+        self.assertEqual("provider-or-compiler-error", result["status"])
+        self.assertIn("source target changed", result["attempts"][0]["diagnostic"])
+        self.assertFalse(any("proposal" in call.args[0] for call in dispatch.call_args_list))
+
+    def test_portable_preview_retains_source_identity_for_independent_export_replay(self):
+        with self.source_inventory("DispatchLane", "AnotherLane") as listing:
+            result = start(self.config, canonical(self.request), None, self.out, interactive=True)
+            self.assertEqual("accepted", result["status"])
+            self.assertIsNone(result["target"])
+            args = SimpleNamespace(run=self.out, command="export", out=self.root / "artifact",
+                                   expect=[], forbid=[], in_order=False, requirements=None)
+            with self.assertRaisesRegex(HostError, "source target changed"):
+                operation_check._saved_inputs(args, Path("/installed/flow-core"))
+        command = listing.call_args_list[-1].args[0]
+        self.assertEqual(["/installed/flow-core", "goal-contract"], command[:2])
+        self.assertNotIn("--contracts", command)
+        self.assertFalse(args.out.exists())
 
     def test_wire_decimal_round_trip_precedes_session_storage(self):
         for token in (b"9007199254740993.0", b"1e-800", b"1.00000000000000001"):

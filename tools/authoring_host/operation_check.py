@@ -14,7 +14,7 @@ from . import infrastructure, placement, release_reference
 from .operation_expectations import expected_checks
 from .presentation import describe_selector, display_value, load_session, proposed_arguments
 from .target_output import export_result
-from .transport import compiler_environment, invoke, read_capability_catalog, source_goal_coverage
+from .transport import compiler_environment, invoke, read_capability_catalog, source_goal_coverage, verify_source_target
 
 
 def add_command(commands):
@@ -241,6 +241,10 @@ def _saved_inputs(args, compiler):
             statuses.add("fidelity-violation")
         require(state["status"] in statuses, "Resolve the outstanding session review before exporting a target file")
         require(not args.out.resolve().is_relative_to(folder.resolve()), "Choose an output directory outside the session")
+        if "contracts.json" in state["files"]:
+            captured = loads(read(folder / "contracts.json")).get("sourceTarget")
+            if captured is not None:
+                verify_source_target([str(compiler)], request, 120, captured)
     if args.requirements:
         criteria, mode = _independent(args, request)
         require(not retained or source or digest(criteria) == state["files"].get(retained),

@@ -78,7 +78,7 @@ class TurnObservationTests(TestCase):
         compiler.write_text("import json,sys,runpy\nif sys.argv[1:] == ['compiler','catalog']:\n"
                             "    print('===== FLOW STANDARD INTENT CATALOG =====')\n"
                             f"    print(json.dumps({catalog.inputs()['input']['capabilityCatalog']!r}))\n"
-                            "elif sys.argv[1:] == ['compiler','modules','--bindings']:\n"
+                            f"elif sys.argv[1:] == ['compiler','modules','--bindings','--contracts',{str(ROOT)!r}]:\n"
                             "    print('===== FLOW MODULE BINDING CHOICES =====')\n    print('[]')\n"
                             f"else: runpy.run_path({str(peer)!r}, run_name='__main__')\n")
         config = dict(formatVersion=1, compiler=dict(argv=[sys.executable, str(compiler), "compiler"],

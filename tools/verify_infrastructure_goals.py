@@ -155,7 +155,6 @@ def verify(root, cli, work, config, sequence, counter):
 def verify_external_scope(cli, work, config, sequence, command, template):
     """Load a fresh module declaration through the native external contract root, then remove its capability."""
     import copy
-    import sys
     import uuid
     import zipfile
 
@@ -186,13 +185,10 @@ def verify_external_scope(cli, work, config, sequence, command, template):
         input={"resource": {"type": "text", "required": True}, "executionEnvironment": {"type": "text", "required": True}},
         output={"ok": {"type": "boolean"}}, effects={"reads": ["archive.state"]}, safety={"destructive": False})
     descriptor.write_text(json.dumps(declaration))
-    # Forward only commands whose native argument schema accepts --contracts.
-    wrapper = work / "external_compiler.py"
-    wrapper.write_text("import os, sys\ncli, root, *args = sys.argv[1:]\n"
-                       "if args[0] in ('modules', 'targets', 'proposal'): args.extend(['--contracts', root])\n"
-                       "os.execv(cli, [cli, *args])\n")
+    # Discovery, the public provider inventory and proposal review must all
+    # use this root through the ordinary compiler configuration.
     cfg = copy.deepcopy(config)
-    cfg["compiler"]["argv"] = [sys.executable, str(wrapper), str(cli), str(contracts)]
+    cfg["compiler"]["contracts"] = str(contracts)
     cfg_path = work / "external-provider.json"
     cfg_path.write_bytes(canonical(cfg))
     proposal = copy.deepcopy(template)
@@ -206,6 +202,8 @@ def verify_external_scope(cli, work, config, sequence, command, template):
     folder = work / "free-prose"
     options = ["--using", module, "--subject", "Ledger room", "--target", "local", "--config", cfg_path]
     opened = command(3, "plan", goal, *options, "--out", folder)
+    require(loads(read(folder / "contracts.json"))["modules"]["notify.yaml"] == descriptor.read_text(),
+            "The public provider inventory did not use the configured contract root")
     require(opened["questions"][0]["id"] == "scope-cluster-role", "Free prose skipped the independent scope decision")
     question = command(3, "answer", "--run", folder, "--reviewer", "operator", "--answer", "scope-cluster-role",
                        "runner to notify channel Night")
@@ -222,6 +220,23 @@ def verify_external_scope(cli, work, config, sequence, command, template):
             {k: json.loads(v) for k, v in graph[0]["inputs"].items()} == {"channel": "Night", "receipt": False,
                                                                        "executionEnvironment": "Ledger room"},
             "Compiler did not observe the selected external action and its typed inputs")
+    # The operator can supply the exact same scope independently of the prose
+    # language. Neither the declaration nor a valid portable graph grants export.
+    declaration_path = work / "night-delivery.json"
+    declaration_path.write_bytes(canonical([dict(uses=module + ".deliver", capability="NOTIFY",
+                                                 inputs=dict(channel="Night", receipt=False))]))
+    translated = work / "explicit-scope"
+    sequence([proposal])
+    command(3, "plan", "帳簿を締めたら夜勤の担当者に連絡してください。", *options,
+            "--scope-file", declaration_path, "--out", translated)
+    declared = command(4, "answer", "--run", translated, "--reviewer", "operator", "--answer", "scope-cluster-role", "runner")
+    operation, = declared["infrastructureScope"]["operations"]
+    require(declared["status"] == "target-blocked" and not declared["renderAuthorized"] and
+            declared["placementReview"]["roles"][0]["graph"] == "matched" and
+            declared["placementReview"]["roles"][0]["projection"] == "unavailable" and
+            all(operation[field] == final["infrastructureScope"][field] for field in
+                ("selectedBinding", "requiredCapability", "parameters", "orchestrationTarget", "executionEnvironment")),
+            "Changing the prose language changed the reviewed operation or projection authority")
     native_out = work / "free-prose-export"
     native = subprocess.run([cli, "proposal", final["proposalFile"], "--contracts", contracts, "--target", "local",
                              "--render", "--out", native_out], capture_output=True, timeout=120)

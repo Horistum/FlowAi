@@ -63,6 +63,97 @@ class ScopeInventoryTests(unittest.TestCase):
         with self.assertRaisesRegex(scope.HostError, "no longer installed"):
             self.review()
 
+    def test_exact_target_ids_precede_only_unambiguous_normalized_spellings(self):
+        self.source["orchestrationTarget"] = None
+        self.inventory["scopeTargets"] = ["dispatch", "dispatchfile", "Build-Hub", "build_hub", "Review-Lane",
+                                          "Portable", "portable"]
+        for answer in self.inventory["scopeTargets"]:
+            with self.subTest(answer=answer):
+                result = self.review(("scope-target", answer))
+                self.assertEqual(answer, result["scope"]["orchestrationTarget"])
+        self.assertEqual("Review-Lane", self.review(("scope-target", "review lane"))["scope"]["orchestrationTarget"])
+        for answer in ("Build hub", "build-hub", "PORTABLE", "review-lanefile", "dispatchfilefile", "dispatch-", "unknown"):
+            with self.subTest(answer=answer), self.assertRaises(scope.InvalidScopeAnswer):
+                self.review(("scope-target", answer))
+
+    def test_old_target_answers_are_read_only_in_the_captured_inventory(self):
+        self.source["orchestrationTarget"] = None
+        packet = {"answers": [{"id": "scope-target", "answer": "Dispatchfile"}]}
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            (root / "contracts.json").write_bytes(canonical({**self.inventory, "infrastructureGoal": self.source}))
+            (root / "scope-answer-1.json").write_bytes(canonical(packet))
+            state = {"files": {"scope-answer-1.json": digest(canonical(packet))}}
+            self.assertEqual("dispatch", session._scope_review(root, state)["scope"]["orchestrationTarget"])
+            with self.assertRaises(scope.InvalidScopeAnswer):
+                session._scope_review(root, {"files": {}}, packet["answers"])
+            self.assertEqual(canonical(packet), (root / "scope-answer-1.json").read_bytes())
+
+    def test_continuation_does_not_redirect_a_recorded_answer_to_a_new_adapter(self):
+        self.source["orchestrationTarget"] = None
+        captured = {**self.inventory, "infrastructureGoal": self.source}
+        request = {"userText": "ส่งข้อความถึงทีม"}
+        answers = [("scope-target", "Dispatchfile"), ("scope-input-options", "{}"), ("scope-input-receipt", "false")]
+        previous = self.review(("scope-target", "dispatch"), *answers[1:])
+        self.assertEqual(scope.READY, previous["status"])
+        files = {"request.json": request, "contracts.json": captured}
+        for number, (question, answer) in enumerate(answers, 1):
+            files[f"scope-answer-{number}.json"] = dict(runId="old", reviewerId="operator",
+                                                      answers=[dict(id=question, answer=answer)])
+        state = dict(runId="old", hostVersion="bounded-authoring-host/6", status=scope.READY, provider=None,
+                     infrastructureReview=previous, files={name: digest(canonical(value)) for name, value in files.items()})
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            for name, value in {**files, "state.json": state}.items():
+                (root / name).write_bytes(canonical(value))
+            history, _ = session._restore_scope(root, canonical(request), dict(self.source), captured)
+            self.assertEqual("Dispatchfile", history[0]["answers"][0]["answer"])
+            changed = {**captured, "scopeTargets": ["dispatch", "dispatchfile"]}
+            with self.assertRaisesRegex(scope.HostError, "inventory has changed"):
+                session._restore_scope(root, canonical(request), dict(self.source), changed)
+
+    def test_legacy_replay_has_only_the_original_decision_and_cannot_invent_a_new_catalog(self):
+        self.source["orchestrationTarget"] = None
+        previous = self.review(("scope-target", "dispatch"), ("scope-input-options", "{}"),
+                               ("scope-input-receipt", "false"))
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            contracts = dict(infrastructureGoal=self.source, moduleBindings=[self.action])
+            (root / "contracts.json").write_bytes(canonical(contracts))
+            packet = dict(answers=[dict(id="scope-target", answer="Dispatchfile"),
+                                   dict(id="scope-input-options", answer="{}"),
+                                   dict(id="scope-input-receipt", answer="false")])
+            (root / "scope-answer-1.json").write_bytes(canonical(packet))
+            state = {"infrastructureReview": previous, "files": {"scope-answer-1.json": digest(canonical(packet))}}
+            self.assertEqual(previous, session._scope_review(root, state))
+            self.assertNotIn("scopeTargets", scope.loads((root / "contracts.json").read_bytes()))
+            with self.assertRaisesRegex(scope.HostError, "target inventory"):
+                session._scope_review(root, {"files": {}}, [dict(id="scope-target", answer="dispatch")])
+            with self.assertRaisesRegex(scope.HostError, "target inventory"):
+                scope.assess(self.source, contracts, [])
+
+    def test_explicit_scope_binds_the_same_operations_across_languages(self):
+        self.inventory["scopeTargets"] = ["DispatchLane", "portable"]
+        declarations = [dict(uses="messenger.deliver", capability="NOTIFY",
+                             inputs=dict(channel=channel, receipt=False, options={})) for channel in ("Red", "Blue")]
+        source = dict(implementation="messenger", cluster="Office")
+        for target, expected in (("DispatchLane", "DispatchLane"), ("portable", "portable"), (":portable", None)):
+            answers = [dict(id="scope-cluster-role", answer="runner"), dict(id="step-1-scope-target", answer=target)]
+            reference = None
+            for prose in ("Po uzávěrce informuj obě směny.", "閉店後に両方のチームへ連絡してください。", "أبلغ الفريقين بعد الإغلاق."):
+                with self.subTest(target=target, prose=prose):
+                    captured = scope.capture(source, None, None, self.inventory["scopeTargets"], declarations, prose)
+                    scope.retain_named_fields(captured, self.inventory["moduleBindings"], prose)
+                    result = scope.assess(captured, self.inventory, answers)
+                    self.assertEqual(scope.READY, result["status"])
+                    steps = result["scope"]["operations"]
+                    self.assertEqual([expected, expected], [step["orchestrationTarget"] for step in steps])
+                    self.assertEqual([row["inputs"] for row in declarations], [step["parameters"] for step in steps])
+                    self.assertEqual([row["uses"] for row in declarations], [step["selectedBinding"] for step in steps])
+                    if reference is None:
+                        reference = result
+                    self.assertEqual(reference, result)
+
 
 class ScopedSequenceTests(unittest.TestCase):
     def setUp(self):

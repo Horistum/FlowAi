@@ -136,11 +136,17 @@ def read_capability_catalog(command, timeout):
     return value
 
 
-def source_goal_coverage(command, request, timeout):
+def contract_options(root):
+    """Use one contract root for discovery and compilation, or the installed defaults."""
+    return ["--contracts", root] if root is not None else []
+
+
+def source_goal_coverage(command, request, timeout, *, contracts=None):
     with tempfile.TemporaryDirectory(prefix="flow-source-goal-") as work:
         path = Path(work) / "request.json"
         path.write_bytes(canonical(request))
-        results = _compiler_list([*command, "goal-contract", str(path), "--explain"], b"FLOW SOURCE GOAL COVERAGE", timeout)
+        results = _compiler_list([*command, "goal-contract", str(path), "--explain", *contract_options(contracts)],
+                                 b"FLOW SOURCE GOAL COVERAGE", timeout)
     require(len(results) == 1 and isinstance(results[0], dict), "Invalid compiler source-goal coverage")
     coverage = results[0]
     clauses = coverage.get("unconsumedClauses")
@@ -164,15 +170,26 @@ def source_goal_coverage(command, request, timeout):
     return {**source, "requirements": {**doc, "request": request}}, [], scope
 
 
+def verify_source_target(command, request, timeout, expected, *, contracts=None):
+    """A retained target constrains the compiler's current reading, never authorizes one."""
+    source, _, _ = source_goal_coverage(command, request, timeout, contracts=contracts)
+    require(expected and source is not None and source.get("target") == expected,
+            "The original source target changed or is no longer available")
+
+
 def target_ids(config):
-    ids = _compiler_list([*config["compiler"]["argv"], "targets", "--ids"], b"FLOW TARGET IDS", config["budget"]["timeoutSeconds"])
-    require(all(isinstance(target, str) and target for target in ids) and len(ids) == len(set(ids)), "Invalid target inventory")
+    compiler = config["compiler"]
+    ids = _compiler_list([*compiler["argv"], "targets", "--ids", *contract_options(compiler.get("contracts"))],
+                         b"FLOW TARGET IDS", config["budget"]["timeoutSeconds"])
+    require(all(isinstance(target, str) and target and target == target.strip() and
+                not any(ord(ch) < 32 or 127 <= ord(ch) <= 159 for ch in target) for target in ids)
+            and len(ids) == len(set(ids)), "Invalid target inventory")
     return ids
 
 
 def module_bindings(config):
     compiler = config["compiler"]
-    return _compiler_list([*compiler["argv"], "modules", "--bindings"],
+    return _compiler_list([*compiler["argv"], "modules", "--bindings", *contract_options(compiler.get("contracts"))],
                           b"FLOW MODULE BINDING CHOICES", config["budget"]["timeoutSeconds"])
 
 

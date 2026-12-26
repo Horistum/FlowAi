@@ -14,8 +14,6 @@ READY = "scope-ready"
 BLOCKED = "implementation-unavailable"
 PLACEMENT_FIELDS = {"runner": "executionEnvironment", "reuse": "workloadEnvironment"}
 PUBLIC_OUTPUT_TYPES = frozenset(("text", "number", "boolean", "list", "map", "duration", "artifact", "json", "yaml"))
-# Captures made before the target-ID inventory existed retain their original selection vocabulary.
-V6_TARGETS = ("jenkins", "github-actions", "tekton")
 RESOURCE = re.compile(r"(?:[a-z0-9][a-z0-9._/-]{0,127} )?[a-z0-9/][a-z0-9_./:@-]{0,255}", re.I)
 # Tokens in the existing operator answer protocol. Answers identify an
 # installed capability and one operand, independently of the original prose.
@@ -111,6 +109,28 @@ class InvalidScopeAnswer(HostError):
     """An operator can correct this answer without changing the saved session."""
 
 
+def _target_key(name):
+    return "-".join(name.casefold().replace("_", "-").split())
+
+
+def replay_answers(answers, contracts):
+    """Decode a historical v6 filename answer only in an already saved packet."""
+    targets = contracts["scopeTargets"]
+    identities = {_target_key(target) for target in targets}
+    result = []
+    for item in answers:
+        if (re.fullmatch(r"(?:step-[0-9]+-)?scope-target", item["id"])
+                and _target_key(item["answer"]) not in identities):
+            # Old answers were lowercased before comparison. Never assign
+            # an alias to a new ID or override an installed identity.
+            spelling = "-".join(item["answer"].lower().split())
+            legacy = next((name for name in targets if spelling == name + "file"), None)
+            if legacy is not None:
+                item = {**item, "answer": legacy}
+        result.append(item)
+    return result
+
+
 @dataclass(frozen=True)
 class ScopeInventory:
     actions: list
@@ -120,11 +140,32 @@ class ScopeInventory:
     @classmethod
     def from_contracts(cls, tool, contracts):
         actions = [row for row in contracts["moduleBindings"] if row["uses"].partition(".")[0].casefold() == tool.casefold()]
-        # Provider-free v6 captures omitted the standard catalog. Preserve the decisions they could record.
         caps = {entry["capability"] for entry in contracts.get("capabilityCatalog", ())}
-        if "scopeTargets" not in contracts:
-            caps.update(("DEPLOY", "PROVISION", "VERIFY", "CLUSTER_MAINTENANCE"))
-        return cls(actions, tuple(contracts.get("scopeTargets", V6_TARGETS)), caps)
+        require("scopeTargets" in contracts, "Missing captured target inventory")
+        return cls(actions, tuple(contracts["scopeTargets"]), caps)
+
+    @property
+    def portable_choice(self):
+        # A descriptor may itself be named "portable". Keep the no-target
+        # decision distinct without reserving or renaming an adapter ID.
+        choice = "portable"
+        while choice in self.targets:
+            choice = ":" + choice
+        return choice
+
+    @property
+    def target_choices(self):
+        return ", ".join((*self.targets, self.portable_choice))
+
+    def select_target(self, answer):
+        text = answer.strip()
+        choices = (*self.targets, self.portable_choice)
+        if text in choices:
+            return text
+        key = _target_key(text)
+        matches = [target for target in choices if _target_key(target) == key]
+        require(key and len(matches) == 1, "Select an exact ID from " + self.target_choices)
+        return matches[0]
 
 
 def scope_options(parser):
@@ -381,12 +422,9 @@ def _apply(scope, question, answer, inventory):
         scope["selectedBinding"] = text
         return
     if question == "scope-target":
-        target = text.lower().replace(" ", "-")
-        if target.endswith("file") and target[:-4] in inventory.targets:
-            target = target[:-4]
-        require(target in (*inventory.targets, "portable"), "Select one of " + ", ".join((*inventory.targets, "portable")))
+        target = inventory.select_target(answer)
         scope["targetSelection"] = target
-        scope["orchestrationTarget"] = None if target == "portable" else target
+        scope["orchestrationTarget"] = None if target == inventory.portable_choice else target
         return
     if question == "scope-cluster-role":
         role, work = _role_answer(text)
@@ -476,7 +514,8 @@ def _decision(scope, inventory):
     if not scope["candidateBindings"]:
         return BLOCKED, None, f"No installed {tool} action implements {required} for the requested resource."
     if scope["targetSelection"] is None:
-        return ask("scope-target", "Which orchestration target should the draft use? Select " + ", ".join((*inventory.targets, "portable")) + ".")
+        return ask("scope-target", "Which orchestration target should the draft use? Select " + inventory.target_choices +
+                   " (" + inventory.portable_choice + " leaves the target unset).")
     if len(scope["candidateBindings"]) > 1 and not scope["selectedBinding"]:
         return ask("scope-binding", "Which installed action should implement this operation? " + ", ".join(scope["candidateBindings"]))
     selected = scope["selectedBinding"] or scope["candidateBindings"][0]
@@ -720,8 +759,8 @@ def assess(source, contracts, answers):
             if not review["questions"]:
                 break
             pending = review["questions"][0]
-            if finished and finished[0]["targetSelection"] == "portable" and pending["id"] == "scope-target":
-                step_answers.append({"id": "scope-target", "answer": "portable"})
+            if finished and finished[0]["orchestrationTarget"] is None and pending["id"] == "scope-target":
+                step_answers.append({"id": "scope-target", "answer": finished[0]["targetSelection"]})
                 continue
             key = f"step-{index + 1}-{pending['id']}"
             if pos == len(answers):
