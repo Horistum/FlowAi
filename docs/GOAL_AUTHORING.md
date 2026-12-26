@@ -314,6 +314,41 @@ field selections, the merge and each consuming input against the compiled graph.
 This explicit declaration creates a draft for review. It grants no export permission.
 Independent `operation-at` criteria in versions 9 and 10 only support direct reads.
 
+### Choosing a target from the installed contracts
+
+List the IDs in the active distribution. Supply the same contract root to
+each command when using an external installation.
+
+```sh
+flow-core targets --ids --contracts "$CONTRACT_ROOT"
+flow-core modules --bindings --contracts "$CONTRACT_ROOT"
+flow-core goal-contract request.json --explain --contracts "$CONTRACT_ROOT"
+```
+
+The host uses `compiler.contracts` for these commands and for `proposal`.
+The contracts supply the target IDs. A registered renderer can also supply
+its actual output filename. A descriptor without a provider can appear in
+the list, but cannot produce a rendered file. Support for an individual plan
+is checked separately.
+
+For a numbered request, use the exact installed ID as the first line,
+followed by a colon. For example, on a distribution declaring `edge-lab`,
+the following input binds both operations to that target for review.
+
+```text
+edge-lab:
+1. Verify resource A
+2. Backup A to B
+```
+
+The ID is case-sensitive in this form. In prose, an ambiguous filename
+or a name with several possible owners requires review. The interactive
+scope prompt accepts an exact ID or a unique normalized spelling. Use
+the no-target choice printed by that prompt. It becomes `:portable`
+when a target already owns the ID `portable`. If an old session has
+no inventory and still needs a target decision, start a new scope with
+the original request. A retained selection cannot move to another adapter.
+
 ### How the reader checks instructions
 
 The goal reader separates names and literal values from instructions. The
@@ -322,6 +357,16 @@ must agree with the source evidence for the relevant operation. Quoted
 messages, assigned values and paths do not grant permission to start a
 workflow or continue after a failure. A reference kit requires a separate
 [explicit selection](#release-to-an-existing-aks-cluster).
+
+With the composed profile, a complete instruction can name the installed
+`module.action` and supply its exact `field=value` inputs. Use quotes
+around values containing spaces. For a single required input, a quoted
+positional value is also supported. Each occurrence keeps its original
+position, including repeated calls. These declarations constrain the model
+selection and the resulting plan. Normal source review still applies.
+For unstructured prose in a different language, combine `--subject`,
+`--using` and `--scope-file` as shown in the
+[scope example](#infrastructure-scope-and-installed-bindings).
 
 Language support is bounded. The compiler reads a subset of English.
 The composed profile also recognizes specific grammatical roles in other
@@ -534,6 +579,12 @@ Terraform with deployment. These results keep v3 experimental.
 [Per-request outcomes, model identity and artifact digests](../.flow-agent/reports/goal-module-binding-decisions.json)
 
 ## Release to an existing AKS cluster
+
+The installed [kit inventory](../tools/release_kits/catalog.json) declares
+the target, review description and exact bundle members for each kit.
+These are reviewed files for an operator. Copying one does not install a
+renderer or grant support for that target in the compiler. If any reviewed
+member, description or target changes, make a fresh selection.
 
 Select the installed reference explicitly, review the session and copy the kit
 to a new directory.
