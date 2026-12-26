@@ -161,9 +161,8 @@ def chat(args):
         state = start(config, canonical({"userText": goal, "context": context, "mode": "DRAFT"}), None,
                       folder, interactive=True, scope_steps=infrastructure.read_declarations(getattr(args, "scope_file", None)))
 
-    print("Goal:", _display(loads(read(folder / "request.json"))["userText"]))
     if state["status"] == release_reference.STATUS:
-        reference = release_reference.view(folder, loads(read(folder / "request.json")))
+        reference = release_reference.view(folder, state)
         print(reference["description"])
         print("You can also select the reference later with", reference["materializeCommand"])
         selection = _input("Type jenkins to write the release kit here, or :pause to leave: ")
@@ -171,6 +170,7 @@ def chat(args):
             return 3
         release_reference.materialize(folder, selection, folder / "release")
         return 0
+    print("Goal:", _display(loads(read(folder / "request.json"))["userText"]))
     while state["status"] == "awaiting-user":
         # Independent criteria must be supplied through the explicit review interface.
         if state["requirementsFile"] and state["attempts"][-1]["status"] != "clarification-requested":

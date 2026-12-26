@@ -16,7 +16,7 @@ from .contracts import (HostError, INSTRUCTIONS, PROMPT_VERSION, SELECTED_OPERAT
                         integer, keys, loads, nonblank, preserve_requirements, priced_usage, public_contracts, read,
                         require, requirements, reservation, save, validate_config, validate_goal_context, verify_inventory)
 from .transport import capability_catalog, compiler_environment, compiler_fingerprint, credentials, invoke, module_bindings, source_goal_coverage, target_ids
-from . import dialogue, infrastructure, investigation, observations, placement, release_reference, scope_regions
+from . import dialogue, infrastructure, investigation, observations, placement, scope_regions
 
 
 def _now():
@@ -30,14 +30,10 @@ def start(config, request_data, requirements_data, directory, *, target=None, re
     if scope_steps is not None:
         require(interactive and from_scope is None and requirements_data is None and not render,
                 "A scope file can only start a scoped planning session")
-    eligible_reference = (scope_steps is None and interactive and requirements_data is None and not render and target in (None, "jenkins")
-                          and release_reference.covers(request))
     if from_scope is not None:
-        require(config and interactive and not (eligible_reference or config.get("investigation") or requirements_data or render),
+        require(config and interactive and not (config.get("investigation") or requirements_data or render),
                 "Scope continuation requires an infrastructure draft and a planning provider")
     if config is None:
-        if eligible_reference:
-            return release_reference.offer(directory, request_data)
         require(interactive and requirements_data is None, "This goal requires a provider configuration")
         return _start_scope_only(request, request_data, directory, target, render, scope_steps)
     config = validate_config(loads(canonical(config)))
@@ -52,8 +48,6 @@ def start(config, request_data, requirements_data, directory, *, target=None, re
         require(not target or not requested_target or target == requested_target, "Conflicting target selections")
     if target is not None:
         nonblank(target)
-    if eligible_reference and not config.get("investigation"):
-        return release_reference.offer(directory, request_data)
     environment = credentials(config)
     investigation_config = config.get("investigation")
     require(investigation_config is None or original_requirements is not None, "Investigation sessions require independent requirements")

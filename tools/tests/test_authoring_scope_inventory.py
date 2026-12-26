@@ -196,7 +196,7 @@ class ScopedSequenceTests(unittest.TestCase):
         steps = [dict(self.declarations[0], inputs=dict(url="https://lab.invalid/v2?a=1&branch=test", branch="main")),
                  dict(self.declarations[1], inputs=dict(chart="./rain", namespace="East Gate")),
                  dict(self.declarations[0], inputs=dict(branch="frost", url="https://lab.invalid/a"))]
-        for separator in [". ", "; ", " then ", " potom ", " dann ", "\n"]:
+        for separator in [". ", "; ", " then ", " potom ", " dann ", "\n", " 并且 ", " => ", " later_42 "]:
             original = separator.join(clauses)
             self.assertEqual(review(original, steps), scope.READY)
             for crossed in ([steps[2], steps[1], steps[0]], [steps[0], steps[2], steps[1]]):
@@ -209,6 +209,34 @@ class ScopedSequenceTests(unittest.TestCase):
                 first, last = mutant[0]["inputs"], mutant[-1]["inputs"]
                 first[field], last[field] = last[field], first[field]
                 self.assertEqual(review(original, mutant), scope.BLOCKED)
+
+    def test_adjacent_fields_need_a_common_owner_and_keep_quoted_text_opaque(self):
+        labels = self.contracts["moduleBindings"]
+        def capture(prose):
+            source = scope.capture(self.source, None, None, ["jenkins"], original_prose=prose)
+            scope.retain_named_fields(source, labels, prose)
+            return source
+
+        # No punctuation or connective separates the two module-specific sets.
+        original = 'url="https://lab.invalid/v2?branch=other", branch=Blue chart=charts/x namespace="West Gate"'
+        rows = [dict(url="https://lab.invalid/v2?branch=other", branch="Blue"), dict(chart="charts/x", namespace="West Gate")]
+        self.assertEqual(rows, capture(original)["operandRows"])
+        for text in ("'branch=other'", '"url=/outside branch=production"', '`namespace=ignored`'):
+            with self.subTest(text=text):
+                self.assertEqual(rows, capture(text + " " + original)["operandRows"])
+        self.assertEqual([dict(url="/A", branch="Night")], capture("url /A and branch Night.")["operandRows"])
+        self.assertEqual([dict(branch="Blue")], capture("Other label: branch=Blue")["operandRows"])
+
+    def test_operator_role_grammar_preserves_legacy_qualifiers_without_reclassifying_work(self):
+        for answer in ("runner", "runner the cluster", "runner an existing cluster"):
+            result = self.review(self.source, ("scope-cluster-role", answer + " to CHECKOUT url " + self.repository))
+            self.assertEqual(result["status"], scope.READY)
+            self.assertEqual(result["scope"]["parameters"], {"url": self.repository})
+            self.assertEqual(result["scope"]["clusterRole"], "runner")
+        for answer in ("reuse existing cluster to checkout url A then deploy B", "create existing cluster",
+                       "runner a new cluster", "reuse to", "provision to checkout url A", "manage-existing cluster"):
+            with self.subTest(answer=answer), self.assertRaises(scope.InvalidScopeAnswer):
+                self.review(self.source, ("scope-cluster-role", answer))
 
     def test_order_is_rebuilt_from_the_original_request_for_legacy_scope_files(self):
         prose = "url=/a branch=blue. Then url=/b branch=green."

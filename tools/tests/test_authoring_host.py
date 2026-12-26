@@ -90,6 +90,17 @@ class AuthoringHostTests(unittest.TestCase):
         self.assertFalse((self.out / "attempt-000/proposal.json").exists())
         self.assertEqual("1", self.counter.read_text())
 
+    def test_explicit_provider_receives_goals_previously_routed_to_a_packaged_reference(self):
+        self.request["userText"] = ("Give me an AKS release pipeline. Reuse an existing cluster, sign the SBOM, "
+                                    "and roll out only after a human approves the canary results.")
+        self.responses.write_bytes(canonical([{"response": {"kind": "cannot-plan", "reason": "Missing binding."}}]))
+        state = start(self.config, canonical(self.request), None, self.out, interactive=True)
+        self.assertEqual("provider-cannot-plan", state["status"])
+        self.assertEqual("1", self.counter.read_text())
+        payload = loads(read(self.out / "attempt-000/provider-request.json"))
+        self.assertEqual(payload["input"]["request"], self.request)
+        self.assertFalse((self.out / "reference.json").exists())
+
     def test_invalid_dialogue_replies_do_not_reach_the_compiler(self):
         q = {"id": "owner", "question": "Which owner?"}
         for index, reply in enumerate(({"kind": "clarify", "questions": []},

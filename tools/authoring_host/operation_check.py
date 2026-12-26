@@ -10,7 +10,7 @@ from pathlib import Path
 import tempfile
 
 from .contracts import HostError, canonical, digest, loads, read, require, requirements
-from . import infrastructure, placement
+from . import infrastructure, placement, release_reference
 from .operation_expectations import expected_checks
 from .presentation import describe_selector, display_value, load_session, proposed_arguments
 from .target_output import export_result
@@ -269,8 +269,8 @@ def run(args, compiler):
         return _check_placement(args, compiler)
     exporting = args.command == "export"
     if args.run is not None:
-        if loads(read(args.run / "state.json")).get("hostVersion") == "release-reference/1":
-            raise HostError("This goal has a release reference. Use the materialize command from flow-author status.")
+        if loads(read(args.run / "state.json")).get("status") == release_reference.STATUS:
+            raise HostError("This session has a release reference. Use the materialize command from flow-author status.")
         inputs = _saved_inputs(args, compiler)
     else:
         proposal = read(args.proposal)
