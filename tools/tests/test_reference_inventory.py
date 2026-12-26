@@ -69,6 +69,32 @@ class ReferenceInventoryTests(unittest.TestCase):
                     references.materialize(session, self.catalog[name]["target"], self.work / "out")
                 self.assertFalse((self.work / "out").exists())
 
+    def test_only_the_selected_package_supplies_payloads_but_packaging_checks_every_entry(self):
+        first, other = "experiment-0", "experiment-4"
+        # These two bundles share a target. A broken sibling must neither
+        # supply a replacement file nor prevent reviewing the selected one.
+        (self.root / other / "result.bundle").unlink()
+        with self.assertRaises(HostError):
+            references.installed_kits(self.root)
+        with self.assertRaises(HostError):
+            references.offer(self.work / "missing", other)
+        session = self.work / "session"
+        references.offer(session, first)
+        references.materialize(session, self.catalog[first]["target"], self.work / "result")
+        self.assertEqual((self.work / "result/result.bundle").read_bytes(), b"payload-0")
+
+    def test_the_limit_applies_to_the_sum_of_members_in_one_bundle(self):
+        for key in self.catalog:
+            (self.root / key / "result.bundle").write_bytes(b"x" * (MAX_BYTES // 4))
+        self.assertEqual(set(references.installed_kits(self.root)), set(self.catalog))
+        name = "experiment-1"
+        (self.root / name / "extra").write_bytes(b"x" * (3 * MAX_BYTES // 4 + 1))
+        self.catalog[name]["files"].append("extra")
+        self.write()
+        with self.assertRaises(HostError):
+            references.offer(self.work / "session", name)
+        self.assertFalse((self.work / "session").exists())
+
     def test_strict_inventory_and_confined_file_access(self):
         name = "experiment-0"
         row = self.catalog[name]

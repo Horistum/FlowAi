@@ -17,7 +17,7 @@ _LITERAL = re.compile(r"[\w./:@~-]+")
 
 def signature_parts(text):
     """Split only at whitespace outside data. Preserve punctuation inside a single operand."""
-    words = tokens(text)
+    words = tokens(text, operands=True)
     if words and words[-1].key in {".", ";"}:
         words = words[:-1]
     if not words:
@@ -56,6 +56,10 @@ def result_candidates(dialogue):
 
 def _literal(raw):
     if _LITERAL.fullmatch(raw):
+        if raw.endswith(".") and raw.rsplit("/", 1)[-1] not in (".", ".."):
+            # A trailing punctuation run on an ordinary name is ambiguous.
+            # Quoting makes the exact value explicit.
+            return None
         return raw
     if (1, len(raw) - 1) in quoted_ranges(raw) and "\\" not in raw:
         return raw[1:-1]

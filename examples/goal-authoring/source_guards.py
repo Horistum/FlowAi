@@ -60,6 +60,8 @@ def _instructions(text, words, start):
             if end == start:
                 raise ValueError("Missing action at a control boundary.")
             yield text[words[start].start:words[end - 1].end]
+            if key in {".", ";"} and i + 1 == len(words):
+                return
             start = i + 1
     if start == len(words):
         raise ValueError("Missing action in a control arm.")
@@ -99,8 +101,8 @@ def guarded_program(dialogue, ask):
     request = dialogue.inputs["request"]
     if request.get("context") or dialogue.inputs["userAnswers"]:
         return None
-    text = request["userText"].strip().removesuffix(".")
-    words = tokens(text)
+    text = request["userText"].strip()
+    words = tokens(text, operands=True)
     header = _decision(words)
     if not header:
         return None

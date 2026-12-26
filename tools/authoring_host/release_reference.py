@@ -39,16 +39,13 @@ def _read(path, limit=MAX_BYTES):
         raise HostError("Missing or unsafe release kit file") from None
 
 
-def _snapshot(root):
-    # Resolve every payload through the same bounded, link-free reader as
-    # the catalog. Only these exact bytes can enter a manifest or be copied.
+def _catalog(root):
     root = Path(root).absolute()
     require(".." not in root.parts and root.is_dir() and not root.is_symlink(), "Invalid release kit root")
     catalog = loads(_read(root / "catalog.json"))
     require(isinstance(catalog, dict) and catalog and len({key.casefold() for key in catalog}) == len(catalog),
             "Expected distinct installed release kit identifiers")
-    kits, payloads = {}, {}
-    remaining = MAX_BYTES
+    kits = {}
     for identifier, declaration in catalog.items():
         _component(identifier)
         keys(declaration, ("target", "description", "files"))
@@ -61,21 +58,33 @@ def _snapshot(root):
             _component(name, filename=True)
         require(len({name.casefold() for name in names}) == len(names), "Duplicate release kit filename")
         kits[identifier] = ReferenceKit(identifier, target, description, tuple(names))
-        contents = payloads[identifier] = {}
-        for name in names:
-            contents[name] = _read(root / identifier / name, remaining)
-            remaining -= len(contents[name])
-    return kits, payloads
+    return kits
+
+
+def _snapshot(root, kit):
+    # One immutable selection owns one byte budget. An unrelated installed
+    # bundle cannot consume the budget or provide files for this selection.
+    remaining = MAX_BYTES
+    contents = {}
+    for name in kit.files:
+        contents[name] = _read(root / kit.identifier / name, remaining)
+        remaining -= len(contents[name])
+    return contents
 
 
 def installed_kits(root: Path) -> dict[str, ReferenceKit]:
-    return _snapshot(root)[0]
+    """Validate all payloads during product isolation, one bundle at a time."""
+    kits = _catalog(root)
+    for kit in kits.values():
+        _snapshot(root, kit)
+    return kits
 
 
 def _selected(identifier):
-    kits, payloads = _snapshot(ROOT)
+    kits = _catalog(ROOT)
     require(isinstance(identifier, str) and identifier in kits, "Select an installed reference kit")
-    return kits[identifier], payloads[identifier]
+    kit = kits[identifier]
+    return kit, _snapshot(ROOT, kit)
 
 
 def _manifest(kit, contents):

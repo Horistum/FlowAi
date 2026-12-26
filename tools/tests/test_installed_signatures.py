@@ -17,6 +17,7 @@ from catalog_author import RequestedOperations, catalog_completion
 from catalog_inference import CatalogInference, InferenceLimit
 from operation_graph import bound_program
 from source_guards import guarded_program
+from source_signatures import signature_parts
 from staged_profile import StagedDialogue
 
 
@@ -45,6 +46,51 @@ def complete(payload, *, verdict="satisfied"):
 
 
 class InstalledSignatureTests(TestCase):
+    def test_dot_components_are_data_at_the_end_of_an_operation(self):
+        for path in (".", "..", "results/.", "/tmp/..", "./.staging/../..", "../archive.v3.tar.gz"):
+            for value, stop in ((path, ""), (path, ";"), (f'"{path}"', "."), (f"「{path}」", ";")):
+                instruction = f"lagoon.mirror resource={value}{stop}"
+                with self.subTest(instruction=instruction):
+                    parts = signature_parts(instruction)
+                    self.assertEqual(["lagoon.mirror", f"resource={value}"], parts)
+                    self.assertEqual(parts, signature_parts(" ".join(parts)))
+                    ordinary = RequestedOperations(StagedDialogue(inventory(instruction, "lagoon")))
+                    self.assertEqual(path, ordinary.declared["c1"].arguments["resource"].value)
+                    guarded = StagedDialogue(inventory("If ready is true, " + instruction, "lagoon"))
+                    program, inputs = guarded_program(guarded, lambda *_: {"then1": "lagoon.mirror"})
+                    branch, = bound_program(guarded, program, inputs)["normalizedIntent"]["workflows"][0]["body"]
+                    self.assertEqual(path, branch["then"][0]["params"]["resource"])
+
+    def test_boundaries_keep_each_path_with_its_own_occurrence(self):
+        payload = fixture("lagoon", "store", "alpha")
+        source = payload["input"]["request"]
+        source["userText"] = source["userText"].replace('lagoon.mirror "alpha".', "lagoon.mirror resource=docs/..;")
+        result, phases = complete(payload)
+        self.assertIn("source review", phases)
+        self.assertEqual("docs/..", result["normalizedIntent"]["workflows"][0]["body"][1]["params"]["resource"])
+        text = ("If ready is true, lagoon.mirror resource=docs/.. then lagoon.mirror resource=./.env.v3; "
+                "Else lagoon.mirror resource=../archive.tar.gz.")
+        dialogue = StagedDialogue(inventory(text, "lagoon"))
+        vote = {key: "lagoon.mirror" for key in ("then1", "then2", "otherwise1")}
+        program, inputs = guarded_program(dialogue, lambda *_: vote)
+        branch, = bound_program(dialogue, program, inputs)["normalizedIntent"]["workflows"][0]["body"]
+        self.assertEqual(["docs/..", "./.env.v3"], [item["params"]["resource"] for item in branch["then"]])
+        self.assertEqual("../archive.tar.gz", branch["otherwise"][0]["params"]["resource"])
+
+    def test_ambiguous_trailing_dots_require_an_explicit_literal(self):
+        for name in ("...", "docs/...", "report..", "file.ext..."):
+            with self.subTest(name=name):
+                command = f"lagoon.mirror resource={name}"
+                with self.assertRaises(ValueError):
+                    RequestedOperations(StagedDialogue(inventory(command, "lagoon")))
+                with self.assertRaises(ValueError):
+                    guarded_program(StagedDialogue(inventory("If ready is true, " + command, "lagoon")), self.fail)
+                quoted = RequestedOperations(StagedDialogue(inventory(f'lagoon.mirror resource="{name}".', "lagoon")))
+                self.assertEqual(name, quoted.declared["c1"].arguments["resource"].value)
+        for tail in ("lagoon.erase .", "lagoon.mirror resource=.. then", "lagoon.mirror resource=..; Else"):
+            with self.subTest(tail=tail), self.assertRaises(ValueError):
+                guarded_program(StagedDialogue(inventory("If ready is true, " + tail, "lagoon")), self.fail)
+
     def test_guarded_and_ordinary_bindings_preserve_the_same_quoted_assignments(self):
         for action, alternative, binding, literal in (
                 ("lagoon.store", "GET /status", "lagoon.observe", '"Then wait. Otherwise stop"'),

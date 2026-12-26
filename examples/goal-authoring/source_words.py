@@ -25,13 +25,23 @@ _TOKEN = re.compile(r"[\w]+(?:[-'’][\w]+)*|[^\s]")
 _CHUNK = re.compile(r"\S+")
 
 
-def tokens(text):
+def tokens(text, *, operands=False):
     """Preserve raw offsets and keep data (including quoted spaces) indivisible."""
     spans = [(a, b) for a, b, _ in quoted_spans(text)]
     for match in _CHUNK.finditer(text):
-        raw = match[0].rstrip(".,;:!?")
-        if (any(c in raw for c in "/@") or "=" in raw and raw != "="
-                or "." in raw and not raw.startswith(".")):
+        chunk = match[0]
+        raw = chunk.rstrip(".,;:!?")
+        opaque = any(c in raw for c in "/@") or "=" in raw and raw != "=" or "." in raw and not raw.startswith(".")
+        if operands:
+            # A dot component is part of the operand, even at the end of a
+            # sentence. Keep the whole run so ambiguity can be rejected without
+            # ever rewriting a parent reference into the current directory.
+            punctuation = chunk[len(raw):]
+            dots = len(punctuation) - len(punctuation.lstrip("."))
+            if dots > 1 or (dots and raw.endswith(("=", "/"))):
+                raw = chunk[:len(raw) + dots]
+                opaque = True
+        if opaque:
             spans.append((match.start(), match.start() + len(raw)))
     result = []
     pos = 0
