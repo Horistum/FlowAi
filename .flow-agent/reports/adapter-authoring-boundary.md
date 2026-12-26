@@ -27,7 +27,10 @@ identity with no connection to the deployed provider set.
    requires no translated platform name. A collision in prose requires review.
 2. **Execution support.** Register trusted implementations in the distribution.
    The current reference distribution has six descriptors and three providers.
-   Each provider contributes its own output filename. Plan restrictions,
+   Each provider contributes its own output filename. A registration also
+   identifies the exact pairs created by its factory. Reusing the same ID,
+   generator or renderer in a different registration cannot inherit the
+   original plan refinements. Plan restrictions,
    retry evidence, native materialization and execution remain separately
    checked. Only the concrete distribution knows which modules it ships.
    Provider discovery never imports executable code from a goal or from YAML.
@@ -36,7 +39,9 @@ identity with no connection to the deployed provider set.
    action with assignments, including repeated calls. A viable unique producer
    with the same input shape and a guaranteed public result can also be offered
    without a name match. Being offered cannot establish a requested action.
-   Ambiguous or sensitive results do not qualify for that inference.
+   Ambiguous or sensitive results do not qualify for that inference. The
+   assignment reader preserves a trailing current or parent directory
+   component. Quote operands with ambiguous terminal punctuation.
 4. **Other languages.** Use explicit subject, implementation and typed
    operations when the bounded reader cannot recover the request. The
    [operator guide](../../docs/GOAL_AUTHORING.md#choosing-a-target-from-the-installed-contracts)
@@ -44,7 +49,9 @@ identity with no connection to the deployed provider set.
    Japanese request with an English one against an external binding.
 5. **Operator bundles.** Publish a reviewed file set and its target in the
    distribution's kit inventory and build manifest. No user prose selects a
-   kit. Copying a package creates no capability or adapter registration.
+   kit. Product isolation verifies every bundle. At selection, only the
+   requested bundle contributes files or consumes its byte allowance.
+   Copying a package creates no capability or adapter registration.
 
 ## Limits and next step
 
