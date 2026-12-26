@@ -10,6 +10,7 @@ from catalog_diagnostics import Decision, record_decision
 from operations_profile import record
 from source_matching import MAX_SOURCES, covers_required
 from source_retry import retry_policies
+from source_regions import check_exhaustion_scope
 
 
 # A launch mechanism can be an adjective on the whole workflow, with no
@@ -152,6 +153,11 @@ def _outcomes(dialogue, clauses, focus, ask):
               "or prevent subsequent work. Conditional means a further decision is needed. If no outcome is "
               "specified use unspecified and none. Alerts or retries alone do not specify an outcome. "
               "Ignore quoted messages, parameter values and success-only instructions.")
+    if retry_policies(clauses):
+        prompt += (" Assume all attempts have already failed. The condition that STARTED this handler "
+                   "is already true. Conditional requires ANOTHER unresolved condition governing what "
+                   "happens AFTER the handler. For failure-only work with no separate instruction about "
+                   "the final outcome choose unspecified and none.")
     goal = json.dumps({"source": clauses, "handlers": focus}, ensure_ascii=False)
     answer = ask(dialogue.conversation(prompt, goal=goal), record(fields), 32 + 32 * len(fields), "failure outcome alignment")
     if not isinstance(answer, dict) or answer.keys() != fields.keys():
@@ -328,6 +334,7 @@ def review_control_policy(proposal, draft, clauses, ask, *, record_count=1):
             record_decision(Decision.RETRY_CONFLICT)
             raise
     if failures:
+        check_exhaustion_scope(clauses, retries, failures, failure_marker)
         focus = {key: {"protected": operations(node["body"]), "onFailure": operations(node["onFailure"])}
                  for key, node in failures.items()}
         outcomes = resolve_outcomes(draft.dialogue, clauses, focus, ask)
@@ -336,3 +343,4 @@ def review_control_policy(proposal, draft, clauses, ask, *, record_count=1):
         retries[key].update(maxAttempts=attempts, delaySeconds=delay)
     for key, outcome in outcomes.items():
         failures[key]["disposition"] = outcome
+    return outcomes

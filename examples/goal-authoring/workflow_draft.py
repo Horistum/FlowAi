@@ -17,6 +17,9 @@ from operation_graph import Branch, Call, Region, operation_plan
 from staged_profile import MAX_DEPTH, MAX_STATEMENTS, terminal
 
 
+_GRAMMAR_DEPTH = 5
+
+
 class ConflictingUnaryOperand(ValueError):
     """Two model operands occupy the same role. The source must choose one or reject both."""
     def __init__(self, source, node, field):
@@ -273,7 +276,74 @@ class WorkflowDraft:
             "A simple sequence is result1 = FIRST(item='input') followed by SECOND(value=result1). No wrapper is needed. "
             "Use only the following actual catalog and the user's actual values and policy:\n" + "\n".join(rows))
 
-    def grammar(self, *, source_literals=False):
+    def _retry_layout(self, program, calls, literal):
+        """Project a complete, portable retry tree. Never linearize unresolved dependencies."""
+        if (not program or self.iterate or self.source_calls or "repeat" not in self.controls
+                or "dataBranch" in self.controls):
+            return None
+        indices = {(name, number): i for i, (name, choice, number, _) in enumerate(calls.values())
+                   if not choice.selector.get("uses")}
+        lines, used, controls, occurrences = [], set(), set(), Counter()
+
+        def group(items, depth, *, retrying=False):
+            if not isinstance(items, tuple) or not items or depth > _GRAMMAR_DEPTH:
+                return False
+            indent = "    " * depth
+            for item in items:
+                if len(lines) >= MAX_STATEMENTS:
+                    return False
+                if isinstance(item, Call):
+                    if item.system is not None or not isinstance(item.label, str):
+                        return False
+                    occurrences[item.label] += 1
+                    index = indices.get((item.label, occurrences[item.label]), indices.get((item.label, None)))
+                    if index is None:
+                        return False
+                    used.add(index)
+                    prefix = literal(indent) + " " if indent else ""
+                    lines.append(prefix + f'(variable " = ")? invocation-{index}')
+                    continue
+                if (retrying or not isinstance(item, Region) or not isinstance(item.failure, tuple)
+                        or item.disposition not in (None, "recover", "propagate")
+                        or not item.failure and (item.disposition is not None or item.retry is None)):
+                    return False
+                inner = depth
+                if item.failure:
+                    controls.add("failureHandler")
+                    lines.append(literal(indent + "try:"))
+                    inner += 1
+                if item.retry is not None:
+                    if not isinstance(item.retry, tuple) or len(item.retry) != 2:
+                        return False
+                    count, delay = item.retry
+                    if (type(count) is not int or not 1 <= count <= 100
+                            or type(delay) is not int or not 0 <= delay <= 3600):
+                        return False
+                    controls.add("repeat")
+                    prefix = "    " * inner + "with "
+                    forms = [literal(prefix + f"retry(attempts={count}, delay={delay}):")]
+                    handles = [name for name, bounds in self.source_retries.items() if bounds == item.retry]
+                    if len(handles) == 1:
+                        forms.append(literal(prefix + handles[0] + "():"))
+                    lines.append("(" + " | ".join(forms) + ")")
+                    inner += 1
+                if not group(item.body, inner, retrying=item.retry is not None):
+                    return False
+                if item.failure:
+                    lines.append(literal(indent + "except Failure:"))
+                    if not group(item.failure, depth + 1):
+                        return False
+                    if item.disposition != "recover":
+                        lines[-1] += " " + literal("\n" + indent + "    raise") + ("?" if item.disposition is None else "")
+            return True
+
+        if (not group(program, int("manualLaunch" in self.controls))
+                or controls != self.controls - {"manualLaunch"}
+                or any(occurrences[name] < index for name, index in self.source_operands)):
+            return None
+        return ' "\\n" '.join(lines), used
+
+    def grammar(self, *, source_literals=False, program=None):
         # Constrain available names and copied tokens while the model writes the
         # sketch. The reader separately establishes valid nesting and result scope.
         def literal(value):
@@ -282,8 +352,10 @@ class WorkflowDraft:
         def alternatives(values):
             return " | ".join(map(literal, values))
 
-        rules = [
-            'assignment ::= variable " = " invocation',
+        signatures = self.author_calls()
+        layout = self._retry_layout(program, signatures, literal)
+        rules = [] if layout else ['assignment ::= variable " = " invocation']
+        rules += [
             'variable ::= "result" [1-9] [0-9]{0,2}',
             'integer ::= [0-9]{1,4}',
             'identifier ::= [a-zA-Z_] [a-zA-Z0-9_]{0,63}',
@@ -304,7 +376,7 @@ class WorkflowDraft:
             indent = "    " * depth
             head = literal(indent) + " " if indent else ""
             forms = [head + "(invocation | assignment)"]
-            if depth < 5:
+            if depth < _GRAMMAR_DEPTH:
                 if self.iterate and depth <= 1:
                     forms.append(literal(indent + "for ") + ' columns " in " rows ' + literal(":\n") + " " + block(depth + 1, retrying))
                 if "repeat" in self.controls and not retrying:
@@ -327,7 +399,10 @@ class WorkflowDraft:
 
         generated = set()
         launch = "with on_demand_start():\n" if self.source_review else "with manual():\n"
-        body = literal(launch) + " " + block(1) if "manualLaunch" in self.controls else block(0)
+        manual = "manualLaunch" in self.controls
+        body = layout[0] if layout else block(int(manual))
+        if manual:
+            body = literal(launch) + " " + body
         rules.append('root ::= (' + body + ' | decision) "\\n"?')
         outputs = {key for choice in self.choices.values() if choice.selector.get("uses")
                    for key in self.dialogue.actions[choice.selector["uses"]]["outputs"]}
@@ -362,7 +437,22 @@ class WorkflowDraft:
                 forms.append('"term(" (' + alternatives(literal(k) for k in sorted(self.terms)) + ') ")"')
         rules.append("value ::= " + " | ".join(forms))
         calls = []
-        for i, (handle, (name, choice, number, fixed)) in enumerate(self.author_calls().items()):
+
+        def invocation(index, expression):
+            if layout:
+                rules.append(f"invocation-{index} ::= " + expression)
+            else:
+                calls.append(expression)
+
+        def more_fields(rule, count):
+            if layout and count == 1:
+                return ""
+            bound = f"{{0,{count - 1}}}" if layout else "*"
+            return ' (", " ' + rule + ')' + bound
+
+        for i, (handle, (name, choice, number, fixed)) in enumerate(signatures.items()):
+            if layout and i not in layout[1]:
+                continue
             bound = "uses" in choice.selector and number is None
             start = "action(" + literal(name) if bound else handle + "("
             if self.composed:
@@ -381,20 +471,20 @@ class WorkflowDraft:
                     prefix = '", " ' if bound else ""
                     # Source order is unrestricted. Required and repeated values are
                     # validated on the parsed call after resolving its occurrence.
-                    calls.append(literal(start) + " (" + prefix + rule + ' (", " ' + rule + ')*)? ")"')
+                    invocation(i, literal(start) + " (" + prefix + rule + more_fields(rule, len(fields)) + ')? ")"')
                 else:
-                    calls.append(literal(start + ")"))
+                    invocation(i, literal(start + ")"))
                 continue
             if choice.fields:
                 field = f"arg-{i}"
                 rules.append(field + " ::= (" + alternatives(sorted(choice.fields)) + ') "=" value')
                 args = ('", " ' if bound else "") + field
                 if len(choice.fields) > 1:
-                    args += ' (", " ' + field + ')*'
+                    args += more_fields(field, len(choice.fields))
                 group = "(" + args + ")" + ("" if choice.required else "?")
-                calls.append(literal(start) + " " + group + ' ")"')
+                invocation(i, literal(start) + " " + group + ' ")"')
             else:
-                calls.append(literal(start + ")"))
+                invocation(i, literal(start + ")"))
         for name, route in self.source_calls.items():
             if route.binding not in self.choices:
                 continue
@@ -403,7 +493,8 @@ class WorkflowDraft:
                 continue
             argument = "(" + alternatives(route.slots) + ') "=" ' + copied
             calls.append(literal(name + "(") + " " + argument + ' (", " ' + argument + ')* ")"')
-        rules.append("invocation ::= " + " | ".join(calls))
+        if not layout:
+            rules.append("invocation ::= " + " | ".join(calls))
         return "\n".join(rules)
 
     def read(self, text, *, optional_literals=None, reviewed_literals=None, capture_layout=None):

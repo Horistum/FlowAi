@@ -3,12 +3,15 @@
 # SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
 
 """Acquire source facts without generating calls, allocating IDs or binding arguments."""
+from collections import Counter
 from dataclasses import dataclass
 import json
 
 from operations_profile import record
-from source_control_review import failure_marker
-from source_retry import only_retry_policy
+from source_control_review import OUTCOME, QUALIFIER, explicit_launch, failure_marker
+from source_identity import bare_identifier
+from source_matching import MAX_SOURCES
+from source_retry import only_retry_policy, policy_text, retry_policies
 
 
 @dataclass(frozen=True)
@@ -25,17 +28,101 @@ class Block:
     disposition: str | None
 
 
-def policy_anchors(draft, clauses, names, policies, ask):
+class _ClauseCoverage:
+    """Reject incomplete portable projections before an outline can constrain repairs.
+
+    A set of capability names loses the distinction between two commands for
+    the same operation. Keep the clause IDs, including identical source text.
+    A repeated head can veto a narrow projection, never author an action.
+    """
+    def __init__(self, clauses, policies, ask, *, manual=False):
+        self.clauses = clauses
+        self.direct = {key: policy.clause for key, policy in retry_policies(clauses).items()
+                       if policy.operand and key in policies}
+        self.manual = manual
+        self.ask = ask
+        self.background = {}
+
+    def only_background(self, missing):
+        """A short label can resemble a command. Review it once, without the proposed outline."""
+        pending = {key: self.clauses[key] for key in missing if key not in self.background}
+        if len(pending) > MAX_SOURCES:
+            return False
+        if pending:
+            roles = ["requested work", "background only", "manual trigger only", "unclear"]
+            prompt = ("Classify each supplied clause independently in its own language. Requested work includes "
+                      "any command to run an operation, including failure work and approvals. Use background only "
+                      "for a label or fact requesting no action. Manual trigger only means launching the whole "
+                      "workflow manually with no other action. Use unclear for ambiguous or incomplete evidence.")
+            messages = [{"role": "system", "content": prompt},
+                        {"role": "user", "content": json.dumps(pending, ensure_ascii=False)}]
+            schema = record(dict.fromkeys(pending, {"enum": roles}))
+            answer = self.ask(messages, schema, 32 + 14 * len(pending), "source action evidence")
+            valid = (isinstance(answer, dict) and answer.keys() == pending.keys()
+                     and all(role in roles for role in answer.values()))
+            for key in pending:
+                self.background[key] = valid and (answer[key] == "background only"
+                                                  or self.manual and answer[key] == "manual trigger only")
+        return all(self.background[key] for key in missing)
+
+    def covers(self, work, handlers):
+        def head(text):
+            return next(iter(text.split(maxsplit=1)), "").casefold()
+
+        ordinary, failure = Counter(work), Counter(handlers)
+        heads = set()
+        for key in ordinary.keys() | failure.keys():
+            text = self.clauses[key]
+            marker = failure_marker(text)
+            instruction = text[marker.end():] if marker else text
+            heads.add(head(instruction))
+        missing = []
+        for key, text in self.clauses.items():
+            if self.background.get(key) and (ordinary[key] or failure[key]):
+                return False
+            if key in self.direct.values():
+                if ordinary[key] != 1 or failure[key]:
+                    return False
+                continue
+            if only_retry_policy(text):
+                continue
+            marker = failure_marker(text)
+            if marker:
+                # A terminal disposition alone is not another failure operation.
+                if failure and not failure[key] and not OUTCOME.fullmatch(text[marker.end():]):
+                    return False
+                continue
+            # A qualifier inside a quoted value or a direct object such as
+            # "no-7" is data. Keep real prohibitions on the command itself.
+            operand = bare_identifier(text)
+            if QUALIFIER.search(head(text) if operand else policy_text(text)) or self.manual and explicit_launch(text):
+                continue
+            if not ordinary[key] and not failure[key]:
+                if head(text) in heads:
+                    return False
+                if operand:
+                    missing.append(key)
+            elif operand and (ordinary[key] != 1 or failure[key]):
+                return False
+        return self.only_background(missing)
+
+
+def policy_anchors(draft, clauses, names, policies, ask, *, coverage=None):
     """Project known policy IDs onto clause pairs. No control nodes or arguments are created here."""
     caps = {name: draft.dialogue.capabilities[name]["description"] for name in draft.choices
             if name in draft.dialogue.capabilities}
     actions = [key for key, text in clauses.items() if not only_retry_policy(text)]
     ordinary = [key for key in actions if not failure_marker(clauses[key])]
+    coverage = coverage or _ClauseCoverage(clauses, policies, ask)
+    direct = coverage.direct
     # A local limit cannot be borrowed by another invocation, even if the two
     # limits are numerically equal. Keep the general outline for shared bodies.
     def options(policy):
         work = [key for key in ordinary if "retry_" + key not in policies or policy == "retry_" + key]
-        handlers = [key for key in actions if "retry_" + key not in policies or policy == "retry_" + key]
+        if policy in direct:
+            work = [key for key in work if key == direct[policy]]
+        handlers = [key for key in actions if key not in direct.values()
+                    and ("retry_" + key not in policies or policy == "retry_" + key)]
         return record({"workClause": {"enum": [*work, "unresolved"]}, "work": {"enum": sorted(names)},
                        "exhaustionClause": {"enum": [*handlers, "unresolved"]},
                        "onExhaustion": {"enum": list(caps)}})
@@ -75,7 +162,11 @@ def policy_anchors(draft, clauses, names, policies, ask):
         observed.update((row["work"], row["onExhaustion"]))
         packets.append({"ordinary": [{"operation": row["work"], "clause": row["workClause"], "policy": key}],
                         "onFailure": [{"operation": row["onExhaustion"], "clause": row["exhaustionClause"]}]})
-    return packets if names.keys() <= observed else None
+    if not names.keys() <= observed or not coverage.covers(
+            (row["workClause"] for row in answer.values()),
+            (row["exhaustionClause"] for row in answer.values())):
+        return None
+    return packets
 
 
 def full_outline(draft, clauses, labels, schema, protected, policies, repeated, manual, ask):
@@ -85,6 +176,11 @@ def full_outline(draft, clauses, labels, schema, protected, policies, repeated, 
              "operations in onFailure. "
              "Handler outcomes are decided separately."
              if protected else "Only ordinary sequential operations are representable. By default a failed operation stops the sequence.")
+    if protected and policies and not repeated and not multiple:
+        shape = ("List all ordinary work in execution order, including work before and after the retry. "
+                 "Put only failure-specific work in onFailure. A handler explicitly for exhaustion applies "
+                 "to the repeated group. A handler for any failure protects the whole sequence. "
+                 "Handler outcomes are decided separately.")
     if manual:
         shape += " The requested manual launch is already provided; it is not an operation in this sequence."
     anchors = ("The record fields and their source clauses are bound separately. Choose operation labels only. "
@@ -104,7 +200,10 @@ def full_outline(draft, clauses, labels, schema, protected, policies, repeated, 
     if policies:
         prompt += (" Use the policy ID on exactly the work it repeats. Consecutive steps with the same ID "
                    "are retried together. Use once for other steps. Each policy belongs to one contiguous "
-                   "group. Keep independent failure boundaries in separate blocks in execution order.")
+                   "group. Each separate source command needs its own entry, even for the same operation. "
+                   "Runtime attempts never add entries.")
+        if multiple:
+            prompt += " Keep independent failure boundaries in separate blocks in execution order."
     focus = {"source": clauses, "availableOperations": labels}
     if policies:
         focus["policies"] = {key: clauses[key.removeprefix("retry_")] for key in policies}
@@ -145,10 +244,11 @@ def read_blocks(draft, clauses, ordinary, labels, protected, policies, repeated,
     multiple = len(policies) > 1
     if multiple:
         schema = record({"blocks": {"type": "array", "minItems": 1, "maxItems": len(policies), "items": schema}})
+    coverage = _ClauseCoverage(clauses, policies, ask, manual=manual) if policies and not repeated else None
     packets = None
-    if (policies and protected and not repeated and len(ordinary) <= 2 * len(policies)
+    if (coverage and protected and len(ordinary) <= 2 * len(policies)
             and ordinary.keys() <= draft.dialogue.capabilities.keys()):
-        packets = policy_anchors(draft, clauses, ordinary, policies, ask)
+        packets = policy_anchors(draft, clauses, ordinary, policies, ask, coverage=coverage)
     if packets is None:
         packets = full_outline(draft, clauses, labels, schema, protected, policies, repeated, manual, ask)
     if not packets:
@@ -177,4 +277,8 @@ def read_blocks(draft, clauses, ordinary, labels, protected, policies, repeated,
         if not body or protected and not handlers:
             return None
         blocks.append(Block(body, handlers, None))
+    if coverage and not coverage.covers(
+            (step.clause for block in blocks for step in block.ordinary),
+            (step.clause for block in blocks for step in block.handlers)):
+        return None
     return blocks

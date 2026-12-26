@@ -9,7 +9,7 @@ from dataclasses import replace
 
 from catalog_inference import CatalogInference, IncompleteCompletion, InferenceLimit, compile_grammar
 from operations_profile import record
-from operation_graph import SourceOrder, bound_program, check_program, compile_operations
+from operation_graph import Region, SourceOrder, bound_program, check_program, compile_operations
 from source_guards import guarded_program
 from source_identity import BindingReview
 from source_sequence import (aligned_program, atomic_inventory, check_instruction_order, check_source_object,
@@ -80,9 +80,14 @@ def instructions(draft, roles=None):
                     for name, (count, delay) in draft.source_retries.items())
     controls = []
     if "repeat" in draft.controls:
-        controls.append("Put with retry(attempts=N, delay=S): around only the repeated work. N is TOTAL attempts and S seconds between attempts.")
+        controls.append("Put with retry(attempts=N, delay=S): around only the repeated work. N is TOTAL "
+                        "attempts and S seconds between attempts. Declare each requested operation once inside "
+                        "this block. Runtime attempts never add statements.")
     if "failureHandler" in draft.controls:
-        controls.append("Use try:, indented ordinary work, except Failure:, then indented failure-only work. Finish the handler with raise to propagate, or omit raise to recover. Protect a whole sequence with one try. For exhaustion put the retry INSIDE the protected arm.")
+        controls.append("Use try:, indented ordinary work, except Failure:, then indented failure-only work. "
+                        "Finish the handler with raise to propagate, or omit raise to recover. Protect exactly "
+                        "the requested work. For local exhaustion put just the retry INSIDE the protected arm "
+                        "and leave unrelated steps outside.")
     if draft.iterate:
         controls.append('Use for item1, item2 in [("first source cell", "second source cell"), ...]: for finite source records. Inside the loop use item1 and item2 as values. Independent records need separate protected execution.')
     if "manualLaunch" in draft.controls:
@@ -155,6 +160,7 @@ class RequestedOperations:
         self.routes = source_requests(dialogue, ClauseSelection(dialogue).clauses.values())
         self.route_coverage = RouteCoverage(self.routes)
         self.expected_program = None
+        self.pending_program = None
         self.precedence = None
         self.input_review = BindingReview()
         self.confirmed_operations = set()
@@ -243,6 +249,27 @@ class RequestedOperations:
         self.expected_program = program
         self.confirmed_operations = set(operations)
 
+    def complete_pending(self, intent, operations, reviewed):
+        """Use only the dispositions independently resolved by control review."""
+        if self.pending_program is None:
+            return
+        workflows = intent["workflows"]
+        body = workflows[0]["body"] if len(workflows) == 1 else ()
+        if len(body) != len(self.pending_program):
+            raise ValueError("A repair must retain the complete source layout.")
+        program = []
+        for item, node in zip(self.pending_program, body, strict=True):
+            if isinstance(item, Region) and item.failure:
+                if (node["kind"] != "attempt" or node.get("disposition") not in ("recover", "propagate")
+                        or reviewed.get(node["id"]) != node["disposition"]):
+                    raise ValueError("A handler requires a reviewed outcome.")
+                item = replace(item, disposition=node["disposition"])
+            program.append(item)
+        # Compare the entire tree, including input ownership, before committing.
+        check_program(program, workflows, None, self.dialogue)
+        self.pin_program(tuple(program), operations)
+        self.pending_program = None
+
     def pin_precedence(self, calls, edges):
         order = SourceOrder.from_calls(self.dialogue, calls, edges)
         if self.precedence and self.precedence != order:
@@ -250,6 +277,8 @@ class RequestedOperations:
         self.precedence = order
 
     def check(self, intent, selected, *, final=True, draft=None, commands=None, ask=None):
+        if final and self.pending_program is not None:
+            raise ValueError("A handler requires a reviewed outcome.")
         calls = list(occurrences(intent))
         nodes = [call.node for call in calls]
         systems = {row["name"]: row.get("config", {}) for row in intent.get("systems", [])}
@@ -714,9 +743,10 @@ def catalog_completion(llm, payload, output_tokens, *, observe=None):
         draft.choices = {name: choice for name, choice in draft.choices.items()
                          if name in selection.labels and choice.selector["capability"] in selected}
         initial = draft
+        repair_layout = selection.expected_program or selection.pending_program
         if scope is not None:
             initial = ControlSelection.project(draft, {}, scope)
-            decoding = {"grammar": compile_grammar(initial.grammar())}
+            decoding = {"grammar": compile_grammar(initial.grammar(program=repair_layout))}
         messages = dialogue.conversation(instructions(initial))
         if compact_error:
             messages[-1]["content"] += "\nA source-checked outline was rejected: " + compact_error
@@ -776,7 +806,7 @@ def catalog_completion(llm, payload, output_tokens, *, observe=None):
                 # A source-bound or row-expanded program already has an exact
                 # occurrence inventory. Only a free sketch needs reconciliation.
                 aligned = None
-                if (selection.expected_program is None and not selection.precedence
+                if (selection.expected_program is None and selection.pending_program is None and not selection.precedence
                         and not selection.route_coverage.selected):
                     original = proposal
                     proposal = reconcile_occurrences(original, dialogue, structured)
@@ -785,8 +815,9 @@ def catalog_completion(llm, payload, output_tokens, *, observe=None):
                 coverage = selection.route_coverage
                 pinned_rows = (coverage.expected_rows if repeated and selection.expected_program is not None
                                and coverage.expected_layout is not None else None)
-                review_control_policy(proposal, draft, review.clauses, structured,
-                                      record_count=len(pinned_rows) if pinned_rows else 1)
+                outcomes = review_control_policy(proposal, draft, review.clauses, structured,
+                                                 record_count=len(pinned_rows) if pinned_rows else 1)
+                selection.complete_pending(proposal["normalizedIntent"], selected, outcomes)
                 if aligned:
                     # Only the reviewed retry bounds and disposition are source decisions.
                     selection.pin_program(aligned_program(proposal["normalizedIntent"], aligned), selected)
@@ -807,7 +838,8 @@ def catalog_completion(llm, payload, output_tokens, *, observe=None):
                     # Widen field and operation suggestions after an unsuccessful repair.
                     roles = {}
                 projected = ControlSelection.project(draft, roles, scope)
-                decoding = {"grammar": compile_grammar(projected.grammar(source_literals=True))}
+                layout = projected.grammar(source_literals=True, program=selection.expected_program or repair_layout)
+                decoding = {"grammar": compile_grammar(layout)}
                 messages = dialogue.conversation(instructions(projected) +
                     "\nAssign result1, result2, etc. to returned data. Use item1, item2, etc. in source-record loops. "
                     "The source control selection is: " + json.dumps(scope))

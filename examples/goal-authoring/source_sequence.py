@@ -16,6 +16,7 @@ from operation_graph import Call, Region, SourceOrder, compile_operations, decla
 from record_integrity import occurrences
 from record_inputs import bind_record_call, prepare_records
 from source_outline import Block, read_blocks
+from source_regions import separate_regions
 from source_control_review import QUALIFIER, resolve_outcomes, walk
 from source_actions import requested_actions
 from source_identity import bare_identifier, direct_operand, object_roles
@@ -315,11 +316,14 @@ def resolve_blocks(dialogue, blocks, clauses, ask):
     """Keep each handler with its source occurrences before expanding records or pinning a repair."""
     focus = {}
     for index, block in enumerate(blocks, 1):
+        if not block.handlers:
+            continue
         key = f"handler{index}"
         focus[key] = {arm: [{"operation": step.label, "clause": step.clause} for step in rows]
                       for arm, rows in (("protected", block.ordinary), ("onFailure", block.handlers))}
     outcomes = resolve_outcomes(dialogue, clauses, focus, ask)
-    return [replace(block, disposition=outcomes[key]) for key, block in zip(focus, blocks, strict=True)]
+    return [replace(block, disposition=outcomes[f"handler{index}"]) if block.handlers else block
+            for index, block in enumerate(blocks, 1)]
 
 
 def review_terminal_action(dialogue, block, portable, clauses, ask):
@@ -444,8 +448,25 @@ def source_sequence(draft, selection, selected, clauses, manual, ask, *, protect
             return None
         if not supported_handlers(draft, handlers, selected, observed, ask, reviewed={failure_clause: recovered}):
             return None
+        if protected and policies:
+            blocks = separate_regions(draft.dialogue, blocks, clauses, ask)
+        # Keep independently corroborated handler capabilities available to
+        # repair even if the outcome or the subsequent input assignment fails.
+        if observed - selected:
+            selection.confirmed_operations = set(observed)
     if protected:
-        blocks = resolve_blocks(draft.dialogue, blocks, clauses, ask)
+        try:
+            blocks = resolve_blocks(draft.dialogue, blocks, clauses, ask)
+        except ValueError:
+            # The outcome is still unknown. A single portable procedure can
+            # retain its source inventory without inventing a disposition.
+            if (not routes and policies and not selection.bindings
+                    and sum(bool(b.handlers) for b in blocks) == 1
+                    and not tuple(temporal_edges(list(clauses.values())))):
+                def unbound(step, arm):
+                    return Call(step.label, clauses[step.clause], clause_id=step.clause)
+                selection.pending_program = tuple(build_program(blocks, policies, unbound))
+            raise
     if routes:
         if protected:
             blocks[0] = review_terminal_action(draft.dialogue, blocks[0],
