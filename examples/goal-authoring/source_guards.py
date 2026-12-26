@@ -15,7 +15,7 @@ from source_http import relative_request
 from source_quantities import quantities
 from source_retry import retry_policies
 from source_words import tokens
-from staged_profile import SourceLiteral
+from source_signatures import signature_options, signature_parts
 
 
 _CONDITION = {"if", "pokud", "jestliže", "wenn", "falls"}
@@ -66,10 +66,6 @@ def _instructions(text, words, start):
     yield text[words[start].start:words[-1].end]
 
 
-ASSIGNMENT = re.compile(r"([A-Za-z_]\w*)=([\w./:@~-]+)")
-SINGLE = re.compile(r"[\w./:@~-]+")
-
-
 @dataclass(frozen=True)
 class Instruction:
     text: str
@@ -96,49 +92,6 @@ def _instruction(text):
     if not text:
         raise ValueError("Missing action in a control arm.")
     return Instruction(text, policy)
-
-
-def _options(dialogue, text):
-    """Candidate labels come only from the active inventory. Values stay with the original occurrence."""
-    verb, *tokens = text.split()
-    if not tokens or not re.fullmatch(r"[\w.-]+", verb):
-        return {}
-    named = {}
-    for token in tokens:
-        match = ASSIGNMENT.fullmatch(token)
-        if not match:
-            break
-        key, value = match.groups()
-        if key in named:
-            raise ValueError("Repeated input in one instruction.")
-        named[key] = value
-    unary = len(tokens) == 1 and SINGLE.fullmatch(tokens[0])
-    options = {}
-    for label, choice in dialogue.choices.items():
-        uses = choice.selector.get("uses")
-        if not uses or ("." in verb and uses != verb):
-            continue
-        # A value fitting a parameter's type says nothing about the requested action.
-        # Only a named action or a complete protocol signature may supply the verb.
-        named_action = verb.casefold() in (uses.casefold(), uses.rpartition(".")[2].casefold())
-        if named_action and len(named) == len(tokens):
-            values = named
-        elif unary:
-            values = relative_request(verb, tokens[0], choice.fields)
-            if values is None and named_action and len(choice.required) == 1:
-                values = {choice.required[0]: tokens[0]}
-        else:
-            continue
-        if not values or not set(choice.required) <= values.keys() <= choice.fields.keys():
-            continue
-        args = {k: SourceLiteral(v) for k, v in values.items()}
-        try:
-            for field, argument in args.items():
-                dialogue.argument_value(choice, field, argument)
-        except ValueError:
-            continue
-        options[label] = args
-    return options
 
 
 def guarded_program(dialogue, ask):
@@ -196,7 +149,8 @@ def guarded_program(dialogue, ask):
     for role, instructions in arms.items():
         for i, item in enumerate(instructions):
             key = f"{role}{i + 1}"
-            candidates = _options(dialogue, item.text)
+            verb, *operands = signature_parts(item.text)
+            candidates = signature_options(dialogue, verb, operands, protocol=relative_request)
             if not candidates:
                 raise ValueError("No complete installed signature for a guarded operation.")
             choices[key] = candidates

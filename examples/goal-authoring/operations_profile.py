@@ -36,7 +36,10 @@ def quoted_spans(text):
     i = 0
     while i < len(text):
         closing = _CLOSER.get(text[i])
-        if closing is None or i and (text[i - 1].isalnum() or text[i - 1] == "_"):
+        # Paired quotation marks can touch surrounding words. Reserve the
+        # word boundary check for symmetric marks such as apostrophes.
+        paired = closing != text[i]
+        if closing is None or not paired and i and (text[i - 1].isalnum() or text[i - 1] == "_"):
             i += 1
             continue
         start = i
@@ -46,7 +49,8 @@ def quoted_spans(text):
             i += 1
             if char == "\\" and i < len(text):
                 i += 1
-            elif char == closing and (i == len(text) or not (text[i].isalnum() or text[i] == "_")):
+            elif char == closing and (paired and char != "’" or i == len(text)
+                                      or not (text[i].isalnum() or text[i] == "_")):
                 yield start, i, True
                 break
         else:

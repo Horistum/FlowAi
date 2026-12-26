@@ -10,7 +10,7 @@ import re
 
 from source_quantities import local_retry_policy
 from operations_profile import (GroundedArguments, JoinedOutput, OperationDialogue, StepChoice,
-                                bound_choices, literal_value, record)
+                                bound_choices, literal_value, quoted_spans, record)
 
 
 # Bounds enforced by the structured Intent frontend as well as the provider.
@@ -573,12 +573,14 @@ class ClauseSelection:
         text = outline.inputs["request"]["userText"]
         # Split at sentence/paragraph boundaries, retaining punctuation and URLs.
         # A quoted label can itself contain a sentence. Keep it intact as evidence.
-        quoted = re.compile(r'''"[^"\n]+"|`[^`\n]+`|«[^»\n]+»|„[^“\n]+“|“[^”\n]+”|‘[^’\n]+’''')
-        protected = list(quoted.finditer(text))
+        spans = quoted_spans(text)
+        protected = next(spans, None)
         start = 0
         clauses = []
         for boundary in re.finditer(r"(?<=[.!?;])\s+|\n+", text):
-            if any(span.start() < boundary.start() < span.end() for span in protected):
+            while protected and protected[1] <= boundary.start():
+                protected = next(spans, None)
+            if protected and protected[0] < boundary.start():
                 continue
             if clause := text[start:boundary.start()].strip():
                 clauses.append(clause)

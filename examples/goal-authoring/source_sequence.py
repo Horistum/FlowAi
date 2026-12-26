@@ -508,6 +508,11 @@ def source_sequence(draft, selection, selected, clauses, manual, ask, *, protect
     def bind(step, arm):
         if routes:
             return bind_record_call(draft, routes, columns, step.label, arm, ask, evidence)
+        if selection.declared:
+            call = selection.declared.get(step.clause)
+            if call is None or call.label != step.label:
+                raise ValueError("The selected operation does not match the declared source action.")
+            return call
         return Call(step.label, clauses[step.clause], clause_id=step.clause)
 
     program = tuple(build_program(blocks, policies, bind))

@@ -33,7 +33,8 @@ _ATTEMPTS = {"attempts", "tries", "retries", "pokusů", "versuche", "intentos"}
 _ANY = {"any", "jakékoli", "jedem", "cualquier"}
 _STEP = {"step", "operation", "krok", "operace", "schritt"}
 _RUN = {"workflow", "pipeline", "job", "run", "task", "execution", "tarea", "běh", "běhu", "úloha", "úlohu", "úlohy"}
-_RESUME = {"continue", "recover", "resume", "pokračuj", "fortfahren", "fortsetzen", "weitermachen", "reanuda"}
+_BARE_RESUME = {"continue", "recover", "resume"}
+_RESUME = _BARE_RESUME | {"pokračuj", "fortfahren", "fortsetzen", "weitermachen", "reanuda"}
 _PROCEED = _RESUME | {"proceed", "přejdi"}
 _INDEPENDENT = {"independently", "nezávisle", "samostatně", "unabhängig", "independientemente"}
 _PERSIST = {"still", "nevertheless", "nonetheless", "přesto", "dále", "trotzdem", "dennoch"}
@@ -55,7 +56,7 @@ _MANNER = {"manually", "ručně", "manuálně", "manuell", "manualmente"}
 _MANUAL = _MANNER | {"manual", "on-demand", "ruční", "manuální"}
 _START = {"launch", "launched", "start", "started", "starting", "trigger", "triggered", "triggering",
           "spusť", "spusťte", "zahaj", "starte", "ejecución", "inicio", "lanzamiento"}
-_DETERMINER = _ARTICLE | {"tuto", "tento", "tu", "ten", "diesen", "diese", "das", "die", "el", "la"}
+_DETERMINER = _ARTICLE | {"a", "tuto", "tento", "tu", "ten", "diesen", "diese", "das", "die", "el", "la"}
 _HANDLER = {"handling", "recovery", "handler", "zpracování", "ošetření", "behandlung"}
 _AFTER = {"after", "po", "nach", "tras"}
 
@@ -122,7 +123,7 @@ def _manual_run(parts):
         # A postposed adverb must modify the launch of the run itself.
         if key in _MANNER and i >= 2 and parts[i - 1] in _RUN:
             verb = i - 2
-            if parts[verb] in _DETERMINER or parts[verb] == "a":
+            if parts[verb] in _DETERMINER:
                 verb -= 1
             if verb >= 0 and parts[verb] in _START:
                 yield i
@@ -252,9 +253,16 @@ def postfix_kind(text):
     return event.extent.value if action_prefix(action) and not qualified(action) else None
 
 
+def _predicate(words, pos):
+    """A determiner followed by a bare form may introduce data, not an imperative."""
+    return not (pos and words[pos - 1].key in _DETERMINER and words[pos].key in _BARE_RESUME)
+
+
 def resume_cue(text):
     words = tokens(text)
     for i, word in enumerate(words):
+        if not _predicate(words, i):
+            continue
         key = word.key
         if (key in _PROCEED | _INDEPENDENT or key in {"ignore", "succeed", "ignoruj"}
                 or key.startswith(("pokrač", "continú", "reanuda", "weiter"))):
@@ -290,7 +298,7 @@ def recovery_citation(text, quote, effect):
                 return True
             continue
         for pos in range(i, j):
-            if pos and words[pos - 1].key not in _ROOT:
+            if not _predicate(words, pos) or pos and words[pos - 1].key not in _ROOT:
                 continue
             verb = words[pos].key
             if verb in _PROCEED:
@@ -375,7 +383,7 @@ def outcome_span(text):
     boundary = start = 0
     effects = set()
     for i, word in enumerate(words):
-        if word.key in _BOUNDARY:
+        if word.key in _BOUNDARY and i + 1 < len(words) and _predicate(words, i + 1):
             if value := _disposition(words[start:i]):
                 effects.add(value)
             boundary, start = word.start, i + 1

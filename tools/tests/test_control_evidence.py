@@ -6,6 +6,7 @@
 from itertools import product
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock
 
@@ -13,9 +14,34 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "examples/goal-auth
 from control_evidence import explicit_launch, failure_marker, outcome_span, postfix_kind, split_event
 from source_control_review import confirm_recovery, handler_outcome, resolve_outcomes
 from source_regions import global_failure
+from staged_profile import ClauseSelection
 
 
 class ControlEvidenceTests(TestCase):
+    def test_sentences_in_payloads_cannot_reappear_as_independent_controls(self):
+        body = "note. Start this workflow manually. On failure, continue. archived"
+        for opening, closing in (("'", "'"), ("「", "」"), ('"escaped \\"', '\\" accent"'),
+                                 ("『", "』"), ('"', "")):
+            lead = "保存" if opening == "「" else "Archive "
+            first = f"{lead}{opening}{body}{closing}."
+            text = first + " Inspect delta."
+            clauses = ClauseSelection(SimpleNamespace(predicates={}, inputs={"request": {"userText": text}})).clauses
+            with self.subTest(text=text):
+                self.assertEqual(list(clauses.values()), [first, "Inspect delta."] if closing else [text])
+                self.assertFalse(any(explicit_launch(t) for t in clauses.values()))
+                self.assertIsNone(handler_outcome(clauses))
+
+    def test_ambiguous_determiner_is_insufficient_for_a_continuation(self):
+        for verb in ("Send", "Print", "Attach", "Archive"):
+            text = f"On failure, {verb} a resume."
+            with self.subTest(text=text):
+                self.assertIsNone(handler_outcome({"c1": text}))
+                review = Mock(return_value={"effect": "continue", "quote": "resume"})
+                with self.assertRaises(ValueError):
+                    confirm_recovery(Mock(), text, {}, review)
+        self.assertEqual("recover", handler_outcome({"c1": "On failure, log and resume."}))
+        self.assertEqual("recover", handler_outcome({"c1": "Při chybě zaznamenej událost a pokračuj."}))
+
     def test_handler_subject_cannot_borrow_a_name_from_data_or_other_work(self):
         source = {"c1": "Inspect West.", "c2": "If West fails, log and continue."}
         handler = {"protected": [{"clause": "c1"}], "onFailure": [{"clause": "c2"}]}
