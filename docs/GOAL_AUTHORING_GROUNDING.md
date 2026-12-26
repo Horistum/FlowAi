@@ -365,3 +365,51 @@ The evaluator's `--sessions` option only reassesses old proposals. An expired
 archive, HTTP 404 or mismatched digest leaves that cohort unverified. Only the
 original bytes can restore a non-reproducible archive. A new random sample
 cannot clear an earlier failure.
+
+### Recovering a missing original
+
+The normal source is the GitHub Actions artifact. Only its absence or
+verified expiry can activate recovery. An origin, download, size or digest
+failure blocks the worker. The registry remains authoritative for all six
+required archives. The [origin manifest](../.flow-agent/evidence/archive-origins.json)
+adds the originating run and exact size. A PR description cannot supply new
+recovery identities.
+
+Custodians can prepare a complete export in an isolated evaluation checkout
+with Python 3.12 and `cryptography==50.0.0`. Use a new random 256-bit key
+from an approved secret store as 64 hex digits in `FLOW_AUTHORING_REPLAY_KEY`.
+Use the following command only in the custody environment.
+
+```sh
+python3 -I tools/authoring_vault.py seal "$CUSTODY_EXPORT"
+```
+
+This checks the outer manifest and the complete original byte streams without
+opening any inner ZIP. It writes one Base64-encoded AES-256-GCM envelope per
+artifact under `.flow-agent/evidence/sealed/`. Each has a fresh 12-byte nonce.
+Authentication binds the format, purpose, repository, archive ID, run, byte
+count and SHA-256. A partial set cannot be installed. Keep all original ZIPs,
+plaintext, and key material outside the repository. Distributing even sealed
+material and configuring a repository secret require the custodian's consent.
+
+The archive step checks the restore tool digest before receiving the secret.
+A change to the tool needs a reviewed pin update in the live workflow.
+The workflow supplies the key only to the isolated restore step on the same
+repository. Anyone able to change a trusted workflow can potentially use
+repository secrets. Restrict write access accordingly. The compiler and model
+receive no key. The evaluator checks the archive digest and recorded provider
+inputs independently and the workflow removes the temporary ZIP. The same
+aggregate evidence rules and both acceptance checks apply after recovery.
+If the envelope or key is absent the original missing status remains visible.
+An invalid envelope fails the worker.
+
+### Retrying work and repairing a draft
+
+A retry bound controls execution count. Each independent instruction still
+requires its own occurrence. In a mixed sequence the provider distinguishes
+an exhaustion handler from a handler covering any failure. A prior or later
+single action stays outside an exhaustion-only handler. Ambiguous declarations
+require independent source evidence. A narrower grammar retains a confirmed
+portable layout during operand repairs. A provisional layout keeps an unresolved
+outcome open until the control review checks it. Final validation still checks
+all source bindings, control regions, and compiler semantics.

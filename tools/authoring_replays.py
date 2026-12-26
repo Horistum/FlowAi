@@ -128,19 +128,26 @@ def fetch_archive(repository, index, checksum, output):
     require(valid_id(index) and valid_hash(checksum), "Invalid archive pin")
     endpoint = f"repos/{repository}/actions/artifacts/{index}"
     try:
-        artifact = api(endpoint)
-        if artifact.get("expired") is True:
-            return "archive-expired"
+        try:
+            artifact = api(endpoint)
+        except FileNotFoundError as error:
+            return "archive-missing" if error.filename is None else "archive-service"
         if (str(artifact["id"]) != index or artifact["name"] != "live-heldout-1"
-                or artifact["expired"] is not False or artifact["digest"] != f"sha256:{checksum}"
+                or type(artifact["expired"]) is not bool or artifact["digest"] != f"sha256:{checksum}"
                 or type(artifact["size_in_bytes"]) is not int or not 0 < artifact["size_in_bytes"] <= 8 * 1024**2):
             return "archive-identity"
         run_id = str(artifact["workflow_run"]["id"])
         require(valid_id(run_id), "Invalid source run")
-        run = api(f"repos/{repository}/actions/runs/{run_id}")
+        try:
+            run = api(f"repos/{repository}/actions/runs/{run_id}")
+        except FileNotFoundError as error:
+            # Missing workflow provenance cannot authorize backup recovery.
+            return "archive-origin" if error.filename is None else "archive-service"
         if (str(run["id"]) != run_id or run["path"] != ".github/workflows/live-goal-authoring.yml"
                 or run["head_repository"]["full_name"] != repository):
             return "archive-origin"
+        if artifact["expired"]:
+            return "archive-expired"
         with output.open("xb") as target:
             proc = subprocess.run(["gh", "api", endpoint + "/zip"], stdout=target,
                                   stderr=subprocess.DEVNULL, timeout=90)
@@ -149,8 +156,6 @@ def fetch_archive(repository, index, checksum, output):
         if output.stat().st_size != artifact["size_in_bytes"] or digest(output.read_bytes()) != checksum:
             return "archive-identity"
         return "ready"
-    except FileNotFoundError as error:
-        return "archive-missing" if error.filename is None else "archive-service"
     except (OSError, ValueError, TypeError, KeyError, HostError, subprocess.SubprocessError):
         return "archive-service"
 

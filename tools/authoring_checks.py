@@ -19,7 +19,7 @@ CONDITIONS = ("compilerDigest", "modelSha256", "budgetSha256", "profileSha256")
 OUTCOMES = {"correct", "refusal", "incorrectPlan", "ambiguity", "budgetExhausted"}
 PAIR_KEYS = ("bothPassed", "bothFailed", "gained", "regressed")
 UNAVAILABLE = {"archive-expired", "archive-identity", "archive-origin", "archive-download",
-               "archive-missing", "archive-service", "batch-integrity", "setup-failed",
+               "archive-missing", "archive-service", "archive-recovery", "batch-integrity", "setup-failed",
                "evaluation-failed", "invalid-evidence"}
 PLAN_PASSES = {"plan-verified", "plan-simulated"}
 

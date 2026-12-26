@@ -106,6 +106,9 @@ class ReplayTests(unittest.TestCase):
                        dict(head_repository={"full_name": "other/repo"})):
             self.assertEqual(("archive-origin", 0), fetch(artifact, run | change))
         self.assertEqual(("archive-missing", 0), fetch(FileNotFoundError(), None))
+        self.assertEqual(("archive-origin", 0), fetch(artifact, FileNotFoundError()))
+        self.assertEqual(("archive-origin", 0), fetch(dict(artifact, expired=True), dict(run, id=31)))
+        self.assertEqual(("archive-identity", 0), fetch(dict(artifact, expired=True, digest="missing"), run))
         self.assertEqual(("archive-service", 0), fetch(HostError("unknown"), None))
 
 
@@ -167,6 +170,7 @@ class MeasurementChecks(unittest.TestCase):
         self.assertFalse(coverage())
 
     def test_incomplete_or_contradictory_reports_are_never_valid_misses(self):
+        self.assertEqual("archive-recovery", self.record(ARCHIVE, None, "", "archive-recovery")["status"])
         self.assertEqual("invalid-evidence", self.record(REPEAT, None, "4")["status"])
         for code, update in (("4", {}), ("0", dict(planned=7)), ("0", dict(selected=True)),
                              ("0", dict(portfolioSha256="a"*64)), ("0", dict(transitions={})),

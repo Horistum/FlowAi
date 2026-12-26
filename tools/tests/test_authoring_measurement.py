@@ -4,6 +4,7 @@
 
 """Independent measurement protocol checks using synthetic data and the actual job selector."""
 from itertools import permutations
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -79,6 +80,33 @@ class AuthoringMeasurementTests(unittest.TestCase):
         conflict = lines[0].split(" sha256:")[0] + " sha256:" + "d" * 64
         with self.assertRaises(HostError):
             select(registry, self.event([conflict]), "owner/project")
+
+    def test_recovery_is_scoped_and_cannot_override_a_live_integrity_failure(self):
+        workflow = TOOLS.parent / ".github/workflows/live-goal-authoring.yml"
+        jobs = yaml.safe_load(workflow.read_text())["jobs"]
+        steps = {step["id"]: step for step in jobs["measure"]["steps"] if "id" in step}
+        self.assertEqual(1, workflow.read_text().count("secrets.FLOW_AUTHORING_REPLAY_KEY"))
+        self.assertIn("matrix.suite == 'archive'", steps["vault"]["if"])
+        self.assertIn(hashlib.sha256((TOOLS / "authoring_vault.py").read_bytes()).hexdigest(),
+                      steps["vault"]["run"])
+        self.assertIn("steps.vault.outcome == 'success'", steps["recovery"]["if"])
+        self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", steps["recovery"]["if"])
+        self.assertEqual({"PRIOR_STATUS", "FLOW_AUTHORING_REPLAY_KEY"}, set(steps["recovery"]["env"]))
+        self.assertEqual("python -I tools/authoring_vault.py restore", steps["recovery"]["run"])
+        with tempfile.TemporaryDirectory() as work:
+            output = Path(work) / "output"
+            for source in ("archive-missing", "archive-expired", "archive-origin", "archive-identity",
+                           "archive-download", "archive-service", "batch-integrity", "ready"):
+                for recovered in ("", "ready", "archive-recovery"):
+                    output.unlink(missing_ok=True)
+                    env = dict(PATH=os.defpath, PRIMARY=source, RECOVERED=recovered, GITHUB_OUTPUT=str(output))
+                    process = subprocess.run(["bash", "-c", steps["input"]["run"]], env=env, timeout=5)
+                    if recovered and source not in ("archive-missing", "archive-expired"):
+                        self.assertNotEqual(0, process.returncode)
+                        self.assertFalse(output.exists())
+                    else:
+                        self.assertEqual(0, process.returncode)
+                        self.assertEqual(f"status={recovered or source}\n", output.read_text())
 
     def test_repeat_and_fresh_batches_can_coexist_with_every_archive(self):
         pins = [f"Replay-Archive: {i} sha256:" + str(i) * 64 for i in range(1, 7)]
