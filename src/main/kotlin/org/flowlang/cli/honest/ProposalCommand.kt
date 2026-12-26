@@ -6,7 +6,6 @@ package org.flowlang.cli.honest
 
 import java.io.File
 import org.flowlang.adapters.rendering.AdapterRenderedArtifactKind
-import org.flowlang.adapters.yaml.TargetRegistryYamlLoader
 import org.flowlang.ai.normalization.ClarificationSeverity
 import org.flowlang.ai.normalization.RiskSeverity
 import org.flowlang.compiler.CompilationResult
@@ -96,7 +95,10 @@ internal object ProposalCommand {
             providerReport.risks.any { it.severity == RiskSeverity.HIGH && !it.mitigated } || providerReport.missingDecisions.isNotEmpty()
         val requestedTarget = proposal.request.context.target
         val cliTarget = args.value(CliValueOption.TARGET)
-        val coverage = SourceGoalContract.inspect(proposal.request)
+        val targets = targetRegistry(contractRoot)
+        val projections = ReferenceTargetProjections.fromContracts(contractRoot)
+        val catalog = sourceTargetCatalog(targets.keys, projections)
+        val coverage = SourceGoalContract.inspect(proposal.request, catalog)
         val sourceGoal = coverage.contract
         val target = cliTarget ?: requestedTarget ?: sourceGoal?.target?.takeIf { render }
         val base = ProposalReviewReport(
@@ -110,12 +112,12 @@ internal object ProposalCommand {
             targetDisposition = disposition
         ), linkedMapOf(), directory, output)
         val suppliedRequirements = try {
-            requirementsPath?.let { RequestRequirementsReader.read(File(it)).also { captured -> captured.requireRequest(proposal.request) } }
+            requirementsPath?.let { RequestRequirementsReader.read(File(it), catalog).also { captured -> captured.requireRequest(proposal.request) } }
         } catch (failure: RequestRequirementsException) {
             return invalid(failure.code, "$.requirements", if (target == null) "not-requested" else "withheld")
         }
         val sourceRequirements = sourceGoal?.takeUnless { suppliedRequirements?.isSourceDefined() == true }
-            ?.let(RequestRequirementsReader::fromSource)
+            ?.let { RequestRequirementsReader.fromSource(it, catalog) }
         val requirements = suppliedRequirements ?: sourceRequirements
         val sourceTarget = sourceGoal?.target ?: coverage.infrastructure?.orchestrationTarget
         if (sourceTarget != null && target != null && target != sourceTarget)
@@ -125,9 +127,6 @@ internal object ProposalCommand {
         if (render && coverage.partial)
             return invalid("PROPOSAL_SOURCE_CLAUSE_UNREVIEWED", "$.request.userText", "withheld-for-fidelity")
         if (render && target == null) return invalid("CLI_TARGET_REQUIRED_FOR_RENDER", "$.request.context.target")
-        val targets = TargetRegistryYamlLoader.loadDirectory(File(contractRoot, "targets")) { file ->
-            "contract:${file.relativeTo(contractRoot).invariantSeparatorsPath}"
-        }
         if (target != null && target !in targets) return invalid("PROPOSAL_TARGET_UNKNOWN", "$.request.context.target")
         val selection = if (cliTarget != null) TargetSelectionAuthority.fromCliOption(cliTarget, targets)
             else if (requestedTarget != null) TargetSelectionDecision.Selected(
@@ -190,7 +189,6 @@ internal object ProposalCommand {
         ), values, directory, output)
         val strict = args.has(CliFlagOption.STRICT) || args.has(CliFlagOption.FAIL_ON_UNSUPPORTED)
         val explicit = TargetSelectionAuthority.requireSelected(selection, "Proposal target materialization")
-        val projections = ReferenceTargetProjections.fromContracts(contractRoot)
         if (explicit.target !in projections.targetIds) return publish(accepted.copy(
             outcome = CliProcessExit.BLOCKED, stage = "MATERIALIZATION", targetDisposition = "blocked",
             diagnostics = accepted.diagnostics + diagnostic("PROPOSAL_TARGET_PROJECTION_UNAVAILABLE", "$.request.context.target")

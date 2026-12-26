@@ -37,21 +37,26 @@ internal object SourceGoalClauses {
         return selection.takeIf { words.finished }
     }
 
+    fun startsWithOperation(text: String): Boolean {
+        val first = sentences(text).first().words
+        return operation(first) != null || InfrastructureGoalReader.hasScopeMarker(first)
+    }
+
     private data class Clause(val text: String, val marker: String, val ordered: Boolean) {
         val words get() = text.trim().replace(whitespace, " ")
     }
 
-    fun inspect(request: AiIntentRequest): SourceGoalCoverage {
+    fun inspect(request: AiIntentRequest, targets: SourceTargetCatalog): SourceGoalCoverage {
         val text = request.userText.trim()
         val items = listItem.findAll(text).take(MAX_CLAUSES + 1).toList()
         if (items.isEmpty()) {
             val clauses = sentences(withoutSentencePeriod(text))
-            val target = SourceGoalContract.sentenceTarget(clauses.first().words)
-            return if (target == null) readClauses(request, clauses, null)
-                else readClauses(request, clauses.drop(1), target)
+            val target = SourceGoalContract.sentenceTarget(clauses.first().words, targets)
+            return if (target == null) readClauses(request, clauses, null, targets)
+                else readClauses(request, clauses.drop(1), target, targets)
         }
         val heading = text.take(items.first().range.first).trim()
-        val target = SourceGoalContract.listTarget(heading)
+        val target = SourceGoalContract.listTarget(heading, targets)
         if (items.size > MAX_CLAUSES || (heading.isNotEmpty() && target == null) ||
             items.withIndex().any { (index, item) -> item.groupValues[1] != (index + 1).toString() })
             return SourceGoalCoverage(null, listOf(text), partial = true)
@@ -59,7 +64,7 @@ internal object SourceGoalClauses {
             val end = items.getOrNull(index + 1)?.range?.first ?: text.length
             Clause(withoutSentencePeriod(text.substring(item.range.last + 1, end).trimEnd()), item.value, true)
         }
-        return readClauses(request, clauses, target)
+        return readClauses(request, clauses, target, targets)
     }
 
     private val dotComponent = Regex("""(?:^|[\s/])\.{1,2}$""")
@@ -105,7 +110,9 @@ internal object SourceGoalClauses {
         return null
     }
 
-    private fun readClauses(request: AiIntentRequest, clauses: List<Clause>, headingTarget: String?): SourceGoalCoverage {
+    private fun readClauses(
+        request: AiIntentRequest, clauses: List<Clause>, headingTarget: String?, targets: SourceTargetCatalog
+    ): SourceGoalCoverage {
         if (clauses.isEmpty() || clauses.size > MAX_CLAUSES) return SourceGoalCoverage(null, listOf(request.userText.trim()), partial = true)
         val operations = mutableListOf<RequirementSelector>()
         var scopedCount = 0
@@ -118,7 +125,7 @@ internal object SourceGoalClauses {
         for ((index, clause) in clauses.withIndex()) {
             val quote = clause.text
             val words = clause.words
-            val action = if (index == 0 && headingTarget == null) SourceGoalContract.stripDeliverable(words).let {
+            val action = if (index == 0 && headingTarget == null) SourceGoalContract.stripDeliverable(words, targets).let {
                 target = it.second
                 it.first
             } else words

@@ -136,7 +136,7 @@ internal object InfrastructureGoalReader {
         }
     }
 
-    fun inspect(original: String): SourceGoalCoverage? {
+    fun inspect(original: String, targets: SourceTargetCatalog): SourceGoalCoverage? {
         val tokens = SourceWords.tokenize(original.trim().removeSuffix("."))
         val partial = SourceGoalCoverage(null, listOf(original), partial = true)
         val links = tokens.indices.filter { tokens[it].equals("then", true) }
@@ -152,7 +152,7 @@ internal object InfrastructureGoalReader {
                 }
                 if (words.isEmpty()) break
                 words[words.lastIndex] = words.last().removeSuffix(".")
-                steps += read(words) ?: break
+                steps += read(words, targets) ?: break
                 start = end + 1
             }
             if (steps.size == links.size + 1) {
@@ -162,36 +162,32 @@ internal object InfrastructureGoalReader {
                     orchestrationTarget = targets.firstOrNull(), following = steps.drop(1)))
             }
         }
-        read(tokens)?.let { return partial.copy(infrastructure = it) }
+        read(tokens, targets)?.let { return partial.copy(infrastructure = it) }
         // A trailing qualification must never erase the preceding scope.
         for ((i, token) in tokens.withIndex()) {
-            if ((token == "," || token.lowercase() in qualifiers) && read(tokens.take(i)) != null) return partial
-            if (token.last() in ";.!?" && read(tokens.take(i) + token.dropLast(1)) != null) return partial
+            if ((token == "," || token.lowercase() in qualifiers) && read(tokens.take(i), targets) != null) return partial
+            if (token.last() in ";.!?" && read(tokens.take(i) + token.dropLast(1), targets) != null) return partial
         }
         return null
     }
 
-    private fun heading(tokens: List<String>): Heading? {
+    private fun heading(tokens: List<String>, targets: SourceTargetCatalog): Heading? {
         val words = SourceWords(tokens)
         words.request(allowBuild = true)
-        words.article()
-        val names = words.remaining
-        val kind = names.take(4).indexOfFirst { it.equals("pipeline", true) || it.equals("workflow", true) }
-        val label: String?
-        val target: String?
-        if (kind >= 0) {
-            val prefix = names.take(kind)
-            if (prefix.any { !toolName.matches(it) || it.lowercase() in reserved }) return null
-            label = prefix.joinToString(" ").ifEmpty { null }
-            target = SourceGoalContract.deliverableTarget(names.take(kind + 1).joinToString(" "))
-            repeat(kind + 1) { words.read() }
-        } else {
-            val file = words.name(toolName)?.takeIf { it.endsWith("file", true) } ?: return null
-            label = null
-            target = SourceGoalContract.deliverableTarget(file) ?: return null
+        // Consume an installed artifact or target before considering the
+        // alternative in which a single tool names an unplaced workflow.
+        val target = words.deliverable(targets)
+        var tool: String? = null
+        if (target == null) {
+            words.article()
+            if (words.keyword !in SourceWords.containers) {
+                tool = words.name(toolName)?.takeUnless { it.lowercase() in reserved } ?: return null
+            }
+            if (words.keyword !in SourceWords.containers) return null
+            words.read()
         }
         words.take("to")
-        return Heading(target, label, words.remaining)
+        return Heading(target, tool, words.remaining)
     }
 
     /** A tool can explicitly lead or trail the action. Never remove an inner qualifier. */
@@ -206,17 +202,17 @@ internal object InfrastructureGoalReader {
         return Implementation(tokens.last().takeIf(toolName::matches) ?: return null, tokens.dropLast(2))
     }
 
-    private fun read(tokens: List<String>): InfrastructureGoal? {
-        val heading = heading(tokens)
+    private fun read(tokens: List<String>, targets: SourceTargetCatalog): InfrastructureGoal? {
+        val heading = heading(tokens, targets)
         val body = heading?.body ?: tokens
         val words = SourceWords(body)
         val explicitRunner = words.take("run")
         val supplied = if (explicitRunner) Implementation(words.name(toolName) ?: return null, words.remaining)
                        else implementation(body)
         val label = heading?.label
-        val toolLabel = label != null && heading.target == null && supplied == null
-        val tool = supplied?.name ?: label?.takeIf { toolLabel } ?: return null
-        val target = heading?.target ?: label?.takeUnless { toolLabel }?.lowercase()?.replace(' ', '-')
+        if (label != null && supplied != null) return null
+        val tool = supplied?.name ?: label ?: return null
+        val target = heading?.target
         val operands = supplied?.body ?: body
         if (operands.isEmpty()) return null
         fun scope(place: Place, role: String?, op: String?, managed: String?) =

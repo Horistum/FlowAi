@@ -9,8 +9,6 @@ import org.flowlang.ai.normalization.AiIntentContext
 import org.flowlang.ai.normalization.AiIntentRequest
 import org.flowlang.ai.normalization.NormalizationMode
 import org.flowlang.intent.StandardCapability
-import org.flowlang.io.BoundedIo
-import org.flowlang.serialization.FlowJson
 
 data class SourceGoalCoverage(
     val contract: SourceGoalContract?,
@@ -36,38 +34,40 @@ sealed interface SourceGoalContract {
         private val urlSyntax = Regex("""https://[A-Za-z0-9.-]+(?::[0-9]{1,5})?/[A-Za-z0-9._~/-]+""", RegexOption.IGNORE_CASE)
         private val branchSyntax = Regex("""[A-Za-z0-9][A-Za-z0-9._/-]{0,199}""")
         private val sentenceBreak = Regex("""\.\s+""")
-        private const val TARGET_NAMES = "targets/authoring/checkout-deliverables-v1.json"
-        private val targets = loadTargetNames()
-        private val labels = targets.mapKeys { (phrase, _) -> SourceWords.tokenize(phrase) }
 
-        internal fun deliverableTarget(phrase: String): String? = targets[phrase.lowercase()]
-
-        private fun requestedTarget(words: SourceWords): String? {
+        private fun requestedTarget(words: SourceWords, targets: SourceTargetCatalog): String? {
             if (!words.request()) return null
-            words.take("a", "an", "the")
-            return words.label(labels)
+            return words.deliverable(targets)
         }
 
-        internal fun listTarget(heading: String): String? {
+        internal fun listTarget(heading: String, targets: SourceTargetCatalog): String? {
             if (!heading.endsWith(':')) return null
-            val words = SourceWords(heading.dropLast(1))
-            val target = requestedTarget(words) ?: words.label(labels) ?: return null
-            if (words.take("for")) {
-                if (!words.take("this", "the")) return null
-                words.take("release")
-                if (!words.take("check", "build")) return null
+            val label = heading.dropLast(1).trimEnd()
+            fun read(request: Boolean): String? {
+                val words = SourceWords(label)
+                val target = if (request) requestedTarget(words, targets)
+                    else words.deliverable(targets, allowArticle = false)
+                if (target == null) return null
+                if (words.take("for")) {
+                    if (!words.take("this", "the")) return null
+                    words.take("release")
+                    if (!words.take("check", "build")) return null
+                }
+                return target.takeIf { words.finished }
             }
-            return target.takeIf { words.finished }
+            // The first word can be either an imperative or part of a registered name.
+            val candidates = setOfNotNull(targets.heading(label), read(request = false), read(request = true))
+            if (candidates.size > 1) throw SourceTargetCatalog.Ambiguous()
+            return candidates.singleOrNull()
         }
 
-        internal fun sentenceTarget(text: String): String? {
+        internal fun sentenceTarget(text: String, targets: SourceTargetCatalog): String? {
             val words = SourceWords(text)
             val target = if (words.take("our", "the", "this")) {
                 words.take("release", "build")
                 if (!words.take("job", "pipeline") || !words.take("needs", "requires")) return null
-                words.take("a", "an", "the")
-                words.label(labels)
-            } else requestedTarget(words)
+                words.deliverable(targets)
+            } else requestedTarget(words, targets)
             return target?.takeIf { words.finished }
         }
 
@@ -81,26 +81,18 @@ sealed interface SourceGoalContract {
             return if (words.finished) checkoutSelector(url, branch) else null
         }
 
-        private fun loadTargetNames(): Map<String, String> {
-            val text = checkNotNull(SourceGoalContract::class.java.classLoader.getResourceAsStream(TARGET_NAMES)) {
-                "Missing source-goal target vocabulary: $TARGET_NAMES"
-            }.use { BoundedIo.decodeUtf8(BoundedIo.readBytes(it, 8192)) }
-            val document = FlowJson.readTree(text, TARGET_NAMES)
-            require(document.isObject && document.size() in 1..64)
-            val names = mutableMapOf<String, String>()
-            for ((phrase, id) in document.fields()) {
-                require(phrase.matches(Regex("[A-Za-z][A-Za-z0-9 -]{0,79}")) &&
-                    id.isTextual && id.asText().matches(Regex("[a-z][a-z0-9-]{0,63}")))
-                require(names.put(phrase.lowercase(), id.asText()) == null) { "Duplicate deliverable name: $phrase" }
-            }
-            return names
-        }
+        @JvmOverloads
+        fun parse(request: AiIntentRequest, targets: SourceTargetCatalog = SourceTargetCatalog.EMPTY): SourceGoalContract? =
+            inspect(request, targets).contract
 
-        fun parse(request: AiIntentRequest): SourceGoalContract? = inspect(request).contract
-
-        fun inspect(request: AiIntentRequest): SourceGoalCoverage {
+        @JvmOverloads
+        fun inspect(request: AiIntentRequest, targets: SourceTargetCatalog = SourceTargetCatalog.EMPTY): SourceGoalCoverage {
             if (request.userText.length > 4096) return SourceGoalCoverage(null, listOf(request.userText), partial = true)
-            val coverage = inspectText(request)
+            val coverage = try {
+                inspectText(request, targets)
+            } catch (_: SourceTargetCatalog.Ambiguous) {
+                return SourceGoalCoverage(null, listOf(request.userText), partial = true)
+            }
             request.context.operationScope?.let { hint ->
                 val partial = SourceGoalCoverage(null, listOf(request.userText), partial = true)
                 if (request.mode != NormalizationMode.DRAFT || request.context.copy(operationScope = null, target = null) != AiIntentContext() ||
@@ -121,35 +113,73 @@ sealed interface SourceGoalContract {
             return coverage
         }
 
-        private fun inspectText(request: AiIntentRequest): SourceGoalCoverage {
-            singleCheckout(request)?.let { return SourceGoalCoverage(it, emptyList()) }
-            val coverage = SourceGoalClauses.inspect(request)
+        private fun inspectText(request: AiIntentRequest, targets: SourceTargetCatalog): SourceGoalCoverage {
+            singleCheckout(request, targets)?.let { return SourceGoalCoverage(it, emptyList()) }
+            val coverage = SourceGoalClauses.inspect(request, targets)
             if (coverage.contract != null) return coverage
-            InfrastructureGoalReader.inspect(request.userText)?.let { return it }
+            InfrastructureGoalReader.inspect(request.userText, targets)?.let { return it }
             if (coverage.partial) return coverage
             // A declaration that explicitly allows only one checkout cannot become the first
             // operation in a longer sequence. Preserve the remaining sentence for review.
             val text = request.userText.trim()
+            if (unresolvedDeliverable(text, targets)) return SourceGoalCoverage(null, listOf(text), partial = true)
             for (separator in Regex("""[.;,]\s+""").findAll(text).take(4)) {
-                if (singleCheckout(request.copy(userText = text.substring(0, separator.range.first))) != null)
+                if (singleCheckout(request.copy(userText = text.substring(0, separator.range.first)), targets) != null)
                     return SourceGoalCoverage(null, listOf(text.substring(separator.range.last + 1)), partial = true)
             }
             return coverage
         }
 
-        internal fun stripDeliverable(text: String): Pair<String, String?> {
+        /** Removing a provider must not turn a named deliverable into unrestricted prose. */
+        private fun unresolvedDeliverable(text: String, targets: SourceTargetCatalog): Boolean {
+            val words = SourceWords(text.removeSuffix("."))
+            val requested = words.request(allowBuild = true)
+            if (requested && words.deliverable(targets) != null) return true
+            words.article()
+            val rest = words.remaining
+            val container = rest.indexOfFirst { it.lowercase() in SourceWords.containers }
+            if (container > 0) {
+                // Recheck the structure without the unknown name. Its absence
+                // cannot turn the explicit tool into a target or erase the scope.
+                val unnamed = rest.drop(container).joinToString(" ")
+                if (InfrastructureGoalReader.inspect(unnamed, SourceTargetCatalog.EMPTY)?.infrastructure != null) return true
+            }
+            if (!requested && container <= 0) return false
+            // A removed artifact can have spaces and any extension. Look for
+            // a complete action, within the opening sentence, after its name.
+            val statement = sentenceBreak.split(rest.joinToString(" "), limit = 2).first()
+            val tokens = SourceWords.tokenize(statement)
+            val purpose = tokens.indexOfFirst { it.equals("to", true) }
+            for (i in 1 until tokens.lastIndex) {
+                if (!requested && i != container + 1) continue
+                when (tokens[i].lowercase()) {
+                    "with", "containing" -> if (singleOperation(SourceWords(tokens.drop(i + 1)))) return true
+                    "to", "that" -> {
+                        val action = tokens.drop(i + 1).joinToString(" ")
+                        if (SourceGoalClauses.startsWithOperation(action)) return true
+                        // Only the opening purpose introduces an infrastructure
+                        // action. Later prepositions may name its destinations.
+                        if (requested && i == purpose && container < 0 &&
+                            InfrastructureGoalReader.inspect(action, SourceTargetCatalog.EMPTY)?.infrastructure != null) return true
+                    }
+                }
+            }
+            return false
+        }
+
+        internal fun stripDeliverable(text: String, targets: SourceTargetCatalog): Pair<String, String?> {
             val words = SourceWords(text)
-            val target = requestedTarget(words)
+            val target = requestedTarget(words, targets)
             if (target == null || !words.take("to", "that") || words.finished) return text to null
             return words.remaining.joinToString(" ") to target
         }
 
-        private fun singleCheckout(request: AiIntentRequest): Checkout? {
+        private fun singleCheckout(request: AiIntentRequest, targets: SourceTargetCatalog): Checkout? {
             val text = request.userText.trim()
             // The declaration, its operands and any exclusivity claim must be fully consumed.
             val statements = sentenceBreak.split(text.removeSuffix("."), limit = 4).iterator()
             val words = SourceWords(statements.next())
-            val target = requestedTarget(words)
+            val target = requestedTarget(words, targets)
             if (target == null && !words.untouched) return null
             val selection = if (target != null && words.take("with", "containing")) {
                 if (!singleOperation(words) || !statements.hasNext()) return null

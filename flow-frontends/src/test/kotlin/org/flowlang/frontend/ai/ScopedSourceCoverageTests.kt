@@ -17,7 +17,7 @@ class ScopedSourceCoverageTests {
 
     @Test fun rolesFollowEachOccurrenceAndCriteriaCannotBeRewritten() {
         val text = "Create a GitHub Actions workflow to $checkout, then $publish."
-        val coverage = SourceGoalContract.inspect(AiIntentRequest(text))
+        val coverage = SourceGoalContract.inspect(AiIntentRequest(text), exampleTargets)
         val source = assertIs<SourceGoalContract.Scoped>(coverage.contract)
         assertFalse(coverage.partial)
         assertTrue(coverage.unconsumedClauses.isEmpty())
@@ -32,7 +32,7 @@ class ScopedSourceCoverageTests {
         val original = source.requirements
         assertTrue(original.requirements.all { it.sourceQuote in text })
         assertEquals(listOf(1, 2), listOf(first.position, last.position))
-        fun decode(doc: RequestRequirementsDocument) = RequestRequirementsReader.decode(Json.mapper.writeValueAsBytes(doc))
+        fun decode(doc: RequestRequirementsDocument) = RequestRequirementsReader.decode(Json.mapper.writeValueAsBytes(doc), exampleTargets)
         assertEquals(original, decode(original))
         for (i in original.requirements.indices) {
             assertFailsWith<RequestRequirementsException> {
@@ -49,7 +49,7 @@ class ScopedSourceCoverageTests {
                 "${i + 1}. Run tool$i on the existing Pool-$i to verify resource $name."
             }
             val text = lines.joinToString("\n")
-            val result = SourceGoalContract.inspect(AiIntentRequest(text))
+            val result = SourceGoalContract.inspect(AiIntentRequest(text), exampleTargets)
             val contract = assertIs<SourceGoalContract.Scoped>(result.contract)
             val steps = contract.requirements.requirements.map { assertIs<OperationOccurrence>(it.check) }
             assertEquals(resources.indices.map { "tool$it" }, steps.map { it.implementation })
@@ -63,15 +63,15 @@ class ScopedSourceCoverageTests {
     @Test fun repeatedProducersRetainDistinctIdentitiesAndTypedReferences() {
         val consumer = "Run Ledger on the existing Lab to transform source=@1.path other=@2.path keep=false retries=3"
         val text = "$checkout, then $checkout, then $consumer"
-        val doc = assertNotNull(SourceGoalContract.parse(AiIntentRequest(text))).requirements
-        assertEquals(doc, RequestRequirementsReader.decode(Json.mapper.writeValueAsBytes(doc)))
+        val doc = assertNotNull(SourceGoalContract.parse(AiIntentRequest(text), exampleTargets)).requirements
+        assertEquals(doc, RequestRequirementsReader.decode(Json.mapper.writeValueAsBytes(doc), exampleTargets))
         val (a, b, c) = doc.requirements.map { assertIs<OperationOccurrence>(it.check) }
         assertEquals(a.copy(position = 2), b)
         assertEquals(false, c.inputs["keep"])
         assertEquals(3, c.inputs["retries"])
         assertEquals(mapOf("source" to OccurrenceOutput(1, "path"), "other" to OccurrenceOutput(2, "path")), c.valueFrom)
         for (replacement in listOf("@0.path", "@3.path", "@4.path", "@1.", "@01.path", "@1.path.x")) {
-            val coverage = SourceGoalContract.inspect(AiIntentRequest(text.replace("@1.path", replacement)))
+            val coverage = SourceGoalContract.inspect(AiIntentRequest(text.replace("@1.path", replacement)), exampleTargets)
             assertTrue(coverage.partial)
             assertNull(coverage.contract)
         }
@@ -87,7 +87,7 @@ class ScopedSourceCoverageTests {
             }
             val doc = RequestRequirementsDocument(9, request, RequirementOrigin.REVIEWER_AUTHORED,
                 RequirementConfirmation.CONFIRMED, "operator", rows)
-            fun decode(value: RequestRequirementsDocument) = RequestRequirementsReader.decode(Json.mapper.writeValueAsBytes(value))
+            fun decode(value: RequestRequirementsDocument) = RequestRequirementsReader.decode(Json.mapper.writeValueAsBytes(value), exampleTargets)
             assertEquals(doc, decode(doc))
             for (bad in listOf(doc.copy(requirements = rows.take(1)), doc.copy(requirements = rows.reversed()),
                     doc.copy(origin = RequirementOrigin.MODEL_EXTRACTED), doc.copy(origin = RequirementOrigin.SOURCE_DECLARED),
@@ -109,13 +109,13 @@ class ScopedSourceCoverageTests {
             prefix + "channel=ops workloadEnvironment=West", prefix + "channel=secret:key",
             prefix + "channel=ops if accepted", prefix + "channel=ops, and notify again"
         )) {
-            val coverage = SourceGoalContract.inspect(AiIntentRequest(text))
+            val coverage = SourceGoalContract.inspect(AiIntentRequest(text), exampleTargets)
             assertNull(coverage.contract, text)
             assertTrue(coverage.partial && coverage.unconsumedClauses.isNotEmpty(), text)
         }
         for (context in listOf(AiIntentContext(operationScope = OperationScopeHint("Build-West", "git")),
                 AiIntentContext(defaultEnvironment = "other"))) {
-            val coverage = SourceGoalContract.inspect(AiIntentRequest(checkout, context))
+            val coverage = SourceGoalContract.inspect(AiIntentRequest(checkout, context), exampleTargets)
             assertNull(coverage.contract)
             assertTrue(coverage.partial)
         }

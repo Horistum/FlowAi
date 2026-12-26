@@ -165,8 +165,9 @@ def chat(args):
         reference = release_reference.view(folder, state)
         print(reference["description"])
         print("You can also select the reference later with", reference["materializeCommand"])
-        selection = _input("Type jenkins to write the release kit here, or :pause to leave: ")
-        if selection != "jenkins":
+        choices = reference["targetOptions"]
+        selection = _input(f"Select {', '.join(choices)} to write the release kit here, or :pause to leave: ")
+        if selection not in choices:
             return 3
         release_reference.materialize(folder, selection, folder / "release")
         return 0

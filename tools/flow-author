@@ -50,11 +50,11 @@ def main():
     discovery.add_argument("--run", required=True, type=Path)
     discovery.add_argument("--review", required=True, type=Path)
     reference = commands.add_parser("reference", help="Review an installed operator kit without planning a goal")
-    reference.add_argument("--kit", required=True, choices=[release_reference.KIT_ID])
+    reference.add_argument("--kit", required=True, help="Exact ID from the installed kit inventory")
     reference.add_argument("--out", required=True, type=Path, help="New reference session directory")
     kit = commands.add_parser("materialize", help="Write the reviewed release kit selected in a reference session")
     kit.add_argument("--run", required=True, type=Path)
-    kit.add_argument("--target", required=True, choices=["jenkins"])
+    kit.add_argument("--target", required=True, help="Target shown during kit review")
     kit.add_argument("--out", required=True, type=Path)
     args = parser.parse_args()
     try:

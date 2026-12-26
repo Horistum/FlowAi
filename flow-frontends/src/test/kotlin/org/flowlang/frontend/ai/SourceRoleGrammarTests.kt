@@ -10,46 +10,52 @@ import org.flowlang.ai.normalization.AiIntentRequest
 import org.flowlang.intent.StandardCapability
 
 class SourceRoleGrammarTests {
-    private fun inspect(text: String) = SourceGoalContract.inspect(AiIntentRequest(text))
+    private fun inspect(text: String, catalog: SourceTargetCatalog = SourceTargetCatalog.EMPTY) =
+        SourceGoalContract.inspect(AiIntentRequest(text), catalog)
 
     @Test fun checkoutFieldsOwnTheirOriginalOperandsRegardlessOfOrderAndWhitespace() {
         val random = Random(41301)
         repeat(64) { index ->
             val branch = "Then-$index/Mixed.Case"
             val url = "https://example.org/Branch-$index/If-Existing.git"
-            val target = listOf("Jenkinsfile", "GitHub Actions workflow").random(random)
+            val id = "build-" + random.nextInt(1_000_000)
+            val file = "bundle-${random.nextInt(1_000_000)}.spec"
+            val catalog = SourceTargetCatalog.of(listOf(id), mapOf(id to file))
+            val target = listOf(file, "$id pipeline", id.replace('-', ' ') + " workflow").random(random)
             val action = listOf("Prepare", "Please generate", "Give me", "Write").random(random)
             val amount = listOf("one", "a single").random(random)
             val source = listOf("source", "repository", "repository URL").random(random)
             val operands = listOf("The $source is $url", "the branch is $branch").shuffled(random)
             val text = "$action a $target with $amount Git checkout. " + operands.joinToString(" and ") + "."
             val original = text.replace(" ", listOf(" ", "\t", "   ").random(random))
-            val contract = assertIs<SourceGoalContract.Checkout>(inspect(original).contract)
-            assertEquals(if (target == "Jenkinsfile") "jenkins" else "github-actions", contract.target)
+            val contract = assertIs<SourceGoalContract.Checkout>(inspect(original, catalog).contract)
+            assertEquals(id, contract.target)
+            assertNull(inspect(original).contract)
             assertEquals(mapOf("url" to url, "branch" to branch), contract.operation.parameters)
             assertTrue(contract.requirements.requirements.all { it.sourceQuote in original })
             for (bad in listOf(text.replace("and", "or"), "$text Only after approval.",
                 "$text Then verify resource Other.", "$text This checkout is the only step. Then deploy.",
                 text.removeSuffix(".") + " and the branch is Other.", text.replace(branch, "HEAD"))) {
-                assertNull(inspect(bad).contract, bad)
+                assertNull(inspect(bad, catalog).contract, bad)
             }
         }
     }
 
     @Test fun anExclusiveScopeIdentifiesTheSameActivityOnEitherSide() {
-        val base = "Generate a Jenkinsfile with one checkout. Branch is topic and source is https://example.org/R.git."
-        val reference = assertIs<SourceGoalContract.Checkout>(inspect(base).contract)
+        val catalog = SourceTargetCatalog.of(listOf("rehearsal"), mapOf("rehearsal" to "out.spec"))
+        val base = "Generate an out.spec with one checkout. Branch is topic and source is https://example.org/R.git."
+        val reference = assertIs<SourceGoalContract.Checkout>(inspect(base, catalog).contract)
         for (activity in listOf("this checkout", "that Git checkout", "retrieving the repository")) {
             for (bound in listOf("the whole workflow", "the only operation", "the sole task")) {
                 for (tail in listOf("$activity is $bound", "$bound is $activity")) {
-                    val contract = assertIs<SourceGoalContract.Checkout>(inspect("$base $tail.").contract, tail)
+                    val contract = assertIs<SourceGoalContract.Checkout>(inspect("$base $tail.", catalog).contract, tail)
                     assertEquals(reference.operation, contract.operation)
                 }
             }
         }
         for (tail in listOf("The only task is deployment", "This checkout is the first step",
             "The sole task is the entire job", "The only step is this checkout unless it fails")) {
-            assertNull(inspect("$base $tail.").contract, tail)
+            assertNull(inspect("$base $tail.", catalog).contract, tail)
         }
     }
 

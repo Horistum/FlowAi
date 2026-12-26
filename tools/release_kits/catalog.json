@@ -1,0 +1,7 @@
+{
+  "aks-canary": {
+    "target": "jenkins",
+    "description": "Use two existing Kubernetes Deployments on AKS, a digest-bound build SBOM, an application probe, and a Jenkins reviewer group. Configure the release using README.md before running the Jenkinsfile.",
+    "files": ["Jenkinsfile", "README.md", "release.example.json", "release.py"]
+  }
+}

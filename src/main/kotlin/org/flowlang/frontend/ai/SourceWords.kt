@@ -39,6 +39,46 @@ internal class SourceWords(private val tokens: List<String>) {
         return entry.value
     }
 
+    /** A determiner may itself be part of a registered name. Both readings must agree. */
+    fun deliverable(targets: SourceTargetCatalog, allowArticle: Boolean = true): String? {
+        val start = index
+        val direct = matchName(targets)
+        val end = index
+        index = start
+        if (keyword in articles && tokens.getOrNull(index + 1)?.lowercase() in containers && end == start + 2) {
+            // A plain noun with a determiner does not specify an adapter. The
+            // caller can still read a generic container and its implementation.
+            return null
+        }
+        if (allowArticle && take("a", "an", "the")) {
+            val afterArticle = matchName(targets)
+            if (afterArticle != null) {
+                if (direct != null && (direct != afterArticle || end != index)) throw SourceTargetCatalog.Ambiguous()
+                return afterArticle
+            }
+        }
+        index = end
+        return direct
+    }
+
+    private fun matchName(targets: SourceTargetCatalog): String? {
+        val prefix = remaining.take(targets.maxWords).map { it.lowercase() }
+        for (size in prefix.size downTo 1) {
+            val label = prefix.subList(0, size)
+            // A container noun by itself supplies no target evidence, even
+            // when an installed renderer happens to emit a file of that name.
+            if (size == 1 && label.first() in containers) continue
+            val named = if (size > 1 && label.last() in containers)
+                targets.target(label.dropLast(1)) else emptySet()
+            val matches = named + targets.artifact(label)
+            if (matches.isEmpty()) continue
+            val id = matches.singleOrNull() ?: throw SourceTargetCatalog.Ambiguous()
+            index += size
+            return id
+        }
+        return null
+    }
+
     /** A request verb and its optional indirect object introduce the requested deliverable. */
     fun request(allowBuild: Boolean = false): Boolean {
         val begin = index
@@ -63,6 +103,8 @@ internal class SourceWords(private val tokens: List<String>) {
     }
 
     companion object {
+        private val articles = setOf("a", "an", "the", "our")
+        val containers = setOf("pipeline", "workflow")
         private val token = Regex("""[^\s,]+|,""")
         fun tokenize(text: String): List<String> = token.findAll(text).map { it.value }.toList()
     }

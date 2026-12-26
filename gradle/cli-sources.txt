@@ -3,6 +3,7 @@ org/flowlang/cli/honest/CliArtifactOutput.kt
 org/flowlang/cli/honest/CliCommandCatalog.kt
 org/flowlang/cli/honest/CliExecution.kt
 org/flowlang/cli/honest/CliIntentDocument.kt
+org/flowlang/cli/honest/CliSourceTargets.kt
 org/flowlang/cli/honest/CliTargetEvidenceAuthority.kt
 org/flowlang/cli/honest/HonestFlowCli.kt
 org/flowlang/cli/honest/OutcomeCommand.kt

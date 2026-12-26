@@ -10,7 +10,6 @@ import org.flowlang.frontend.FrontendCompilerComposition
 import java.io.File
 import org.flowlang.frontend.ai.RequestRequirementsReader
 import org.flowlang.adapters.maturity.AdapterTargetMaturityPublisher
-import org.flowlang.adapters.yaml.TargetRegistryYamlLoader
 import org.flowlang.capabilities.CompatibilityAnalyzer
 import org.flowlang.compiler.FlowCompilationService
 import org.flowlang.compiler.requireAccepted
@@ -45,7 +44,9 @@ internal object StandardCliCommands {
             "flow" -> runFlow(args, output, requireNotNull(contractRoot))
             "catalog" -> runCatalog(args, output)
             "goal-contract" -> {
-                val coverage = RequestRequirementsReader.readSourceGoalCoverage(File(args.positionals.single()))
+                val root = requireNotNull(contractRoot)
+                val catalog = sourceTargetCatalog(targetRegistry(root).keys, ReferenceTargetProjections.fromContracts(root))
+                val coverage = RequestRequirementsReader.readSourceGoalCoverage(File(args.positionals.single()), catalog)
                 if (args.has(CliFlagOption.EXPLAIN)) output.section("FLOW SOURCE GOAL COVERAGE", listOf(coverage))
                 else output.section("FLOW SOURCE GOAL CONTRACT", listOfNotNull(coverage.contract))
             }
@@ -188,9 +189,4 @@ internal object StandardCliCommands {
 
     private fun moduleRegistry(root: File) = ModuleRegistry.fromDirectory(File(root, "modules"))
 
-    private fun targetRegistry(root: File) = TargetRegistryYamlLoader.loadDirectory(File(root, "targets")) { file ->
-        "contract:${file.relativeTo(root).invariantSeparatorsPath}"
-    }.also {
-        require(it.isNotEmpty()) { "No target registry found in the selected contracts." }
-    }
 }

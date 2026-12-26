@@ -18,7 +18,9 @@ sys.path.insert(0, str(TOOLS))
 from authoring_host import release_reference, session
 from authoring_host.contracts import HostError
 
-spec = importlib.util.spec_from_file_location("release_driver", release_reference.KIT / "release.py")
+KIT = TOOLS / "release_kits" / "aks-canary"
+FILES = ("Jenkinsfile", "README.md", "release.example.json", "release.py")
+spec = importlib.util.spec_from_file_location("release_driver", KIT / "release.py")
 driver = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(driver)
 GOAL = ("Give me an AKS release pipeline. Reuse an existing cluster, sign the SBOM, "
@@ -83,15 +85,18 @@ class ReleaseReferenceTests(unittest.TestCase):
             invoke(3, "chat", "--run", folder, answer=":pause\n")
             self.assertFalse((folder / "release").exists())
             invoke(0, "chat", "--run", folder, answer="jenkins\n")
-            for name in release_reference.FILES:
-                self.assertEqual((release_reference.KIT / name).read_bytes(), (folder / "release" / name).read_bytes())
+            self.assertEqual(set(FILES), {path.name for path in (folder / "release").iterdir()})
+            for name in FILES:
+                self.assertEqual((KIT / name).read_bytes(), (folder / "release" / name).read_bytes())
 
     def test_stale_reference_or_changed_content_requires_fresh_selection(self):
         with tempfile.TemporaryDirectory() as work:
             folder, out = Path(work) / "session", Path(work) / "release"
             state = release_reference.offer(folder, "aks-canary")
-            original = release_reference._contents()
-            with patch.object(release_reference, "_contents", return_value=dict(original, Jenkinsfile=b"changed")):
+            changed = Path(work) / "changed"
+            shutil.copytree(KIT.parent, changed)
+            (changed / KIT.name / "Jenkinsfile").write_bytes(b"changed")
+            with patch.object(release_reference, "ROOT", changed):
                 with self.assertRaisesRegex(HostError, "changed"):
                     release_reference.materialize(folder, "jenkins", out)
             (folder / "state.json").write_text(json.dumps(dict(state, hostVersion="release-reference/1")))
@@ -102,7 +107,7 @@ class ReleaseReferenceTests(unittest.TestCase):
     def test_signing_requires_exact_image_subject_and_matching_trusted_key(self):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)
-            shutil.copyfile(release_reference.KIT / "release.example.json", root / "release.json")
+            shutil.copyfile(KIT / "release.example.json", root / "release.json")
             config = json.loads((root / "release.json").read_text())
             config["image"] = "bank.azurecr.io/pay/api@sha256:" + "d" * 64
             (root / "release.json").write_text(json.dumps(config))
@@ -119,7 +124,7 @@ class ReleaseReferenceTests(unittest.TestCase):
             subprocess.run(["openssl", "pkey", "-in", root / "trusted", "-pubout", "-out", public], check=True)
 
             def phase(name, private="trusted"):
-                return subprocess.run([sys.executable, release_reference.KIT / "release.py", name], cwd=root,
+                return subprocess.run([sys.executable, KIT / "release.py", name], cwd=root,
                                       env=dict(os.environ, SBOM_SIGNING_KEY=str(root / private), SBOM_PUBLIC_KEY=str(public)),
                                       capture_output=True, text=True)
 

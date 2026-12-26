@@ -23,6 +23,8 @@ import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
 
+from authoring_host.contracts import HostError
+from authoring_host.release_reference import installed_kits
 from verify_semantic_kernel_isolation import initialize_report, regular_source
 from verify_relocated_product import RESOURCE_INVENTORY, RESOURCE_INPUTS, resource_paths, verify_relocated_product
 
@@ -55,7 +57,6 @@ BUILD_INPUTS = CORE_NOTICES + (
     Path("tools/flow-author"), AUTHORING_MANIFEST,
     Path("gradle/production-source-ownership.gradle.kts"),
     Path("gradle/production-module.gradle.kts"), Path("gradle/cli-application.gradle.kts"),
-    Path("targets/authoring/checkout-deliverables-v1.json"),
     Path("src/main/resources/standard/compatibility/capability-aliases.yaml"), RESOURCE_INVENTORY,
 ) + tuple(MODULES.values()) + tuple(Path(module) / "build.gradle.kts" for module in MODULES)
 OWNERSHIP_REPORT = Path("build/reports/module-ownership/source-ownership.json")
@@ -99,9 +100,21 @@ def prepare_isolated_project(root: Path, destination: Path) -> dict[str, str]:
     host_sources = regular_source(root, AUTHORING_MANIFEST).read_text().splitlines()
     if not host_sources or host_sources != sorted(set(host_sources)):
         raise ValueError("Packaged authoring host sources must be nonempty, unique and sorted")
+    # The build manifest and the reviewed bundle inventory must agree in both
+    # directions. Unlisted neighbors can never enter the isolated distribution.
+    packaged = {name for name in host_sources if name.startswith("release_kits/")}
+    if packaged:
+        catalog = "release_kits/catalog.json"
+        regular_source(root, Path("tools") / catalog)
+        try:
+            inventory = installed_kits(root / "tools/release_kits")
+        except HostError as failure:
+            raise ValueError("Invalid reference kit catalog") from failure
+        expected = {f"release_kits/{key}/{member}" for key, kit in inventory.items() for member in kit.files}
+        if packaged != expected | {catalog}:
+            raise ValueError("Packaged kit files differ from the installed catalog")
     for name in host_sources:
-        if not (re.fullmatch(r"authoring_host/[a-z_]+\.py", name) or re.fullmatch(
-                r"release_kits/aks-canary/(Jenkinsfile|release\.py|release\.example\.json|README\.md)", name)):
+        if name not in packaged and not re.fullmatch(r"authoring_host/[a-z_]+\.py", name):
             raise ValueError("Invalid packaged authoring host source")
         inputs.append(Path("tools") / name)
     for test_root in [Path(module) / "src/test" for module in TEST_MODULES] + [Path("test-support/kotlin")]:
