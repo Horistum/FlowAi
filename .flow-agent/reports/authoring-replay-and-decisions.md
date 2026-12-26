@@ -130,3 +130,23 @@ archives, operational errors, missing receipts and conflicting evidence.
 These are checks of source handling and measurement integrity. They cannot
 establish a change in model behavior. See [PR #300](https://github.com/Horistum/FlowAi/pull/300)
 for revision-specific hosted outcomes and any unresolved coverage.
+
+## Follow-up after 013d35f6
+
+[Run 51871169397](https://github.com/Horistum/FlowAi/actions/runs/51871169397)
+passed 32/32 public trials. Both providers passed the same 36/43 independent
+trials. Five required historical archives were unavailable. All workers
+finished, and both assessment jobs rejected the revision. The aggregate
+measurements alone cannot identify the cause of an individual failure.
+
+| Priority | Design | Acceptance test |
+| --- | --- | --- |
+| P0 | Preserve all original artifact identities. Only identical archive bytes can restore coverage. | An expired artifact, invalid source, size mismatch or digest mismatch without a verified original remains unavailable. |
+| P1 | Keep each positive declaration separate from execution count. Preserve the retry owner and failure boundary before binding inputs. | Two requests for the same capability survive. Failure outside a local retry never invokes its exhaustion handler. |
+| P2 | Distinguish declaration evidence from control evidence in the existing bounded counters. | The host accepts the current frame. No private text or reserved legacy decision is emitted. |
+| P3 | On an inconclusive count, ask for a source-only inventory with no sketch or copy count. Check exact coverage, operand ownership, scope and order. Separate activation of a handler from its disposition. | Generated declarations with varied names, languages and bounds agree across duplicate counts. Conflicts, conditional outcomes and ambiguous scopes stay unresolved. |
+| P4 | Replay the entire previous fresh batch as an additional pin. Rerun public, historical, repeated and fresh comparisons under the same conditions. | Require all existing checks, both assessment jobs and a current merge candidate. No replacement requests or changed limits. |
+
+The provider tests use independent synthetic requests. The projected outline and
+the full reader must agree with the source inventory before either can constrain
+a repair. The final compiler and source review remain authoritative.

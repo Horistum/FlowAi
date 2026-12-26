@@ -26,7 +26,12 @@ invariants:
   - Reconstruct both successful and failed assessments from retained evidence before scoring.
   - Apply source order before deciding whether a retry placement is ambiguous. Preserve the owner and bounds of every active policy.
   - Allow a longer final draft only after a drafting cutoff and only from surplus beyond the normal source review allowance.
+  - Prove declaration multiplicity independently of model-generated duplicates. Keep concrete conflicts unresolved.
+  - Scope exhaustion handlers to the retry they protect. A failure before or after it must not trigger those handlers.
+  - Preserve the full operation inventory and check retained handler scope during repair, including repeated labels.
 verification:
+  - Reproduce lost commands and widened failure boundaries with an independent catalog, mixed scopes and malformed evidence.
+  - Include the complete batch from run 51871169397 and every previous cohort. Leave both gates mandatory.
   - Validate pinned replay, missing evidence, mixed quality outcomes and malformed diagnostic receipts.
   - Measure one fresh batch, all four repeatable batches, the six historical references and the public shards.
   - Generate retry placements with explicit and missing order, wrong owners, extra regions and displaced policies.

@@ -1,5 +1,5 @@
 roadmap: "ARCHITECTURE-RECOVERY"
-revision: 107
+revision: 108
 status: "active"
 purpose: "Restore Flow to one target-neutral compiler architecture, move concrete target implementations behind enforced adapter boundaries, and close all 22 findings from the project-wide production-code audit without turning them into 22 disconnected roadmap items."
 
@@ -35,7 +35,7 @@ authoringDevelopment:
   systemAutomationDirection: docs/SYSTEM_AUTOMATION_DIRECTION.md
   selectedFollowupSlice: AI-A3-S4.12
   selectedFollowupWorkPackage: .flow-agent/work-packages/operation-interpretation-stability.yaml
-  selectedFollowupCorrection: Preserve control and input identity through repairs, recover omitted arguments from local evidence and verify matched outcomes and resource usage.
+  selectedFollowupCorrection: Preserve every source declaration and the exact boundary of local exhaustion handlers through construction and repair. Keep original input identities for independent comparisons.
   previousFollowupCorrection: S4.11 checked occurrence identity and value availability in explicit control regions.
   nextFollowupSlice: Require complete replay coverage and passing measured quality before S4 explicit joins. Compare all registered batches, one fresh batch and six historical cohorts. Keep unavailable cohorts open.
   outcome: Whole environment changes across infrastructure, DevOps, identity, data, recovery and retirement; delivery is one use case.

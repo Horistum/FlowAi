@@ -1,5 +1,5 @@
 project: Flow
-stateVersion: 168
+stateVersion: 169
 
 currentVersion: "0.9.5"
 currentPackage: "flow-core-prod-v0_9_5_universal_model_completion.zip"
@@ -919,7 +919,7 @@ recoveryBoundedAuthoring:
     report: .flow-agent/reports/operation-interpretation-stability.md
     previousReport: .flow-agent/reports/path-sensitive-operation-review.md
     nextSlice: Require complete replay coverage and passing measured quality before S4 explicit joins. Compare all registered batches, one fresh batch and six historical cohorts. Keep unavailable cohorts open.
-    previousMeasurement: https://github.com/Horistum/FlowAi/actions/runs/51821801189
+    previousMeasurement: https://github.com/Horistum/FlowAi/actions/runs/51871169397
     promotionBlocked: true
     recoveryClosure: false
   goalAuthoringBindings:
