@@ -27,15 +27,36 @@ def literal_value(value):
     return value
 
 
+_CLOSER = {'"': '"', "'": "'", "`": "`", "«": "»", "‹": "›", "„": "“", "“": "”",
+           "‚": "‘", "‘": "’", "「": "」", "『": "』"}
+
+
+def quoted_spans(text):
+    """Scan once. An unfinished quote can hide controls but cannot supply a literal."""
+    i = 0
+    while i < len(text):
+        closing = _CLOSER.get(text[i])
+        if closing is None or i and (text[i - 1].isalnum() or text[i - 1] == "_"):
+            i += 1
+            continue
+        start = i
+        i += 1
+        while i < len(text):
+            char = text[i]
+            i += 1
+            if char == "\\" and i < len(text):
+                i += 1
+            elif char == closing and (i == len(text) or not (text[i].isalnum() or text[i] == "_")):
+                yield start, i, True
+                break
+        else:
+            yield start, i, False
+
+
 def quoted_ranges(text):
-    """Identify quoted data spans consistently for operand and policy checks."""
-    ranges = set()
-    for opening, closing in (('"', '"'), ("'", "'"), ("`", "`"), ("«", "»"), ("‹", "›"),
-                             ("„", "“"), ("“", "”"), ("‚", "‘"), ("‘", "’"), ("「", "」"), ("『", "』")):
-        quoted = rf"(?<!\w){re.escape(opening)}([^{re.escape(closing)}\n]+){re.escape(closing)}(?!\w)"
-        for match in re.finditer(quoted, text):
-            ranges.add(match.span(1))
-    return ranges
+    """Only complete nonempty source literals can be bound to an argument."""
+    return {(a + 1, b - 1) for a, b, closed in quoted_spans(text)
+            if closed and b > a + 2 and "\n" not in text[a:b]}
 
 
 class GroundedArguments:

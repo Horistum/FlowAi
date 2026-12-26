@@ -8,6 +8,7 @@ from dataclasses import dataclass
 import json
 import re
 
+from source_quantities import local_retry_policy
 from operations_profile import (GroundedArguments, JoinedOutput, OperationDialogue, StepChoice,
                                 bound_choices, literal_value, record)
 
@@ -16,46 +17,6 @@ from operations_profile import (GroundedArguments, JoinedOutput, OperationDialog
 MAX_STATEMENTS = 2000
 MAX_DEPTH = 64
 CONCRETE_OUTPUTS = frozenset(("text", "number", "boolean", "list", "map", "duration", "artifact", "json", "yaml"))
-
-# Recognize only clause-local total invocations. "Retry twice" and an
-# arbitrary bound elsewhere can mean different things; do not infer them.
-ATTEMPT_WORDS = dict(zip("zero one two three four five six seven eight nine ten".split(), range(11)))
-LOCAL_ATTEMPTS = re.compile(
-    r"(?P<verb>[\w-]+) [\w./:-]+ (?:(?P<adverb>once|twice)|"
-    r"(?:up to |at most )?(?P<count>[1-9][0-9]?|100|"
-    + "|".join(list(ATTEMPT_WORDS)[1:])
-    + r") times)[.!?;]?", re.IGNORECASE)
-# An explicit total and fixed interval at the end of the same clause.
-NUMBER = r"(?:[0-9]+|" + "|".join(ATTEMPT_WORDS) + ")"
-FIXED_RETRY = re.compile(
-    r"\S.+?\s+(?:up to|at most) (?P<count>" + NUMBER + r") attempts? with "
-    r"(?P<delay>" + NUMBER + r") seconds? between attempts[.!?;]?", re.IGNORECASE)
-POSTFIX_HANDLER = re.compile(r"^on failure,?\s+(?=\S)(?!of\b|in\b|during\b|if\b|while\b|to\b|after\b|before\b)",
-                             re.IGNORECASE)
-EXHAUSTION_HANDLER = re.compile(r"^(?:only )?(?:on|after) exhaustion,?\s+(?=\S)(?!of\b)", re.IGNORECASE)
-
-
-def attempt_number(value):
-    value = value.casefold()
-    return int(value) if value.isascii() and value.isdigit() else ATTEMPT_WORDS[value]
-
-
-def local_attempt_bound(sentence):
-    match = LOCAL_ATTEMPTS.fullmatch(sentence)
-    if not match or match["verb"].casefold() in {"retry", "repeat", "redo", "rerun"}:
-        return None
-    if adverb := match["adverb"]:
-        return 1 if adverb.casefold() == "once" else 2
-    return attempt_number(match["count"])
-
-
-def local_retry_policy(sentence):
-    if match := FIXED_RETRY.fullmatch(sentence):
-        return attempt_number(match["count"]), attempt_number(match["delay"])
-    if (maximum := local_attempt_bound(sentence)) is not None:
-        return maximum, None
-    return None
-
 
 TEXT = {"type": "string", "minLength": 1}
 QUESTION = record({"question": TEXT})
@@ -1046,9 +1007,11 @@ class OutlineLayout:
         self.fixed_retry_paths = reviewed_paths and self.retry_with_handler
         self.retry_policies = retry_policies
         self.position = {key: i for i, key in enumerate(operations)}
+        from control_evidence import postfix_kind
+        triggers = {key: postfix_kind(clauses[key]) for key in handlers}
         self.postfix_handlers = {
             frozenset(group): clause for clause, group in handlers.items()
-            if POSTFIX_HANDLER.match(clauses[clause]) and self.ordinary
+            if triggers[clause] == "failure" and self.ordinary
             and self.position[self.ordinary[0]] < self.position[group[0]]
         }
 
@@ -1059,7 +1022,7 @@ class OutlineLayout:
         self.exhaustion_handlers = {
             frozenset(group): (clause, retry_slots[previous[clause]])
             for clause, group in handlers.items()
-            if EXHAUSTION_HANDLER.match(clauses[clause]) and previous.get(clause) in retry_slots
+            if triggers[clause] == "exhaustion" and previous.get(clause) in retry_slots
         }
 
     def check_retry_policies(self, retries):

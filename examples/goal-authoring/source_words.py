@@ -1,0 +1,49 @@
+# Copyright (c) 2026 Milan Kucera.
+# Horistum — All rights reserved.
+# SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
+"""Lexical positions for source evidence. No interpretation or model decisions here."""
+from dataclasses import dataclass
+import re
+
+from operations_profile import quoted_spans
+
+
+@dataclass(frozen=True)
+class Word:
+    text: str
+    start: int
+    end: int
+    opaque: bool = False
+
+    @property
+    def key(self):
+        return "" if self.opaque else self.text.casefold()
+
+
+_TOKEN = re.compile(r"[\w]+(?:[-'’][\w]+)*|[^\s]")
+_CHUNK = re.compile(r"\S+")
+
+
+def tokens(text):
+    """Preserve raw offsets and keep data (including quoted spaces) indivisible."""
+    spans = [(a, b) for a, b, _ in quoted_spans(text)]
+    for match in _CHUNK.finditer(text):
+        raw = match[0].rstrip(".,;:!?")
+        if (any(c in raw for c in "/@") or "=" in raw and raw != "="
+                or "." in raw and not raw.startswith(".")):
+            spans.append((match.start(), match.start() + len(raw)))
+    result = []
+    pos = 0
+    for start, end in sorted(spans):
+        if start < pos:
+            if end > pos:
+                left = result[-1].start
+                result[-1] = Word(text[left:end], left, end, True)
+                pos = end
+            continue
+        result.extend(Word(m[0], *m.span()) for m in _TOKEN.finditer(text, pos, start))
+        result.append(Word(text[start:end], start, end, True))
+        pos = end
+    result.extend(Word(m[0], *m.span()) for m in _TOKEN.finditer(text, pos))
+    return tuple(result)

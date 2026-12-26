@@ -18,7 +18,8 @@ from source_actions import failure_action_phrase
 from record_inputs import prepare_records
 from record_integrity import occurrences
 from handler_activation import UnresolvedCondition
-from source_control_review import explicit_launch, review_control_policy
+from control_evidence import explicit_launch
+from source_control_review import review_control_policy
 from source_http import RouteCoverage, UnresolvedRecordIdentity, source_requests
 from source_occurrences import reconcile_occurrences
 from source_retry import source_retries
@@ -370,7 +371,9 @@ class ControlSelection:
             if packet[launch] in gate_clauses:
                 prompt += " This clause requests a gate. Check separately for an explicit start mechanism."
             phrase = cls.source_phrase(dialogue, clause, prompt, "launchMechanism", "workflow launch evidence", ask)
-            if phrase is None and not any(explicit_launch(text) for text in clauses.values()):
+            # A citation can narrow the evidence but cannot override its polarity,
+            # turn data into an instruction or borrow a trigger from another clause.
+            if not explicit_launch(clause, quote=phrase):
                 scope["controls"].remove(launch)
         control = "returned boolean branch"
         if control not in scope["controls"]:

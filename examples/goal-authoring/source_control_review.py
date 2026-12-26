@@ -4,37 +4,16 @@
 
 """Align existing retry and failure regions with the original requested policy."""
 import json
-import re
 
 from catalog_diagnostics import Decision, record_decision
-from handler_activation import activation_review, check_continuation, check_effect, check_quote
+from control_evidence import (Extent, conditional, excluded_outcomes, explicit_outcome, failure_marker, negated,
+                              recovery_citation, success_only)
+from handler_activation import (UnresolvedCondition, activation_review, check_continuation, check_effect,
+                                masked_instruction, matching_subject)
 from operations_profile import record
 from source_matching import MAX_SOURCES, covers_required
 from source_retry import retry_policies
 from source_regions import check_exhaustion_scope
-
-
-# A launch mechanism can be an adjective on the whole workflow, with no
-# standalone command to extract. These phrases only corroborate a control
-# already selected by the source reader. They never add a trigger on their own.
-MANUAL_FORM = re.compile(
-    r"\b(?:manual(?:ly)? (?:launch\w*|start\w*|trigger\w*|workflow|pipeline|run)|"
-    r"on[- ]demand (?:workflow|pipeline|execution)|"
-    r"(?:ručně|manuálně) (?:spoušt\w*|spušt\w*|startov\w*)|(?:ruční|manuální)\w* spuštění|"
-    r"manuell\w* (?:gestartet\w*|ausgelöst\w*|start)|(?:ejecución|inicio|lanzamiento) manual)\b", re.I)
-RUN_OBJECT = re.compile(r"\b(?:workflow\w*|pipeline\w*|job\w*|run|task|úloh\w*|běh\w*|tarea)\b", re.I)
-QUALIFIER = re.compile(
-    r"\b(?:not|no|never|without|avoid|except|unless|if|instead|disable\w*|"
-    r"ne|nikdy|bez|nechci|nepouží\w*|nepovol\w*|zakáz\w*|zakaž\w*|pokud|místo|"
-    r"nicht|kein\w*|ohne|statt|sin|nunca)\b", re.I)
-
-
-def explicit_launch(sentence):
-    if not RUN_OBJECT.search(sentence) or QUALIFIER.search(sentence):
-        return False
-    if any(char in sentence for char in '"“”„«»‘’' + "'" + chr(96)):
-        return False
-    return bool(MANUAL_FORM.search(sentence))
 
 
 def walk(groups):
@@ -49,68 +28,36 @@ def operations(group):
             for item in walk(group) if item["kind"] == "operation"]
 
 
-# Only an explicit, affirmative terminal instruction can settle a failure outcome.
-OUTCOME = re.compile(
-    r"(?:^|[.,;]\s+|\s+(?:and|a|und)\s+)(?:then |pak |potom |dann )?"
-    r"(?:(?P<propagate>(?:propagate|rethrow) (?:(?:the|this) )?(?:original )?(?:failure|error)|"
-    r"(?:keep|leave|mark) (?:the )?(?:overall )?(?:run|workflow|job|result) (?:as )?failed|"
-    r"fail (?:the )?(?:run|workflow|job)|"
-    r"(?:chybu předej dál|předej chybu dál|ukonči běh chybou|skonči chybou)|"
-    r"(?:gib den fehler weiter|wirf den fehler erneut|brich mit fehler ab))|"
-    r"(?P<recover>recover|continue(?: after handling)?|"
-    r"(?:continue with|continue to|move on to|go on to|proceed to) the next [\w-]+|"
-    r"pokračuj(?: (?:s )?další(?:m|mi)? [\w-]+)?|přejdi (?:k|na) další(?:mu|m)? [\w-]+|"
-    r"fahre(?: mit (?:der|dem) nächsten [\w-]+)? fort))\s*\.?\s*$", re.I)
-
-
-_DATA = re.compile(
-    r'''(?<!\w)(?:"[^"\n]*"|'[^'\n]*'|\x60[^\x60\n]*\x60|«[^»\n]*»|„[^“\n]*“|“[^”\n]*”|‘[^’\n]*’)'''
-    r"|(?<!\S)\S*[/=@]\S*?(?=[.,;]?(?:\s|$))")
-
-
-def explicit_outcome(text):
-    text = _DATA.sub("…", text)
-    match = OUTCOME.search(text)
-    if match and not re.search(r"\b(?:if|when|unless|except|pokud|jestliže|když|wenn|falls|nebo|or|oder|not|never|ne|nicht|kein\w*)\b",
-                               text[:match.start()], re.I):
-        return match.lastgroup
-    return None
-
-
-FAILURE = re.compile(r"\s*(?:(?:only|pouze|jen|nur)\s+)?"
-                     r"(?:on (?:error|failure|exhaustion)|after exhaustion|při chybě|po vyčerpání pokusů|"
-                     r"bei fehler(?:n)?)\b[,:]?\s*", re.I)
-FAILED_CONDITION = re.compile(
-    r"\s*(?:(?:only|pouze|jen|nur)\s+)?(?:if|when|pokud|jestliže|když|wenn|falls)\s+"
-    r"(?P<subject>(?:[\w-]+\s+){1,5})(?:fails?|selž(?:e|ou)|fehlschl(?:ägt|agen)|scheiter(?:t|n))\s*,\s*", re.I)
-
-
-def failure_marker(text):
-    marker = FAILURE.match(text)
-    if not marker and (conditional := FAILED_CONDITION.match(text)):
-        subject = conditional["subject"]
-        if not QUALIFIER.search(subject) and not re.search(r"\b(?:or|oder|nebo|when|když|wenn|falls|niemals)\b", subject, re.I):
-            marker = conditional
-    return marker
-
-
 def handler_outcome(clauses, owned=()):
     """Read affirmative outcomes only from the clauses owned by this handler."""
-    outcomes = set()
+    return _handler_evidence(clauses, owned)[0]
+
+
+def _handler_evidence(clauses, owned, protected=()):
+    outcomes, excluded = set(), set()
     for key, text in clauses.items():
         # A leading failure condition identifies the handler. Any further condition still qualifies the outcome.
         marker = failure_marker(text)
         # A handler action may already be bound to a source clause without a leading failure marker.
         # Never infer ownership for an unmarked clause from its position relative to an operation.
         if marker:
+            if protected and marker.subject and marker.extent != Extent.GLOBAL:
+                # Do not pool unrelated work or data literals to satisfy a named event.
+                for owner in protected:
+                    if owner not in clauses or not matching_subject(
+                            marker.subject, [owner], {owner: masked_instruction(clauses[owner])}, clauses):
+                        raise UnresolvedCondition("The failure subject does not match the protected operation.")
             text = text[marker.end():]
-        elif key not in owned or re.search(r"\b(?:success\w*|úspě\w*|erfolg\w*)\b", text, re.I):
+        elif key not in owned or success_only(text):
             continue
+        excluded.update(excluded_outcomes(text))
         if value := explicit_outcome(text):
             outcomes.add(value)
     if len(outcomes) > 1:
         raise ValueError("A single handler cannot both continue and rethrow its failure.")
-    return next(iter(outcomes), None)
+    if outcomes & excluded:
+        raise UnresolvedCondition("The failure outcome conflicts with another instruction.")
+    return next(iter(outcomes), None), excluded
 
 
 class DisputedOutcome(ValueError):
@@ -145,10 +92,13 @@ def resolve_outcomes(dialogue, clauses, focus, ask):
 def _outcomes(dialogue, clauses, focus, ask):
     if retry_policies(clauses):
         check_continuation(clauses)
+    excluded = set()
     if len(focus) == 1:
         key, handler = next(iter(focus.items()))
         owned = {step.get("clause") for step in handler["onFailure"]}
-        if fixed := handler_outcome(clauses, owned):
+        protected = {step["clause"] for step in handler["protected"] if step.get("clause")}
+        fixed, excluded = _handler_evidence(clauses, owned, protected)
+        if fixed:
             return {key: fixed}
 
     # Classify the consequence before locating it. Encoding each source ID as another
@@ -188,30 +138,25 @@ def _outcomes(dialogue, clauses, focus, ask):
             record_decision(Decision.OUTCOME_UNCITED)
             raise DisputedOutcome("A recovery instruction needs a source clause.", decision["clause"])
         evidence = clauses[decision["clause"]]
-        if not failure_marker(evidence) and CONDITIONAL_RESUME.search(evidence):
+        if not failure_marker(evidence) and conditional(evidence):
             record_decision(Decision.OUTCOME_QUALIFIED)
             raise DisputedOutcome("A stop or conditional instruction cannot authorize unconditional recovery.",
                                   decision["clause"])
+        if "recover" in excluded:
+            raise UnresolvedCondition("Recovery conflicts with another instruction.")
         confirm_recovery(dialogue, evidence, focus[key], ask)
         result[key] = "recover"
     return result
 
 
-FORBID_RESUME = re.compile(
-    r"\b(?:(?:never|not|don['’]t|mustn['’]t)\s+(?:continue|recover|resume|proceed|move on|go on)|"
-    r"ne(?:pokračuj|přejdi|přecházej)\w*|nicht (?:fortfahren|weitermachen)|fahre\b[^.!?;]*\bnicht\b[^.!?;]*\bfort)\b", re.I)
-CONDITIONAL_RESUME = re.compile(
-    r"\b(?:unless|only if|except when|pouze pokud|jen když|nur wenn)\b|"
-    r"^\s*(?:if|pokud|jestliže|wenn|falls)\b", re.I)
-
-
 def confirm_recovery(dialogue, evidence, handler, ask):
     """A selected clause names a candidate. Verify its effect without disclosing the first decision."""
-    masked = _DATA.sub("…", evidence)
+    masked = masked_instruction(evidence)
     marker = failure_marker(masked)
     instruction = masked[marker.end():] if marker else masked
-    if (explicit_outcome(instruction) == "propagate" or FORBID_RESUME.search(instruction)
-            or CONDITIONAL_RESUME.search(instruction)):
+    if ("recover" in excluded_outcomes(instruction) or explicit_outcome(instruction) == "propagate"
+            or negated(instruction) or success_only(instruction)
+            or conditional(instruction)):
         raise ValueError("A stop or conditional instruction cannot authorize unconditional recovery.")
     schema = record({"effect": {"enum": ["unspecified", "stop", "conditional", "continue", "independent items"]},
                      "quote": {"oneOf": [{"type": "null"}, {"type": "string", "minLength": 1}]}})
@@ -226,17 +171,16 @@ def confirm_recovery(dialogue, evidence, handler, ask):
             or reply["effect"] not in ("continue", "independent items")):
         raise ValueError("The cited clause does not confirm unconditional recovery.")
     quote = reply["quote"]
-    if (not isinstance(quote, str) or not re.search(r"\w", quote) or "…" in quote
-            or not re.search(r"(?<!\w)" + re.escape(quote) + r"(?!\w)", instruction)):
-        raise ValueError("Recovery requires an exact instruction outside parameter values.")
+    if not recovery_citation(instruction, quote, reply["effect"]):
+        raise UnresolvedCondition("Recovery requires a cited instruction to continue or process independent items.")
     return quote
 
 
 def resolve_activation(dialogue, clauses, handler, cited, ask):
     action, role = activation_review(dialogue, clauses, handler, cited, ask)
-    check_effect(action, role, explicit_outcome(action), FORBID_RESUME.search(action))
+    check_effect(action, role, explicit_outcome(action), negated(action))
     if role == "recover":
-        check_quote(confirm_recovery(dialogue, action, handler, ask))
+        confirm_recovery(dialogue, action, handler, ask)
     record_decision(Decision.ACTIVATION_CONFIRMED)
     return "recover" if role == "recover" else "propagate"
 

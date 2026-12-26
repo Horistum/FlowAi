@@ -10,7 +10,9 @@ import json
 import re
 from urllib.parse import urlsplit
 
+from control_evidence import negated
 from record_integrity import reconcile_records
+from source_words import tokens
 
 
 def relative_request(verb, resource, fields):
@@ -94,16 +96,49 @@ class SourceRequest:
         return f"{label}({', '.join(self.slots)}) implements {self.capability} via {self.binding}: {self.method} {self.path} at {self.address}"
 
 
-def explicit_field_equivalence(statement, left, right):
-    """Recognize standalone field assignments. Partial words, negations and exceptions are not bindings."""
+def explicit_field_equivalence(statement, left, right, *, record_count=None):
+    """Prove an alias only from direct assignment or an exhaustive field mapping.
+
+    Both field names must occur exactly once. Bind their roles independently
+    from the stated record scope and reject any unconsumed qualification.
+    """
     text = statement.strip().removesuffix(".").strip()
-    for source, target in ((re.escape(left), re.escape(right)), (re.escape(right), re.escape(left))):
-        assignment = rf"{target}\s*=\s*{source}"
-        instruction = (rf"use (?:the )?{source}(?: name| value)? as (?:the )?{target} "
-                       r"(?:for each|for each record|in every record|for all records|for both records)")
-        if re.fullmatch(assignment, text, re.I) or re.fullmatch(instruction, text, re.I):
-            return True
-    return False
+    fields = {left.casefold(), right.casefold()}
+    if len(fields) != 2:
+        return False
+    if "=" in text:
+        target, _, source = text.partition("=")
+        return {target.strip().casefold(), source.strip().casefold()} == fields
+    words = [w.key for w in tokens(text)]
+    indexes = [i for i, word in enumerate(words) if word in fields]
+    if len(indexes) != 2 or {words[i] for i in indexes} != fields:
+        return False
+    source, target = indexes
+    articles = {"the", "den", "die", "das"}
+    assignment = {"use", "assign", "map", "použij", "přiřaď", "verwende"}
+    role = {"as", "to", "jako", "als"}
+    scope = {"each", "every", "all", "každý", "všechny", "alle"}
+    records = {"record", "records", "row", "rows", "záznam", "záznamy", "datensatz", "datensätze"}
+    if (source not in {1, 2} or words[0] not in assignment or
+            source == 2 and words[1] not in articles):
+        return False
+    relation = words[source + 1:target]
+    if relation and relation[0] in {"name", "value", "hodnotu", "wert"}:
+        relation.pop(0)
+    if relation and relation[-1] in articles:
+        relation.pop()
+    quantifier = words[target + 1:]
+    if len(relation) != 1 or relation[0] not in role or len(quantifier) not in {2, 3}:
+        return False
+    prep, amount, *noun = quantifier
+    if prep not in {"for", "in", "pro", "für"}:
+        return False
+    if amount == "both":
+        return record_count == 2 and noun in (["rows"], ["records"])
+    if amount == "jeden":
+        # German accusative 'each' and Czech 'one' have the same spelling.
+        return prep == "für" and noun == ["datensatz"]
+    return amount in scope and (noun[0] in records if noun else amount == "each")
 
 
 class UnresolvedRecordIdentity(ValueError):
@@ -191,7 +226,7 @@ class RouteCoverage:
         statements = [*ClauseSelection(dialogue).clauses.values(), *(a["answer"] for a in dialogue.inputs["userAnswers"])]
         for left, right in combinations(route.slots, 2):
             pair = (left, right)
-            if any(explicit_field_equivalence(text, left, right) for text in statements):
+            if any(explicit_field_equivalence(text, left, right, record_count=len(rows)) for text in statements):
                 if any(row[left] != row[right] for row in rows):
                     raise ValueError(f"The declared field assignment requires equal values for {left} and {right}.")
                 continue
@@ -313,7 +348,9 @@ def source_requests(dialogue, clauses):
         local = addresses
         if not urls.search(clause) and unique_origin and previous:
             addresses = previous
-        previous = local if re.search(r"\b(?:at|service|api|endpoint|služba|služby|na)\b", clause, re.I) else set()
+        descriptor = {"at", "service", "api", "endpoint", "služba", "služby", "na"}
+        previous = local if (local and not negated(clause) and any(
+            word.key in descriptor for word in tokens(clause))) else set()
         if len(addresses) != 1:
             continue
         address, = addresses

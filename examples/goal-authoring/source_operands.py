@@ -7,7 +7,8 @@ import json
 import re
 
 from operations_profile import GroundedArguments, clause_literal_schema, record
-from source_control_review import QUALIFIER, walk
+from control_evidence import qualified
+from source_control_review import walk
 from source_sequence import check_scoped_order
 
 
@@ -21,7 +22,7 @@ def instruction_for(params, clauses):
 
 def check_temporal_edges(body, evidence):
     """Recheck the materialized sketch independently of the model's occurrence labels."""
-    unqualified = [(source, words) for source, words in evidence if not QUALIFIER.search(source)]
+    unqualified = [(source, words) for source, words in evidence if not qualified(source)]
 
     def anchor(node):
         if "uses" not in node:
@@ -254,7 +255,7 @@ def review_duration(dialogue, node, source, words):
     field, = intervals
     amounts = {v for v in words.atoms if DURATION.fullmatch(v) or SHORT_DURATION.fullmatch(v)}
     if (len(amounts) == 1 and not dialogue.arguments.context and not words.quoted
-            and not re.search(r"\b(?:not|never|instead|except|unless|if)\b", source, re.I)):
+            and not qualified(source)):
         fixed, = amounts
         label = "retention|retain(?:ing)?" if field == "retention" else field
         if re.search(rf"(?i:\b(?:{label})\b)(?:\s*[:=]\s*|\s+){re.escape(fixed)}[.!;,]?\s*$", source):

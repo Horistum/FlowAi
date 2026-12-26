@@ -206,3 +206,43 @@ class ControlReviewTests(unittest.TestCase):
                     result = ControlSelection.resolve_controls(packet, {"c1": text}, d, RequestedOperations(d),
                                                                lambda *_: {"launchMechanism": None})
                     self.assertEqual(selected and requested, key in result["controls"])
+
+    def test_launch_citation_must_belong_to_an_affirmative_instruction_in_the_selected_clause(self):
+        from catalog_author import ControlSelection, RequestedOperations
+        dialogue = self.draft.dialogue
+        key = "on-demand workflow start"
+        packet = dict.fromkeys([*ControlSelection.controls, ControlSelection.iteration], "absent")
+        packet[key] = "c1"
+
+        def verify(text, quote):
+            # A different clause must not supply a missing or misidentified mechanism.
+            clauses = {"c1": text, "c2": "Manually trigger the collection job."}
+            result = ControlSelection.resolve_controls(packet, clauses, dialogue, RequestedOperations(dialogue),
+                                                       lambda *_: {"launchMechanism": quote})
+            return key in result["controls"]
+
+        for text, quote in (
+                ("Start this workflow manually and request approval.", "manually"),
+                ("Spusť tuto úlohu ručně.", "Spusť tuto úlohu ručně"),
+                ("Manual workflow launch.", "Manual workflow launch."),
+                ("Manually start a workflow.", "Manually start a workflow"),
+                ("Start a workflow manually.", "Start a workflow manually"),
+                ('Manually trigger the collection job and send "approved".', "Manually trigger the collection job"),
+                ("Manually trigger the collection job.", None)):
+            with self.subTest(text=text, quote=quote):
+                self.assertTrue(verify(text, quote))
+        for text, quote in (
+                ("Request approval for this job.", None),
+                ("Request approval for this job.", "Request approval"),
+                ("Start this workflow manually and request approval.", "request approval"),
+                ("Do not start this workflow manually.", "start this workflow manually"),
+                ("If approved, start this workflow manually.", "manually"),
+                ("Nechci ručně spouštěnou úlohu.", "ručně spouštěnou úlohu"),
+                ('Print "manually triggered workflow".', "manually triggered workflow"),
+                ("Log /manual/start for the job.", "manual"),
+                ("Store mode=manual for this workflow.", "manual"),
+                ("Manually trigger the collection job.", "Manual")):
+            with self.subTest(text=text, quote=quote):
+                self.assertFalse(verify(text, quote))
+        with self.assertRaisesRegex(ValueError, "must occur"):
+            verify("Run the job on schedule.", "Manually trigger the collection job")

@@ -18,15 +18,31 @@ from record_inputs import bind_record_call, prepare_records
 from source_outline import Block, read_blocks
 from source_regions import separate_regions
 from handler_activation import UnresolvedCondition
-from source_control_review import DisputedOutcome, QUALIFIER, resolve_activation, resolve_outcomes, walk
+from control_evidence import qualified
+from source_control_review import DisputedOutcome, resolve_activation, resolve_outcomes, walk
 from source_actions import requested_actions
 from source_identity import bare_identifier, direct_operand, object_roles
 from source_retry import retry_policies
 from source_slots import align_clause_ids
+from source_words import tokens
 
 
-_WHEN = re.compile(r"\s+(?P<direction>after|before|po|před|nach|vor|después de|antes de)\s+"
-                   r"(?P<other>[^\W\d_]+)[.!;]?\s*$", re.I)
+_BEFORE = {"before", "před", "vor", "antes"}
+_AFTER = {"after", "po", "nach", "después"}
+
+
+def _ordering_operand(text):
+    """Separate an unquoted terminal relation from the original action and its operands."""
+    words = tokens(text.rstrip().rstrip(".!;"))
+    if len(words) < 4 or not words[-1].key.isalpha():
+        return None
+    i = -3 if words[-2].key == "de" else -2
+    direction = words[i].key
+    if direction not in _BEFORE | _AFTER or (i == -3) != (direction in {"antes", "después"}):
+        return None
+    if not text[words[i].start - 1].isspace():
+        return None
+    return words[-1].key, direction in _BEFORE, text[:words[i].start].rstrip()
 
 
 @dataclass(frozen=True)
@@ -41,21 +57,20 @@ def temporal_edges(sentences, *, inventory=()):
     """Resolve references against the full source inventory before projecting onto a candidate."""
     def head(text):
         verb = re.match(r"([^\W\d_]+)\s+", text)
-        return verb[1].casefold() if verb and not QUALIFIER.search(text) else None
+        return verb[1].casefold() if verb and not qualified(text) else None
 
     heads = list(map(head, sentences))
     counts = Counter(heads) | Counter(map(head, inventory))
     targets = {verb: index for index, verb in enumerate(heads) if verb and counts[verb] == 1}
     for index, verb in enumerate(heads):
-        match = _WHEN.search(sentences[index]) if verb else None
-        if not match:
+        relation = _ordering_operand(sentences[index]) if verb else None
+        if not relation:
             continue
-        target = targets.get(match["other"].casefold())
-        operands = sentences[index][:match.start()].rstrip()
+        other, before, operands = relation
+        target = targets.get(other)
         if (target is None or target == index or len(operands.split()) < 2
-                or _WHEN.search(operands) or any(c in operands for c in '"«»„“”‘’' + "'" + chr(96))):
+                or _ordering_operand(operands) or any(c in operands for c in '"«»„“”‘’' + "'" + chr(96))):
             continue
-        before = match["direction"].casefold() in {"before", "před", "vor", "antes de"}
         earlier, later = (index, target) if before else (target, index)
         yield Precedence(earlier, later, index, operands)
 
@@ -619,7 +634,7 @@ def check_directional_pair(choice, primary, instruction, local, params):
     Punctuation in just one name is no evidence for its role. This narrow form
     only corroborates complete, already bound pairs in the installed signature.
     """
-    if primary not in choice.required or local.quoted or QUALIFIER.search(instruction):
+    if primary not in choice.required or local.quoted or qualified(instruction):
         return False
     match = re.match(r"[^\W\d_]+\s+([\w./:@-]+)\s+(?i:into|to|do|na|nach|in|a|hacia)\s+"
                      r"([\w./:@-]+?)(?=\s|[.!;,]?$)", instruction)
