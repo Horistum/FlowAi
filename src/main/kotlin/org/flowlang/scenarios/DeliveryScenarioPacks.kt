@@ -6,6 +6,8 @@ package org.flowlang.scenarios
 
 import org.flowlang.ai.normalization.*
 import org.flowlang.intent.*
+import org.flowlang.safety.EnvironmentSafetyPolicy
+import org.flowlang.safety.StandardEnvironmentSafetyPolicyNotes
 import org.flowlang.standard.FlowStandardVersions
 
 
@@ -24,24 +26,30 @@ object DeploymentScenarioPack : BaseScenarioPack() {
         exampleRequests = listOf("Deploy application billing-api to Kubernetes. Require approval in production. Verify health after deploy and rollback on failure.")
     )
 
-    override fun normalize(request: AiIntentRequest, match: ScenarioPackMatch): ScenarioNormalizationResult {
+    override fun normalize(request: AiIntentRequest, match: ScenarioPackMatch): ScenarioNormalizationResult =
+        normalize(request, match, StandardEnvironmentSafetyPolicyNotes.policy())
+
+    override fun normalize(request: AiIntentRequest, match: ScenarioPackMatch, environmentPolicy: EnvironmentSafetyPolicy): ScenarioNormalizationResult {
         val text = request.userText
-        val lower = normalizeText(text)
-        val app = applicationEntity(text, request.context)
-        val environment = environmentEntity(text, request.context)
-        val prod = environment == "prod" || environment == "production"
-        val approvalDenied = approvalExplicitlyDenied(lower)
-        val wantsApproval = explicitApprovalRequested(lower)
+        val source = Evidence(text)
+        val app = applicationEntity(source, request.context)
+        val destination = environment(source, request.context, environmentPolicy)
+        val environment = destination.value
+        val prod = destination.sensitive
+        val approvalDenied = approvalExplicitlyDenied(text)
+        val wantsApproval = explicitApprovalRequested(text)
         val requiresApprovalPolicy = prod && !wantsApproval
         val wantsRollback = rollbackRequested(text)
         val wantsNotify = notificationRequested(text)
         val name = app ?: "deployment"
         val questions = mutableListOf<ClarificationQuestion>()
+        if (destination.conflicting) questions += requiredQuestion("conflicting-deployment-environment", "safety.environment", "Which of the conflicting deployment environments is intended?")
+        if (destination.unresolved) questions += requiredQuestion("unclassified-deployment-environment", "safety.environment", "Which environment and sensitivity apply to this deployment?")
         if (app.isNullOrBlank()) questions += requiredQuestion("missing-application-name", "entities.application.name", "What is the application or service name?")
-        if (app != null && environment == null && !wantsApproval && lower.contains("health verification")) {
+        if (app != null && environment == null && !wantsApproval && requestsHealthCheck(source)) {
             questions += requiredQuestion("missing-deployment-environment", "entities.environment", "Which environment should receive the deployment?")
         }
-        if (wantsApproval && lower.contains("after approval") && approvalOwnerEntity(text) == null) {
+        if (wantsApproval && dependsOnApproval(source) && approvalOwnerEntity(source) == null) {
             questions += requiredQuestion("missing-approval-owner", "approval.owner", "Who owns or grants the approval?")
         }
         val risks = mutableListOf<IntentRisk>()
@@ -54,7 +62,9 @@ object DeploymentScenarioPack : BaseScenarioPack() {
         }
         if (prod && wantsApproval) risks += mediumRisk("production-deployment", "Production deployment detected.", "Explicit approval policy was requested.", mitigated = true)
         val systems = commonSystems(text, request.context, includeSource = true, notify = wantsNotify).toMutableList()
-        val argocd = lower.contains("argocd") || lower.contains("argo cd")
+        val argocd = source.has("argocd") || source.any { words, i ->
+            words[i] == "argo" && words.getOrNull(i + 1) == "cd"
+        }
         if (argocd) systems += IntentSystem("argo", "argocd", "application deployment controller", mapOf("url" to IntentSecretRef("ARGOCD_URL"), "token" to IntentSecretRef("ARGOCD_TOKEN")))
         else systems += IntentSystem("cluster", "kubernetes", "deployment target", mapOf("context" to IntentRef(listOf("environment"))))
         systems += IntentSystem("registry", "docker", "container image registry")
@@ -86,7 +96,7 @@ object DeploymentScenarioPack : BaseScenarioPack() {
             match,
             name,
             text,
-            environmentInputs(prod || wantsApproval || requiresApprovalPolicy, request.context) + IntentInput("version", "text", required = true),
+            environmentInputs(prod || wantsApproval || destination.unresolved || destination.conflicting, destination.inputContext(request.context)) + IntentInput("version", "text", required = true),
             systems,
             steps,
             policies,
@@ -97,6 +107,31 @@ object DeploymentScenarioPack : BaseScenarioPack() {
             risks,
             listOf("Deployment scenario synthesized build/test/image/deploy/verify flow without auto-approving production risk.")
         )
+    }
+
+    private fun requestsHealthCheck(source: Evidence): Boolean {
+        val checks = setOf("verification", "validation", "check", "checks", "verify", "validate")
+        val modifiers = articles + applicationLabels
+        return source.any { words, i ->
+            if (words[i] != "health") return@any false
+            var verb = i - 1
+            if (words.getOrNull(verb) in modifiers) verb--
+            if (words.getOrNull(verb) in articles) verb--
+            words.getOrNull(verb) in checks || words.getOrNull(i + 1) in checks
+        }
+    }
+
+    private fun dependsOnApproval(source: Evidence): Boolean {
+        val temporal = setOf("after", "following", "once")
+        val qualifiers = setOf("manual", "human", "explicit")
+        val decisions = setOf("approval", "approved")
+        return source.any { words, i ->
+            if (words[i] !in temporal) return@any false
+            var decision = i + 1
+            if (words.getOrNull(decision) in articles) decision++
+            if (words.getOrNull(decision) in qualifiers) decision++
+            words.getOrNull(decision) in decisions
+        }
     }
 }
 
@@ -117,8 +152,9 @@ object RollbackScenarioPack : BaseScenarioPack() {
 
     override fun normalize(request: AiIntentRequest, match: ScenarioPackMatch): ScenarioNormalizationResult {
         val text = request.userText
-        val app = applicationEntity(text, request.context)
-        val rollbackTarget = rollbackTargetEntity(text)
+        val source = Evidence(text)
+        val app = applicationEntity(source, request.context)
+        val rollbackTarget = rollbackTargetEntity(source)
         val wantsNotify = notificationRequested(text)
         val systems = commonSystems(text, request.context, notify = wantsNotify) + IntentSystem("standard", "standard", "semantic rollback operations")
         val target = rollbackTarget ?: "previous-version"
@@ -161,19 +197,20 @@ object RollbackScenarioPack : BaseScenarioPack() {
         )
     }
 
-    private fun rollbackTargetEntity(text: String): String? {
-        val lower = normalizeText(text)
-        return when {
-            lower.contains("last release") -> "last-release"
-            lower.contains("previous release") -> "previous-release"
-            lower.contains("previous version") -> "previous-version"
-            lower.contains("last version") -> "last-version"
-            else -> extractEntity(
-                text,
-                Regex("(?i)(?:rollback|roll back)\\s+(?:the\\s+)?([a-z0-9._-]+)\\s+(?:release|version|deployment)"),
-                Regex("(?i)(?:release|version|deployment)\\s+([a-z0-9._-]+)")
-            )
-        }
+    private fun rollbackTargetEntity(source: Evidence): String? {
+        val relations = setOf("last", "previous")
+        val artifacts = setOf("release", "version", "deployment")
+        return source.first { words, i ->
+            val artifact = words[i]
+            if (artifact !in artifacts) return@first null
+            val qualifier = words.getOrNull(i - 1)
+            if (qualifier in relations) return@first "$qualifier-$artifact"
+            var verb = i - 2
+            if (words.getOrNull(verb) in articles) verb--
+            if (words.getOrNull(verb) == "rollback" ||
+                (words.getOrNull(verb) == "back" && words.getOrNull(verb - 1) == "roll")
+            ) cleanEntityCandidate(qualifier) else null
+        } ?: source.entity(artifacts)
     }
 }
 
@@ -191,8 +228,7 @@ object BuildTestScenarioPack : BaseScenarioPack() {
     )
 
     override fun match(text: String, context: AiIntentContext): ScenarioPackMatch {
-        val normalized = normalizeText(text)
-        if (Regex("""\bdeploy(?:ment)?\b""").containsMatchIn(normalized)) {
+        if (Evidence(text).has("deploy", "deployment")) {
             return ScenarioPackMatch(definition.id, 0.0, emptyList())
         }
         return super.match(text, context)

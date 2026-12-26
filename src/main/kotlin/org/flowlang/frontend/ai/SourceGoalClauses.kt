@@ -9,25 +9,32 @@ import org.flowlang.intent.StandardCapability
 
 /** Linear instructions. Evidence uses slices of the original request, including the ordering marker. */
 internal object SourceGoalClauses {
-    private const val NAME = """([A-Za-z0-9][A-Za-z0-9_-]{0,99})"""
+    private val name = Regex("""[A-Za-z0-9][A-Za-z0-9_-]{0,99}""")
     private val whitespace = Regex("""\s+""")
     private val separator = Regex("""(?:(?:\s*[,.;]\s*|\s+)then\s+)|[.;]\s+""", RegexOption.IGNORE_CASE)
     private val listItem = Regex("""(?m)^[ \t]*(\d{1,4})[.)][ \t]+""")
-    private val verify = Regex("""verify resource $NAME""", RegexOption.IGNORE_CASE)
-    private val backup = Regex("""back up $NAME to $NAME""", RegexOption.IGNORE_CASE)
-    private val prohibition = Regex("""(?:do not|never) (deploy|push(?: the image)?)""", RegexOption.IGNORE_CASE)
     private const val MAX_CLAUSES = 12
 
     private fun operation(text: String): RequirementSelector? {
         SourceGoalContract.checkoutClause(text)?.let { return it }
         SourceImageBuild.operation(text)?.let { return it }
-        verify.matchEntire(text)?.let {
-            return RequirementSelector(StandardCapability.VERIFY, parameters = mapOf("resource" to it.groupValues[1]))
+        val words = SourceWords(text)
+        val selection = when {
+            words.take("verify") -> {
+                words.take("the")
+                if (!words.take("resource")) return null
+                val resource = words.name(name) ?: return null
+                RequirementSelector(StandardCapability.VERIFY, parameters = mapOf("resource" to resource))
+            }
+            words.take("backup") || words.take("back") && words.take("up") -> {
+                val subject = words.name(name) ?: return null
+                if (!words.take("to")) return null
+                val destination = words.name(name) ?: return null
+                RequirementSelector(StandardCapability.BACKUP, parameters = mapOf("subject" to subject, "destination" to destination))
+            }
+            else -> return null
         }
-        backup.matchEntire(text)?.let {
-            return RequirementSelector(StandardCapability.BACKUP, parameters = mapOf("subject" to it.groupValues[1], "destination" to it.groupValues[2]))
-        }
-        return null
+        return selection.takeIf { words.finished }
     }
 
     private data class Clause(val text: String, val marker: String, val ordered: Boolean) {
@@ -80,8 +87,17 @@ internal object SourceGoalClauses {
     }
 
     private fun excludedCapability(action: String, operations: List<RequirementSelector>): StandardCapability? {
-        prohibition.matchEntire(action)?.let {
-            return if (it.groupValues[1].equals("deploy", true)) StandardCapability.DEPLOY else StandardCapability.PUSH_IMAGE
+        val words = SourceWords(action)
+        if (words.take("never") || words.take("do") && words.take("not")) {
+            val forbidden = when {
+                words.take("deploy") -> StandardCapability.DEPLOY
+                words.take("push") -> {
+                    if (words.take("the") && !words.take("image")) return null
+                    StandardCapability.PUSH_IMAGE
+                }
+                else -> return null
+            }
+            return forbidden.takeIf { words.finished }
         }
         if (SourceImageBuild.localOnly(action) && operations.lastOrNull()?.capability == StandardCapability.BUILD_IMAGE &&
             operations.count { it.capability == StandardCapability.BUILD_IMAGE } == 1)

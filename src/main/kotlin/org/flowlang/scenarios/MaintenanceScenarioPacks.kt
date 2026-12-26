@@ -7,9 +7,6 @@ package org.flowlang.scenarios
 import org.flowlang.ai.normalization.*
 import org.flowlang.intent.*
 import org.flowlang.safety.EnvironmentSafetyPolicy
-import org.flowlang.safety.EnvironmentParameterEvidence
-import org.flowlang.safety.EnvironmentSensitivity
-import org.flowlang.safety.EnvironmentValueKind
 import org.flowlang.safety.StandardEnvironmentSafetyPolicyNotes
 import org.flowlang.standard.FlowStandardVersions
 
@@ -34,36 +31,24 @@ object KubernetesMaintenanceScenarioPack : BaseScenarioPack() {
 
     override fun normalize(request: AiIntentRequest, match: ScenarioPackMatch, environmentPolicy: EnvironmentSafetyPolicy): ScenarioNormalizationResult {
         val text = request.userText
-        val lower = normalizeText(text)
-        val scope = kubernetesScopeEntity(text, request.context)
-        val operation = when {
-            lower.contains("drain") -> "drain"
-            lower.contains("cordon") -> "cordon"
-            lower.contains("rollout restart") || lower.contains("restart") -> "restart"
-            lower.contains("delete") -> "delete"
-            else -> "maintenance"
-        }
-        // Extraction proposes values; the same policy used by the compiler owns
-        // their classification. A context default must not erase explicit source evidence.
-        val sourceEnvironment = environmentEntity(text, request.context.copy(defaultEnvironment = null))
-        val environments = listOfNotNull(request.context.defaultEnvironment, sourceEnvironment)
-            .map(String::trim).filter(String::isNotEmpty).distinctBy { it.lowercase() }
-        val environment = environments.takeIf { it.isNotEmpty() }?.let { values ->
-            environmentPolicy.classify(values.map { value ->
-                EnvironmentParameterEvidence("environment", EnvironmentValueKind.LITERAL, literalValue = value)
-            })
-        }
-        val prod = environment?.sensitivity == EnvironmentSensitivity.SENSITIVE
-        val unresolvedEnvironment = environment?.sensitivity == EnvironmentSensitivity.UNKNOWN
+        val source = Evidence(text)
+        val scope = kubernetesScopeEntity(source, request.context)
+        val operation = listOf("drain", "cordon", "restart", "delete").firstOrNull { source.has(it) }
+            ?: "maintenance"
+        val destination = environment(source, request.context, environmentPolicy)
+        val prod = destination.sensitive
+        val unresolvedEnvironment = destination.unresolved
         val destructive = operation in setOf("drain", "delete", "restart")
-        val wantsApproval = explicitApprovalRequested(lower)
-        val wantsDryRun = lower.contains("dry-run") || lower.contains("dry run")
-        val window = maintenanceWindowEntity(text)
+        val wantsApproval = explicitApprovalRequested(text)
+        val dryRun = dryRunControl(source)
+        val wantsDryRun = dryRun == true
+        val window = maintenanceWindowEntity(source)
         val wantsNotify = notificationRequested(text)
         val questions = mutableListOf<ClarificationQuestion>()
         if (scope == null) questions += requiredQuestion("missing-kubernetes-scope", "entities.kubernetes.scope", "Which cluster, namespace or resource scope is affected?")
-        if (environments.size > 1) questions += requiredQuestion("conflicting-maintenance-environment", "safety.environment", "Source and context name different environments (${environments.joinToString()}); which environment is intended?")
-        if (unresolvedEnvironment) questions += requiredQuestion("unclassified-maintenance-environment", "safety.environment", environment?.reason ?: "An explicit environment classification is required.")
+        if (destination.conflicting) questions += requiredQuestion("conflicting-maintenance-environment", "safety.environment", "Which of the conflicting maintenance environments is intended?")
+        if (unresolvedEnvironment) questions += requiredQuestion("unclassified-maintenance-environment", "safety.environment", "Which environment and sensitivity apply to this maintenance?")
+        if (dryRun == null) questions += requiredQuestion("unresolved-dry-run", "safety.dryRun", "Should dry-run be enabled or disabled? Resolve the conflicting or invalid control.")
         if (prod && window == null) questions += requiredQuestion("missing-maintenance-window", "safety.maintenance.window", "Which maintenance window authorizes this production maintenance?")
         if (!wantsDryRun && destructive) questions += recommendedQuestion("maintenance-dry-run", "safety.dryRun", "Should this maintenance run in dry-run mode before applying changes?")
         val systems = commonSystems(text, request.context, notify = wantsNotify) + IntentSystem("standard", "standard", "semantic Kubernetes maintenance operations")
@@ -86,8 +71,25 @@ object KubernetesMaintenanceScenarioPack : BaseScenarioPack() {
             if (wantsApproval) add(IntentPolicy("kubernetes-maintenance-approval", IntentPolicyType.APPROVAL, if (prod) "environment == 'prod'" else "true", "Approval required before Kubernetes maintenance."))
             if (prod || destructive) add(IntentPolicy("kubernetes-maintenance-dry-run", IntentPolicyType.SAFETY, "requiresDryRun", "Production or disruptive maintenance must run dry-run first."))
         }
-        val risks = listOf(mediumRisk("kubernetes-disruption", "Kubernetes maintenance can disrupt running workloads.", "Use explicit scope, dry-run and health verification.", mitigated = !unresolvedEnvironment && environments.size <= 1 && ((!prod && !destructive) || wantsDryRun)))
-        return packResult(request, match, "kubernetes-maintenance-${scope ?: "unknown"}", text, environmentInputs(prod || unresolvedEnvironment, request.context), systems, steps, policies, IntentFailurePolicy(notify = wantsNotify), mapOfNotNull("scope" to scope, "operation" to operation, "window" to window, "scenario" to "kubernetes-maintenance"), questions = questions, risks = risks, explanation = listOf("Kubernetes maintenance scenario selected; environment classification uses the standard safety policy and never a substring production guess."))
+        val risks = listOf(mediumRisk("kubernetes-disruption", "Kubernetes maintenance can disrupt running workloads.", "Use explicit scope, dry-run and health verification.", mitigated = dryRun != null && !unresolvedEnvironment && !destination.conflicting && ((!prod && !destructive) || wantsDryRun)))
+        return packResult(request, match, "kubernetes-maintenance-${scope ?: "unknown"}", text, environmentInputs(prod || unresolvedEnvironment || destination.conflicting, destination.inputContext(request.context)), systems, steps, policies, IntentFailurePolicy(notify = wantsNotify), mapOfNotNull("scope" to scope, "operation" to operation, "window" to window, "scenario" to "kubernetes-maintenance"), questions = questions, risks = risks, explanation = listOf("Kubernetes maintenance scenario selected; environment classification uses the standard safety policy and never a substring production guess."))
+    }
+
+    private fun dryRunControl(source: Evidence): Boolean? {
+        val assigned = source.bindings(setOf("dry-run", "dryrun")).associateBy { it.position }
+        val controls = mutableSetOf<Boolean>()
+        for (binding in assigned.values) {
+            if (binding.denied) return null
+            controls += binding.value?.toBooleanStrictOrNull() ?: return null
+        }
+        for (flag in Regex("""(?i)dry-run(?=[\s,;!?]|[.](?:\s|$)|$)""").findAll(source.text)) {
+            val position = flag.range.first
+            if (position in assigned) continue
+            if (position in source.positions) controls += true
+            if (position in source.negated) controls += false
+        }
+        if (source.any { words, i -> words[i] == "dry" && words.getOrNull(i + 1) == "run" }) controls += true
+        return if (controls.isEmpty()) false else controls.singleOrNull()
     }
 }
 
@@ -134,9 +136,9 @@ object CleanupScenarioPack : BaseScenarioPack() {
     )
     override fun normalize(request: AiIntentRequest, match: ScenarioPackMatch): ScenarioNormalizationResult {
         val text = request.userText
-        val resource = cleanEntityPhrase(extractFirst(text, Regex("(?i)(?:cleanup|clean up|remove old|delete old|prune)\\s+(.+)$")))
+        val source = Evidence(text)
+        val (resource, retention) = cleanupSelection(source)
         val notify = notificationRequested(text)
-        val retention = extractRetentionRule(text)
         val systems = commonSystems(text, request.context, notify = notify) + IntentSystem("standard", "standard", "semantic cleanup operations")
         val steps = mutableListOf<IntentStep>()
         steps += IntentStep("cleanup", StandardCapability.CLEANUP, params = mapOfNotNullValue("resource" to resource?.let { IntentString(it) }, "retention" to retention?.let { IntentString(it) }))
@@ -144,27 +146,36 @@ object CleanupScenarioPack : BaseScenarioPack() {
         if (notify) steps += IntentStep("notify", StandardCapability.NOTIFY, requires = listOf("validate"), params = mapOf("subject" to IntentString("Cleanup status")))
         val questions = buildList {
             if (resource == null) add(requiredQuestion("missing-cleanup-resource", "entities.cleanup.resource", "Which resources should be cleaned up?"))
-            if (retention == null) add(requiredQuestion("missing-cleanup-retention", "safety.cleanup.retention", "What retention, age or safety condition limits this cleanup?"))
+            if (retention == null) add(requiredQuestion("missing-cleanup-retention", "safety.cleanup.retention", "What positive age or retention limit, in hours or days, applies to this cleanup?"))
         }
         val policies = if (retention == null) {
-            listOf(IntentPolicy("cleanup-retention-required", IntentPolicyType.SAFETY, "requiresClarification", "Cleanup requires retention or an explicit safety rule."))
+            listOf(IntentPolicy("cleanup-retention-required", IntentPolicyType.SAFETY, "requiresClarification", "Cleanup requires an explicit positive retention limit."))
         } else {
             listOf(IntentPolicy("cleanup-retention", IntentPolicyType.SAFETY, "retention:$retention", "Cleanup limited by retention rule."))
         }
-        return packResult(request, match, "cleanup", text, emptyList(), systems, steps, policies = policies, failure = IntentFailurePolicy(notify = notify), entities = mapOfNotNull("resource" to resource, "retention" to retention, "scenario" to "cleanup"), questions = questions, risks = listOf(mediumRisk("destructive-cleanup", "Cleanup may remove resources permanently.", "Require an explicit retention/safety condition.", mitigated = retention != null)), explanation = listOf("Cleanup scenario selected; destructive cleanup is blocked until retention or safety is explicit."))
+        return packResult(request, match, "cleanup", text, emptyList(), systems, steps, policies = policies, failure = IntentFailurePolicy(notify = notify), entities = mapOfNotNull("resource" to resource, "retention" to retention, "scenario" to "cleanup"), questions = questions, risks = listOf(mediumRisk("destructive-cleanup", "Cleanup may remove resources permanently.", "Require a positive retention limit.", mitigated = retention != null)), explanation = listOf("Cleanup scenario selected; destructive cleanup is blocked until a positive retention limit is supplied."))
     }
 
-    private fun extractRetentionRule(text: String): String? {
-        val lower = normalizeText(text)
-        val older = Regex("(?i)(?:older than|older-than|age)\\s+(\\d+)\\s*(day|days|d|hour|hours|h)").find(text)
-        if (older != null) return older.groupValues[1] + older.groupValues[2].lowercase().first()
-        val keep = Regex("(?i)(?:keep|retain|retention)\\s+(?:for\\s+)?(\\d+)\\s*(day|days|d|hour|hours|h)").find(text)
-        if (keep != null) return keep.groupValues[1] + keep.groupValues[2].lowercase().first()
-        return when {
-            lower.contains("retention") -> "explicit-retention"
-            lower.contains("only if") || lower.contains("only-if") -> "explicit-condition"
-            else -> null
-        }
+    /** The subject and its complete age bound must form one local instruction. */
+    private fun cleanupSelection(source: Evidence): Pair<String?, String?> {
+        val boundaries = retentionRoles + setOf("and", "or", "with", "if", "only", "only-if", "without",
+            "for", "when", "unless", "provided", "before", "after", "until", "except", "subject")
+        return source.first { words, i ->
+            var start = when (words[i]) {
+                "cleanup", "prune" -> i + 1
+                "clean" -> if (words.getOrNull(i + 1) == "up") i + 2 else return@first null
+                "remove", "delete" -> if (words.getOrNull(i + 1) == "old") i + 2 else return@first null
+                else -> return@first null
+            }
+            if (words.getOrNull(start) in articles) start++
+            if (words.getOrNull(start) == "old") start++
+            val subject = words.subList(start, words.size).takeWhile { it != null && it !in boundaries }
+            val resource = cleanEntityPhrase(subject.joinToString(" "))
+            var role = start + subject.size
+            if (words.getOrNull(role) in setOf("with", "and")) role++
+            val complete = source.clauses.size == 1 && (i == 0 || i == 1 && words.first() == "please")
+            resource to if (complete && resource != null) retentionAt(words, role) else null
+        } ?: (null to null)
     }
 }
 
