@@ -43,13 +43,22 @@ class RetryConstraintTests(TestCase):
     def test_declaration_uncertainty_is_distinct_from_placement_ambiguity(self):
         draft, _ = fixture("Sample cell-41 at most 5 times, 7 seconds apart. Deliver package-8.")
         sketch = repeated('SAMPLE("cell-41")') * 2 + 'DELIVER("package-8")'
-        for replies, expected in (([{"placement": "unclear"}], Decision.RETRY_COUNT_UNCLEAR),
-                                  ([{"placement": "independent operations"}, {"occurrences": "different or unclear"}],
+        unresolved = {"c1": "unclear", "c2": "other"}
+        for replies, expected in (([{"placement": "unclear"}, unresolved], Decision.RETRY_COUNT_UNCLEAR),
+                                  ([{"placement": "independent operations"}, {"occurrences": "different or unclear"}, unresolved],
                                    Decision.RETRY_COUNT_CONFLICT)):
             with self.subTest(expected=expected), observe_catalog() as trace:
                 with self.assertRaises(ValueError):
                     reconcile_occurrences(draft.read(sketch), draft.dialogue, Mock(side_effect=replies))
                 self.assertEqual({expected: 1}, trace.events)
+
+    def test_incomplete_guard_policy_uses_an_active_conflict_counter(self):
+        for source in ("Inspect cell-41 at most 5 times", "Inspect cell-41 7 seconds apart",
+                       "Inspect cell-41 at most 3 times up to 5 attempts 7 seconds apart"):
+            with self.subTest(source=source), observe_catalog() as trace:
+                with self.assertRaisesRegex(ValueError, "unambiguous total"):
+                    _instruction(source)
+                self.assertEqual({Decision.RETRY_CONFLICT: 1}, trace.events)
 
     def test_one_valid_region_cannot_hide_a_second_missing_direct_policy(self):
         draft, clauses = fixture("Sample cell-41 at most 5 times, 7 seconds apart. "

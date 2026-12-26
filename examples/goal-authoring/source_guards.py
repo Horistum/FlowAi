@@ -40,7 +40,7 @@ def _instruction(text):
     if BOUND.search(unquoted) or INTERVAL.search(unquoted):
         source = retry_policies({"local": text}).get("retry_local")
         if not source:
-            record_decision(Decision.RETRY_AMBIGUOUS)
+            record_decision(Decision.RETRY_CONFLICT)
             raise ValueError("A local retry needs one unambiguous total and interval.")
         policy = source.bounds
         text = source.instruction()
