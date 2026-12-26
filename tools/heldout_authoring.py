@@ -90,6 +90,21 @@ def verify_separation(batch, directory):
 
 
 if __name__ == "__main__":
-    batch = portfolio(secrets.randbits(256))
+    import argparse
+    import hashlib
+    import sys
+
+    parser = argparse.ArgumentParser(description="Generate an independent batch after provider selection.")
+    parser.add_argument("--run-id", type=int, help="Reproduce the batch for a GitHub Actions run")
+    parser.add_argument("--expect-sha256", help="Reject a changed batch before any model calls")
+    args = parser.parse_args()
+    if args.run_id is not None and not 0 < args.run_id < 10**19:
+        parser.error("Expected a positive workflow run ID")
+    if args.expect_sha256 is not None and args.run_id is None:
+        parser.error("A replay requires the original run ID")
+    batch = portfolio(args.run_id if args.run_id is not None else secrets.randbits(256))
     verify_separation(batch, Path(__file__).resolve().parents[1] / "conformance/goal-scenarios")
-    print(json.dumps(batch, ensure_ascii=False, indent=2))
+    payload = (json.dumps(batch, ensure_ascii=False, indent=2) + "\n").encode()
+    if args.expect_sha256 is not None and hashlib.sha256(payload).hexdigest() != args.expect_sha256:
+        parser.error("The regenerated portfolio differs from the original measurement")
+    sys.stdout.buffer.write(payload)

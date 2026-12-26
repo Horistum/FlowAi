@@ -13,72 +13,239 @@ permissions:
   contents: read
 
 jobs:
-  measure:
+  select:
     if: github.event_name == 'workflow_dispatch' || (!github.event.pull_request.draft && contains(github.event.pull_request.labels.*.name, 'live-authoring') && (github.event.action != 'labeled' || github.event.label.name == 'live-authoring'))
-    concurrency:
-      group: live-authoring-${{ github.event.pull_request.number || github.ref }}-${{ matrix.suite }}-${{ matrix.index }}
-      cancel-in-progress: true
     runs-on: ubuntu-latest
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      max-parallel: 4
-      matrix:
-        include:
-          - {suite: heldout, shard: 1/1, index: 1}
-          - {suite: instruction-order, shard: 1/1, index: 1}
-          - {suite: portfolio, shard: 1/4, index: 1}
-          - {suite: portfolio, shard: 2/4, index: 2}
-          - {suite: portfolio, shard: 3/4, index: 3}
-          - {suite: portfolio, shard: 4/4, index: 4}
-          - {suite: authoring-transfer, shard: 1/2, index: 1}
-          - {suite: authoring-transfer, shard: 2/2, index: 2}
-          - {suite: authoring-generalization, shard: 1/2, index: 1}
-          - {suite: authoring-generalization, shard: 2/2, index: 2}
+    timeout-minutes: 2
+    outputs:
+      suites: ${{ steps.plan.outputs.suites }}
+      base: ${{ steps.plan.outputs.base }}
     steps:
       - uses: actions/checkout@v6
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+      - name: Select fresh measurements and pinned regressions
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          base="${BASE_SHA:-$(gh api "repos/$GITHUB_REPOSITORY/commits/$DEFAULT_BRANCH" --jq .sha)}"
+          [[ "$base" =~ ^[0-9a-f]{40}$ ]]
+          python3 tools/authoring_replays.py select
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+
+  measure:
+    needs: select
+    permissions:
+      contents: read
+      actions: read
+    concurrency:
+      group: live-authoring-${{ github.event.pull_request.number || github.ref }}-${{ matrix.suite }}-${{ matrix.index }}
+      cancel-in-progress: true
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ matrix.shard && 90 || 180 }}
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        include: ${{ fromJSON(needs.select.outputs.suites) }}
+    env:
+      BASE_SHA: ${{ needs.select.outputs.base }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      JOB_SPEC: ${{ toJSON(matrix) }}
+    steps:
       - uses: actions/checkout@v6
+        with:
+          ref: ${{ env.HEAD_SHA }}
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Verify the selected input before installing the model
+        id: primary
+        env:
+          GH_TOKEN: ${{ matrix.suite == 'archive' && github.token || '' }}
+          SUITE: ${{ matrix.suite }}
+        run: |
+          set -euo pipefail
+          if [[ "$SUITE" != archive ]]; then
+            exec python tools/authoring_replays.py prepare
+          fi
+          # Before key use, run only the reviewed metadata reader and its
+          # exact dependency closure. Exclude checkout import paths and caches.
+          umask 077
+          isolated="$(mktemp -d "$RUNNER_TEMP/archive-reader.XXXXXXXX")"
+          trap 'rm -rf -- "$isolated"' EXIT
+          cp --parents tools/authoring_{replays,vault}.py tools/authoring_host/{__init__,contracts}.py \
+            .flow-agent/evidence/{authoring-replays,archive-origins}.json "$isolated"
+          cd "$isolated"
+          sha256sum --strict --check <<'PINNED'
+          a69f53ca9f412641fc3d42733a267cd69c9e69a1cc872619d1be679ee17e581f  tools/authoring_replays.py
+          d10100ab06cdc838aeebcadba5990a87d4cc6779dd764fc2fdef80b2ee30b3b3  tools/authoring_vault.py
+          18d5ff2cb358fdefd6b8494d68a18891c8e0279439da4feab15e677cf39ffb48  tools/authoring_host/__init__.py
+          ea211dc822f94f5bb38c2c1634369b5ea2700526cae9bd7acf67f6c63308a91d  tools/authoring_host/contracts.py
+          PINNED
+          python -E -s -S tools/authoring_replays.py prepare
+      - name: Install archive recovery dependency
+        if: >-
+          matrix.suite == 'archive' &&
+          (steps.primary.outputs.status == 'archive-missing' || steps.primary.outputs.status == 'archive-expired') &&
+          hashFiles(format('.flow-agent/evidence/sealed/{0}.enc', matrix.index)) != ''
+        id: vault
+        run: |
+          set -euo pipefail
+          echo "d10100ab06cdc838aeebcadba5990a87d4cc6779dd764fc2fdef80b2ee30b3b3  tools/authoring_vault.py" | sha256sum --check --strict
+          python -I -m pip install --only-binary=:all: cryptography==50.0.0
+      - name: Recover an unavailable registered archive
+        if: >-
+          steps.vault.outcome == 'success' && github.repository == 'Horistum/FlowAi' &&
+          (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository)
+        id: recovery
+        env:
+          PRIOR_STATUS: ${{ steps.primary.outputs.status }}
+          FLOW_AUTHORING_REPLAY_KEY: ${{ secrets.FLOW_AUTHORING_REPLAY_KEY }}
+        run: python -I tools/authoring_vault.py restore
+      - name: Require a valid preparation result
+        id: input
+        env:
+          PRIMARY: ${{ steps.primary.outputs.status }}
+          RECOVERED: ${{ steps.recovery.outputs.status }}
+        run: |
+          set -euo pipefail
+          status="$PRIMARY"
+          if [[ -n "$RECOVERED" ]]; then
+            [[ "$PRIMARY" == archive-missing || "$PRIMARY" == archive-expired ]]
+            status="$RECOVERED"
+          fi
+          [[ "$status" =~ ^[a-z-]+$ ]]
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v6
+        if: steps.input.outputs.status == 'ready' && matrix.shard
         with:
           repository: actions/checkout
           ref: 11d5960a326750d5838078e36cf38b85af677262
           path: native-checkout
           persist-credentials: false
       - uses: actions/setup-java@v5
+        if: steps.input.outputs.status == 'ready'
         with:
           distribution: temurin
           java-version: '25'
       - uses: gradle/actions/setup-gradle@v5
-      - uses: actions/setup-python@v6
-        with:
-          python-version: '3.12'
+        if: steps.input.outputs.status == 'ready'
       - name: Install compiler and local inference
+        if: steps.input.outputs.status == 'ready'
         run: |
           ./gradlew --no-daemon :flow-cli:installDist
           python -m pip install --only-binary=llama-cpp-python --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu llama-cpp-python==0.3.38 PyYAML==6.0.3
           python examples/goal-authoring/local_gguf.py configure --download-example qwen3.5-9b --profile composed --out "$RUNNER_TEMP/author.json"
-      - name: Author and independently evaluate fresh sessions
+      - name: Check repair grammar against the installed model vocabulary
+        if: steps.input.outputs.status == 'ready' && matrix.suite == 'heldout'
+        run: |
+          set -euo pipefail
+          model="$(jq -er '.provider.argv[3]' "$RUNNER_TEMP/author.json")"
+          test -f "$model"
+          FLOW_TEST_GGUF="$model" python -m unittest discover -s tools/tests -p 'test_retry_grammar.py' -v
+      - uses: actions/checkout@v6
+        if: steps.input.outputs.status == 'ready' && !matrix.shard
+        with:
+          ref: ${{ needs.select.outputs.base }}
+          path: base-source
+          sparse-checkout: examples/goal-authoring
+          persist-credentials: false
+      - name: Measure both providers or the public shard
+        id: evaluate
+        if: steps.input.outputs.status == 'ready'
         env:
           SUITE: ${{ matrix.suite }}
           SHARD: ${{ matrix.shard }}
+          DIGEST: ${{ matrix.digest }}
           OPENBLAS_NUM_THREADS: 1
         run: |
-          portfolio="conformance/goal-scenarios/$SUITE.json"
-          if [[ "$SUITE" == heldout ]]; then
-            portfolio="$RUNNER_TEMP/heldout.json"
-            git rev-parse HEAD:examples/goal-authoring > "$RUNNER_TEMP/provider-tree.txt"
-            python -I tools/heldout_authoring.py > "$portfolio"
-            trap 'mkdir -p "$RUNNER_TEMP/live-results" && cp "$portfolio" "$RUNNER_TEMP/provider-tree.txt" "$RUNNER_TEMP/live-results/"' EXIT
+          set -euo pipefail
+          results="$RUNNER_TEMP/live-results"
+          flags=(--author flow-cli/build/install/flow-core/bin/flow-author
+                 --config "$RUNNER_TEMP/author.json")
+          if [[ -n "$SHARD" ]]; then
+            command=(python -u tools/evaluate_goal_scenarios.py "${flags[@]}"
+                     --portfolio "conformance/goal-scenarios/$SUITE.json"
+                     --shard "$SHARD" --action-dir native-checkout --out "$results")
+          else
+            mkdir "$results"
+            flags+=(--base-provider base-source/examples/goal-authoring/local_gguf.py
+                    --out "$results/comparison.json")
+            if [[ "$SUITE" == archive ]]; then
+              command=(python tools/compare_archived_authoring.py "${flags[@]}"
+                       --archive "$RUNNER_TEMP/archive.zip" --sha256 "$DIGEST")
+            else
+              command=(python tools/compare_authoring_providers.py "${flags[@]}"
+                       --portfolio "$RUNNER_TEMP/heldout.json")
+            fi
           fi
-          python -u tools/evaluate_goal_scenarios.py --author flow-cli/build/install/flow-core/bin/flow-author \
-            --config "$RUNNER_TEMP/author.json" --portfolio "$portfolio" \
-            --shard "$SHARD" --action-dir native-checkout --out "$RUNNER_TEMP/live-results"
+          code=0
+          "${command[@]}" || code=$?
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          # Exit 4 requires a complete negative report, verified in the next step.
+          if [[ "$code" != 0 && "$code" != 4 ]]; then exit "$code"; fi
+      - name: Remove the private input after evaluation
+        if: always() && matrix.suite == 'archive'
+        run: rm -f -- "$RUNNER_TEMP/archive.zip"
+      - name: Verify evidence and record measurement status
+        if: always() && !cancelled()
+        env:
+          SOURCE_STATUS: ${{ steps.input.outputs.status }}
+          PORTFOLIO: ${{ steps.primary.outputs.portfolio }}
+          TRIALS: ${{ steps.primary.outputs.trials }}
+          MEASURE_CODE: ${{ steps.evaluate.outputs.code }}
+        run: python tools/authoring_checks.py record
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && !cancelled()
         with:
-          name: live-${{ matrix.suite }}-${{ matrix.index }}
-          path: ${{ runner.temp }}/live-results
-          if-no-files-found: warn
-          retention-days: 7
+          name: measurement-${{ matrix.suite }}-${{ matrix.index }}
+          path: ${{ runner.temp }}/measurements/receipt.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
+      - uses: actions/upload-artifact@v4
+        if: success() && steps.input.outputs.status == 'ready'
+        with:
+          name: ${{ matrix.shard && 'live' || 'paired' }}-${{ matrix.suite }}-${{ matrix.index }}
+          path: ${{ runner.temp }}/live-results${{ !matrix.shard && '/comparison.json' || '' }}
+          if-no-files-found: error
+          overwrite: true
+          retention-days: ${{ matrix.shard && 7 || 30 }}
+
+  assess:
+    name: Measurement ${{ matrix.check }}
+    needs: [select, measure]
+    if: always() && !cancelled() && needs.select.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [coverage, quality]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: measurement-*
+          path: ${{ runner.temp }}/measurements
+      - name: Check the entire matrix
+        env:
+          BASE_SHA: ${{ needs.select.outputs.base }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          SELECTED: ${{ needs.select.outputs.suites }}
+          WORKERS: ${{ needs.measure.result }}
+          CHECK: ${{ matrix.check }}
+        run: python tools/authoring_checks.py "$CHECK"

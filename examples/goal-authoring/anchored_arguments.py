@@ -8,10 +8,11 @@ from dataclasses import replace
 import json
 import re
 
+from input_evidence import recover_required_inputs, unassigned_terms
 from operations_profile import GroundedArguments, clause_literal_schema, record
 from source_slots import shared_result_inputs
 from source_result_roles import review_literal_roles, review_result_roles
-from source_identity import review_object
+from source_identity import argument_signature, direct_operand, field_options, review_object
 
 
 def operand_instructions(plan, ask):
@@ -55,7 +56,7 @@ def operand_instructions(plan, ask):
 
 
 def recover_empty_inputs(draft, slot, local, localizable, ask):
-    """Reverse the extraction question when a model discarded every field of a named operation."""
+    """Keep the per-name review for optional inputs and existing dialogue turns."""
     choice = slot.choice
     capability = choice.selector["capability"]
     entry = draft.dialogue.capabilities[capability]
@@ -63,21 +64,24 @@ def recover_empty_inputs(draft, slot, local, localizable, ask):
         return {}
     operation = ("notification" if entry.get("category") == "communication" else
                  "verification" if "criteria" in localizable else "operation")
-    terms = sorted(word for word in local.atoms if word in slot.evidence and
-                   (word in local.quoted or re.search(r"[./:@_-]", word) and any(c.isalpha() for c in word)))
+    if draft.dialogue.inputs["userAnswers"]:
+        # A previous answer may contain a prefix of a different current name.
+        local = GroundedArguments({"request": {"userText": slot.evidence, "context": {}}, "userAnswers": []})
+    terms = unassigned_terms(local, {})
     if not 1 <= len(terms) <= 8:
         return {}
     args = {}
-    options = [*choice.fields, "unused"]
+    names, hint = field_options(choice.fields, "unused")
+    options = [*names, "unused"]
     for term in terms:
         question = (f"Sentence: {slot.evidence}\nTerm: {term}\n"
-                    f"Which {operation} field does this term supply?")
+                    f"Which {operation} field does this term supply?" + hint)
         answer = ask(draft.dialogue.conversation("Identify the argument supplied by the specified term.", goal=question),
                      record({"field": {"enum": options}}), 32, "named input role")
         if not isinstance(answer, dict) or answer.keys() != {"field"} or answer["field"] not in options:
             raise ValueError("Invalid source role for a named input.")
-        field = answer["field"]
-        if field != "unused":
+        if answer["field"] != "unused":
+            field = names[answer["field"]]
             if field in args:
                 raise ValueError(f"Distinct operands compete for {capability}.{field}.")
             args[field] = {"quote": term}
@@ -175,22 +179,9 @@ def bind_anchored_arguments(draft, plan, ask):
             fields[key] = {}
             continue
         capability = choice.selector["capability"]
-        outputs = {ref: {"operation": plan.slots[ref.partition(".")[0]].choice.selector,
-                         "instruction": plan.slots[ref.partition(".")[0]].evidence,
-                         "type": kind} for ref, kind in slot.sources.items()}
         localizable = (set() if choice.selector.get("uses") else
                        draft.dialogue.capabilities[capability].get("localizableParams", ()))
-        schema = {}
-        literal = {"$ref": "#/$defs/copied"}
-        for field in choice.fields:
-            forms = [{"type": "null"}, literal]
-            if visible := plan.sources(slot, field):
-                forms.append(record({"from": {"enum": visible}}))
-            if context:
-                forms.append(record({"context": {"enum": sorted(context)}}))
-            if field in localizable:
-                forms.append(record({"sourceTerm": literal, "meaning": {"type": "string"}}))
-            schema[field] = {"oneOf": forms}
+        outputs, signature = argument_signature(plan, slot, local, context=context, localizable=localizable)
         prompt = (
             "Extract the keyword arguments of ONE operation from its source sentence. For each declared field "
             "return null unless the sentence supplies that input. Use a string copied verbatim for a fixed "
@@ -212,15 +203,12 @@ def bind_anchored_arguments(draft, plan, ask):
         if types:
             focus["inputTypes"] = types
         messages = draft.dialogue.conversation(prompt, goal=json.dumps(focus, ensure_ascii=False))
-        signature = {"$defs": {"copied": clause_literal_schema(local)}, **record(schema)}
-        packet = ask(messages, signature, 80 + 25 * len(schema), "source operation inputs")
-        if not isinstance(packet, dict) or packet.keys() != schema.keys():
+        packet = ask(messages, signature, 80 + 25 * len(choice.fields), "source operation inputs")
+        if not isinstance(packet, dict) or packet.keys() != choice.fields.keys():
             raise ValueError(f"Incomplete source inputs for {key}.")
         args = {}
         for field, value in packet.items():
             if value is None:
-                if field in choice.required:
-                    raise ValueError(f"The source clause does not supply {key}.{field}.")
                 continue
             if isinstance(value, dict) and value.keys() == {"from"} and value["from"] in plan.sources(slot, field):
                 args[field] = value
@@ -246,14 +234,30 @@ def bind_anchored_arguments(draft, plan, ask):
             if (capability, field) in draft.display_roles and echoes_clause and value not in local.quoted:
                 raise ValueError(f"{key}.{field} repeats the instruction as display text.")
             args[field] = {"quote": value}
-        args = args or recover_empty_inputs(draft, slot, local, localizable, ask)
-        if (args or draft.source_retries) and (sharing[slot.evidence] == 1 or key in focused):
+        # A null extraction is provisional. Use the same evidence as the final
+        # source check, without borrowing an identifier from a sibling command.
+        separate = sharing[slot.evidence] == 1 or key in focused
+        if not args and choice.required and separate and not context and not inputs["userAnswers"]:
+            direct = direct_operand(draft, capability, slot.evidence) if not choice.selector.get("uses") else None
+            if direct and set(choice.required) == {direct[0]}:
+                args[direct[0]] = {"quote": direct[1]}
+        if (choice.required and separate and not context and not inputs["userAnswers"]
+                and draft.dialogue.capabilities[capability].get("loweringStrategy") != "approval-gate"):
+            args.update(recover_required_inputs(plan, slot, args, local, outputs, ask))
+            if not set(choice.required) <= args.keys():
+                raise ValueError("The source instruction does not supply a required operation input.")
+        elif not args and (not choice.required or separate and len(choice.required) == 1):
+            args = recover_empty_inputs(draft, slot, local, localizable, ask)
+        if (args or draft.source_retries) and separate:
             review_object(draft.dialogue, choice, slot.evidence, local, args, ask)
         if args and "criteria" in localizable and "criteria" not in args and any("quote" in v for v in args.values()):
             recover_condition(draft, slot, args, local, ask)
         bind_described_results(draft, plan, slot, args, local, ask, slot_key=key)
         review_result_roles(draft.dialogue, plan, slot, args, ask)
         review_literal_roles(draft.dialogue, slot, args, ask)
+        for field in choice.required:
+            if field not in args:
+                raise ValueError(f"The source clause does not supply {key}.{field}.")
         fields[key] = args
     return plan.reply(fields)
 
@@ -344,14 +348,16 @@ def bind_described_results(draft, plan, slot, arguments, source, ask, *, slot_ke
                  ' — ' + entry.get('description', '') + '\nAlready assigned: ' + json.dumps(others, ensure_ascii=False) +
                  '\nVisible results: ' + json.dumps(producers, ensure_ascii=False) +
                  '\nPhrase: ' + value + '\nFields: ' + ', '.join(slot.choice.fields))
-        answer = ask(draft.dialogue.conversation(prompt, goal=focus),
-                     record({'field': {'enum': [*slot.choice.fields, 'absent']}}), 32, 'source input role')
+        names, hint = field_options(slot.choice.fields, "absent")
+        answer = ask(draft.dialogue.conversation(prompt + hint, goal=focus),
+                     record({'field': {'enum': [*names, 'absent']}}), 32, 'source input role')
         if (not isinstance(answer, dict) or answer.keys() != {'field'} or
-                not isinstance(answer['field'], str) or answer['field'] not in [*slot.choice.fields, 'absent']):
+                not isinstance(answer['field'], str) or answer['field'] not in [*names, 'absent']):
             raise ValueError('Invalid source role for a described input.')
-        if answer['field'] == field:
+        target = names.get(answer['field'])
+        if target == field:
             accepted[field] = (value, outputs)
-        elif field in slot.choice.required or answer['field'] not in ['absent', *others]:
+        elif field in slot.choice.required or (target is not None and target not in others):
             raise ValueError('A source input has no unambiguous binding.')
     changes = {}
     if accepted:

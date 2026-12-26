@@ -1,0 +1,49 @@
+{
+  "formatVersion": 1,
+  "python": "3.12",
+  "generatorSha256": "cf69a80537b342cf5cc7ef31305cbd434ec1081cc166d2f825577e13ab2460e1",
+  "archives": [
+    {
+      "id": "16864178371",
+      "sha256": "e2659ba29c1329a7a168ee7fdd9e74e71c05b3f4a34d16f7e375504480401791"
+    },
+    {
+      "id": "16911577763",
+      "sha256": "f41a45be74740b6ac9d0b691ba7ef737679c43fbfc29fa3057c18add867a1bb7"
+    },
+    {
+      "id": "16992798303",
+      "sha256": "61878fc174881fe1e6ef14d77e16a47248795bbb2b0adbdc464454cc0bc5650a"
+    },
+    {
+      "id": "17072694142",
+      "sha256": "cfdfec3ed391c2b6fd9270a086aa67370f115f2989b1b89b0eef12330199d58f"
+    },
+    {
+      "id": "17402834616",
+      "sha256": "930b3c773dac5ffd372e26c4d619cc1e79f3bf7d458f5cf45a3b6122d6c0f841"
+    },
+    {
+      "id": "16898555331",
+      "sha256": "ac77fe0a8bef5409bd3ac9db79a2595c64e8eb762aeded58e4334c66da868f9b"
+    }
+  ],
+  "batches": [
+    {
+      "id": "50899283151",
+      "sha256": "e9f929d22ea89436cbc9671d2144ba507debb1fa52930066a311fbc2d0a23564"
+    },
+    {
+      "id": "50991435166",
+      "sha256": "6feccbe8714ac6fa221b1cd10b4b0deb20211cba1ad5c0e240e1809be9e83ffb"
+    },
+    {
+      "id": "51807523106",
+      "sha256": "9b7e4b74caf41015834c90b4b904ee99961bd2a32c87a7d02bb0373604645c62"
+    },
+    {
+      "id": "51821801189",
+      "sha256": "e5c48d17ad364a5bf2c24033a5f8bcaea63631f09fb26a268113622493905588"
+    }
+  ]
+}

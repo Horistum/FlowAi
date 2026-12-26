@@ -6,17 +6,19 @@
 import json
 
 from operations_profile import record
+from source_identity import field_options
 
 
 def source_inputs(dialogue, prompt, focus, fields, ask, kind):
-    options = [*fields, 'unused', 'shared']
-    answer = ask(dialogue.conversation(prompt, goal=json.dumps(focus, ensure_ascii=False)),
+    names, hint = field_options(fields, 'unused', 'shared')
+    options = [*names, 'unused', 'shared']
+    answer = ask(dialogue.conversation(prompt + hint, goal=json.dumps(focus, ensure_ascii=False)),
                  record({'input': {'enum': options}}), 32, 'competing ' + kind + ' input roles')
     if (not isinstance(answer, dict) or answer.keys() != {'input'} or
             not isinstance(answer['input'], str) or answer['input'] not in options):
         raise ValueError('Invalid source decision about a repeated input.')
     if answer['input'] != 'shared':
-        return [answer['input']] if answer['input'] in fields else []
+        return [names[answer['input']]] if answer['input'] in names else []
     prompt = ('List only the distinct inputs that the original instruction explicitly fills with '
               'this same value. An available field alone does not request an argument.')
     schema = record({'inputs': {'type': 'array', 'minItems': 2, 'maxItems': len(fields),

@@ -122,20 +122,69 @@ procedure generators have been removed. The HTTP reader still interprets service
 quantity reader recognizes explicit retry totals. Both supply evidence to the shared decoder.
 The decoder can request just the missing facts, such as the order of row operations or the clauses
 attached to a known retry policy. These answers pass through the same block validation and lowering.
-An accepted retry or record outline stays fixed through argument repairs. An additional operation
-outside the reviewed region, a moved handler or a changed continuation policy invalidates the plan.
+Retry and record boundaries stay fixed through argument repairs. Explicit temporal constraints
+apply inside protected work and handlers. A handler cannot trade places with ordinary work.
+The order check allows only precedence relations supported by the source and control paths.
 
 A general sketch can express additional structures, including Boolean branches. Both paths use the
 same control and input checks before independent source review. Approval wording does not implicitly
 consume an earlier result. A confirmed single-command instruction with a direct identifier can supply
 the catalog's canonical input even when the first proposal omitted it. Conflicting bindings require repair.
+A null extraction can still be resolved against the same occurrence. The provider checks
+required fields after local recovery and preserves compatible visible results. An unresolved
+field still blocks that outline. When a review disputes a new argument, a correction must
+use evidence from that clause or a visible result. A review identifying an extra argument
+can justify its removal. A clause verdict alone cannot identify a particular field.
+The provider checks the corrected plan again. Earlier verified inputs remain fixed.
+
+Both anchored extraction and explicit omissions in an operation sketch use
+[one typed inventory](../examples/goal-authoring/input_evidence.py). This
+includes a missing required field when an optional argument is already bound.
+One bounded review maps unused local identifiers and compatible visible outputs
+to missing fields. A complete extraction skips that review. An augmenting path
+check first rules out inventories that cannot cover all required fields. Only
+explicit decisions can bind a field. The review cannot assign an occupied field,
+borrow another clause's identifier or use a result local to another arm. This fallback
+is limited to a separately identified instruction without context or submitted
+answers. It requires at most eight candidate values. When the evidence does not
+resolve every required field, the outline remains incomplete.
+
+A dispute can indicate that the right input was omitted. When a single disputed
+occurrence retains its original assignments and adds a field, the provider
+requests an independent inventory of the entire call without showing either
+proposal. Every canonical input, producer and output must agree. Adding an
+argument cannot resolve an exclusion, altered display text or extra argument.
+The whole plan still needs a fresh review. Correcting a result description
+preserves the other inputs and prerequisite edges of each affected consumer.
+
+For a selected operation, a proposed clarification requires a matching finding of missing
+essential information. A limitation requires a finding of unsupported work. Conflicts return
+to the existing bounded drafting loop. A failed model call or invalid inference receipt
+invalidates the dispatch.
+
+The [catalog inference loop](../examples/goal-authoring/catalog_inference.py)
+charges each internal completion to the same output budget. A structured
+response that stops at its phase cap can be restarted once per dispatch,
+provided more output tokens remain than the original cap. This repeats the
+same decision with a fresh grammar and at most twice its earlier allowance.
+No partial text enters the retry. A short context cutoff or another length
+stop ends that decision. The optional interpretation leaves the minimum
+decoding allowance for the next draft, review and any pending scope selection.
+The three workflow drafts share that same dispatch budget. If an earlier
+draft hit its own cap, the last attempt can use up to twice its usual allowance.
+Only surplus beyond the normal source review allowance can fund the increase.
+A later context cutoff cancels the increase. An interpretation cutoff or a
+semantic failure alone cannot activate it. Every completed draft still needs
+all applicable operand, control and source checks.
+A test observer can record phase names, allowances and counts in memory. It
+does not change the provider response or expose prompts and completions.
+
 Before narrowing the catalog, an incomplete inventory of short, independent commands can be checked
 one clause at a time. Every clause must identify a distinct installed operation and all original
 selections must survive. Order is determined before generation. When the initial ordering answer is
 inconclusive, independently recognized commands retain their source positions, including standalone
 approvals. A relative prerequisite or a compound clause leaves the ordinary outline path in charge.
-A manual start
-requires evidence about launching the workflow, including when no approval gate was requested.
+A manual start requires evidence about launching the workflow, including when no approval gate was requested.
 For compound instructions with a shared named object and multiple descriptions of returned values,
 the provider can request field and producer pairs from the visible output inventory. Only compatible
 earlier results are eligible. Separate approval steps remain ordering prerequisites. If the source
@@ -164,6 +213,14 @@ clarification. An ambiguous context table cannot establish membership. Enumerate
 provide an extra omission check for a single column. Free prose can still be misunderstood by both the
 extractor and the reviewer. Structural agreement alone cannot establish natural-language accuracy.
 
+When repeated calls may represent copies of the same retry, the source must
+first confirm a single declaration. Explicit order constraints eliminate
+infeasible placements before the provider checks for a unique result. A retry
+bound attached to a direct command cannot migrate to a different source
+occurrence. Quoted data cannot declare a retry policy. Each candidate retry
+region needs a matching active policy when explicit policies are present.
+An established record layout can repeat its verified policy for each row.
+
 ## Development tests and live evaluation
 
 Run the deterministic checks from the repository root.
@@ -178,14 +235,199 @@ of three dynamically named operations in four languages. For each permutation, t
 object and moves each operation in turn, adding 144 negative checks. These tests inject model decisions and evaluate
 the resulting plans. They measure compilation and validation. The live workflow measures model decisions.
 
-The public instruction-order suite preserves four earlier failures as permanent regressions. The independent
-heldout job generates six fresh requests after checkout using a random seed. It uses two opposite orders
-of three commands and a bounded retry with failure-only work, each in English and Czech. It checks for
-collisions with public portfolios. The provider receives only the public request. The evaluator supplies
-counts, forbidden extra fields, order, trigger, retry and outcome assertions to the compiler separately.
+The public instruction-order suite preserves four earlier failures as permanent regressions.
+The separate evaluator checks fresh inputs for collisions with public portfolios. Providers
+receive the request and public contracts. Independent criteria remain in the evaluator.
 
-The live-heldout-1 artifact contains heldout.json, provider-tree.txt, report.json and the sessions. Use the
-saved portfolio with the evaluator's --sessions option to replay a run. Keep concrete holdout requests out
-of prompts, decoder development and regression fixtures. Use independent development examples for diagnosis
-and generate a new holdout for every changed revision. The evaluation families are visible in the repository.
-The actual inputs are fresh, and this finite sample cannot establish accuracy on arbitrary unseen tasks.
+## Paired provider measurement
+
+On a labeled PR the [live workflow](../.github/workflows/live-goal-authoring.yml) checks out
+the event base and head. A manual dispatch uses the default branch as its reference.
+[The comparison](../tools/compare_authoring_providers.py) runs each provider in turn on
+the same runner with the candidate host, compiler, model, profile, limits and evaluator.
+Only the path to the provider changes in the configuration. The first dispatch must match
+byte for byte after canonicalization and removal of the per-call ID. Subsequent repair
+feedback depends on the proposal. This isolates provider changes. It does not compare
+different compilers or measure the behavior of deployed systems.
+
+The fresh job scores every trial. The run ID selects the batch after checkout. The aggregate
+records its digest, both commit and provider tree IDs, model and settings digests, dispatch and
+repair counts, paired gains, losses and the full transition counts. Each trial has one outcome.
+
+The aggregate separates three questions.
+
+- `passed / planned` measures success across all selected requests, including refusals.
+- `passed / assessedPlans` measures correctness among plans reaching independent assessment.
+  No rate is defined when the denominator is zero.
+- `variantRobustness` counts scenarios with multiple formulations. A complete group can
+  pass every formulation, pass some or pass none. A partial or unselected group counts as
+  incomplete. Single-formulation scenarios provide no evidence of robustness to paraphrase.
+
+The evaluator compares every attempted repair with the last proposal and
+the host's public compiler feedback. All other request data must remain stable.
+It validates reported usage against the retained responses and host ledger.
+For both passes and misses, it re-evaluates the saved independent receipt,
+operation counts, parameter checks and any deterministic plan simulation.
+A terminal success cannot coexist with an outstanding question.
+
+Each side's `diagnosticsByOutcome` groups measurements by the outcomes below.
+The totals include host dispatches, repairs, reserved tokens, reported input and
+output tokens, dispatches at the output cap, and host-measured provider process
+time in milliseconds. One dispatch can contain multiple model turns. Reservation
+is an upper bound. Process time includes model startup and depends on the runner.
+`terminalStages` locates the last decision in the provider, host, compiler,
+independent assessment or simulation. `limitSignals` distinguishes a phase cap,
+insufficient remaining output, provider exhaustion, and host call, reservation
+or repair limits. `providerSignals` maps known refusal messages to fixed groups.
+Unknown wording stays unclassified. Message groups describe reported symptoms
+and cannot prove a root cause. No raw text or case ID appears in these fields.
+
+| Outcome | Meaning |
+| --- | --- |
+| `correct` | All requested plan checks passed, including a simulation if specified |
+| `incorrectPlan` | The plan failed independent checks or an explicit plan violation was reported |
+| `ambiguity` | The host requested clarification or the evaluator recognized ambiguous evidence |
+| `budgetExhausted` | A repair, token or call limit was reached |
+| `refusal` | Another refusal or unsupported request |
+
+These categories describe observed outcomes. The provider can return free-form reasons.
+A pending decision stays an ambiguity even when a provisional graph is available.
+The evaluator checks the host status before assessing a plan. The separate negative
+scenarios still require their exact compiler block and a matching question.
+Only recognized ambiguity and budget messages refine a refusal. Unknown statuses, incomplete
+sessions, changed inputs and infrastructure errors invalidate the comparison. A refused
+reservation before the first dispatch provides no comparable input. An actual overrun
+violates the measurement contract. Both invalidate the comparison. The log identifies
+unavailable measurements with a fixed reason code. A provider process timeout is an
+incomplete comparison and cannot be scored as an ordinary refusal. A gain cannot
+offset a regression.
+
+### Evidence and promotion
+
+In paired local-model runs, `turnDiagnosticsByOutcome` separates host dispatches
+from model turns by phase. It includes cap stops, early stops, structured
+restarts, enlarged final drafts and fixed input and retry decision counts.
+The second frame version distinguishes uncertainty about the number of
+declarations, a conflicting count, and several feasible retry placements.
+The older combined `retryAmbiguous` signal cannot establish which occurred.
+Version 3 also records disputed conditional outcomes, missing citations,
+qualified recovery and whether an independent activation review succeeded,
+lacked a binding or remained uncertain. Each version has a fixed counter
+layout. Older versions carry no evidence about the new decisions.
+A bounded 4 KiB frame is tied to one dispatch and its response digest. Both
+token totals must match the host ledger. Missing instrumentation counts as
+`unobservedDispatches`, including for older providers. Never treat missing
+counters as zero model activity or use these observations to determine a score.
+
+Each worker writes a receipt. A completed evaluation may return 0 (pass) or
+4 (measured miss). The [checks](../tools/authoring_checks.py) require a report
+consistent with that exit code, the selected trials and their intended checks.
+A native probe must distinguish observed incorrect behavior from missing runtime
+evidence. Operational failures and invalid results cannot supply a score.
+
+- **Measurement coverage** requires every planned cohort, matching run and
+  commit identities, distinct portfolios and common paired conditions.
+  An unavailable archive leaves a visible gap outside the score denominator.
+- **Measurement quality** requires every measured candidate trial to pass,
+  including trials also missed by the reference provider. Both public and
+  independent measurements must be present. Both checks must pass for promotion.
+
+Independent jobs publish only `comparison.json` and a bounded receipt for
+30 days. No requests, checks, provider responses or sessions are uploaded.
+Batch reproducibility is a procedural separation from development. Anyone
+with the generator and run ID could regenerate a batch. Keep those inputs
+out of provider development and public discussion.
+
+### Registering and replaying evidence
+
+The [registry](../.flow-agent/evidence/authoring-replays.json) supplies required
+pins even on manual runs. The PR body may add pins before triggering a run.
+A matching registry entry is counted once. Duplicate lines and conflicts fail
+selection. The combined limit is 16 references including at most six archives.
+Use decimal IDs and 64 lowercase hexadecimal digits, one pin per line.
+
+- `Replay-Batch: <run ID> sha256:<portfolio digest>` checks the entire regenerated
+  batch. The runtime family, generator digest and resulting bytes must match.
+- `Replay-Archive: <artifact ID> sha256:<artifact digest>` selects every recorded
+  failure in the original `live-heldout-1` archive. The workflow checks origin,
+  size and digest. The [reader](../tools/compare_archived_authoring.py) verifies
+  the report and initial public inputs. It never runs archived code or
+  configuration. Excluded historical successes cannot be assessed for regressions.
+
+To register a reviewed fresh measurement in an isolated evaluation checkout,
+use the run ID and portfolio digest from the job summary. Commit only the
+registry change after verifying it.
+
+```sh
+python3.12 tools/authoring_replays.py register --run-id "$RUN_ID" --sha256 "$PORTFOLIO_SHA256"
+```
+
+Registration verifies byte equality before replacing the registry. Retain the
+pinned generator until all registered batches can be reproduced under a new
+version. Each comparison starts new authoring sessions for both revisions.
+The evaluator's `--sessions` option only reassesses old proposals. An expired
+archive, HTTP 404 or mismatched digest leaves that cohort unverified. Only the
+original bytes can restore a non-reproducible archive. A new random sample
+cannot clear an earlier failure.
+
+### Recovering a missing original
+
+The normal source is the GitHub Actions artifact. Only its absence or
+verified expiry can activate recovery. An origin, download, size or digest
+failure blocks the worker. The registry remains authoritative for all six
+required archives. The [origin manifest](../.flow-agent/evidence/archive-origins.json)
+adds the originating run and exact size. A PR description cannot supply new
+recovery identities.
+
+Custodians can prepare a complete export in an isolated evaluation checkout
+with Python 3.12 and `cryptography==50.0.0`. Use a new random 256-bit key
+from an approved secret store as 64 hex digits in `FLOW_AUTHORING_REPLAY_KEY`.
+Use the following command only in the custody environment.
+
+```sh
+python3 -I tools/authoring_vault.py seal "$CUSTODY_EXPORT"
+```
+
+This checks the outer manifest and the complete original byte streams without
+opening any inner ZIP. It writes one Base64-encoded AES-256-GCM envelope per
+artifact under `.flow-agent/evidence/sealed/`. Each has a fresh 12-byte nonce.
+Authentication binds the format, purpose, repository, archive ID, run, byte
+count and SHA-256. A partial set cannot be installed. Keep all original ZIPs,
+plaintext, and key material outside the repository. Distributing even sealed
+material and configuring a repository secret require the custodian's consent.
+
+The archive worker copies the metadata reader, its exact dependencies and
+the two manifests to a fresh directory. It verifies all four code digests
+before executing the reader with site packages and Python environment
+overrides disabled. Check the original run ID and byte count even for an
+expired artifact. The restore step checks its own digest before receiving
+the secret. Changes to these files need reviewed pin updates in the live
+workflow.
+
+The workflow supplies the key only to the isolated restore step on the same
+repository. Anyone able to change a trusted workflow can potentially use
+repository secrets. Restrict write access accordingly. The compiler and model
+receive no key. The temporary input exists on the same runner during
+installation and evaluation. Only enable the label on trusted branches.
+The evaluator checks the archive digest and recorded provider inputs
+independently and the workflow removes the temporary ZIP. The same
+aggregate evidence rules and both acceptance checks apply after recovery.
+If the envelope or key is absent the original missing status remains visible.
+An invalid envelope fails the worker.
+
+### Retrying work and repairing a draft
+
+A retry bound controls execution count. Each independent instruction still
+requires its own occurrence. In a mixed sequence the provider distinguishes
+an exhaustion handler from a handler covering any failure. A prior or later
+single action stays outside an exhaustion-only handler. Ambiguous declarations
+require independent source evidence. A narrower grammar retains a confirmed
+portable layout during operand repairs. A provisional layout keeps an unresolved
+outcome open until the control review checks it. When a single bounded
+procedure has an ambiguous disposition, the provider can independently
+classify the handler trigger and the other source clauses. A fresh decision
+may resolve a trigger mistaken for a second condition. A genuine condition
+on continuation prevents an unconditional draft, even if a later review
+would omit it. Recovering a failure requires explicit permission outside
+parameter values. Final validation still checks all source bindings,
+control regions, and compiler semantics.

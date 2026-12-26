@@ -5,6 +5,7 @@
 
 """Configure or run a data-only local model for the installed Horistum authoring host."""
 import argparse
+from email.utils import parsedate_to_datetime
 import hashlib
 from http.client import HTTPException
 from importlib.metadata import version
@@ -16,7 +17,9 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import time
 from typing import NamedTuple
+from urllib.error import HTTPError
 from urllib.request import urlopen
 
 
@@ -63,6 +66,33 @@ def model_identity(path):
     return "sha256-shards:" + digest.hexdigest()
 
 
+def _open_weights(url):
+    """Retry a rate-limited handshake once, before reading any response body."""
+    try:
+        return urlopen(url, timeout=60)
+    except HTTPError as error:
+        error.close()
+        if error.code not in (429, 503):
+            raise
+        delay = (error.headers or {}).get("Retry-After", "15").strip()
+        if delay.isascii() and delay.isdecimal():
+            if len(delay) > 3:
+                raise
+            seconds = int(delay)
+        else:
+            try:
+                when = parsedate_to_datetime(delay)
+                if when.tzinfo is None:
+                    raise ValueError("Missing timezone")
+                seconds = when.timestamp() - time.time()
+            except (TypeError, ValueError, OverflowError, OSError):
+                raise error from None
+        if seconds > 60:
+            raise
+        time.sleep(max(1, seconds))
+    return urlopen(url, timeout=60)
+
+
 def download_example(example):
     cache = Path(os.environ.get("XDG_CACHE_HOME", ""))
     directory = (cache if cache.is_absolute() else Path.home() / ".cache") / "horistum/models"
@@ -77,7 +107,7 @@ def download_example(example):
     with tempfile.TemporaryDirectory(dir=directory) as staging:
         temporary = Path(staging) / example.filename
         digest = hashlib.sha256()
-        with urlopen(example.url, timeout=60) as response, temporary.open("wb") as output:
+        with _open_weights(example.url) as response, temporary.open("wb") as output:
             size = 0
             for block in iter(lambda: response.read(1024 * 1024), b""):
                 size += len(block)
@@ -555,11 +585,18 @@ def generate(model, profile):
     if payload["schema"] != "command-reasoning/v2" or payload["model"] != model_id:
         raise ValueError("Provider protocol or GGUF digest changed.")
     profile = authored_profile(profile, payload["input"])
+    counters = None
     llm = Llama(model_path=str(model), n_ctx=8192 if profile in ("composed", "composed-v2") else 16384, n_threads=min(4, os.cpu_count() or 1),
                 n_threads_batch=min(4, os.cpu_count() or 1), verbose=False)
     if profile == "composed-v2":
         from catalog_author import catalog_completion
-        result, usage, request_id = catalog_completion(llm, payload, 4096)
+        channel = os.environ.get("FLOW_AUTHORING_COUNTER_FD")
+        if channel is None:
+            result, usage, request_id = catalog_completion(llm, payload, 4096)
+        else:
+            from catalog_diagnostics import observe_catalog
+            with observe_catalog() as counters:
+                result, usage, request_id = catalog_completion(llm, payload, 4096, observe=counters)
     elif profile == "composed":
         from composed_profile import composed_completion
         result, usage, request_id = composed_completion(llm, payload)
@@ -592,9 +629,12 @@ def generate(model, profile):
         if schema:
             result = complete_full_proposal(result, payload["input"]["request"])
         usage, request_id = answer["usage"], answer["id"]
-    print(json.dumps({"schema": "command-reasoning/v2", "result": result,
-                      "usage": {"input_tokens": usage["prompt_tokens"], "output_tokens": usage["completion_tokens"]},
-                      "provider": {"id": "local-gguf", "model": model_id, "request_id": request_id}}))
+    response = json.dumps({"schema": "command-reasoning/v2", "result": result,
+                           "usage": {"input_tokens": usage["prompt_tokens"], "output_tokens": usage["completion_tokens"]},
+                           "provider": {"id": "local-gguf", "model": model_id, "request_id": request_id}})
+    if counters is not None:
+        counters.publish(int(channel), payload["effect_id"], (response + "\n").encode("ascii"))
+    print(response)
 
 
 def main():

@@ -18,6 +18,7 @@ from typing import NamedTuple
 from authoring_host.contracts import validate_goal_context, HostError, canonical, digest, integer, keys, loads, read, require, validate_config
 from authoring_host.presentation import workflow_operations
 from authoring_host.transport import read_capability_catalog
+from probe_outcome import RuntimeMismatch
 from probe_scenario_plan import PROBES, UnsupportedPlan, probe as probe_plan
 
 
@@ -284,12 +285,16 @@ def _assess(author, root, session, process, criteria, target, worlds, action_dir
     for field in ("providerReturnCode", "failurePhase"):
         if field in proposed:
             row[field] = proposed[field]
+    if ledger.get("status", proposed["status"]) != proposed["status"]:
+        return dict(status="session-changed")
     if clarification is not None:
         catalog = loads(read(session / "contracts.json"))["capabilityCatalog"]
         verified = verified_clarification(proposed, ledger, catalog, clarification)
         return dict(row, status="clarification-verified" if verified else "clarification-mismatch",
                     sessionStatus=proposed["status"], expectedDiagnostic=clarification["diagnostic"])
-    if not proposed.get("proposalFile"):
+    # A compiler-admitted draft can still require a decision. A second review
+    # must not turn a pending question into a completed plan or a different miss.
+    if proposed["status"] == "awaiting-user" or not proposed.get("proposalFile"):
         return row
     proposal_bytes = read(proposed["proposalFile"])
     proposal_sha = digest(proposal_bytes)
@@ -313,7 +318,59 @@ def _assess(author, root, session, process, criteria, target, worlds, action_dir
     if review.get("planSetSha256") != plan_sha:
         return dict(row, status="plan-not-reproduced", savedPlanSetSha256=plan_sha,
                     reviewedPlanSetSha256=review.get("planSetSha256"))
-    row.update(status="properties-failed", planSetSha256=plan_sha, graphDigest=review["graphDigest"],
+    if type(review.get("exitCode")) is not int or review["exitCode"] != code:
+        return dict(row, status="review-error", detail="The review receipt and process status disagree")
+    intent = loads(proposal_bytes)["response"]["normalizedIntent"] if allowed_parameters or plan_probe else None
+    assessment, observation = assess_plan(review, plans, operations, intent=intent, declared=declared,
+                                          aliases=aliases or {}, allowed_parameters=allowed_parameters,
+                                          ambiguous=ambiguous, plan_probe=plan_probe)
+    row.update(assessment)
+    if observation is not None:
+        (root / "plan-outcomes.json").write_bytes(canonical(observation))
+    if not target or row["status"] not in ("plan-verified", "plan-simulated"):
+        return row
+    destination = root / "export"
+    code, stdout, stderr = call(author, "export", "--run", session, "--target", target, "--requirements", private, "--out", destination)
+    (root / "export.log").write_text(stdout + stderr)
+    if code:
+        return dict(row, status="export-withheld", exitCode=code)
+    artifact, = destination.iterdir()
+    content = artifact.read_bytes()
+    row.update(status="exported", artifact=str(artifact.relative_to(root)), artifactSha256=digest(content))
+    if worlds is not None or native_probe:
+        return native_result(row, root, content, action_dir, worlds)
+    if plan_probe:
+        return dict(row, status="runtime-unverified",
+                    reason=f"Compiled-plan simulation passed. No native {target} probe verified this exported workflow.")
+    return row
+
+
+def native_result(row, root, content, action_dir, worlds):
+    """A missing runtime or unverifiable observation cannot lower a provider's score."""
+    try:
+        require(row["artifactSha256"] == digest(content), "Native trial export changed")
+        if worlds is not None:
+            from probe_checkout_output import probe
+            require(action_dir, "No local checkout action supplied")
+            observation = probe(content, action_dir, worlds)
+            status = "checkout-verified"
+        else:
+            from probe_jenkins_output import probe
+            observation = probe(content, root / "native-runtime")
+            status = "native-verified"
+        require(observation["artifactSha256"] == row["artifactSha256"] and isinstance(observation["worlds"], list)
+                and observation["worlds"], "Native export mismatch")
+        (root / "outcomes.json").write_bytes(canonical(observation))
+        return dict(row, status=status, worlds=observation["worlds"])
+    except RuntimeMismatch as error:
+        return dict(row, status="runtime-failed", runtimeMismatch=True, reason=str(error))
+    except Exception as error:  # Fail closed at the native probe boundary.
+        return dict(row, status="runtime-unavailable", reason=str(error))
+
+
+def assess_plan(review, plans, operations, *, intent, declared, aliases, allowed_parameters, ambiguous, plan_probe):
+    """Derive the same plan decision from in-memory facts during evaluation and receipt verification."""
+    row = dict(status="properties-failed", planSetSha256=review["planSetSha256"], graphDigest=review["graphDigest"],
                proposalSha256=review["proposalSha256"], requirementsSha256=review["requirementsSha256"],
                unmet=[r["id"] for r in review["requirements"] if r["state"] != "SATISFIED"])
     if "sourceGoalState" in review:
@@ -322,7 +379,6 @@ def _assess(author, root, session, process, criteria, target, worlds, action_dir
             source_ids = review.get("unmetSourceRequirements") or [review["sourceGoalState"]]
             row["unmet"].extend("source:" + name for name in source_ids)
     row["unmet"].extend("ambiguous-operand:" + field for field in ambiguous)
-    intent = loads(proposal_bytes)["response"]["normalizedIntent"] if allowed_parameters or plan_probe else None
     if allowed_parameters:
         extra = list(unexpected_parameters(intent, allowed_parameters, aliases or {}))
         if extra:
@@ -332,51 +388,19 @@ def _assess(author, root, session, process, criteria, target, worlds, action_dir
         row["declaredOperations"] = dict(Counter(cap for cap, _ in operations))
         if row["declaredOperations"] != declared:
             row["unmet"].append("declared-operation-counts")
-    if row["unmet"] or code or review["state"] != "REQUIREMENTS_SATISFIED":
-        return row
+    if row["unmet"] or review["exitCode"] or review["state"] != "REQUIREMENTS_SATISFIED":
+        return row, None
     if any(item["severity"] in ("HIGH", "REQUIRED") for item in review["reviewItems"]):
-        return dict(row, status="review-required")
+        return dict(row, status="review-required"), None
     if plan_probe:
         try:
             observation = probe_plan(plans, plan_probe, intent)
         except UnsupportedPlan as error:
-            return dict(row, status="plan-simulation-unsupported", reason=str(error))
+            return dict(row, status="plan-simulation-unsupported", reason=str(error)), None
         except HostError as error:
-            return dict(row, status="plan-outcomes-failed", reason=str(error))
-        (root / "plan-outcomes.json").write_bytes(canonical(observation))
-        row["simulatedWorlds"] = len(observation["worlds"])
-    if not target:
-        return dict(row, status="plan-simulated" if plan_probe else "plan-verified")
-    destination = root / "export"
-    code, stdout, stderr = call(author, "export", "--run", session, "--target", target, "--requirements", private, "--out", destination)
-    (root / "export.log").write_text(stdout + stderr)
-    if code:
-        return dict(row, status="export-withheld", exitCode=code)
-    artifact, = destination.iterdir()
-    content = artifact.read_bytes()
-    row.update(status="exported", artifact=str(artifact.relative_to(root)), artifactSha256=digest(content))
-    if worlds is not None:
-        from probe_checkout_output import probe
-        if not action_dir:
-            return dict(row, status="runtime-unverified", reason="No local checkout action supplied")
-        try:
-            observation = probe(content, action_dir, worlds)
-        except (HostError, OSError, ValueError, subprocess.SubprocessError) as error:
-            return dict(row, status="runtime-failed", reason=str(error))
-        (root / "outcomes.json").write_bytes(canonical(observation))
-        row.update(status="checkout-verified", worlds=observation["worlds"])
-    elif native_probe:
-        from probe_jenkins_output import probe
-        try:
-            observation = probe(content, root / "native-runtime")
-        except (HostError, OSError, ValueError, subprocess.SubprocessError) as error:
-            return dict(row, status="runtime-failed", reason=str(error))
-        (root / "outcomes.json").write_bytes(canonical(observation))
-        row.update(status="native-verified", worlds=observation["worlds"])
-    elif plan_probe:
-        return dict(row, status="runtime-unverified",
-                    reason=f"Compiled-plan simulation passed. No native {target} probe verified this exported workflow.")
-    return row
+            return dict(row, status="plan-outcomes-failed", reason=str(error)), None
+        return dict(row, status="plan-simulated", simulatedWorlds=len(observation["worlds"])), observation
+    return dict(row, status="plan-verified"), None
 
 
 def shard_trials(trials, shard):

@@ -4,6 +4,8 @@
 
 """Check evaluator isolation and property coverage without loading a provider."""
 import ast
+import hashlib
+import subprocess
 import json
 from pathlib import Path
 import sys
@@ -46,6 +48,21 @@ class HeldoutSeparationTests(unittest.TestCase):
                 else:
                     self.assertEqual(2, sum(r["kind"] == "before" for r in checks))
                     self.assertEqual(2, sum(r["kind"] == "literal-parameter" for r in checks))
+
+    def test_batch_pin_replays_exact_bytes_and_detects_a_changed_input_before_publication(self):
+        command = [sys.executable, "-I", str(TOOLS / "heldout_authoring.py")]
+        def generate(run, *args):
+            result = subprocess.run([*command, "--run-id", str(run), *args], capture_output=True)
+            return result.returncode, hashlib.sha256(result.stdout).hexdigest(), len(result.stdout)
+
+        status, digest, size = generate(76851)
+        self.assertEqual(status, 0)
+        self.assertGreater(size, 0)
+        self.assertEqual((0, digest, size), generate(76851, "--expect-sha256", digest))
+        for changed in (0, 76852, -1):
+            status, _, written = generate(changed, "--expect-sha256", digest)
+            self.assertNotEqual(status, 0)
+            self.assertEqual(written, 0)
 
     def test_provider_has_no_holdout_dependency(self):
         for path in (TOOLS.parent / "examples/goal-authoring").glob("*.py"):

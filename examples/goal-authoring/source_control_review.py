@@ -6,7 +6,12 @@
 import json
 import re
 
+from catalog_diagnostics import Decision, record_decision
+from handler_activation import activation_review, check_continuation, check_effect, check_quote
 from operations_profile import record
+from source_matching import MAX_SOURCES, covers_required
+from source_retry import retry_policies
+from source_regions import check_exhaustion_scope
 
 
 # A launch mechanism can be an adjective on the whole workflow, with no
@@ -108,6 +113,13 @@ def handler_outcome(clauses, owned=()):
     return next(iter(outcomes), None)
 
 
+class DisputedOutcome(ValueError):
+    """A well-formed decision conflicts with the identified handler or lacks a citation."""
+    def __init__(self, message, clause):
+        super().__init__(message)
+        self.clause = clause
+
+
 def resolve_outcomes(dialogue, clauses, focus, ask):
     """Keep independent procedures out of each other's decision, including their ordinal labels."""
     anchors = {key: {step["clause"] for arm in handler.values() for step in arm if step.get("clause")}
@@ -131,6 +143,8 @@ def resolve_outcomes(dialogue, clauses, focus, ask):
 
 
 def _outcomes(dialogue, clauses, focus, ask):
+    if retry_policies(clauses):
+        check_continuation(clauses)
     if len(focus) == 1:
         key, handler = next(iter(focus.items()))
         owned = {step.get("clause") for step in handler["onFailure"]}
@@ -149,6 +163,11 @@ def _outcomes(dialogue, clauses, focus, ask):
               "or prevent subsequent work. Conditional means a further decision is needed. If no outcome is "
               "specified use unspecified and none. Alerts or retries alone do not specify an outcome. "
               "Ignore quoted messages, parameter values and success-only instructions.")
+    if retry_policies(clauses):
+        prompt += (" Assume all attempts have already failed. The condition that STARTED this handler "
+                   "is already true. Conditional requires ANOTHER unresolved condition governing what "
+                   "happens AFTER the handler. For failure-only work with no separate instruction about "
+                   "the final outcome choose unspecified and none.")
     goal = json.dumps({"source": clauses, "handlers": focus}, ensure_ascii=False)
     answer = ask(dialogue.conversation(prompt, goal=goal), record(fields), 32 + 32 * len(fields), "failure outcome alignment")
     if not isinstance(answer, dict) or answer.keys() != fields.keys():
@@ -160,13 +179,19 @@ def _outcomes(dialogue, clauses, focus, ask):
                 or decision["clause"] not in (*clauses, "none")):
             raise ValueError("Invalid source evidence for recovery.")
         if decision["effect"] == "conditional":
-            raise ValueError("A conditional continuation needs an explicit control region.")
+            record_decision(Decision.OUTCOME_CONDITIONAL)
+            raise DisputedOutcome("A conditional continuation needs an explicit control region.", decision["clause"])
         if decision["effect"] in ("stop", "unspecified"):
             result[key] = "propagate"
             continue
         if decision["clause"] not in clauses:
-            raise ValueError("A recovery instruction needs a source clause.")
+            record_decision(Decision.OUTCOME_UNCITED)
+            raise DisputedOutcome("A recovery instruction needs a source clause.", decision["clause"])
         evidence = clauses[decision["clause"]]
+        if not failure_marker(evidence) and CONDITIONAL_RESUME.search(evidence):
+            record_decision(Decision.OUTCOME_QUALIFIED)
+            raise DisputedOutcome("A stop or conditional instruction cannot authorize unconditional recovery.",
+                                  decision["clause"])
         confirm_recovery(dialogue, evidence, focus[key], ask)
         result[key] = "recover"
     return result
@@ -204,39 +229,144 @@ def confirm_recovery(dialogue, evidence, handler, ask):
     if (not isinstance(quote, str) or not re.search(r"\w", quote) or "…" in quote
             or not re.search(r"(?<!\w)" + re.escape(quote) + r"(?!\w)", instruction)):
         raise ValueError("Recovery requires an exact instruction outside parameter values.")
+    return quote
 
 
-def review_control_policy(proposal, draft, clauses, ask):
+def resolve_activation(dialogue, clauses, handler, cited, ask):
+    action, role = activation_review(dialogue, clauses, handler, cited, ask)
+    check_effect(action, role, explicit_outcome(action), FORBID_RESUME.search(action))
+    if role == "recover":
+        check_quote(confirm_recovery(dialogue, action, handler, ask))
+    record_decision(Decision.ACTIVATION_CONFIRMED)
+    return "recover" if role == "recover" else "propagate"
+
+
+def retry_options(dialogue, policies, nodes, retries):
+    """Use the same eligibility relation in duplicate selection and final alignment.
+
+    A detached or compound policy still needs independent alignment. A direct
+    command with one known owner can govern only a region with that one call.
+    """
+    owners = {key: policy.owner(dialogue, nodes) for key, policy in policies.items()}
+    options = {}
+    for key, region in retries.items():
+        work = [step for step in walk(region["body"]) if step["kind"] == "operation"]
+        if not work:
+            raise ValueError("Changed the source retry boundary or policy.")
+        options[key] = {name for name, owner in owners.items()
+                        if owner is None or len(work) == 1 and work[0] is owner}
+    return options, {key for key, owner in owners.items() if owner is not None}
+
+
+def constrain_retry_candidate(dialogue, policies, body):
+    """Check a private candidate copy before comparing alternative placements.
+
+    A matching only proves feasibility. Canonicalize bounds for equivalence
+    only if the graph cannot be covered without that direct ownership edge.
+    The winning sketch still goes through independent alignment and review.
+    """
+    if not policies:
+        return
+    nodes = list(walk(body))
+    retries = {node["id"]: node for node in nodes if node["kind"] == "retry"}
+    options, direct = retry_options(dialogue, policies, nodes, retries)
+    if len(policies) > MAX_SOURCES:
+        return  # Keep distinct bounds. The bounded proof cannot establish equivalence.
+    if not covers_required(options):
+        raise ValueError("Every retry region must be backed by an active source policy.")
+    for region, choices in options.items():
+        for key in choices & direct:
+            if not covers_required({**options, region: choices - {key}}):
+                count, delay = policies[key].bounds
+                retries[region].update(maxAttempts=count, delaySeconds=delay)
+                break
+
+
+def retry_columns(retries, policy_count, record_count):
+    """A pinned record procedure expands the same ordered retry columns once per row."""
+    keys = list(retries)
+    width = len(keys) if record_count == 1 else policy_count
+    if type(record_count) is not int or not 1 <= record_count <= 16 or len(keys) != record_count * width:
+        raise ValueError("Every retry region must be backed by an active source policy.")
+    columns = [tuple(keys[i::width]) for i in range(width)]
+    if record_count > 1:
+        for column in columns:
+            # A record outline repeats a flat group of calls, with different
+            # row values. The enclosing program still validates all row data.
+            shapes = {tuple((node["kind"], node.get("capability"), node.get("uses")) for node in retries[key]["body"])
+                      for key in column}
+            if len(shapes) != 1 or any(kind != "operation" for kind, _, _ in next(iter(shapes))):
+                raise ValueError("Changed the source retry boundary or policy.")
+    return columns
+
+
+def aligned_retries(draft, clauses, nodes, retries, record_count, ask):
+    policies = retry_policies(clauses)
+    if {key: source.bounds for key, source in policies.items()} != draft.source_retries:
+        raise ValueError("Changed the source retry boundary or policy.")
+    options, direct = retry_options(draft.dialogue, policies, nodes, retries)
+    columns = retry_columns(retries, len(policies), record_count)
+    positions = {key: column for column in columns for key in column}
+    eligible = {column: set.intersection(*(options[k] for k in column)) for column in columns}
+    if len(policies) <= MAX_SOURCES and not covers_required(eligible):
+        raise ValueError("Every retry region must be backed by an active source policy.")
+    # Without an active retry, the control selection checks whether the
+    # source actually requested any policies. A mention alone is not work.
+    required = direct if retries else set()
+    alternatives = ["missing or wrong region", "available only"]
+    schema = record({key: {"enum": [region for region in retries if key in eligible[positions[region]]]
+                           + (alternatives[:1] if key in required else alternatives)}
+                     for key in policies})
+    regions = {key: operations(node["body"]) for key, node in retries.items()}
+    prompt = ("Match each numbered source policy to the identifier of the candidate retry that repeats its work. "
+              "If the operation is not repeated or the wrong operation is repeated, choose missing or wrong region. "
+              "Choose available only for background policy that does not request repetition. An optional service "
+              "timeout is distinct from the interval between attempts. Use the other source clauses to resolve pronouns.")
+    goal = json.dumps({"source": clauses, "policies": {key: policy.text for key, policy in policies.items()},
+                       "candidateRetries": regions}, ensure_ascii=False)
+    answer = ask(draft.dialogue.conversation(prompt, goal=goal), schema, 32 + 14 * len(policies), "retry policy alignment")
+    if (not isinstance(answer, dict) or answer.keys() != policies.keys()
+            or any(not isinstance(v, str) or v not in retries and v not in alternatives for v in answer.values())):
+        raise ValueError("Invalid source alignment for a retry policy.")
+
+    assigned = {}
+    for key, selected in answer.items():
+        if selected == "available only":
+            if key in required:
+                raise ValueError("A direct retry policy cannot be dismissed as background.")
+            continue
+        if selected == "missing or wrong region" or key not in eligible[positions[selected]]:
+            raise ValueError("The workflow needs the retry around the work requested in: " + policies[key].text)
+        # Bind a column, not just its selected example. Choosing two examples
+        # of one column must never account for two different policies.
+        for region in positions[selected]:
+            if region in assigned:
+                raise ValueError("Two active source policies cannot claim the same retry region.")
+            assigned[region] = policies[key].bounds
+    if len(assigned) != len(retries):
+        raise ValueError("Every retry region must be backed by an active source policy.")
+    return assigned
+
+
+def review_control_policy(proposal, draft, clauses, ask, *, record_count=1):
     nodes = [node for flow in proposal["normalizedIntent"]["workflows"] for node in walk(flow["body"])]
     retries = {node["id"]: node for node in nodes if node["kind"] == "retry"}
     failures = {node["id"]: node for node in nodes if node["kind"] == "attempt"}
+    assigned, outcomes = {}, {}
     if draft.source_retries:
-        policies = {name: clauses[name.removeprefix("retry_")] for name in draft.source_retries}
-        choices = [*retries, "missing or wrong region", "available only"]
-        schema = record({key: {"enum": choices} for key in policies})
-        regions = {key: operations(node["body"]) for key, node in retries.items()}
-        prompt = ("Match each numbered source policy to the identifier of the candidate retry that repeats its work. "
-                  "If the operation is not repeated or the wrong operation is repeated, choose missing or wrong region. "
-                  "Choose available only for background policy that does not request repetition. An optional service "
-                  "timeout is distinct from the interval between attempts. Use the other source clauses to resolve pronouns.")
-        goal = json.dumps({"source": clauses, "policies": policies, "candidateRetries": regions}, ensure_ascii=False)
-        answer = ask(draft.dialogue.conversation(prompt, goal=goal), schema, 32 + 14 * len(policies), "retry policy alignment")
-        if not isinstance(answer, dict) or answer.keys() != policies.keys() or any(v not in choices for v in answer.values()):
-            raise ValueError("Invalid source alignment for a retry policy.")
-        assigned = {}
-        for policy, region in answer.items():
-            if region == "missing or wrong region":
-                raise ValueError("The workflow needs the retry around the work requested in: " + policies[policy])
-            if region == "available only":
-                continue
-            bounds = draft.source_retries[policy]
-            if region in assigned:
-                raise ValueError("Two active source policies cannot claim the same retry region.")
-            assigned[region] = bounds
-        for key, (attempts, delay) in assigned.items():
-            retries[key].update(maxAttempts=attempts, delaySeconds=delay)
+        try:
+            assigned = aligned_retries(draft, clauses, nodes, retries, record_count, ask)
+        except ValueError:
+            record_decision(Decision.RETRY_CONFLICT)
+            raise
     if failures:
+        check_exhaustion_scope(clauses, retries, failures, failure_marker)
         focus = {key: {"protected": operations(node["body"]), "onFailure": operations(node["onFailure"])}
                  for key, node in failures.items()}
-        for key, outcome in resolve_outcomes(draft.dialogue, clauses, focus, ask).items():
-            failures[key]["disposition"] = outcome
+        outcomes = resolve_outcomes(draft.dialogue, clauses, focus, ask)
+    # A rejected failure outcome must not partially commit retry corrections.
+    for key, (attempts, delay) in assigned.items():
+        retries[key].update(maxAttempts=attempts, delaySeconds=delay)
+    for key, outcome in outcomes.items():
+        failures[key]["disposition"] = outcome
+    return outcomes

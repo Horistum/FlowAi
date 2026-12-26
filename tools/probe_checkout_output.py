@@ -13,9 +13,14 @@ import subprocess
 import tempfile
 
 from authoring_host.contracts import MAX_BYTES, HostError, digest, keys, loads, read, require
+from probe_outcome import RuntimeMismatch, expect_outcome
 
 # The executable is the reviewed upstream action bundle, never code from the candidate workflow.
 CHECKOUT_JS = "ff743df9891fd49ffdf6e6bb11ad574bce26a13862ede59474201ef4c9ae029e"
+
+
+class CheckoutPayloadMismatch(RuntimeMismatch):
+    """The native action checked out known bytes different from the requested file."""
 
 
 def checkout_inputs(workflow):
@@ -89,6 +94,8 @@ def probe(workflow, action_dir, worlds):
     args = checkout_inputs(workflow)
     require(isinstance(worlds, list) and worlds, "Missing local checkout worlds")
     results = []
+    all_match = True
+    wrong_bytes = False
     for world in worlds:
         keys(world, ("id", "repositories", "expectedPayload"))
         # No inherited credentials, real Git configuration, network protocols or candidate commands.
@@ -109,17 +116,31 @@ def probe(workflow, action_dir, worlds):
             run = subprocess.run([shutil.which("node"), action], cwd=workspace, env=env, capture_output=True, timeout=90)
             payload = workspace / "payload.txt"
             expected = world["expectedPayload"]
-            if expected is None:
-                marker = f"A branch or tag with the name '{args['ref']}' could not be found".encode()
-                require(run.returncode != 0 and marker in run.stdout + run.stderr and not payload.exists(),
-                        f"{world['id']}: checkout did not fail cleanly for the missing ref")
-                outcome = "missing-ref"
+            require(expected is None or isinstance(expected, str) and
+                    any(expected in refs.values() for refs in world["repositories"].values()),
+                    "Invalid checkout expectation")
+            marker = f"A branch or tag with the name '{args['ref']}' could not be found".encode()
+            if run.returncode == 0:
+                require(payload.is_file() and not payload.is_symlink(), "Missing local checkout evidence")
+                content = payload.read_bytes()
+                require(any(content == value.encode() for value in world["repositories"][args["repository"]].values()),
+                        "Unknown checkout payload")
+                outcome = digest(content)
+                matches = expected is not None and content == expected.encode()
+                wrong_bytes |= expected is not None and not matches
             else:
-                require(run.returncode == 0, f"{world['id']}: native checkout exited with {run.returncode}")
-                require(isinstance(expected, str) and payload.is_file() and payload.read_bytes() == expected.encode(),
-                        f"{world['id']}: file bytes differ")
-                outcome = digest(payload.read_bytes())
+                require(run.returncode == 1 and marker in run.stdout + run.stderr and not payload.exists()
+                        and not payload.is_symlink() and args["ref"] not in world["repositories"][args["repository"]],
+                        f"{world['id']}: unverified checkout failure")
+                outcome = "missing-ref"
+                matches = expected is None
+            all_match &= matches
             results.append(dict(id=world["id"], outcome=outcome, actionExit=run.returncode))
+    # Never score an incomplete execution as a mismatch, even if an earlier
+    # world produced the wrong file.
+    if wrong_bytes:
+        raise CheckoutPayloadMismatch("Native checkout file bytes differ")
+    expect_outcome(all_match, "Native checkout presence differs from the expected outcome")
     return dict(artifactSha256=digest(workflow), actionBundleSha256=CHECKOUT_JS, worlds=results)
 
 

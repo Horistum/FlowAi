@@ -22,17 +22,86 @@ The compiler receives a decoded module catalog, environment policy and expressio
 
 AI proposals retain provider identity, the authored request and the complete typed response. Deterministic review and Intent validation remain compiler-owned. Scenario normalization is heuristic; its confidence fields are not calibrated probabilities. Existing review/provenance boundaries do not close the AI cleanup assigned to AR-07.
 
+## Source interpretation and repair
+
+The external [catalog author](../examples/goal-authoring/catalog_author.py) accepts
+several kinds of source evidence. A single command, an ordered procedure, a record
+template and a reconciled portable sketch all enter the same
+[operation model](../examples/goal-authoring/operation_graph.py) when their source
+outline is established. A call has a catalog selector and either source evidence or
+explicit bindings. Control regions identify protected and failure arms, retries and
+branch membership. The common lowering step derives the operation inventory from
+materialized slots. Source outlines are retained before argument repair. For a
+reconciled sketch the provider first checks retry bounds and the failure outcome.
+Only the reviewed control tree constrains later repairs. A confirmed handler
+phrase can establish an omitted action and its object. A fragment alone cannot
+remove other arguments or authorize an approval gate.
+
+A complete replacement must match that structure. [Input bindings](../examples/goal-authoring/source_identity.py)
+identify each occurrence by catalog selector and ordinal within that selector.
+For example, moving a measurement past an unrelated notification preserves
+both the measurement and the notification in a separate failure handler.
+The consumer's canonical field retains its typed value or a particular producer
+occurrence and output. Allocated node names may change. The original clause key
+survives removal of temporal wording. Only newly disputed bindings on that
+clause are open to correction. A malformed review cannot verify a new value.
+
+The order check includes dependencies through steps with no unique literal match.
+It evaluates mutually exclusive branches separately. A failure handler follows
+a failing prefix of the protected body. A recovering handler can precede later
+ordinary work. Propagated failures can reach an enclosing handler. A partial
+order permits an independent operation to move within its arm when each selector
+there identifies one occurrence. Repeated ambiguous anchors provide no independent
+proof of a source mapping.
+
+Extraction and dispute resolution share the installed input signature and
+the visibility rules of each control arm. A dispute over a missing field
+can be resolved by independently reconstructing a single call from its source.
+A source check may reject a proposed assignment. It cannot author a replacement.
+
+The [catalog inference boundary](../examples/goal-authoring/catalog_inference.py)
+owns internal decoding limits, token accounting and incomplete responses.
+Only complete model decisions reach the semantic checks. The host continues to
+own process timeouts and external dispatch reservations. The paired evaluator
+uses the host ledger and rechecks independent plan evidence on both passes
+and failures. No private criteria are sent to the provider.
+
+[Input recovery](../examples/goal-authoring/input_evidence.py) and retry placement
+share a bounded bipartite matching check. It can disprove a proposed assignment
+or establish that an ownership edge is mandatory in every feasible placement.
+A compatible edge alone never supplies a value. Direct retry ownership constrains
+the operation and its producer dependencies before equivalent placements collapse.
+Record procedures repeat the same ordered columns for each verified row.
+
+The [measurement registry](../.flow-agent/evidence/authoring-replays.json)
+pins required cohorts outside the PR description. Paired runs can collect bounded
+per-dispatch counters on a private channel. These have no effect on provider
+responses, scoring or compiler decisions. The workflow checks coverage and
+measured quality separately. Both are required for promotion.
+
+Trigger selection, service declarations and record discovery still need their own evidence. A free sketch
+without an established outline has fewer provider checks. The [independent evaluator](GOAL_AUTHORING_GROUNDING.md#paired-provider-measurement)
+checks the resulting plan against separate criteria.
+
 ## Meaning, construction and authorization
 
-The selected [system automation direction](SYSTEM_AUTOMATION_DIRECTION.md) treats
-managed resources, implementation bindings and orchestration targets as separate
-identities. Requirements version 2 can select operations by literal semantic
-parameters and verify actual producer/consumer VALUE edges, including references
-inside literal object fields. Multiple PROVISION operations can therefore have
-independent obligations. This is plan fidelity over the existing graph, not typed
-cloud resource identity, live postcondition evidence or general conditional fidelity.
-The current Intent authoring surface still exposes flat steps; extending structured
-authoring and resource/outcome contracts is the next selected slice.
+The [system automation direction](SYSTEM_AUTOMATION_DIRECTION.md) separates
+managed resources, implementation bindings and orchestration targets.
+Intent 2.0 retains flat `steps`. [Intent 3.0](STRUCTURED_AUTHORING.md) adds
+ordered bodies with branches, local values and explicit merges.
+[Intent 3.1](FAILURE_REGIONS.md) adds protected bodies, failure handlers and
+bounded retries. These contracts describe what the compiler can represent.
+The [external author](GOAL_AUTHORING.md) still has to identify the requested
+operations and their relationships from the supplied evidence.
+
+An operation can occur more than once. Its capability alone cannot identify
+which occurrence supplies a value or which failure path runs a handler.
+[Requirements 10](../schemas/request-requirements-v10.schema.json) can check
+the operation position, binding, inputs and enclosing control regions against
+the compiled graph. Compare the [structured proposal](../conformance/operation-regions/observations.proposal.json)
+with its [independent requirements](../conformance/operation-regions/observations.requirements.json).
+Execution order and producer-to-consumer value edges are separate obligations.
+Passing these checks establishes plan fidelity only for the properties tested.
 
 The semantic kernel owns canonical capability, control, effect, workflow and dependency meaning. Module contracts describe explicit actions, bindings, schemas and obligations; a module name or concrete platform does not define universal meaning.
 
@@ -129,4 +198,4 @@ python3 tools/flow_agent_runner.py
 ./build/install/flow-core/bin/flow-core conformance
 ```
 
-CI separately validates the exact PR head and synthetic merge candidate, including installed conformance and source-deletion isolation. Native runtime certification is a separate workflow. Final results must name the tested revision; historical passing runs and generated context are not current-head acceptance.
+CI separately validates the exact PR head and synthetic merge candidate, including installed conformance and source-deletion isolation. A push to `main` validates the merged commit. The [PR #299 merge record](../.flow-agent/reports/merged-architecture-remediation.md) identifies the tested tree, results and remaining limits. Native runtime certification and live authoring use separate workflows. Each new revision needs its own evidence.

@@ -111,8 +111,10 @@ python3 tools/evaluate_goal_scenarios.py --author "$(command -v flow-author)" \
 
 Apply the `live-authoring` label to a pull request, or dispatch the **Live goal
 authoring** workflow manually, to run the primary, transfer and generalization
-portfolios on GitHub Actions. Each shard retains its fresh sessions and review
-reports, including failed cases. Remove the label to opt out of future pushes.
+portfolios on GitHub Actions. Public shards retain their sessions and review
+reports for seven days. The [independent comparison](GOAL_AUTHORING_GROUNDING.md#paired-provider-measurement)
+runs both provider trees against one fresh batch and retains only aggregate
+evidence. Remove the label to opt out of future pushes.
 
 The reviewer reads expected properties after the authoring session. For an
 executable target, inspect the export and its runtime evidence. A portable
@@ -709,6 +711,8 @@ Set `FLOW_AUTHOR_CONFIG` to a configured provider JSON file. The default total c
 
 | Scenario result | Evidence |
 | --- | --- |
+| `awaiting-user` | The host still needs a decision. A provisional graph cannot pass a positive trial or trigger simulation or export. |
+| `clarification-verified` | A negative trial matched its declared compiler block and its required question with no admitted plan. |
 | `plan-verified` | The compiled plan satisfies the specified properties. For recovery this includes the protected operations, failure-only handler, retry bounds and terminal disposition. |
 | `plan-not-reproduced` | The independent compiler review produced a different plan-set digest, or supplied no digest. The report keeps both values and withholds the simulation verdict. |
 | `plan-simulated` | The compiled operations and control flow satisfied the specified requirements and all service simulation worlds. |

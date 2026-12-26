@@ -4,7 +4,7 @@
 
 """Generate source contracts independently of the author and mutate the resulting plans."""
 from copy import deepcopy
-from itertools import permutations
+from itertools import permutations, product
 import json
 import random
 import string
@@ -154,7 +154,8 @@ class OperationProperties(unittest.TestCase):
                 for prior, current in zip(body, body[1:]):
                     self.assertEqual([prior["id"]], current["requires"])
                 draft = catalog_draft(StagedDialogue(data))
-                expected = tuple(Call(names[i], f"{language[i]} {objects[i]}.") for i in order)
+                expected = tuple(Call(names[i], f"{language[i]} {objects[i]}.", clause_id=f"c{n}")
+                                 for n, i in enumerate(order, 1))
                 # With no usable ordering answer, recover each command from its own source clause.
                 fallback = Mock(side_effect=[{"sequence": "uncertain"},
                                              *({"operation": names[i]} for i in order)])
@@ -171,6 +172,30 @@ class OperationProperties(unittest.TestCase):
                     steps.insert((index + 1) % 3, steps.pop(index))
                     with self.assertRaisesRegex(ValueError, "order"):
                         check_instruction_order(draft, reordered, commands, Mock())
+
+    def test_omissions_in_unknown_signatures_preserve_the_same_three_operations(self):
+        rng = random.Random(892301)
+        languages = [("Lift", "Tag", "Weigh"), ("Zvedni", "Označ", "Zvaž"),
+                     ("Alza", "Marca", "Pesa"), ("Hebe", "Markiere", "Wiege")]
+        for verbs, order in product(languages, permutations(range(3))):
+            data = inputs()
+            names = ["OP" + identifier(rng).split("-")[0].upper() for _ in verbs]
+            fields = [identifier(rng).split("-")[0] for _ in verbs]
+            objects = [identifier(rng) for _ in verbs]
+            data["input"]["capabilityCatalog"] = [capability(op, [fields[i]]) for i, op in enumerate(names)]
+            data["input"]["request"]["userText"] = " ".join(f"{verbs[i]} {objects[i]}." for i in order)
+            actions = {f"c{n}": names[i] for n, i in enumerate(order, 1)}
+            expected = [(names[i], {fields[i]: objects[i]}) for i in order]
+            for missing in product([False, True], repeat=3):
+                with self.subTest(order=order, verbs=verbs, missing=missing):
+                    packets = [SCOPE, {"actions": actions, "sequence": "listed order"},
+                               *({fields[i]: None if missing[i] else objects[i]} for i in order),
+                               dict.fromkeys(actions, "satisfied")]
+                    model = Model(map(json.dumps, packets), selected=names)
+                    with patch.dict(sys.modules, {"llama_cpp": types.SimpleNamespace(LlamaGrammar=grammar_stub())}):
+                        result, _, _ = catalog_completion(model, data, 4096)
+                    body = result["normalizedIntent"]["workflows"][0]["body"]
+                    self.assertEqual(expected, [(op["capability"], op["params"]) for op in body])
 
     def test_interleaving_in_a_flat_procedure_is_not_a_whole_record_permutation(self):
         d = dialogue("At https://a.example.test use GET /a/{x} and POST /b/{x} on m-1 and s-2.")

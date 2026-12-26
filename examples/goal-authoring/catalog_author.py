@@ -7,13 +7,17 @@ import json
 import re
 from dataclasses import replace
 
+from catalog_inference import CatalogInference, IncompleteCompletion, InferenceLimit, compile_grammar
 from operations_profile import record
-from operation_graph import bound_program, check_program, compile_operations
+from operation_graph import Region, SourceOrder, bound_program, check_program, compile_operations
 from source_guards import guarded_program
-from source_sequence import atomic_inventory, check_instruction_order, instruction_order, rebind_reconciled, source_sequence
+from source_identity import BindingReview
+from source_sequence import (aligned_program, atomic_inventory, check_instruction_order, check_source_object,
+                             instruction_order, rebind_reconciled, source_sequence)
 from source_actions import failure_action_phrase
 from record_inputs import prepare_records
 from record_integrity import occurrences
+from handler_activation import UnresolvedCondition
 from source_control_review import explicit_launch, review_control_policy
 from source_http import RouteCoverage, UnresolvedRecordIdentity, source_requests
 from source_occurrences import reconcile_occurrences
@@ -77,9 +81,14 @@ def instructions(draft, roles=None):
                     for name, (count, delay) in draft.source_retries.items())
     controls = []
     if "repeat" in draft.controls:
-        controls.append("Put with retry(attempts=N, delay=S): around only the repeated work. N is TOTAL attempts and S seconds between attempts.")
+        controls.append("Put with retry(attempts=N, delay=S): around only the repeated work. N is TOTAL "
+                        "attempts and S seconds between attempts. Declare each requested operation once inside "
+                        "this block. Runtime attempts never add statements.")
     if "failureHandler" in draft.controls:
-        controls.append("Use try:, indented ordinary work, except Failure:, then indented failure-only work. Finish the handler with raise to propagate, or omit raise to recover. Protect a whole sequence with one try. For exhaustion put the retry INSIDE the protected arm.")
+        controls.append("Use try:, indented ordinary work, except Failure:, then indented failure-only work. "
+                        "Finish the handler with raise to propagate, or omit raise to recover. Protect exactly "
+                        "the requested work. For local exhaustion put just the retry INSIDE the protected arm "
+                        "and leave unrelated steps outside.")
     if draft.iterate:
         controls.append('Use for item1, item2 in [("first source cell", "second source cell"), ...]: for finite source records. Inside the loop use item1 and item2 as values. Independent records need separate protected execution.')
     if "manualLaunch" in draft.controls:
@@ -152,8 +161,11 @@ class RequestedOperations:
         self.routes = source_requests(dialogue, ClauseSelection(dialogue).clauses.values())
         self.route_coverage = RouteCoverage(self.routes)
         self.expected_program = None
-        self.expected_objects = {}
+        self.pending_program = None
+        self.precedence = None
+        self.input_review = BindingReview()
         self.confirmed_operations = set()
+        self.failure_call = None
         self.labels = {name: name for name in self.catalog}
         words = set(re.findall(r"[^\W_]+", "\n".join(dialogue.arguments.texts).casefold()))
         semantic_names = {name.casefold() for name in self.catalog}
@@ -238,7 +250,36 @@ class RequestedOperations:
         self.expected_program = program
         self.confirmed_operations = set(operations)
 
-    def check(self, intent, selected, *, final=True):
+    def complete_pending(self, intent, operations, reviewed):
+        """Use only the dispositions independently resolved by control review."""
+        if self.pending_program is None:
+            return
+        workflows = intent["workflows"]
+        body = workflows[0]["body"] if len(workflows) == 1 else ()
+        if len(body) != len(self.pending_program):
+            raise ValueError("A repair must retain the complete source layout.")
+        program = []
+        for item, node in zip(self.pending_program, body, strict=True):
+            if isinstance(item, Region) and item.failure:
+                if (node["kind"] != "attempt" or node.get("disposition") not in ("recover", "propagate")
+                        or reviewed.get(node["id"]) != node["disposition"]):
+                    raise ValueError("A handler requires a reviewed outcome.")
+                item = replace(item, disposition=node["disposition"])
+            program.append(item)
+        # Compare the entire tree, including input ownership, before committing.
+        check_program(program, workflows, None, self.dialogue)
+        self.pin_program(tuple(program), operations)
+        self.pending_program = None
+
+    def pin_precedence(self, calls, edges):
+        order = SourceOrder.from_calls(self.dialogue, calls, edges)
+        if self.precedence and self.precedence != order:
+            raise ValueError("A repair cannot replace the original source dependencies.")
+        self.precedence = order
+
+    def check(self, intent, selected, *, final=True, draft=None, commands=None, ask=None):
+        if final and self.pending_program is not None:
+            raise ValueError("A handler requires a reviewed outcome.")
         calls = list(occurrences(intent))
         nodes = [call.node for call in calls]
         systems = {row["name"]: row.get("config", {}) for row in intent.get("systems", [])}
@@ -250,11 +291,21 @@ class RequestedOperations:
             raise ValueError(f"Use the requested installed operations: {sorted(missing)}.")
         if seen != selected:
             raise ValueError(f"Source operations missing: {sorted(selected - seen)}. Extra operations: {sorted(seen - selected)}.")
+        if self.failure_call:
+            handlers = [call.node for call in calls if call.node["capability"] == self.failure_call.label
+                        and any(kind == "attempt" and arm == "onFailure" for kind, arm, *_ in call.scope)]
+            if not handlers:
+                raise ValueError("Keep the requested failure action in its handler.")
         if final:
-            objects = check_program(self.expected_program, intent["workflows"], rows, self.dialogue)
-            if not self.expected_objects.items() <= objects.items():
-                raise ValueError("A repair cannot discard or replace a source-bound object.")
-            self.expected_objects = objects
+            ordered = self.precedence.project(intent) if self.precedence else None
+            if draft:
+                check_instruction_order(draft, intent, ordered or commands, ask)
+            bindings = check_program(ordered or self.expected_program, intent["workflows"], rows, self.dialogue)
+            if self.failure_call and draft:
+                # A known outline locates the handler but may have failed before
+                # binding its inputs. Keep its independently confirmed phrase.
+                check_source_object(draft, self.failure_call, handlers, ask)
+            self.input_review.check(bindings, dialogue=self.dialogue, ask=ask)
 
 
 class ControlSelection:
@@ -539,36 +590,13 @@ class SourceReview:
         return [f"{value['verdict']}: {self.clauses[key]}" for key, value in packet.items() if value["verdict"] != "satisfied"]
 
 
-class IncompleteCompletion(ValueError):
-    """No prefix of an incomplete model answer can be used as a proposal."""
-
-
-def catalog_completion(llm, payload, output_tokens):
-    from llama_cpp import LlamaGrammar
+def catalog_completion(llm, payload, output_tokens, *, observe=None):
     from local_gguf import complete_full_proposal
 
+    inference = CatalogInference(llm, output_tokens, observe=observe)
+    structured = inference.structured
     dialogue = StagedDialogue(payload)
     draft = catalog_draft(dialogue)
-    usage = {"prompt_tokens": 0, "completion_tokens": 0}
-    request_id = "catalog-author"
-    def ask(messages, limit, *, phase="workflow drafting", **options):
-        nonlocal request_id
-        remaining = min(limit, output_tokens - usage["completion_tokens"])
-        if remaining < 24:
-            raise ValueError(f"Insufficient remaining output budget for {phase}.")
-        answer = llm.create_chat_completion(messages=messages, temperature=0, seed=42, max_tokens=remaining, **options)
-        request_id = answer["id"]
-        for key in usage:
-            usage[key] += answer["usage"][key]
-        choice = answer["choices"][0]
-        if choice["finish_reason"] != "stop":
-            raise IncompleteCompletion(f"The model reached its response limit during {phase}.")
-        return choice["message"]["content"]
-
-    def structured(messages, schema, limit, phase):
-        grammar = LlamaGrammar.from_json_schema(json.dumps(schema), verbose=False)
-        return json.loads(ask(messages, limit, phase=phase, grammar=grammar))
-
     description = ""
     decoding = {}
     try:
@@ -582,17 +610,17 @@ def catalog_completion(llm, payload, output_tokens):
             response["report"]["explanation"] = [
                 "The source declared the input conditions and operations. The model selected installed bindings. "
                 "The compiler must check the complete proposal. Confidence is unmeasured."]
-            return response, usage, request_id
+            return inference.finish(response)
         selection = RequestedOperations(dialogue)
         review = SourceReview(dialogue)
-        select_grammar = LlamaGrammar.from_json_schema(json.dumps(selection.schema()), verbose=False)
-        reply = ask(selection.messages(), 32 + 14 * len(selection.catalog), phase="operation selection", grammar=select_grammar)
-        selected = selection.read(json.loads(reply))
+        reply = structured(selection.messages(), selection.schema(), 32 + 14 * len(selection.catalog),
+                           "operation selection")
+        selected = selection.read(reply)
         gate_schema, gate_messages = selection.gate_evidence(review.clauses)
         confirmed_gates = {}
         if gate_schema:
-            grammar = LlamaGrammar.from_json_schema(json.dumps(gate_schema), verbose=False)
-            gates = json.loads(ask(gate_messages, 32 + 12 * len(gate_schema["properties"]), phase="approval evidence", grammar=grammar))
+            gates = structured(gate_messages, gate_schema, 32 + 12 * len(gate_schema["properties"]),
+                               "approval evidence")
             if (not isinstance(gates, dict) or gates.keys() != gate_schema["properties"].keys()
                     or any(clause != "none" and clause not in review.clauses for clause in gates.values())):
                 raise ValueError("Invalid source approval evidence.")
@@ -601,8 +629,7 @@ def catalog_completion(llm, payload, output_tokens):
                     selected.discard(name)
                 elif name not in selected:
                     schema, prompts = selection.human_decision(review.clauses[clause])
-                    check = LlamaGrammar.from_json_schema(json.dumps(schema), verbose=False)
-                    answer = json.loads(ask(prompts, 32, phase="approval responsibility review", grammar=check))
+                    answer = structured(prompts, schema, 32, "approval responsibility review")
                     if (not isinstance(answer, dict) or answer.keys() != {"responsibility"}
                             or answer["responsibility"] not in schema["properties"]["responsibility"]["enum"]):
                         raise ValueError("Invalid source decision about the approval prerequisite.")
@@ -614,17 +641,15 @@ def catalog_completion(llm, payload, output_tokens):
                                   if dialogue.choices[name].selector["capability"] in selected}
         if blocking := blocking_source_decision(dialogue, selected, review.clauses):
             questions, schema, prompts = blocking
-            grammar = LlamaGrammar.from_json_schema(json.dumps(schema), verbose=False)
-            decision = json.loads(ask(prompts, 32, phase="compiler diagnostic review", grammar=grammar))
+            decision = structured(prompts, schema, 32, "compiler diagnostic review")
             if not isinstance(decision, dict) or decision.keys() != {"decision"} or decision["decision"] not in schema["properties"]["decision"]["enum"]:
                 raise ValueError("Invalid source decision for the blocking compiler diagnostic.")
             if decision["decision"] in questions:
-                return dialogue.clarification([questions[decision["decision"]]]), usage, request_id
+                return inference.finish(dialogue.clarification([questions[decision["decision"]]]))
         if selection.routes:
             coverage = selection.route_coverage
-            grammar = LlamaGrammar.from_json_schema(json.dumps(coverage.schema()), verbose=False)
-            packet = json.loads(ask(coverage.messages(dialogue), 24 + 16 * len(selection.routes),
-                                    phase="service route selection", grammar=grammar))
+            packet = structured(coverage.messages(dialogue), coverage.schema(), 24 + 16 * len(selection.routes),
+                                "service route selection")
             coverage.read(packet)
             coverage.bind_shared_values(dialogue, review.clauses, structured)
             for key in coverage.selected:
@@ -636,8 +661,7 @@ def catalog_completion(llm, payload, output_tokens):
         def read_scope():
             nonlocal failure_clause
             schema, prompts = ControlSelection.evidence(dialogue, review.clauses)
-            grammar = LlamaGrammar.from_json_schema(json.dumps(schema), verbose=False)
-            packet = json.loads(ask(prompts, 180, phase="control selection", grammar=grammar))
+            packet = structured(prompts, schema, 180, "control selection")
             resolved = ControlSelection.resolve_controls(packet, review.clauses, dialogue, selection, structured,
                                                          confirmed_gates.values())
             failure_clause = None
@@ -645,23 +669,29 @@ def catalog_completion(llm, payload, output_tokens):
                 failure_clause = review.clauses[packet['failure-only work']]
             return resolved
 
-        review_grammar = LlamaGrammar.from_json_schema(json.dumps(review.schema()), verbose=False)
+        review_limit = 32 + 70 * len(review.clauses)
+
         def checked(proposal, operations):
             ControlSelection.check(proposal["normalizedIntent"], scope)
             review_source_operands(dialogue, proposal["normalizedIntent"], review.clauses, structured)
             review_literal_assignments(dialogue, proposal["normalizedIntent"])
             review_expected_states(draft, review.clauses, proposal, structured)
-            check_instruction_order(draft, proposal["normalizedIntent"], commands, structured)
             # Operand and policy reviews can modify the plan. Validate the final materialized values.
-            selection.check(proposal["normalizedIntent"], operations)
-            verdict = ask(review.messages(proposal["normalizedIntent"]), 32 + 70 * len(review.clauses), phase="source review", grammar=review_grammar)
-            issues = review.corrections(json.loads(verdict))
+            selection.check(proposal["normalizedIntent"], operations, draft=draft, commands=commands, ask=structured)
+            try:
+                packet = structured(review.messages(proposal["normalizedIntent"]), review.schema(),
+                                    review_limit, "source review")
+                issues = review.corrections(packet)
+            except (ValueError, InferenceLimit):
+                selection.input_review.discard_unreviewed()
+                raise
             if issues:
+                selection.input_review.dispute(packet)
                 raise ValueError("Correct these source discrepancies: " + "\n".join(issues))
             response = complete_full_proposal(proposal, dialogue.inputs["request"])
             response["report"]["explanation"] = ["The model authored the workflow from the request and reviewed "
                 "its source meaning. The provider validated its operands and result scope. Confidence is unmeasured."]
-            return response, usage, request_id
+            return inference.finish(response)
 
         if not selection.bindings and not draft.source_calls and not draft.source_retries:
             selected = atomic_inventory(draft, selected, review.clauses, confirmed_gates, structured)
@@ -680,9 +710,10 @@ def catalog_completion(llm, payload, output_tokens):
                     and (not retry or draft.source_retries)
                     and (ControlSelection.iteration not in controls or repeated or retry)):
                 if not protected and not retry and not selection.bindings:
-                    commands = instruction_order(draft, selected, review.clauses, confirmed_gates, structured)
+                    commands = instruction_order(draft, selected, review.clauses, confirmed_gates, structured,
+                                                 selection=selection)
                 if commands:
-                    compact = compile_operations(draft, commands, manual=manual, ask=structured)
+                    compact = compile_operations(draft, commands, manual=manual, ask=structured, selection=selection)
                 elif commands is None:
                     compact, operations = source_sequence(
                         draft, selection, selected, review.clauses, manual, structured, protected=protected,
@@ -693,30 +724,42 @@ def catalog_completion(llm, payload, output_tokens):
                 # Preserve them for the independent whole-request review.
                 return checked(compact, operations)
         except UnresolvedRecordIdentity as error:
-            return dialogue.clarification([error.question]), usage, request_id
+            return inference.finish(dialogue.clarification([error.question]))
+        except UnresolvedCondition:
+            raise
         except ValueError as error:
             compact_error = str(error)
         if selection.confirmed_operations:
             selected = selection.confirmed_operations
+        elif selection.failure_call:
+            # The independent phrase review may recover an omitted action even
+            # when the full outline failed. Approval still needs gate evidence.
+            action = selection.failure_call.label
+            if dialogue.capabilities[action].get("loweringStrategy") != "approval-gate":
+                selected = selected | {action}
         if "for each record" in selection.route_coverage.selected.values():
             try:
                 if coverage.expected_rows is None and prepare_records(draft, coverage, structured) is None:
-                    return dialogue.clarification(["Which exact records and field values should be processed?"]), usage, request_id
+                    return inference.finish(dialogue.clarification(["Which exact records and field values should be processed?"]))
             except UnresolvedRecordIdentity as error:
-                return dialogue.clarification([error.question]), usage, request_id
+                return inference.finish(dialogue.clarification([error.question]))
         draft.choices = {name: choice for name, choice in draft.choices.items()
                          if name in selection.labels and choice.selector["capability"] in selected}
         initial = draft
+        repair_layout = selection.expected_program or selection.pending_program
         if scope is not None:
             initial = ControlSelection.project(draft, {}, scope)
-            decoding = {"grammar": LlamaGrammar.from_string(initial.grammar(), verbose=False)}
+            decoding = {"grammar": compile_grammar(initial.grammar(program=repair_layout))}
         messages = dialogue.conversation(instructions(initial))
         if compact_error:
             messages[-1]["content"] += "\nA source-checked outline was rejected: " + compact_error
-        for attempt in range(3):
+        draft_limit = min(1200, 256 + len(review.clauses) * 70 + len(selected) * 60)
+        attempts = 3
+        for attempt in range(attempts):
+            final = attempt == attempts - 1
             try:
-                draft_limit = min(1200, 256 + len(review.clauses) * 70 + len(selected) * 60)
-                program = ask(messages, draft_limit, repeat_penalty=1.08, **decoding)
+                program = inference.draft(messages, draft_limit, final=final, review_limit=review_limit,
+                                          repeat_penalty=1.08, **decoding)
                 draft.terms.clear()
                 optional, layout = {}, {}
                 try:
@@ -735,15 +778,20 @@ def catalog_completion(llm, payload, output_tokens):
                     proposal = draft.read(program, optional_literals=optional, capture_layout=layout)
                 if not proposal.get("normalizedIntent"):
                     if not selected:
-                        return proposal, usage, request_id
+                        return inference.finish(proposal)
                     schema, audit = terminal_review(draft, proposal)
-                    audit_grammar = LlamaGrammar.from_json_schema(json.dumps(schema), verbose=False)
-                    decision = json.loads(ask(audit, 36, phase="clarification review", grammar=audit_grammar))
+                    decision = structured(audit, schema, 36, "clarification review")
                     if decision == {"decision": "plan with supplied data"}:
                         raise ValueError("The request supplies the essential information. Omit unnecessary optional fields.")
-                    if decision not in ({"decision": "essential information missing"}, {"decision": "unsupported operation"}):
+                    if decision == {"decision": "essential information missing"}:
+                        if proposal.get("kind") != "clarify":
+                            raise ValueError("Ask a question about the missing essential information.")
+                    elif decision == {"decision": "unsupported operation"}:
+                        if proposal.get("kind") != "cannot-plan":
+                            raise ValueError("Describe the unsupported operation as a limitation.")
+                    else:
                         raise ValueError("Invalid source decision about the missing information.")
-                    return proposal, usage, request_id
+                    return inference.finish(proposal)
                 selection.check(proposal["normalizedIntent"], selected, final=False)
                 scoped = None
                 if len(review.clauses) > 1 and needs_source_binding(layout["plan"], layout["fields"], optional):
@@ -752,33 +800,42 @@ def catalog_completion(llm, payload, output_tokens):
                     proposal = scoped
                 elif optional:
                     fields = LiteralReview(optional, dialogue.arguments)
-                    grammar = LlamaGrammar.from_json_schema(json.dumps(fields.schema()), verbose=False)
-                    replies = ask(fields.messages(dialogue, proposal["normalizedIntent"]), 32 + 22 * len(optional), phase="optional input review", grammar=grammar)
-                    bindings = fields.decide(json.loads(replies))
+                    replies = structured(fields.messages(dialogue, proposal["normalizedIntent"]), fields.schema(),
+                                         32 + 22 * len(optional), "optional input review")
+                    bindings = fields.decide(replies)
                     if bindings:
                         proposal = draft.read(program, reviewed_literals=bindings)
                 review_result_descriptions(layout, proposal, review.clauses, structured)
                 # A source-bound or row-expanded program already has an exact
                 # occurrence inventory. Only a free sketch needs reconciliation.
-                if selection.expected_program is None and not selection.route_coverage.selected:
+                aligned = None
+                if (selection.expected_program is None and selection.pending_program is None and not selection.precedence
+                        and not selection.route_coverage.selected):
                     original = proposal
                     proposal = reconcile_occurrences(original, dialogue, structured)
                     if proposal is not original and any(c.scope for c in occurrences(proposal["normalizedIntent"])):
-                        proposal = rebind_reconciled(draft, proposal, review.clauses, structured)
-                review_control_policy(proposal, draft, review.clauses, structured)
+                        proposal, aligned = rebind_reconciled(draft, proposal, review.clauses, structured)
+                coverage = selection.route_coverage
+                pinned_rows = (coverage.expected_rows if repeated and selection.expected_program is not None
+                               and coverage.expected_layout is not None else None)
+                outcomes = review_control_policy(proposal, draft, review.clauses, structured,
+                                                 record_count=len(pinned_rows) if pinned_rows else 1)
+                selection.complete_pending(proposal["normalizedIntent"], selected, outcomes)
+                if aligned:
+                    # Only the reviewed retry bounds and disposition are source decisions.
+                    selection.pin_program(aligned_program(proposal["normalizedIntent"], aligned), selected)
                 return checked(proposal, selected)
             except UnresolvedRecordIdentity as error:
-                return dialogue.clarification([error.question]), usage, request_id
+                return inference.finish(dialogue.clarification([error.question]))
+            except UnresolvedCondition:
+                raise
             except ValueError as error:
-                if attempt == 2:
+                if final or (not selected and isinstance(error, IncompleteCompletion)):
                     raise
                 if not selected:
                     raise ValueError("No supported operation was identified in the request.") from error
                 if not description:
-                    try:
-                        description = ask(interpretation_messages(draft), 360, phase="operation interpretation")
-                    except IncompleteCompletion:
-                        description = "Use the original request and the installed signatures."
+                    description = inference.interpretation(interpretation_messages(draft), needs_scope=scope is None)
                     if scope is None:
                         scope = read_scope()
                     roles = interpreted_roles(draft, description)
@@ -786,12 +843,13 @@ def catalog_completion(llm, payload, output_tokens):
                     # Widen field and operation suggestions after an unsuccessful repair.
                     roles = {}
                 projected = ControlSelection.project(draft, roles, scope)
-                decoding = {"grammar": LlamaGrammar.from_string(projected.grammar(source_literals=True), verbose=False)}
+                layout = projected.grammar(source_literals=True, program=selection.expected_program or repair_layout)
+                decoding = {"grammar": compile_grammar(layout)}
                 messages = dialogue.conversation(instructions(projected) +
                     "\nAssign result1, result2, etc. to returned data. Use item1, item2, etc. in source-record loops. "
                     "The source control selection is: " + json.dumps(scope))
                 messages[-1] = {**messages[-1], "content": messages[-1]["content"] +
                     "\nIndependent interpretation (check it against the original request):\n" + description +
                     "\nReturn the complete corrected workflow. The previous draft was rejected: " + str(error)}
-    except (ValueError, KeyError) as error:
-        return {"kind": "cannot-plan", "reason": str(error)}, usage, request_id
+    except (ValueError, KeyError, InferenceLimit) as error:
+        return inference.finish({"kind": "cannot-plan", "reason": str(error)})

@@ -20,6 +20,16 @@ from observation_host import channel, deployment
 from verify_resource_lineage import verify as verify_lineage
 
 
+def install_observer(root, package):
+    """Stage only the modules used by the standalone observer."""
+    package.mkdir()
+    shutil.copyfile(root / "tools/observe.py", package / "observe.py")
+    shutil.copytree(root / "tools/observation_host", package / "observation_host", ignore=shutil.ignore_patterns("__pycache__"))
+    (package / "authoring_host").mkdir()
+    for name in ("__init__.py", "contracts.py", "transport.py"):
+        shutil.copyfile(root / "tools/authoring_host" / name, package / "authoring_host" / name)
+
+
 class Services:
     """Test-only lifecycle harness; no production process executes the observed work."""
     def __init__(self, root, folder, journal, genesis, direct):
@@ -28,12 +38,7 @@ class Services:
         self.retention = tempfile.TemporaryDirectory(prefix="fw-")
         self.run = Path(self.runtime.name)
         self.package = self.run / "installed"
-        self.package.mkdir()
-        shutil.copyfile(root / "tools/observe.py", self.package / "observe.py")
-        shutil.copytree(root / "tools/observation_host", self.package / "observation_host", ignore=shutil.ignore_patterns("__pycache__"))
-        (self.package / "authoring_host").mkdir()
-        for name in ("__init__.py", "contracts.py", "transport.py"):
-            shutil.copyfile(root / "tools/authoring_host" / name, self.package / "authoring_host" / name)
+        install_observer(root, self.package)
         self.store = Path(self.retention.name) / "receipts"
         self.witness_socket, self.socket = self.run / "w.sock", self.run / "c.sock"
         self.genesis_path, self.marker = self.run / "genesis.json", self.run / "committed"

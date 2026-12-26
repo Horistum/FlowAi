@@ -7,12 +7,15 @@
 OperationFields owns ID allocation, predecessor and data edges, signatures, control
 limits and visibility. Source decoders supply facts, never generate executable text.
 """
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
+from types import MappingProxyType
 
 from anchored_arguments import bind_anchored_arguments
+from record_integrity import occurrences
 from staged_profile import OperationFields
 from source_actions import requested_actions
-from source_identity import occurrence_objects
+from source_identity import literal_identity, source_bindings
 
 
 @dataclass(frozen=True)
@@ -21,12 +24,51 @@ class Call:
     evidence: str = ""
     arguments: dict | None = None
     system: dict | None = None
+    clause_id: str | None = None
+
+
+Selector = tuple[str, str | None]
+
+
+@dataclass(frozen=True)
+class SourceOrder:
+    """One occurrence per catalog selector, with only the proven order relations."""
+    sources: Mapping[Selector, Call]
+    pairs: frozenset[tuple[Selector, Selector]]
+
+    @classmethod
+    def from_calls(cls, dialogue, calls, edges):
+        keys = []
+        sources = {}
+        for call in calls:
+            selector = dialogue.choices[call.label].selector
+            key = selector["capability"], selector.get("uses")
+            if key in sources:
+                raise ValueError("An ordered source operation requires one unambiguous occurrence.")
+            sources[key] = call
+            keys.append(key)
+        pairs = frozenset((keys[edge.earlier], keys[edge.later]) for edge in edges)
+        return cls(MappingProxyType(sources), pairs)
+
+    def project(self, intent):
+        """Carry the source clauses into any legal order without relying on candidate operands."""
+        workflows = intent["workflows"]
+        nodes = workflows[0]["body"] if len(workflows) == 1 else ()
+        return self.project_group(nodes)
+
+    def project_group(self, nodes):
+        order = [(node.get("capability"), node.get("uses")) for node in nodes]
+        positions = {key: i for i, key in enumerate(order)}
+        if (len(positions) != len(nodes) or positions.keys() != self.sources.keys()
+                or any(positions[a] >= positions[b] for a, b in self.pairs)):
+            raise ValueError("Preserve the explicit source dependencies between the requested operations.")
+        return tuple(self.sources[key] for key in order)
 
 
 @dataclass(frozen=True)
 class Region:
-    body: tuple
-    failure: tuple = ()
+    body: tuple | SourceOrder
+    failure: tuple | SourceOrder = ()
     disposition: str | None = None
     retry: tuple | None = None
 
@@ -67,6 +109,8 @@ def _outline(dialogue, operations, manual, inputs):
     bound = []
 
     def group(items, row=None):
+        if isinstance(items, SourceOrder):
+            raise ValueError("A partial source order needs a concrete operation sequence.")
         body = []
         for item in items:
             if isinstance(item, ForEach):
@@ -163,8 +207,15 @@ def declared_program(layout, calls):
     return program
 
 
-def compile_operations(draft, operations, *, manual=False, ask=None):
-    plan, fields, systems = operation_plan(draft, operations, manual=manual)
+def compile_operations(draft, operations, *, manual=False, ask=None, selection=None, rows=None, check_outline=None):
+    """Lower every source reader through the same inventory before any argument repair."""
+    program = tuple(operations)
+    materialized = (ForEach(tuple(rows), program),) if rows is not None else program
+    plan, fields, systems = operation_plan(draft, materialized, manual=manual)
+    if check_outline is not None:
+        check_outline(plan)
+    if selection is not None:
+        selection.pin_program(program, {slot.choice.selector["capability"] for slot in plan.slots.values()})
     if fields is None:
         return bind_anchored_arguments(draft, plan, ask)
     return plan.reply(fields, system_config=systems)
@@ -193,13 +244,15 @@ def check_program(program, workflows, rows, dialogue, *, systems=()):
     row order for portable steps too, without relying on generated operation IDs.
     """
     if not program:
-        return {}
+        return source_bindings(dialogue, ())
     if rows is None:
         rows = (None,)  # A non-iterated source outline is executed once.
     allocated = iter(systems)
     aligned = []
 
     def check_group(expected, actual, row):
+        if isinstance(expected, SourceOrder):
+            expected = expected.project_group(actual)
         if len(expected) != len(actual):
             raise ValueError("Changed the number of source operations.")
         for item, node in zip(expected, actual, strict=True):
@@ -237,7 +290,7 @@ def check_program(program, workflows, rows, dialogue, *, systems=()):
                     if not system or system.get("type") != choice.selector["systemType"]:
                         raise ValueError("Missing or incompatible system for a source operation.")
                     expected_inputs["system"] = system["name"]
-                if node["params"] != expected_inputs:
+                if literal_identity(node["params"]) != literal_identity(expected_inputs):
                     raise ValueError("The operation must use its own record's input values.")
 
     if len(workflows) != 1 or len(workflows[0]["body"]) != len(rows) * len(program):
@@ -248,4 +301,5 @@ def check_program(program, workflows, rows, dialogue, *, systems=()):
         check_group(program, body[offset:offset + len(program)], row)
     if next(allocated, None) is not None:
         raise ValueError("Unclaimed system in a source program.")
-    return occurrence_objects(dialogue, aligned)
+    paths = {call.node["id"]: call.path[:-1] for call in occurrences({"workflows": workflows})} if aligned else {}
+    return source_bindings(dialogue, aligned, paths=paths)

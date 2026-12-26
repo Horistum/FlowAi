@@ -16,7 +16,7 @@ from .contracts import (HostError, INSTRUCTIONS, PROMPT_VERSION, SELECTED_OPERAT
                         integer, keys, loads, nonblank, preserve_requirements, priced_usage, public_contracts, read,
                         require, requirements, reservation, save, validate_config, validate_goal_context, verify_inventory)
 from .transport import capability_catalog, compiler_environment, compiler_fingerprint, credentials, invoke, module_bindings, source_goal_coverage, target_ids
-from . import dialogue, infrastructure, investigation, placement, release_reference, scope_regions
+from . import dialogue, infrastructure, investigation, observations, placement, release_reference, scope_regions
 
 
 def _now():
@@ -838,7 +838,12 @@ def _advance(root, state, config, environment, kind):
         checkpoint(root, state)
         phase = "provider"
         try:
-            result = invoke(config["provider"]["argv"], data, budget["timeoutSeconds"], environment)
+            monitoring = {}
+            if (config["provider"]["id"] == "local-gguf" and not environment
+                    and os.environ.get("FLOW_AUTHORING_COUNT_TURNS") == "1"
+                    and config["provider"]["evidenceKind"] == "live" and not investigation_config):
+                monitoring["observe"] = True
+            result = invoke(config["provider"]["argv"], data, budget["timeoutSeconds"], environment, **monitoring)
             raw = result["stdout"]
             if contains_credential(raw, environment):
                 raw = canonical({"redacted": True, "reason": "configured-credential-in-provider-output"})
@@ -855,6 +860,10 @@ def _advance(root, state, config, environment, kind):
                 return _finish(root, state, "provider-error")
             value = _provider_result(raw, config)
             attempt.update(provider=value["provider"], usage=value["usage"], status="received")
+            if monitoring and "observation" in result:
+                frame = canonical(observations.validated(result["observation"], attempt, budget))
+                save(root, attempt["directory"] + "/turn-observations.json", frame, state["files"])
+                attempt["turnObservationSha256"] = digest(frame)
             usage = value["usage"]
             if "input_tokens" in usage and "output_tokens" in usage:
                 attempt["estimatedCostMicrousd"] = priced_usage(config, usage["input_tokens"], usage["output_tokens"])

@@ -1,0 +1,48 @@
+version: AI-A3-S4.12
+name: Stabilize operation interpretation and compare provider revisions
+status: candidate
+stream: architecture-recovery
+roadmapReference: .flow-agent/roadmap-architecture-recovery.yaml#AI-A3
+baseline: 0a049a6ed3e8827e1c6c89e35276bcdf0e1ba0de
+predecessorPullRequest: 299
+predecessorWorkPackage: .flow-agent/work-packages/path-sensitive-operation-review.yaml
+objective: Preserve source constraints even when an instruction leaves some operation pairs unordered. Measure provider changes on matched independent inputs before adding joins.
+architecturePurpose: Keep source interpretation in the external provider and independent acceptance in the existing evaluator and compiler.
+finding: A third unrelated instruction masks a reversed explicit dependency and can hide a cycle. Independent live samples from different revisions do not establish improvement.
+design: .flow-agent/reports/authoring-replay-and-decisions.md
+invariants:
+  - Required cohorts survive edits to PR descriptions. Keep unavailable coverage separate from valid misses.
+  - Restrict phase evidence to bounded counters. Never score or infer request semantics from instrumentation.
+  - Use the same typed candidate inventory and retry ownership constraints during construction and repair.
+  - Keep every unambiguous precedence relation and reject cycles without choosing an unsupported order.
+  - Preserve operation identity, local operands and existing compiler authority.
+  - Compare all planned trials under one request set, model, budget and compiler. Separate regressions, gains and unresolved outcomes.
+  - Keep private criteria outside provider requests and publish only aggregate independent results.
+  - Preserve all independently grounded inputs while allowing a disputed assignment to be corrected within its source occurrence.
+  - Check temporal edges within control regions without ordering mutually exclusive paths.
+  - Reject contradictory terminal reviews and invalid local inference accounting before scoring either provider.
+  - Verify complete and partial assignments against the same typed field and visible output signature.
+  - Account for truncated decisions without passing partial text to repairs or changing host limits.
+  - Reconstruct both successful and failed assessments from retained evidence before scoring.
+  - Apply source order before deciding whether a retry placement is ambiguous. Preserve the owner and bounds of every active policy.
+  - Allow a longer final draft only after a drafting cutoff and only from surplus beyond the normal source review allowance.
+  - Prove declaration multiplicity independently of model-generated duplicates. Keep concrete conflicts unresolved.
+  - Scope exhaustion handlers to the retry they protect. A failure before or after it must not trigger those handlers.
+  - Preserve the full operation inventory and check retained handler scope during repair, including repeated labels.
+  - Verify handler activation separately from a condition on continuing after the handler succeeds.
+verification:
+  - Reproduce lost commands and widened failure boundaries with an independent catalog, mixed scopes and malformed evidence.
+  - Include the complete batch from run 51871169397 and every previous cohort. Leave both gates mandatory.
+  - Validate pinned replay, missing evidence, mixed quality outcomes and malformed diagnostic receipts.
+  - Measure one fresh batch, all four repeatable batches, the six historical references and the public shards.
+  - Generate retry placements with explicit and missing order, wrong owners, extra regions and displaced policies.
+  - Exercise long operands across the draft cap, short context cutoffs and exhausted review budgets.
+  - Enumerate all omission masks on generated signatures in four languages, including controls and conflicting candidates.
+  - Interrupt each structured decision independently and test immutable repair history, scoring and simulation evidence.
+  - Reproduce disputed literals, non-object fields, protected order and inconsistent ledgers using new synthetic inputs.
+  - Generate new operation names, permutations, extra independent steps and contradictions.
+  - Exercise actual provider construction with controlled replies and mutate paired evidence.
+  - Verify the installed authoring host, offline suites and hosted checks.
+limits:
+  - No new adapter, grammar, join support or milestone closure.
+  - A fresh comparison cannot clear historical failures or establish general live acceptance.

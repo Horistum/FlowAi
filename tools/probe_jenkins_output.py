@@ -13,7 +13,8 @@ import tempfile
 import time
 import uuid
 
-from authoring_host.contracts import HostError, canonical, digest, require
+from authoring_host.contracts import HostError, canonical, digest, loads, require
+from probe_outcome import expect_outcome
 
 ROOT = Path(__file__).resolve().parents[1]
 WORLDS = [dict(id='first-revision', fault=None), dict(id='second-revision', fault=None),
@@ -57,28 +58,41 @@ def assess(artifact, observed):
     require(observed.get('artifactSha256') == digest(artifact), 'Jenkins did not execute the exported bytes')
     rows = observed.get('worlds')
     require(isinstance(rows, list) and all(isinstance(r, dict) for r in rows) and [r.get('id') for r in rows] == [w['id'] for w in WORLDS], 'Incomplete Jenkins worlds')
+    # Validate all worlds and the independent renderer before assigning any
+    # semantic failure. A later corrupt row must invalidate the entire probe.
+    for world, row in zip(WORLDS, rows):
+        results = ('SUCCESS', 'FAILURE', 'UNSTABLE')
+        require(all(isinstance(row.get(key), list) for key in ('inputs', 'testResults', 'notifications')) and
+                row.get('result') in results and all(isinstance(value, str) for value in row['inputs']) and
+                all(value in results for value in row['testResults']) and
+                all(isinstance(item, dict) and isinstance(item.get('job'), str) and item.get('result') in results
+                    for item in row['notifications']), f"{world['id']}: invalid runtime observation")
+        if world['fault'] in ('checkout', 'render'):
+            require('expectedManifest' in row and row['expectedManifest'] is None, 'Unexpected reference manifest')
+            continue
+        require(isinstance(row.get('expectedManifest'), str), 'Missing reference manifest')
+        try:
+            docs = list(yaml.safe_load_all(row['expectedManifest']))
+        except yaml.YAMLError as error:
+            raise HostError('Invalid reference YAML') from error
+        doc = docs[0] if len(docs) == 1 and isinstance(docs[0], dict) else {}
+        require(doc.get('kind') == 'ConfigMap' and isinstance(doc.get('metadata'), dict) and
+                doc['metadata'].get('name') == 'gateway-' + world['id'] and isinstance(doc.get('data'), dict) and
+                doc['data'].get('environment') == 'pilot', f"{world['id']}: wrong chart or source revision")
+
     for world, row in zip(WORLDS, rows):
         fault = world['fault']
-        require(all(isinstance(row.get(key), list) for key in ('inputs', 'testResults', 'notifications')) and
-                isinstance(row.get('result'), str), f"{world['id']}: invalid runtime observation")
-        require(row['result'] == ('FAILURE' if fault else 'SUCCESS'), f"{world['id']}: incorrect final result")
+        expect_outcome(row['result'] == ('FAILURE' if fault else 'SUCCESS'), f"{world['id']}: incorrect final result")
         expected_calls = 0 if fault in ('checkout', 'render') else 1
-        require(len(row['inputs']) == expected_calls and len(row['testResults']) == expected_calls,
-                f"{world['id']}: incorrect regression invocation count")
+        expect_outcome(len(row['inputs']) == expected_calls and len(row['testResults']) == expected_calls,
+                       f"{world['id']}: incorrect regression invocation count")
         if expected_calls:
-            require(row['inputs'] == [row.get('expectedManifest')], f"{world['id']}: regression did not receive exact rendered bytes")
-            require(isinstance(row['inputs'][0], str), 'Invalid regression input')
-            try:
-                docs = list(yaml.safe_load_all(row['inputs'][0]))
-            except yaml.YAMLError as error:
-                raise HostError('Regression received invalid YAML') from error
-            doc = docs[0] if len(docs) == 1 and isinstance(docs[0], dict) else {}
-            require(doc.get('kind') == 'ConfigMap' and isinstance(doc.get('metadata'), dict) and
-                    doc['metadata'].get('name') == 'gateway-' + world['id'] and isinstance(doc.get('data'), dict) and
-                    doc['data'].get('environment') == 'pilot', f"{world['id']}: wrong chart or source revision")
-            require(row['testResults'] == [('FAILURE' if fault == 'test' else 'SUCCESS')], 'Incorrect regression result')
-        require(row['notifications'] == ([dict(job='helm-maintainers', result='SUCCESS')] if fault else []),
-                f"{world['id']}: incorrect failure notification")
+            expect_outcome(row['inputs'] == [row['expectedManifest']],
+                           f"{world['id']}: regression did not receive exact rendered bytes")
+            expect_outcome(row['testResults'] == [('FAILURE' if fault == 'test' else 'SUCCESS')],
+                           'Incorrect regression result')
+        expect_outcome(row['notifications'] == ([dict(job='helm-maintainers', result='SUCCESS')] if fault else []),
+                       f"{world['id']}: incorrect failure notification")
     return observed
 
 
@@ -110,7 +124,7 @@ def probe(artifact, evidence):
                 require(time.monotonic() < deadline, 'Jenkins runtime timed out')
                 require(command('docker', 'inspect', '-f', '{{.State.Running}}', name).strip() == b'true', 'Jenkins controller stopped')
                 time.sleep(2)
-            observed = json.loads((evidence / 'runtime.json').read_bytes())
+            observed = loads((evidence / 'runtime.json').read_bytes())
             return assess(artifact, observed)
         finally:
             active_error = sys.exception()

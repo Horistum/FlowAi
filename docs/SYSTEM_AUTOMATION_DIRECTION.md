@@ -26,7 +26,10 @@ An Azure environment is not an orchestration target. A successful pipeline is no
 evidence that all requested environmental postconditions hold. The compiler remains
 target-neutral; external systems own execution and collection of runtime observations.
 
-## What the current code actually supports
+## Baseline at PR #258
+
+The following table describes the November baseline. For the current structured
+Intent and request fidelity contracts, see [Architecture](ARCHITECTURE.md#meaning-construction-and-authorization).
 
 The vocabulary already includes PROVISION, DEPROVISION, DATABASE_MIGRATE, BACKUP,
 RESTORE, SECRET_ROTATE and CLUSTER_MAINTENANCE. Adding more names or scenario packs
@@ -104,7 +107,7 @@ The first S2 acceptance request is concrete: inspect a development environment, 
 an existing shared network or create an owned network when absent, provision identity
 and compute, wait for readiness with a bounded retry policy, configure agents only on
 success, and on partial failure retire only resources created by this change while
-retaining shared infrastructure and recovery data. The present flat Intent cannot
+retaining shared infrastructure and recovery data. The original flat Intent cannot
 preserve those branch and recovery obligations. A linearized happy path must remain
 blocked. S2 must identify branch-local values, ownership, retry preconditions and
 observable completion separately, then validate the same contracts with an isolated

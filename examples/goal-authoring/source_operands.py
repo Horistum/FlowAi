@@ -8,8 +8,7 @@ import re
 
 from operations_profile import GroundedArguments, clause_literal_schema, record
 from source_control_review import QUALIFIER, walk
-from source_sequence import temporal_order
-from operation_graph import Call
+from source_sequence import check_scoped_order
 
 
 def instruction_for(params, clauses):
@@ -21,19 +20,15 @@ def instruction_for(params, clauses):
 
 
 def check_temporal_edges(body, evidence):
-    """Recheck straight-line repairs independently of the model's occurrence labels."""
-    if len(body) < 2 or any(n["kind"] != "operation" or "uses" in n for n in body):
-        return
+    """Recheck the materialized sketch independently of the model's occurrence labels."""
     unqualified = [(source, words) for source, words in evidence if not QUALIFIER.search(source)]
-    anchored = []
-    for node in body:
-        instruction = instruction_for(node.get("params", {}), unqualified)
-        if not instruction:
-            return
-        anchored.append(Call(node["id"], instruction[0]))
-    ordered = temporal_order(anchored)
-    if ordered and [call.label for call in ordered] != [call.label for call in anchored]:
-        raise ValueError(f"Preserve the explicit source dependencies in order {[call.label for call in ordered]}.")
+
+    def anchor(node):
+        if "uses" not in node:
+            instruction = instruction_for(node.get("params", {}), unqualified)
+            return instruction[0] if instruction else None
+
+    check_scoped_order(body, [source for source, _ in unqualified], anchor)
 
 
 def review_result(dialogue, node, field, field_type, reference, producer, source, words, ask):
@@ -278,9 +273,13 @@ def review_duration(dialogue, node, source, words):
     del params["target"]
 
 
+def source_evidence(dialogue, sentences):
+    return [(s, GroundedArguments({"request": {"userText": s, "context": {}}, "userAnswers": []}))
+            for s in [*sentences.values(), *(t["answer"] for t in dialogue.inputs["userAnswers"])]]
+
+
 def review_source_operands(dialogue, intent, sentences, ask):
-    evidence = [(s, GroundedArguments({"request": {"userText": s, "context": {}}, "userAnswers": []}))
-                for s in [*sentences.values(), *(t["answer"] for t in dialogue.inputs["userAnswers"])]]
+    evidence = source_evidence(dialogue, sentences)
     for workflow in intent["workflows"]:
         check_temporal_edges(workflow["body"], evidence)
         nodes = {node["id"]: node for node in walk(workflow["body"]) if node["kind"] == "operation"}
