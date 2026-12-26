@@ -85,7 +85,8 @@ class RegionTests(TestCase):
         _, draft, clauses = fixture("Sample mark-9 up to 5 attempts 6 seconds apart. After exhaustion deliver to amber-6.")
         requested = catalog.RequestedOperations(draft.dialogue)
         replies = [projection("retry_c1", "c1", "c2"), {"handler": "deliver to amber-6"}, {"action": "DELIVER"},
-                   {"handler1": {"effect": "conditional", "clause": "c2"}}]
+                   {"handler1": {"effect": "conditional", "clause": "c2"}},
+                   {"c1": "unrelated", "c2": "unclear"}]
         with self.assertRaisesRegex(ValueError, "conditional"):
             source_sequence(draft, requested, {"SAMPLE"}, clauses, False, Mock(side_effect=replies),
                             protected=True, policies=draft.source_retries)
@@ -121,7 +122,8 @@ class RegionTests(TestCase):
         data, _, clauses = fixture("Sample zone-9 up to 5 attempts 6 seconds apart. After exhaustion deliver to amber-6.")
         scope = dict(catalog.SCOPE, **{"bounded retry": "c1", "failure-only work": "c2"})
         answers = [scope, projection("retry_c1", "c1", "c2"), {"handler": "deliver to amber-6"},
-                   {"action": "DELIVER"}, {"handler1": {"effect": "conditional", "clause": "c2"}}]
+                   {"action": "DELIVER"}, {"handler1": {"effect": "conditional", "clause": "c2"}},
+                   {"c1": "unrelated", "c2": "unclear"}]
         sketch = ('try:\n    with retry_c1():\n        SAMPLE(resource="zone-9")\n'
                   'except Failure:\n    DELIVER(destination="amber-6")')
         review = [{"retry_c1": "region2"}, {"region1": {"effect": "unspecified", "clause": "none"}},

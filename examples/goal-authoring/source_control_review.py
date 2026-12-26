@@ -7,6 +7,7 @@ import json
 import re
 
 from catalog_diagnostics import Decision, record_decision
+from handler_activation import activation_review, check_continuation, check_effect, check_quote
 from operations_profile import record
 from source_matching import MAX_SOURCES, covers_required
 from source_retry import retry_policies
@@ -112,6 +113,13 @@ def handler_outcome(clauses, owned=()):
     return next(iter(outcomes), None)
 
 
+class DisputedOutcome(ValueError):
+    """A well-formed decision conflicts with the identified handler or lacks a citation."""
+    def __init__(self, message, clause):
+        super().__init__(message)
+        self.clause = clause
+
+
 def resolve_outcomes(dialogue, clauses, focus, ask):
     """Keep independent procedures out of each other's decision, including their ordinal labels."""
     anchors = {key: {step["clause"] for arm in handler.values() for step in arm if step.get("clause")}
@@ -135,6 +143,8 @@ def resolve_outcomes(dialogue, clauses, focus, ask):
 
 
 def _outcomes(dialogue, clauses, focus, ask):
+    if retry_policies(clauses):
+        check_continuation(clauses)
     if len(focus) == 1:
         key, handler = next(iter(focus.items()))
         owned = {step.get("clause") for step in handler["onFailure"]}
@@ -169,13 +179,19 @@ def _outcomes(dialogue, clauses, focus, ask):
                 or decision["clause"] not in (*clauses, "none")):
             raise ValueError("Invalid source evidence for recovery.")
         if decision["effect"] == "conditional":
-            raise ValueError("A conditional continuation needs an explicit control region.")
+            record_decision(Decision.OUTCOME_CONDITIONAL)
+            raise DisputedOutcome("A conditional continuation needs an explicit control region.", decision["clause"])
         if decision["effect"] in ("stop", "unspecified"):
             result[key] = "propagate"
             continue
         if decision["clause"] not in clauses:
-            raise ValueError("A recovery instruction needs a source clause.")
+            record_decision(Decision.OUTCOME_UNCITED)
+            raise DisputedOutcome("A recovery instruction needs a source clause.", decision["clause"])
         evidence = clauses[decision["clause"]]
+        if not failure_marker(evidence) and CONDITIONAL_RESUME.search(evidence):
+            record_decision(Decision.OUTCOME_QUALIFIED)
+            raise DisputedOutcome("A stop or conditional instruction cannot authorize unconditional recovery.",
+                                  decision["clause"])
         confirm_recovery(dialogue, evidence, focus[key], ask)
         result[key] = "recover"
     return result
@@ -213,6 +229,16 @@ def confirm_recovery(dialogue, evidence, handler, ask):
     if (not isinstance(quote, str) or not re.search(r"\w", quote) or "…" in quote
             or not re.search(r"(?<!\w)" + re.escape(quote) + r"(?!\w)", instruction)):
         raise ValueError("Recovery requires an exact instruction outside parameter values.")
+    return quote
+
+
+def resolve_activation(dialogue, clauses, handler, cited, ask):
+    action, role = activation_review(dialogue, clauses, handler, cited, ask)
+    check_effect(action, role, explicit_outcome(action), FORBID_RESUME.search(action))
+    if role == "recover":
+        check_quote(confirm_recovery(dialogue, action, handler, ask))
+    record_decision(Decision.ACTIVATION_CONFIRMED)
+    return "recover" if role == "recover" else "propagate"
 
 
 def retry_options(dialogue, policies, nodes, retries):

@@ -150,3 +150,41 @@ measurements alone cannot identify the cause of an individual failure.
 The provider tests use independent synthetic requests. The projected outline and
 the full reader must agree with the source inventory before either can constrain
 a repair. The final compiler and source review remain authoritative.
+
+### Disposition after handler activation
+
+On bf05d00c, all six archive workers reached evaluation, including five
+authenticated restores. Two of the first three historical comparisons
+reported the same refusal for both providers. Their aggregate counters show
+no source review. Three independent synthetic faults reproduce the same turn
+counts. A handler trigger can be misread as a second condition, a continuation
+can lack a citation, or a valid failure introduction can block evidence review.
+Counters alone cannot distinguish the faults.
+
+For a single, source-anchored retry procedure, distinguish the condition that
+starts its handler from the requested state after completion. Resolve a disputed
+decision only with a fresh source-only classification covering every clause.
+Require a unique failure trigger and agreement with the protected work. Reject
+an additional condition, missing or contradictory evidence, unrelated recovery,
+or an instruction hidden inside data. Continuation always needs an exact source
+quote. An unresolved decision still blocks a compact plan. Keep diagnostic
+categories independent from acceptance and never return source text.
+
+### Verification of the recovery path
+
+Check the archive against the registered source run and byte count before
+considering even an expired artifact eligible for recovery. In a synthetic
+service fixture, changing both run IDs consistently or changing the archive
+size previously preserved eligibility. Both changes now stop the worker
+before download. The preflight runs from an empty directory with four pinned
+Python files. A separate mutation test alters each file in turn, verifies
+rejection and checks cleanup. Workflow editors remain trusted. The workflow
+cannot prevent an editor with repository secret access from changing the
+workflow itself.
+
+Version 3 of the private counter frame keeps both previous layouts readable.
+It separates a disputed first decision from the final reason for refusal.
+The test harness supplies a complete valid fallback after a real conditional
+continuation. Both the compact procedure and the free sketch must reject it
+before final source review. No change to a quality score or a model budget is
+part of this instrumentation.

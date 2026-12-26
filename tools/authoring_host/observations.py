@@ -10,8 +10,10 @@ from .transport import MAX_FRAME
 
 MAX_TURNS = 4096
 PHASE_COUNT = 13
-LEGACY_EVENT_COUNT = 10
-EVENT_COUNT = 13
+# Each revision appends slots. A short frame is valid only for its original version.
+EVENT_COUNTS = {1: 10, 2: 13, 3: 19}
+LEGACY_EVENT_COUNT = EVENT_COUNTS[1]
+EVENT_COUNT = EVENT_COUNTS[max(EVENT_COUNTS)]
 INVALID = "Invalid turn observations"
 
 
@@ -32,10 +34,10 @@ def validated(raw, attempt, budget):
         require(0 < len(raw) <= MAX_FRAME, INVALID)
         frame = loads(raw)
         keys(frame, ("formatVersion", "effect", "responseSha256", "phases", "events"))
-        integer(frame["formatVersion"], 1, 2)
+        integer(frame["formatVersion"], 1, max(EVENT_COUNTS))
         require(frame["effect"] == attempt["id"] and frame["responseSha256"] == attempt["responseSha256"], INVALID)
         phases, events = frame["phases"], frame["events"]
-        count_expected = LEGACY_EVENT_COUNT if frame["formatVersion"] == 1 else EVENT_COUNT
+        count_expected = EVENT_COUNTS[frame["formatVersion"]]
         require(isinstance(events, list) and len(events) == count_expected, INVALID)
         # v1 combined two meanings at index 6. Keep the old signal distinct
         # rather than attributing old observations to either new category.

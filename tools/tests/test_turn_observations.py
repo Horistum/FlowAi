@@ -148,18 +148,24 @@ class TurnObservationTests(TestCase):
     def test_counter_mutations_and_cross_dispatch_frames_fail_closed(self):
         attempt = dict(id="test", responseSha256="a" * 64, usage=dict(input_tokens=34, output_tokens=89))
         row = [Phase.INVENTORY, 2, 34, 89, 180, 1, 0, 1, 0]
-        frame = dict(formatVersion=2, effect="test", responseSha256="a" * 64,
+        frame = dict(formatVersion=3, effect="test", responseSha256="a" * 64,
                      phases=[row], events=[0] * len(Decision))
         data = canonical(frame)
         self.assertEqual(frame, observations.validated(data, attempt, self.budget))
         legacy = dict(frame, formatVersion=1, events=[0] * observations.LEGACY_EVENT_COUNT)
         legacy["events"][6] = 1
         self.assertEqual(legacy, observations.validated(canonical(legacy), attempt, self.budget))
-        invalid = [canonical(dict(frame, formatVersion=1)), canonical(dict(legacy, formatVersion=2)),
-                   canonical(dict(frame, formatVersion=3)),
-                   canonical(dict(frame, events=legacy["events"] + [0] * 3)),
-                   data.replace(b'"effect":', b'"effect":"test","effect":'), data + data,
-                   data + b" " * observations.MAX_FRAME]
+        v2 = dict(frame, formatVersion=2, events=[0] * 13)
+        self.assertEqual(v2, observations.validated(canonical(v2), attempt, self.budget))
+        invalid = [canonical(dict(source, formatVersion=other)) for source in (legacy, v2, frame)
+                   for other in (1, 2, 3, 4) if other != source["formatVersion"]]
+        for source in (v2, frame):
+            # Reserved codes cannot reappear, even in a correctly sized frame.
+            modified = deepcopy(source)
+            modified["events"][6] = 1
+            invalid.append(canonical(modified))
+        invalid.extend([data.replace(b'"effect":', b'"effect":"test","effect":'), data + data,
+                        data + b" " * observations.MAX_FRAME])
         for field, value in (("effect", "private"), ("responseSha256", "b" * 64), ("formatVersion", True),
                              ("extra", []), ("phases", [row, row]), ("events", [0]), ("events", {"private": 2}),
                              ("events", [False] * len(Decision)), ("events", [65537] * len(Decision))):

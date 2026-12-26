@@ -17,6 +17,7 @@ from source_sequence import (aligned_program, atomic_inventory, check_instructio
 from source_actions import failure_action_phrase
 from record_inputs import prepare_records
 from record_integrity import occurrences
+from handler_activation import UnresolvedCondition
 from source_control_review import explicit_launch, review_control_policy
 from source_http import RouteCoverage, UnresolvedRecordIdentity, source_requests
 from source_occurrences import reconcile_occurrences
@@ -724,6 +725,8 @@ def catalog_completion(llm, payload, output_tokens, *, observe=None):
                 return checked(compact, operations)
         except UnresolvedRecordIdentity as error:
             return inference.finish(dialogue.clarification([error.question]))
+        except UnresolvedCondition:
+            raise
         except ValueError as error:
             compact_error = str(error)
         if selection.confirmed_operations:
@@ -824,6 +827,8 @@ def catalog_completion(llm, payload, output_tokens, *, observe=None):
                 return checked(proposal, selected)
             except UnresolvedRecordIdentity as error:
                 return inference.finish(dialogue.clarification([error.question]))
+            except UnresolvedCondition:
+                raise
             except ValueError as error:
                 if final or (not selected and isinstance(error, IncompleteCompletion)):
                     raise

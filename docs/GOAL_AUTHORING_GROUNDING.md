@@ -310,6 +310,10 @@ restarts, enlarged final drafts and fixed input and retry decision counts.
 The second frame version distinguishes uncertainty about the number of
 declarations, a conflicting count, and several feasible retry placements.
 The older combined `retryAmbiguous` signal cannot establish which occurred.
+Version 3 also records disputed conditional outcomes, missing citations,
+qualified recovery and whether an independent activation review succeeded,
+lacked a binding or remained uncertain. Each version has a fixed counter
+layout. Older versions carry no evidence about the new decisions.
 A bounded 4 KiB frame is tied to one dispatch and its response digest. Both
 token totals must match the host ledger. Missing instrumentation counts as
 `unobservedDispatches`, including for older providers. Never treat missing
@@ -392,13 +396,21 @@ count and SHA-256. A partial set cannot be installed. Keep all original ZIPs,
 plaintext, and key material outside the repository. Distributing even sealed
 material and configuring a repository secret require the custodian's consent.
 
-The archive step checks the restore tool digest before receiving the secret.
-A change to the tool needs a reviewed pin update in the live workflow.
+The archive worker copies the metadata reader, its exact dependencies and
+the two manifests to a fresh directory. It verifies all four code digests
+before executing the reader with site packages and Python environment
+overrides disabled. Check the original run ID and byte count even for an
+expired artifact. The restore step checks its own digest before receiving
+the secret. Changes to these files need reviewed pin updates in the live
+workflow.
+
 The workflow supplies the key only to the isolated restore step on the same
 repository. Anyone able to change a trusted workflow can potentially use
 repository secrets. Restrict write access accordingly. The compiler and model
-receive no key. The evaluator checks the archive digest and recorded provider
-inputs independently and the workflow removes the temporary ZIP. The same
+receive no key. The temporary input exists on the same runner during
+installation and evaluation. Only enable the label on trusted branches.
+The evaluator checks the archive digest and recorded provider inputs
+independently and the workflow removes the temporary ZIP. The same
 aggregate evidence rules and both acceptance checks apply after recovery.
 If the envelope or key is absent the original missing status remains visible.
 An invalid envelope fails the worker.
@@ -411,5 +423,11 @@ an exhaustion handler from a handler covering any failure. A prior or later
 single action stays outside an exhaustion-only handler. Ambiguous declarations
 require independent source evidence. A narrower grammar retains a confirmed
 portable layout during operand repairs. A provisional layout keeps an unresolved
-outcome open until the control review checks it. Final validation still checks
-all source bindings, control regions, and compiler semantics.
+outcome open until the control review checks it. When a single bounded
+procedure has an ambiguous disposition, the provider can independently
+classify the handler trigger and the other source clauses. A fresh decision
+may resolve a trigger mistaken for a second condition. A genuine condition
+on continuation prevents an unconditional draft, even if a later review
+would omit it. Recovering a failure requires explicit permission outside
+parameter values. Final validation still checks all source bindings,
+control regions, and compiler semantics.

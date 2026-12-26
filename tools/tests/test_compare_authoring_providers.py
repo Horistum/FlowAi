@@ -276,7 +276,10 @@ class ProviderComparisonTests(unittest.TestCase):
         for version, events, expected in (
                 (1, [0] * 6 + [1, 0, 0, 0], {"retryAmbiguous": 2}),
                 (2, [0] * 10 + [1, 2, 3], {"retryCountUnclear": 2, "retryCountConflict": 4,
-                                             "retryPlacementAmbiguous": 6})):
+                                             "retryPlacementAmbiguous": 6}),
+                (3, [0] * 13 + [1, 2, 3, 4, 5, 6], {"outcomeConditional": 2, "outcomeUncited": 4,
+                                                     "outcomeQualified": 6, "activationUnbound": 8,
+                                                     "activationUncertain": 10, "activationConfirmed": 12})):
             self.args.out = self.args.out.with_name(f"comparison-v{version}.json")
 
             def update(frame):
@@ -409,6 +412,73 @@ class ProviderComparisonTests(unittest.TestCase):
                     self.assertEqual("refusal", compare.outcome(dict(status=MISS, reason=reason)))
                     self.assertEqual(label, compare._provider_signal(reason))
                     for altered in ("Quoted " + reason, reason + " private", reason + "\n"):
+                        self.assertEqual("unclassified", compare._provider_signal(altered))
+
+    def test_handler_refusals_come_from_the_verified_reason_and_never_from_turn_counts(self):
+        self.selection = {"private-name-4"}
+
+        def counters(frame):
+            frame.update(formatVersion=2, events=[0] * 13,
+                         phases=[[2, 4, 60, 12, 100, 0, 0, 0, 0], [4, 3, 40, 8, 90, 0, 0, 0, 0]])
+        self.alter_ledger = lambda row, state: self.observe_last(row, state, change=counters)
+        for reason, label in (
+                ("The source does not isolate a failure trigger from a further condition.", "failureBoundary"),
+                ("A conditional continuation needs an explicit control region.", "conditionalContinuation"),
+                ("The failure outcome has conflicting source evidence.", "failureOutcome"),
+                ("Missing clause evidence after handler activation.", "failureOutcome"),
+                ("A recovery instruction needs a source clause.", "recoveryEvidence"),
+                ("A handler requires a reviewed outcome.", "pendingOutcome"),
+                ("A repair must retain the complete source layout.", "pendingLayout"),
+                ("Only the retry can activate the exhaustion handler.", "failureBoundary"),
+                ("A terminal operation is on the wrong path.", "terminalActionScope"),
+                ("A direct retry policy cannot be dismissed as background.", "retryPlacement"),
+                ("The sketch must preserve the independent source declarations.", "retryDeclarations"),
+                ("Missing or additional failure outcome.", "controlSelection"),
+                ("The cited clause does not confirm unconditional recovery.", "controlSelection"),
+                ("A handler requires a reviewed outcome. private", "unclassified")):
+            def refuse(report, state, payload):
+                report["trials"][-1].update(reason=reason)
+                state["attempts"][-1].update(reason=reason)
+
+            with self.subTest(label=label, reason=reason):
+                self.mutate = refuse
+                code, result = self.evaluate()
+                self.assertEqual(4, code)
+                self.assertEqual({"refusal": {"refusal": 1}}, result["transitions"])
+                self.assertEqual(1, result["pairs"]["bothFailed"])
+                candidate = result["candidate"]
+                self.assertEqual({"refusal": 1}, candidate["countsByOutcome"])
+                self.assertEqual({label: 1}, candidate["diagnosticsByOutcome"]["refusal"]["providerSignals"])
+                turns = candidate["turnDiagnosticsByOutcome"]["refusal"]
+                self.assertEqual({}, turns["events"])
+                self.assertEqual({"control": 4, "retry": 3}, {k: v["turns"] for k, v in turns["phases"].items()})
+                self.assertNotIn(reason, self.diagnostic)
+                self.args.out.unlink()
+
+    def test_fixed_signals_are_disjoint_and_reject_extra_text(self):
+        seen = set()
+        for label, messages in compare._REFUSAL_SIGNALS.items():
+            for reason in messages:
+                with self.subTest(label=label, reason=reason):
+                    self.assertNotIn(reason, seen)
+                    seen.add(reason)
+                    self.assertEqual("refusal", compare.outcome(dict(status=MISS, reason=reason)))
+                    self.assertEqual(label, compare._provider_signal(reason))
+                    for altered in ("private " + reason, reason + " private", reason + "\n", reason[:-1]):
+                        self.assertEqual("unclassified", compare._provider_signal(altered))
+
+    def test_interrupted_handler_and_retry_turns_use_exact_phase_names_and_remain_budget_limits(self):
+        for phase, label in (
+                ("failure boundary evidence", "failureBoundary"), ("handler activation review", "failureBoundary"),
+                ("failure outcome alignment", "failureOutcome"), ("recovery evidence review", "recoveryEvidence"),
+                ("terminal action scope", "terminalActionScope"), ("retry policy alignment", "retryPlacement"),
+                ("source declaration census", "retryDeclarations")):
+            for prefix in ("The model reached its response limit during ", "Insufficient remaining output budget for "):
+                with self.subTest(phase=phase, prefix=prefix):
+                    reason = prefix + phase + "."
+                    self.assertEqual("budgetExhausted", compare.outcome(dict(status=MISS, reason=reason)))
+                    self.assertEqual(label, compare._provider_signal(reason))
+                    for altered in (prefix + "private " + phase + ".", reason + " private.", reason + "\n"):
                         self.assertEqual("unclassified", compare._provider_signal(altered))
 
     def test_free_form_and_malformed_refusals_are_not_diagnostic_keys(self):

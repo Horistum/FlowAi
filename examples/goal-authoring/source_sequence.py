@@ -17,7 +17,8 @@ from record_integrity import occurrences
 from record_inputs import bind_record_call, prepare_records
 from source_outline import Block, read_blocks
 from source_regions import separate_regions
-from source_control_review import QUALIFIER, resolve_outcomes, walk
+from handler_activation import UnresolvedCondition
+from source_control_review import DisputedOutcome, QUALIFIER, resolve_activation, resolve_outcomes, walk
 from source_actions import requested_actions
 from source_identity import bare_identifier, direct_operand, object_roles
 from source_retry import retry_policies
@@ -321,7 +322,17 @@ def resolve_blocks(dialogue, blocks, clauses, ask):
         key = f"handler{index}"
         focus[key] = {arm: [{"operation": step.label, "clause": step.clause} for step in rows]
                       for arm, rows in (("protected", block.ordinary), ("onFailure", block.handlers))}
-    outcomes = resolve_outcomes(dialogue, clauses, focus, ask)
+    try:
+        outcomes = resolve_outcomes(dialogue, clauses, focus, ask)
+    except DisputedOutcome as dispute:
+        if len(focus) != 1:
+            raise
+        protected, = (b for b in blocks if b.handlers)
+        policies = {s.policy for s in protected.ordinary}
+        if len(policies) != 1 or "once" in policies or policies != retry_policies(clauses).keys():
+            raise
+        name, = focus
+        outcomes = {name: resolve_activation(dialogue, clauses, focus[name], dispute.clause, ask)}
     return [replace(block, disposition=outcomes[f"handler{index}"]) if block.handlers else block
             for index, block in enumerate(blocks, 1)]
 
@@ -457,6 +468,8 @@ def source_sequence(draft, selection, selected, clauses, manual, ask, *, protect
     if protected:
         try:
             blocks = resolve_blocks(draft.dialogue, blocks, clauses, ask)
+        except UnresolvedCondition:
+            raise
         except ValueError:
             # The outcome is still unknown. A single portable procedure can
             # retain its source inventory without inventing a disposition.

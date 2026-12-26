@@ -157,6 +157,7 @@ _REFUSAL_SIGNALS = {
         "Resolve the returned values as references to their visible producers, not copied phrases.",
         "A valid operation result cannot be replaced by optional input review.",
         "The generated argument does not reference a supplied literal.",
+        "Conflicting names for the same source input.",
     },
     "operationInventory": {
         "No supported operation was identified in the request.",
@@ -167,6 +168,7 @@ _REFUSAL_SIGNALS = {
         "Changed the selected source operation.",
         "A repeated operation requires a catalog definition.",
         "An operation occurrence with explicit source operands is missing.",
+        "Each retained occurrence needs its own source instruction.",
         "A repair cannot replace the original source outline.",
     },
     "operationOrder": {
@@ -185,11 +187,51 @@ _REFUSAL_SIGNALS = {
         "Missing or additional failure outcome.",
         "The cited clause does not confirm unconditional recovery.",
     },
+    # Keep activation, disposition and completion of an unresolved outline
+    # separate. A control turn alone cannot identify which check failed.
+    "failureBoundary": {
+        "A local exhaustion handler needs one identifiable retry region.",
+        "Separate handlers with different activation conditions.",
+        "The handler needs an unambiguous protected region.",
+        "A handler cannot span disjoint runs of a policy.",
+        "Only the retry can activate the exhaustion handler.",
+        "The source does not isolate a failure trigger from a further condition.",
+    },
+    "failureOutcome": {
+        "A single handler cannot both continue and rethrow its failure.",
+        "Invalid source evidence for recovery.",
+        "The failure outcome has conflicting source evidence.",
+        "Missing clause evidence after handler activation.",
+        "Specify whether to continue or propagate the failure after handling it.",
+    },
+    "conditionalContinuation": {
+        "A conditional continuation needs an explicit control region.",
+    },
+    "recoveryEvidence": {
+        "A recovery instruction needs a source clause.",
+        "A stop or conditional instruction cannot authorize unconditional recovery.",
+        "Recovery requires an exact instruction outside parameter values.",
+    },
+    "pendingOutcome": {
+        "A handler requires a reviewed outcome.",
+    },
+    "pendingLayout": {
+        "A repair must retain the complete source layout.",
+    },
+    "terminalActionScope": {
+        "Invalid source evidence for a terminal operation.",
+        "A terminal operation is on the wrong path.",
+        "A common final action requires a source instruction.",
+    },
     "retryPlacement": {
         "Changed the source retry boundary or policy.",
         "Invalid source alignment for a retry policy.",
         "Two active source policies cannot claim the same retry region.",
         "Every retry region must be backed by an active source policy.",
+        "A direct retry policy cannot be dismissed as background.",
+    },
+    "retryDeclarations": {
+        "The sketch must preserve the independent source declarations.",
     },
     "drafting": {
         "The workflow sketch contains an invalid statement.",
@@ -204,6 +246,31 @@ _REFUSAL_SIGNALS = {
         "Describe the unsupported operation as a limitation.",
         "Invalid source decision about the missing information.",
     },
+}
+
+
+# Only a named phase in a complete budget diagnostic can identify the
+# interrupted decision. Never promote an arbitrary phase name to a report key.
+_LIMIT_PHASES = {
+    "source review": "sourceReview",
+    "operation selection": "operationInventory",
+    "control selection": "controlSelection",
+    "workflow drafting": "drafting",
+    "operation interpretation": "interpretation",
+    "clarification review": "clarificationReview",
+    "source operation inputs": "inputBinding",
+    "disputed input inventory": "inputBinding",
+    "omitted input evidence": "inputBinding",
+    "policy anchors": "retryPlacement",
+    "retry policy alignment": "retryPlacement",
+    "retry occurrence evidence": "retryDeclarations",
+    "independent retry declarations": "retryDeclarations",
+    "source declaration census": "retryDeclarations",
+    "failure boundary evidence": "failureBoundary",
+    "handler activation review": "failureBoundary",
+    "failure outcome alignment": "failureOutcome",
+    "recovery evidence review": "recoveryEvidence",
+    "terminal action scope": "terminalActionScope",
 }
 
 
@@ -230,16 +297,9 @@ def _provider_signal(reason):
             or re.fullmatch(rf"{slot} (?:contradicts its direct source operand|was copied from a different source occurrence|"
                             r"needs an exact supplied value\. Omit an unspecified optional field)\.", reason, re.ASCII)):
         return "inputBinding"
-    # Never use the provider's suffix as a key, even for an apparently valid phase.
     match = re.fullmatch(r"(?:The model reached its response limit during |Insufficient remaining output budget for )(.+)\.",
                          reason)
-    if match:
-        return {"source review": "sourceReview", "operation selection": "operationInventory",
-                "control selection": "controlSelection", "workflow drafting": "drafting",
-                "operation interpretation": "interpretation", "clarification review": "clarificationReview",
-                "source operation inputs": "inputBinding", "disputed input inventory": "inputBinding",
-                "omitted input evidence": "inputBinding"}.get(match[1], "unclassified")
-    return "unclassified"
+    return _LIMIT_PHASES.get(match[1], "unclassified") if match else "unclassified"
 
 
 def revision(script):
@@ -417,7 +477,9 @@ TURN_PHASES = ("other", "inventory", "control", "binding", "retry", "review", "i
                "initialDraft", "repairedDraft", "finalDraft", "inputRecovery", "inputDispute", "records")
 DECISIONS = ("inputInfeasible", "inputAmbiguous", "inputConflict", "inputUnsupported", "inputRecovered",
              "retryInfeasible", "retryAmbiguous", "retryConflict", "retryLimit", "retryResolved",
-             "retryCountUnclear", "retryCountConflict", "retryPlacementAmbiguous")
+             "retryCountUnclear", "retryCountConflict", "retryPlacementAmbiguous",
+             "outcomeConditional", "outcomeUncited", "outcomeQualified",
+             "activationUnbound", "activationUncertain", "activationConfirmed")
 
 
 def _verified_observations(session, files, attempts, budget):
@@ -437,8 +499,7 @@ def _verified_observations(session, files, attempts, budget):
         phases = {TURN_PHASES[index]: observations.TurnCounts(*row) for index, *row in frame["phases"]}
         _check_catalog_phases(phases)
         events = frame["events"]
-        if frame["formatVersion"] == 1:
-            events = events + [0] * (len(DECISIONS) - observations.LEGACY_EVENT_COUNT)
+        events = events + [0] * (len(DECISIONS) - len(events))
         frames.append((phases, events))
     return frames
 

@@ -27,6 +27,12 @@ class Decision(IntEnum):
     RETRY_COUNT_UNCLEAR = 10
     RETRY_COUNT_CONFLICT = 11
     RETRY_PLACEMENT_AMBIGUOUS = 12
+    OUTCOME_CONDITIONAL = 13
+    OUTCOME_UNCITED = 14
+    OUTCOME_QUALIFIED = 15
+    ACTIVATION_UNBOUND = 16
+    ACTIVATION_UNCERTAIN = 17
+    ACTIVATION_CONFIRMED = 18
 
 
 # Numeric codes and column positions are stable within the private frame version.
@@ -55,7 +61,7 @@ _GROUPS = {
     Phase.CONTROL: ("control selection", "failure outcome alignment", "failure-only action evidence",
                     "recovery evidence review", "approval evidence", "approval responsibility review",
                     "approval wording evidence", "branch condition evidence", "terminal action scope",
-                    "workflow launch evidence", "failure boundary evidence"),
+                    "workflow launch evidence", "failure boundary evidence", "handler activation review"),
     Phase.BINDING: ("source operation inputs", "source argument binding", "source data values",
                     "source object evidence", "occurrence object evidence", "explicit operand evidence",
                     "consumed output type", "optional input review", "result source alignment",
@@ -119,7 +125,7 @@ class CatalogCounters:
         # The host provides a private descriptor. Only the aggregate passes through it.
         if fd <= 2 or not stat.S_ISFIFO(os.fstat(fd).st_mode):
             raise ValueError("Invalid measurement channel.")
-        frame = dict(formatVersion=2, effect=effect, responseSha256=hashlib.sha256(response).hexdigest(),
+        frame = dict(formatVersion=3, effect=effect, responseSha256=hashlib.sha256(response).hexdigest(),
                      phases=[[code, *counts] for code, counts in sorted(self.phases.items())],
                      events=[self.events[code] for code in Decision])
         data = (json.dumps(frame, separators=(",", ":")) + "\n").encode("ascii")

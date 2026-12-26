@@ -29,6 +29,7 @@ invariants:
   - Prove declaration multiplicity independently of model-generated duplicates. Keep concrete conflicts unresolved.
   - Scope exhaustion handlers to the retry they protect. A failure before or after it must not trigger those handlers.
   - Preserve the full operation inventory and check retained handler scope during repair, including repeated labels.
+  - Verify handler activation separately from a condition on continuing after the handler succeeds.
 verification:
   - Reproduce lost commands and widened failure boundaries with an independent catalog, mixed scopes and malformed evidence.
   - Include the complete batch from run 51871169397 and every previous cohort. Leave both gates mandatory.
