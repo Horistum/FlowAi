@@ -174,10 +174,14 @@ class RequestedOperations:
         self.confirmed_operations = set()
         self.failure_call = None
         self.labels = {name: name for name in self.catalog}
-        # A standalone module or system name makes candidates visible. Inside
-        # opaque data only a complete installed action token can be a selector.
+        # A system description can identify available implementations, but
+        # cannot declare an action, supply a route or create a source clause.
+        # The map keys are local aliases. Other context fields are data.
+        systems = dialogue.inputs["request"].get("context", {}).get("knownSystems", {})
+        descriptions = (v for v in systems.values() if isinstance(v, str)) if isinstance(systems, dict) else ()
         words, actions = set(), set()
-        for text in [*clauses.values(), *(answer["answer"] for answer in dialogue.inputs["userAnswers"])]:
+        for text in [*clauses.values(), *(answer["answer"] for answer in dialogue.inputs["userAnswers"]),
+                     *descriptions]:
             for word in tokens(text):
                 if not word.opaque:
                     words.add(word.key)

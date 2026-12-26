@@ -358,6 +358,20 @@ messages, assigned values and paths do not grant permission to start a
 workflow or continue after a failure. A reference kit requires a separate
 [explicit selection](#release-to-an-existing-aks-cluster).
 
+Descriptions in `context.knownSystems` can make an installed module
+available for consideration. A map key is a local alias. A URL suffix,
+quoted message or parameter value is insufficient to identify a module.
+Inventory descriptions do not schedule work. A separate service address
+and method with a path can describe an available route. The model still
+has to identify which calls the user requested and the review checks
+their arguments and data flow.
+
+For retry instructions, keep the attempt limit and delay with the
+operation or immediately after it. An ambiguous reference to multiple
+attempts requires review. In a repeated procedure, state whether the
+items are independent. If continuation depends on another condition,
+model that decision explicitly.
+
 With the composed profile, a complete instruction can name the installed
 `module.action` and supply its exact `field=value` inputs. Use quotes
 around values containing spaces. For a single required input, a quoted

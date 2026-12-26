@@ -73,3 +73,25 @@ def retry_policies(clauses):
 
 def source_retries(clauses):
     return {name: policy.bounds for name, policy in retry_policies(clauses).items()}
+
+
+def adjacent_attempt_count(block, clauses, policies):
+    """Prove the local antecedent of a plural reference before scopes are renumbered."""
+    if len(block.ordinary) != 1 or len(block.handlers) != 1:
+        return None
+    work, = block.ordinary
+    handler, = block.handlers
+    policy = policies.get(work.policy)
+    if not policy or policy.bounds[0] < 2 or work.clause not in clauses:
+        return None
+    span = [work.clause]
+    if policy.clause != work.clause:
+        if not only_retry_policy(policy.text):
+            return None
+        span.append(policy.clause)
+    span.append(handler.clause)
+    source = list(clauses)
+    start = source.index(work.clause)
+    if source[start:start + len(span)] == span:
+        return policy.bounds[0]
+    return None

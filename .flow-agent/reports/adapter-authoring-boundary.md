@@ -53,7 +53,7 @@ identity with no connection to the deployed provider set.
    requested bundle contributes files or consumes its byte allowance.
    Copying a package creates no capability or adapter registration.
 
-## Review of the public measurement failure
+## Review of the three public measurement failures
 
 The public validation run on `02b26c80` ended with a rejected literal.
 The recorded result does not include intermediate model decisions. Replaying
@@ -75,6 +75,22 @@ It now distinguishes standalone operands from opaque payloads at the source
 position. An embedded address cannot supply a service origin or silently
 redirect a request to an inherited one. Selection and record checks still
 apply to every route.
+
+A second failure showed that the subject check had lost the retry owner.
+The outline now proves which attempt group a collective reference can
+identify before clause IDs are renumbered. A group must have a single
+protected occurrence, a matching policy and an adjacent handler. A detached
+policy has to contain just the retry limit and delay. A dual reference
+requires two attempts. The source prompts receive no inferred names.
+
+The third failure reported an incompatible earlier result. Candidate
+discovery had dropped the descriptions under `knownSystems`, hiding
+installed producers. The reader now uses standalone inventory references
+in the descriptions, with the same masking rules as the request. A
+generic step under an indefinite determiner also needs to be distinguished
+from a named operation. A modified or qualified step still needs explicit
+ownership. With fixed simulation responses, these changes reproduce the
+previously accepted output reference without guessing a field or producer.
 
 ## Limits and next step
 

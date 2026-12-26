@@ -22,7 +22,7 @@ from control_evidence import qualified
 from source_control_review import DisputedOutcome, resolve_activation, resolve_outcomes, walk
 from source_actions import requested_actions
 from source_identity import bare_identifier, direct_operand, object_roles
-from source_retry import retry_policies
+from source_retry import adjacent_attempt_count, retry_policies
 from source_slots import align_clause_ids
 from source_words import tokens
 
@@ -330,24 +330,28 @@ def pin_record_layout(coverage, block, routes, policies):
 
 def resolve_blocks(dialogue, blocks, clauses, ask, *, repeated=False):
     """Keep each handler with its source occurrences before expanding records or pinning a repair."""
-    focus = {}
+    focus, attempts = {}, {}
+    declared = retry_policies(clauses)
     for index, block in enumerate(blocks, 1):
         if not block.handlers:
             continue
         key = f"handler{index}"
+        if count := adjacent_attempt_count(block, clauses, declared):
+            attempts[key] = count
         focus[key] = {arm: [{"operation": step.label, "clause": step.clause} for step in rows]
                       for arm, rows in (("protected", block.ordinary), ("onFailure", block.handlers))}
     try:
-        outcomes = resolve_outcomes(dialogue, clauses, focus, ask, repeated=repeated)
+        outcomes = resolve_outcomes(dialogue, clauses, focus, ask, repeated=repeated, attempts=attempts)
     except DisputedOutcome as dispute:
         if len(focus) != 1:
             raise
         protected, = (b for b in blocks if b.handlers)
         policies = {s.policy for s in protected.ordinary}
-        if len(policies) != 1 or "once" in policies or policies != retry_policies(clauses).keys():
+        if len(policies) != 1 or "once" in policies or policies != declared.keys():
             raise
         name, = focus
-        outcomes = {name: resolve_activation(dialogue, clauses, focus[name], dispute.clause, ask)}
+        outcomes = {name: resolve_activation(dialogue, clauses, focus[name], dispute.clause, ask,
+                                             attempts=attempts.get(name))}
     return [replace(block, disposition=outcomes[f"handler{index}"]) if block.handlers else block
             for index, block in enumerate(blocks, 1)]
 

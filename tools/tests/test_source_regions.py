@@ -20,6 +20,45 @@ from test_policy_projection import fixture, projection
 
 
 class RegionTests(TestCase):
+    def test_collective_references_require_the_attached_attempt_group(self):
+        for count, detached, trigger in product(
+                (2, 4, 7), (False, True), ("If they all fail,", "Wenn sie alle fehlschlagen,",
+                                          "Pokud ony všechny selžou,")):
+            policy = f"up to {count} attempts 8 seconds apart."
+            source = {"work": "Collect north-12." if detached else "Collect north-12 " + policy}
+            if detached:
+                source["limit"] = policy
+            source["action"] = trigger + " archive and propagate the failure."
+            work = Step("COLLECT", "work", "retry_limit" if detached else "retry_work")
+            block = Block((work,), (Step("ARCHIVE", "action"),), None)
+            with self.subTest(count=count, detached=detached, trigger=trigger):
+                result, = resolve_blocks(None, [block], source, self.fail)
+                self.assertEqual("propagate", result.disposition)
+
+    def test_plural_does_not_borrow_a_policy_or_widen_its_scope(self):
+        step = Step("COLLECT", "work", "retry_limit")
+        notice = Step("ARCHIVE", "action")
+
+        def verify(subject, *, count=3, between=None, work=(step,), policy=None):
+            source = {"work": "Collect north-12.", "limit": policy or f"Try up to {count} times 7 seconds apart."}
+            if between:
+                source["between"] = between
+            source["action"] = f"If {subject} fail, archive and continue."
+            return resolve_blocks(None, [Block(work, (notice,), None)], source, self.fail)[0].disposition
+
+        for subject in ("both attempts", "they both"):
+            self.assertEqual("recover", verify(subject, count=2))
+            with self.assertRaises(ValueError):
+                verify(subject, count=3)
+        for subject in ("they", "they all north", "they both all", "they all all", "they all 7", "they never all"):
+            with self.subTest(subject=subject), self.assertRaises(ValueError):
+                verify(subject)
+        for changes in ({"between": "Inspect another resource."}, {"work": (step, step)},
+                        {"work": (Step("COLLECT", "work"),)}, {"work": (Step("COLLECT", "work", "retry_other"),)},
+                        {"policy": "Try north-44 up to 3 times 7 seconds apart."}):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                verify("they all", **changes)
+
     def test_activation_scope_is_independent_of_position_and_disposition(self):
         forms = ("Only on exhaustion, warn hub-8.", "Po vyčerpání pokusů oznam hub-8.",
                  "Nach Ausschöpfung aller Versuche melde hub-8.")

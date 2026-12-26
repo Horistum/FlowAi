@@ -7,7 +7,7 @@ import json
 import re
 
 from catalog_diagnostics import Decision, record_decision
-from control_evidence import action_prefix, conditional, negated, resume_cue, split_event
+from control_evidence import action_prefix, collective_reference, conditional, negated, resume_cue, split_event
 from operations_profile import record
 from source_matching import MAX_SOURCES
 from source_retry import NUMBERS, number, retry_policies
@@ -21,7 +21,7 @@ class UnresolvedCondition(ValueError):
 # A retry can be named by a pronoun, a generic reference or its actual source
 # words. A new named subject is not evidence that the protected action failed.
 _REFERENCE = {
-    "a", "an", "the", "this", "that", "it", "its", "all", "every", "both", "last", "final", "attempt", "attempts",
+    "a", "an", "the", "this", "that", "it", "its", "all", "every", "last", "final", "attempt", "attempts",
     "tries", "retry", "retries", "action", "work", "operation", "step", "task", "procedure", "still", "also", "again",
     "ultimately", "has", "have", "is", "are", "been", "had", "remaining", "se", "to", "všechny", "pokusy", "pokus",
     "i", "poslední", "opakování", "stále", "es", "der", "die", "das", "alle", "versuche", "versuch", "letzte",
@@ -41,10 +41,13 @@ def masked_instruction(text):
     return "".join(masked)
 
 
-def matching_subject(subject, work, source, clauses):
+def matching_subject(subject, work, source, clauses, *, attempts=None):
     subject = subject.strip().casefold()
     if conditional(subject) or negated(subject):
         return False
+    collective = collective_reference(subject, attempts)
+    if collective is not None:
+        return collective
     known = set(re.findall(r"[\w-]+", " ".join(source[k] for k in work).casefold()))
     words = set(subject.split())
     counts = {word for word in words if word in NUMBERS or re.fullmatch(r"[0-9]{1,4}", word)}
@@ -68,7 +71,7 @@ def check_continuation(clauses):
             raise UnresolvedCondition(_CONDITIONAL)
 
 
-def activation_review(dialogue, clauses, handler, cited, ask):
+def activation_review(dialogue, clauses, handler, cited, ask, *, attempts=None):
     """Require independent, complete source evidence for one disputed trigger."""
     owned = {step.get("clause") for step in handler["onFailure"]}
     work = {step.get("clause") for step in handler["protected"]}
@@ -80,7 +83,7 @@ def activation_review(dialogue, clauses, handler, cited, ask):
     source = {name: masked_instruction(text) for name, text in clauses.items()}
     subject, action = split_event(source[key])
     if (subject is None or cited not in (key, "none")
-            or not matching_subject(subject, work, source, clauses)):
+            or not matching_subject(subject, work, source, clauses, attempts=attempts)):
         record_decision(Decision.ACTIVATION_UNBOUND)
         raise ValueError(_SCOPE)
     if conditional(action) or not action_prefix(action):

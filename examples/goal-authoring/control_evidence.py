@@ -30,8 +30,12 @@ _ERROR = {"failure", "error", "errors", "chybě", "selhání", "fehler", "fehler
 _FAILURE = {"fail", "fails", "failed", "unsuccessful", "selže", "selžou", "fehlschlägt", "fehlschlagen",
             "scheitert", "scheitern", "falla", "fallan"}
 _EXHAUSTION = {"exhaustion", "exhausted", "vyčerpání", "ausschöpfung", "erschöpft", "agotado", "agotados"}
-_ATTEMPTS = {"attempts", "tries", "retries", "pokusů", "versuche", "intentos"}
+_ATTEMPTS = {"attempts", "tries", "retries", "pokusů", "pokusy", "versuche", "intentos"}
+_PLURAL = {"they", "oni", "ony", "sie", "ellos", "ellas"}
+_TOTAL = {"all", "všechny", "všichni", "alle", "todos", "todas"}
+_DUAL = {"both", "oba", "obě", "beide", "ambos", "ambas"}
 _ANY = {"any", "jakékoli", "jedem", "cualquier"}
+_INDEFINITE = {"některý", "některá", "kterýkoli", "kterákoli", "irgendein", "algún"}
 _STEP = {"step", "operation", "krok", "operace", "schritt"}
 _RUN = {"workflow", "pipeline", "job", "run", "task", "execution", "tarea", "běh", "běhu", "úloha", "úlohu", "úlohy"}
 _BARE_RESUME = {"continue", "recover", "resume"}
@@ -201,8 +205,10 @@ def _event(text, words, start, *, strict):
         endings = _FAILURE if predicate else _ERROR
         if not take(endings if strict else _ERROR | _FAILURE) or strict and predicate and not subject:
             return None
-        universal = (subject and subject[0] in _ANY and
-                     (len(subject) == 1 or len(subject) == 2 and subject[1] in _STEP))
+        # An indefinite determiner needs an explicit generic head. A named
+        # object or a modifier still requires a matching protected operation.
+        universal = (len(subject) == 1 and subject[0] in _ANY or
+                     len(subject) == 2 and subject[0] in _ANY | _INDEFINITE and subject[1] in _STEP)
         extent = Extent.GLOBAL if universal else Extent.FAILURE
     separated = take({",", ":"})
     if strict and predicate and not separated:
@@ -217,6 +223,26 @@ def _event(text, words, start, *, strict):
 def failure_marker(text):
     words = tokens(text)
     return _event(text, words, 0, strict=True)
+
+
+def collective_reference(subject, attempts):
+    """Return None for ordinary subjects. A plural needs a complete, identified group."""
+    parts = subject.split()
+    if not (_PLURAL | _DUAL).intersection(parts):
+        return None
+    if attempts is None or attempts < 2:
+        return False
+    # A plural pronoun can stand for a group only with an exhaustive
+    # quantifier. A dual can also qualify an explicit plural noun.
+    pronoun = parts[0] in _PLURAL
+    if pronoun:
+        parts = parts[1:]
+    if not parts:
+        return False
+    quantifier, *tail = parts
+    if quantifier in _DUAL:
+        return attempts == 2 and (not tail or not pronoun and len(tail) == 1 and tail[0] in _ATTEMPTS)
+    return pronoun and quantifier in _TOTAL and not tail
 
 
 def coordinated_failure_end(text, sources):

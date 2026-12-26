@@ -142,6 +142,26 @@ class InstalledSignatureTests(TestCase):
                 data["moduleBindings"].append(dict(producer, uses="second.mirror"))
                 self.assertEqual({"OBSERVE"}, set(RequestedOperations(StagedDialogue(payload)).labels))
 
+    def test_only_standalone_inventory_hints_can_expose_installed_candidates(self):
+        rng = Random(87)
+        for _ in range(12):
+            module = f"engine{rng.getrandbits(30)}"
+            payload = inventory("Report the reading.", module)
+            systems = {module: "A private alias."}
+            payload["input"]["request"]["context"] = {"knownSystems": systems, "notificationChannel": module}
+            for value in (f"label={module}", f"『{module}』", f"/{module}/facts", f"tag-{module}",
+                          f"https://sample.test/r.{module}", f"'{module}.mirror'"):
+                with self.subTest(data=value):
+                    systems["station"] = value
+                    self.assertEqual({"OBSERVE"}, set(RequestedOperations(StagedDialogue(payload)).labels))
+            systems["station"] = f"Available here — {module.upper()} and a different tool."
+            selection = RequestedOperations(StagedDialogue(payload))
+            self.assertIn(f"{module}.mirror", selection.labels)
+            self.assertFalse(selection.declared)
+            self.assertFalse(selection.routes)
+            self.assertEqual(set(), selection.read({"operations": []}))
+            self.assertFalse(selection.bindings)
+
     def test_inventory_and_source_occurrences_survive_renaming(self):
         rng = Random(31)
         for target in ("Žďár", "臺北", "Δήλος", "مَسْقَط", "Võru"):

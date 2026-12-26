@@ -34,7 +34,7 @@ def handler_outcome(clauses, owned=()):
     return _handler_evidence(clauses, owned)[0]
 
 
-def _handler_evidence(clauses, owned, protected=(), *, shared=None):
+def _handler_evidence(clauses, owned, protected=(), *, shared=None, attempts=None):
     outcomes, excluded = set(), set()
     for key, text in clauses.items():
         # A leading failure condition identifies the handler. Any further condition still qualifies the outcome.
@@ -54,7 +54,8 @@ def _handler_evidence(clauses, owned, protected=(), *, shared=None):
                 # Do not pool unrelated work or data literals to satisfy a named event.
                 for owner in protected:
                     if owner not in clauses or not matching_subject(
-                            marker.subject, [owner], {owner: masked_instruction(clauses[owner])}, clauses):
+                            marker.subject, [owner], {owner: masked_instruction(clauses[owner])}, clauses,
+                            attempts=attempts if key in owned else None):
                         raise UnresolvedCondition("The failure subject does not match the protected operation.")
             text = text[marker.end():]
         elif key not in owned or success_only(text):
@@ -76,12 +77,14 @@ class DisputedOutcome(ValueError):
         self.clause = clause
 
 
-def resolve_outcomes(dialogue, clauses, focus, ask, *, repeated=False):
+def resolve_outcomes(dialogue, clauses, focus, ask, *, repeated=False, attempts=None):
     """Keep independent procedures out of each other's decision, including their ordinal labels."""
     anchors = {key: {step["clause"] for arm in handler.values() for step in arm if step.get("clause")}
                for key, handler in focus.items()}
+    attempts = attempts or {}
     if len(focus) <= 1 or not all(anchors.values()):
-        return _outcomes(dialogue, clauses, focus, ask, repeated=repeated)
+        count = attempts.get(next(iter(focus))) if len(focus) == 1 else None
+        return _outcomes(dialogue, clauses, focus, ask, repeated=repeated, attempts=count)
     claimed = set().union(*anchors.values())
     cache, results = {}, {}
     for key, handler in focus.items():
@@ -91,9 +94,10 @@ def resolve_outcomes(dialogue, clauses, focus, ask, *, repeated=False):
         source = {aliases[name]: clauses[name] for name in local}
         refs = {role: [dict(step, clause=aliases.get(step.get("clause"))) for step in steps]
                 for role, steps in handler.items()}
-        signature = json.dumps([source, refs], sort_keys=True)
+        count = attempts.get(key)
+        signature = json.dumps([source, refs, count], sort_keys=True)
         if signature not in cache:
-            cache[signature] = _outcomes(dialogue, source, {"handler1": refs}, ask)["handler1"]
+            cache[signature] = _outcomes(dialogue, source, {"handler1": refs}, ask, attempts=count)["handler1"]
         results[key] = cache[signature]
     return results
 
@@ -111,7 +115,7 @@ def _shared_actions(clauses):
     return starts
 
 
-def _outcomes(dialogue, clauses, focus, ask, *, repeated=False):
+def _outcomes(dialogue, clauses, focus, ask, *, repeated=False, attempts=None):
     retries = retry_policies(clauses)
     if retries:
         check_continuation(clauses)
@@ -123,7 +127,7 @@ def _outcomes(dialogue, clauses, focus, ask, *, repeated=False):
         protected = {step["clause"] for step in handler["protected"] if step.get("clause")}
         if repeated and not protected and not any(owned) and not retries:
             shared = _shared_actions(clauses)
-        fixed, excluded = _handler_evidence(clauses, owned, protected, shared=shared)
+        fixed, excluded = _handler_evidence(clauses, owned, protected, shared=shared, attempts=attempts)
         if fixed:
             return {key: fixed}
 
@@ -207,8 +211,8 @@ def confirm_recovery(dialogue, evidence, handler, ask, *, action_start=None):
     return quote
 
 
-def resolve_activation(dialogue, clauses, handler, cited, ask):
-    action, role = activation_review(dialogue, clauses, handler, cited, ask)
+def resolve_activation(dialogue, clauses, handler, cited, ask, *, attempts=None):
+    action, role = activation_review(dialogue, clauses, handler, cited, ask, attempts=attempts)
     check_effect(action, role, explicit_outcome(action), negated(action))
     if role == "recover":
         confirm_recovery(dialogue, action, handler, ask)

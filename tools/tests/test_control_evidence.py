@@ -83,6 +83,15 @@ class ControlEvidenceTests(TestCase):
                 self.assertFalse(global_failure(text))
                 self.assertIsNone(postfix_kind(text))
 
+    def test_quantification_requires_a_bare_generic_head(self):
+        for determiner, head in (("kterákoli", "operace"), ("některý", "krok"), ("kterýkoli", "krok")):
+            with self.subTest(determiner=determiner, head=head):
+                self.assertTrue(global_failure(f"Pokud {determiner} {head} selže, označ soubor."))
+                for subject in (determiner, f"{determiner} sklad", f"{determiner} {head} alfa",
+                                f"{determiner} další {head}", f"'{determiner} {head}'"):
+                    self.assertFalse(global_failure(f"Pokud {subject} selže, označ soubor."))
+                self.assertFalse(global_failure(f"Pokud {determiner} {head} selže, pokračuj pouze pokud lze."))
+
     def test_conflicting_or_qualified_effects_do_not_authorize_recovery(self):
         for text in ("On failure, log and recover and rethrow the error.",
                      "Upon error: rethrow the error, then resume."):
