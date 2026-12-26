@@ -328,7 +328,7 @@ def pin_record_layout(coverage, block, routes, policies):
     coverage.expected_layout = tuple(layout)
 
 
-def resolve_blocks(dialogue, blocks, clauses, ask):
+def resolve_blocks(dialogue, blocks, clauses, ask, *, repeated=False):
     """Keep each handler with its source occurrences before expanding records or pinning a repair."""
     focus = {}
     for index, block in enumerate(blocks, 1):
@@ -338,7 +338,7 @@ def resolve_blocks(dialogue, blocks, clauses, ask):
         focus[key] = {arm: [{"operation": step.label, "clause": step.clause} for step in rows]
                       for arm, rows in (("protected", block.ordinary), ("onFailure", block.handlers))}
     try:
-        outcomes = resolve_outcomes(dialogue, clauses, focus, ask)
+        outcomes = resolve_outcomes(dialogue, clauses, focus, ask, repeated=repeated)
     except DisputedOutcome as dispute:
         if len(focus) != 1:
             raise
@@ -482,7 +482,7 @@ def source_sequence(draft, selection, selected, clauses, manual, ask, *, protect
             selection.confirmed_operations = set(observed)
     if protected:
         try:
-            blocks = resolve_blocks(draft.dialogue, blocks, clauses, ask)
+            blocks = resolve_blocks(draft.dialogue, blocks, clauses, ask, repeated=bool(routes))
         except UnresolvedCondition:
             raise
         except ValueError:

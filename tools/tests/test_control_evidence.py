@@ -104,6 +104,77 @@ class ControlEvidenceTests(TestCase):
                 verify("On failure, post " + value + ".", "continue")
         self.assertEqual("move on", verify("On failure post to edge-1 and move on.", "move on"))
 
+    def test_event_coordination_can_only_locate_an_independently_reviewed_action(self):
+        focus = {"h": {"protected": [{"operation": "p"}], "onFailure": [{"operation": "q"}]}}
+        for index, (opening, noun, conjunction, verb) in product(
+                range(8), (("After", "error", "or", "resume"), ("Při", "selhání", "nebo", "pokračuj"),
+                           ("Bei", "Fehler", "oder", "fortfahren"))):
+            names = [f"component-{index}-{i}" for i in range(3)]
+            a, b, c = names
+            for events in (f"{a} {noun} {conjunction} {b} {noun}",
+                           f"{b} {noun}, {a} {conjunction} {c} {noun}",
+                           f"{b} {noun}, {c} {noun}, {conjunction} {a} {noun}"):
+                evidence = f"{opening} {events}: {verb}."
+                source = {"work": f"Transform each of {a}, {b} and {c} independently.", "event": evidence}
+                with self.subTest(evidence=evidence):
+                    self.assertIsNone(handler_outcome(source))
+                    review = Mock(side_effect=[{"h": {"effect": "continue", "clause": "event"}},
+                                               {"effect": "continue", "quote": verb}])
+                    self.assertEqual({"h": "recover"}, resolve_outcomes(Mock(), source, focus, review, repeated=True))
+                    self.assertEqual(2, review.call_count)
+                    self.assertEqual("recovery evidence review", review.call_args.args[-1])
+
+    def test_alternatives_cannot_hide_a_choice_of_actions_or_missing_evidence(self):
+        work = "Process north, west and south independently."
+        focus = {"h": {"protected": [{"operation": "p"}], "onFailure": [{"operation": "q"}]}}
+        events = "On north error, west or south failure"
+        def verify(text, source=work, quote="continue", repeated=True):
+            clauses = {"work": source, "event": text}
+            review = Mock(side_effect=[{"h": {"effect": "continue", "clause": "event"}},
+                                       {"effect": "continue", "quote": quote}])
+            with self.subTest(text=text, source=source, quote=quote, repeated=repeated), self.assertRaises(ValueError):
+                resolve_outcomes(Mock(), clauses, focus, review, repeated=repeated)
+
+        for suffix in ("continue if allowed", "continue or wait", "do not continue",
+                       "stop and continue", "rethrow the error and continue", "archive 'continue'",
+                       "continue only on success", "continue only after approval", "otherwise continue"):
+            verify(f"{events}, {suffix}.")
+        for prefix in ("On north failure or success", "On north failure or missing error",
+                       "On north failure, stop or south failure", "On north failure or if south fails",
+                       "On north failure, 'west' or south error", "On north failure or continue",
+                       "On north failure, continue or south failure", "On north error otherwise south failure"):
+            verify(f"{prefix}, continue.", work + " Stop and continue.")
+        for source in ("Process north, west and south.", "Process north, west and south independently if approved.",
+                       'Process north, west and south with label "independently".',
+                       "Inspect north and south independently.", 'Inspect north and south independently. Send "west".',
+                       "Do not process north, west and south independently."):
+            verify(f"{events}, continue.", source)
+        verify(f"{events}, continue.", repeated=False)
+        verify(f"{events}, continue.", quote="south failure")
+        verify(f"{events}, continue.", "Process north and south independently. Never use west.")
+
+    def test_conflicting_shared_outcomes_block_fixed_and_cited_recovery(self):
+        focus = {"h": {"protected": [{"operation": "p"}], "onFailure": [{"operation": "q"}]}}
+        source = {"work": "Process north and south independently.",
+                  "event": "On north error or south failure log and continue."}
+        for conflict, cited in product(("Never continue.", "On south failure, stop.",
+                                        "On north error or south failure never continue.",
+                                        "On north error or south failure continue only after approval.",
+                                        "Upon error propagate the error."), ("work", "event", "fixed")):
+            clauses = dict(source, other=conflict)
+            if cited == "fixed":
+                clauses["fixed"] = "Upon failure log and continue."
+            quote = ({"effect": "independent items", "quote": "independently"} if cited == "work"
+                     else {"effect": "continue", "quote": "continue"})
+            review = Mock(side_effect=[{"h": {"effect": "continue", "clause": cited}}, quote])
+            with self.subTest(conflict=conflict, cited=cited):
+                if conflict == "Upon error propagate the error." and cited != "fixed":
+                    self.assertEqual({"h": "propagate"}, resolve_outcomes(Mock(), clauses, focus, review, repeated=True))
+                    review.assert_not_called()
+                else:
+                    with self.assertRaises(ValueError):
+                        resolve_outcomes(Mock(), clauses, focus, review, repeated=True)
+
     def test_two_consistent_votes_need_an_affirmative_control_role(self):
         focus = {"h": {"protected": [], "onFailure": [{"clause": "c1"}]}}
         for text, quote in (("On error, log and stop the run.", "stop the run"),

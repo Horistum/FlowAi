@@ -16,9 +16,12 @@ from staged_profile import ClauseSelection, StagedDialogue
 
 class RecordProcedureTests(unittest.TestCase):
     def setUp(self):
+        self.configure_procedure()
+
+    def configure_procedure(self, extra=""):
         text = ("Inspect reef-9 with sensor 43 and reef-3 with sensor 77 independently. "
                 "Visit https://survey.example.test using HEAD /samples/{station}/{sensor} and POST /samples/{station}/commit. "
-                "For success and failure send the station and outcome to field-office.")
+                "For success and failure send the station and outcome to field-office." + extra)
         initial = dialogue(text)
         inputs = initial.inputs.copy()
         inputs["capabilityCatalog"] = [*inputs["capabilityCatalog"], {"capability": "DELIVER", "description": "Deliver a report",
@@ -87,6 +90,21 @@ class RecordProcedureTests(unittest.TestCase):
         with self.assertRaises(UnresolvedRecordIdentity):
             self.compile(unchanged)
         self.assertEqual(7, unchanged.call_count)
+
+    def test_a_common_outcome_for_alternative_events_survives_expansion(self):
+        self.configure_procedure(" Track calibration, drift and sampling."
+                                 " Upon calibration error, drift or sampling failure log and resume.")
+        notice = [dict(destination="c3", heading="absent"), {"kind": "constant"}, {"value": "field-office"}]
+        model = Mock(side_effect=[self.layout, {"handler1": {"effect": "continue", "clause": "c5"}},
+                                  {"effect": "continue", "quote": "resume"}, {"rows": self.rows},
+                                  {"table": "exact"}, *notice, *notice])
+        proposal = self.compile(model)
+        self.selection.check(proposal["normalizedIntent"], self.chosen)
+        records = proposal["normalizedIntent"]["workflows"][0]["body"]
+        self.assertEqual(["recover", "recover"], [r["disposition"] for r in records])
+        self.assertEqual([row["station"] for row in self.rows],
+                         [r["body"][0]["params"]["path"].split("/")[2] for r in records])
+        self.assertEqual(1, sum(c.args[-1] == "recovery evidence review" for c in model.call_args_list))
 
     def test_record_input_fields_are_explicit_and_literals_remain_source_bound(self):
         model = Mock(side_effect=[self.message_sources, {'kind': 'constant'}, {'value': 'field-office'},

@@ -54,6 +54,75 @@ class SourceHttpTests(unittest.TestCase):
             with self.subTest(program=program), self.assertRaises(ValueError):
                 draft.read(program)
 
+    def test_messages_and_assignments_cannot_declare_routes(self):
+        for text in (
+            'Report "The service https://reef.test accepts GET /items" now.',
+            'At https://reef.test print 「GET /items/{id}」.',
+            'At https://reef.test print "GET /items without a closing quote.',
+            'Display "Previous address https://reef.test" alongside GET /items.',
+            'Log url="https://reef.test" alongside GET /items.',
+            'Log url = https://reef.test alongside GET /items.',
+            'At https://reef.test record method=GET /items. Mention GET separately.',
+            'At https://reef.test record method= GET /items.',
+            'At https://reef.test record method = GET /items.',
+            'At https://reef.test record params[method]= GET /items.',
+            'At https://reef.test record example = (GET /items).',
+            'At https://reef.test record example=( GET /items).',
+        ):
+            with self.subTest(text=text):
+                source = dialogue(text)
+                self.assertEqual({}, catalog_draft(source).source_calls)
+                selection = RequestedOperations(source)
+                self.assertEqual({"INVOKE"}, set(selection.labels))
+                with self.assertRaises(ValueError):
+                    selection.read({"operations": ["route1"]})
+
+    def test_only_the_instruction_occurrence_of_a_repeated_method_supplies_a_route(self):
+        text = ('At https://reef.test use GET /actual and log "GET /example". '
+                'Print "The sample uses https://other.test with GET /sample".')
+        source = dialogue(text)
+        routes = RequestedOperations(source).routes
+        self.assertEqual(routes, catalog_draft(source).source_calls)
+        self.assertEqual(["route1"], list(routes))
+        route = routes["route1"]
+        self.assertEqual(("GET", "/actual", "https://reef.test"), (route.method, route.path, route.address))
+
+    def test_only_standalone_addresses_participate_in_cross_clause_ownership(self):
+        for address in ('https://reef.test', '(https://reef.test)', '"https://reef.test"', '«https://reef.test»'):
+            text = (f'The service is at {address}. GET /items?depth=3. '
+                    'Display "Example service https://other.test".')
+            with self.subTest(address=address):
+                draft = catalog_draft(dialogue(text))
+                intent = draft.read('route1()')["normalizedIntent"]
+                system, = intent["systems"]
+                self.assertEqual({"endpoint": "https://reef.test"}, system["config"])
+                self.assertEqual({"method": "GET", "path": "/items?depth=3", "system": system["name"]},
+                                 intent["workflows"][0]["body"][0]["params"])
+
+    def test_a_rejected_local_address_cannot_redirect_a_call_to_the_previous_origin(self):
+        for value in ('url=https://other.test', 'url = https://other.test', 'url="https://other.test"',
+                      '「the service is https://other.test」'):
+            with self.subTest(value=value):
+                source = dialogue(f"The endpoint is https://first.test. For {value} use GET /content.")
+                self.assertEqual({}, catalog_draft(source).source_calls)
+                self.assertEqual({}, RequestedOperations(source).routes)
+
+    def test_explicit_method_can_use_one_quoted_path_operand(self):
+        for value in ('"/items?depth=3"', '「/items?depth=3」', '`/items?depth=3`'):
+            with self.subTest(value=value):
+                source = dialogue(f'At https://reef.test use GET {value}.')
+                route, = catalog_draft(source).source_calls.values()
+                self.assertEqual(("GET", "/items?depth=3"), (route.method, route.path))
+        source = dialogue('At https://reef.test use GET "/items and DELETE /old".')
+        self.assertFalse(catalog_draft(source).source_calls)
+
+    def test_equals_signs_in_uri_operands_do_not_hide_the_next_method(self):
+        source = dialogue('At https://reef.test/token= GET /items?q= and HEAD /items.')
+        first, second = catalog_draft(source).source_calls.values()
+        self.assertEqual("https://reef.test/token=", first.address)
+        self.assertEqual(("GET", "/items?q="), (first.method, first.path))
+        self.assertEqual(("HEAD", "/items"), (second.method, second.path))
+
     def test_selected_routes_preserve_shared_record_keys_across_success_and_failure_regions(self):
         d = dialogue(self.text)
         draft = catalog_draft(d)

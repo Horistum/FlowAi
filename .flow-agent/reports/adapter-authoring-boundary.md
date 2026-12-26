@@ -53,6 +53,29 @@ identity with no connection to the deployed provider set.
    requested bundle contributes files or consumes its byte allowance.
    Copying a package creates no capability or adapter registration.
 
+## Review of the public measurement failure
+
+The public validation run on `02b26c80` ended with a rejected literal.
+The recorded result does not include intermediate model decisions. Replaying
+the same well-formed control answers on three revisions exposed an earlier
+regression. A disjunction between events could be mistaken for a second
+condition on the outcome. The compact draft would then be discarded
+before the record table was reviewed.
+
+For a shared procedure without individual clause assignments, a coordinated
+event list can now locate an action for review. Named terms must also occur
+outside the list. Independent processing needs separate source support.
+The second reading sees the complete clause and must cite the action.
+Contradictory policies elsewhere in the procedure can veto either a direct
+or a model-selected continuation. Retry and named handler ownership checks
+retain their original scope. The argument validator is unchanged.
+
+The service reader also used to find method and path pairs inside messages.
+It now distinguishes standalone operands from opaque payloads at the source
+position. An embedded address cannot supply a service origin or silently
+redirect a request to an inherited one. Selection and record checks still
+apply to every route.
+
 ## Limits and next step
 
 The grammar for ordinary prose still has language-specific verbs, particles,

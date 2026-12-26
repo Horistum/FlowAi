@@ -18,7 +18,8 @@ from source_words import tokens
 _LIMIT = {"only", "jen", "pouze", "nur", "solo"}
 _EVENT = {"after", "on", "upon", "once", "po", "při", "nach", "bei", "tras"}
 _IF = {"if", "when", "pokud", "jestliže", "když", "wenn", "falls", "si", "cuando"}
-_ALTERNATIVE = {"or", "otherwise", "nebo", "jinak", "oder", "sonst", "salvo"}
+_DISJUNCTION = {"or", "nebo", "oder"}
+_ALTERNATIVE = _DISJUNCTION | {"otherwise", "jinak", "sonst", "salvo"}
 _CONDITION = _IF | _ALTERNATIVE | {"unless", "except", "provided", "whether", "depending", "ledaže", "außer", "sofern"}
 _NEGATIVE = {"not", "no", "never", "without", "avoid", "instead", "don't", "don’t", "mustn't", "mustn’t",
              "ne", "nikdy", "bez", "nechci", "místo", "nicht", "niemals", "ohne", "statt", "sin", "nunca"}
@@ -218,6 +219,75 @@ def failure_marker(text):
     return _event(text, words, 0, strict=True)
 
 
+def coordinated_failure_end(text, sources):
+    """Locate a possible action after a list of events, without granting a disposition.
+
+    Only complete nominal alternatives can delimit the list. Adjacent names
+    can share the last failure noun. Every name needs a separate occurrence
+    in the supplied scope. Never skip over a predicate to reach a later noun.
+    """
+    words = tokens(text)
+    if not words or words[0].key not in _EVENT:
+        return None
+    known = {w.key for source in sources if not negated(source) for w in tokens(source) if not w.opaque}
+    reserved = (_CONDITION | _CONJUNCTION | _EVENT | _EVENT_END | _LIMIT | _ROOT | _PROCEED |
+                _ADVANCE | _INDEPENDENT | _HALT | _STOP | _TRANSFER | _STATUS)
+    pos = 1
+
+    def take(roles):
+        nonlocal pos
+        if pos < len(words) and words[pos].key in roles:
+            pos += 1
+            return True
+        return False
+
+    def term():
+        nonlocal pos
+        if take(_ERROR):
+            return True
+        if pos == len(words):
+            return None
+        name = words[pos].key
+        if (not name or not name[0].isalpha() or name not in known or name in reserved
+                or _negative(name) or success_only(name) or resume_cue(name)):
+            return None
+        pos += 1
+        return take(_ERROR)
+
+    while True:
+        complete = term()
+        if complete is None:
+            return None
+        comma = take({","})
+        if take(_DISJUNCTION):
+            break
+        if not comma or not complete:
+            return None
+    if not term():
+        return None
+    take({",", ":"})
+    if pos == len(words) or not action_prefix(text[words[pos].start:]):
+        return None
+    return words[pos].start
+
+
+def independent_scope(text, quote=None):
+    """Require the same plural scope for corroboration and direct citations."""
+    words = tokens(text)
+    if qualified(text) or success_only(text) or not any(w.key in _MULTIPLE for w in words):
+        return False
+    spans = cited_spans(text, words, quote) if quote is not None else [(0, len(words))]
+    return any(w.key in _INDEPENDENT for i, j in spans for w in words[i:j])
+
+
+def shared_recovery_conflict(text):
+    """Unassigned parts of a shared procedure can veto, never grant, recovery."""
+    keys = {w.key for w in tokens(text)}
+    if "recover" in excluded_outcomes(text) or keys & _TRANSFER or explicit_outcome(text) == "propagate":
+        return True
+    return resume_cue(text) and (bool(keys & _LIMIT) or success_only(text))
+
+
 def split_event(text):
     """A second reading may inspect a trailing event or one without a comma."""
     words = tokens(text)
@@ -289,14 +359,11 @@ def excluded_outcomes(text):
 
 def recovery_citation(text, quote, effect):
     """Validate a positive policy role at the position of the independent citation."""
+    if effect == "independent items":
+        return quote is not None and independent_scope(text, quote)
     words = tokens(text)
     for i, j in cited_spans(text, words, quote):
         keys = [w.key for w in words[i:j]]
-        if effect == "independent items":
-            # Independence must apply to multiple items, not a quoted parameter.
-            if _INDEPENDENT.intersection(keys) and any(w.key in _MULTIPLE for w in words):
-                return True
-            continue
         for pos in range(i, j):
             if not _predicate(words, pos) or pos and words[pos - 1].key not in _ROOT:
                 continue

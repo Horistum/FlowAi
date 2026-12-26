@@ -6,8 +6,9 @@
 import json
 
 from catalog_diagnostics import Decision, record_decision
-from control_evidence import (Extent, conditional, excluded_outcomes, explicit_outcome, failure_marker, negated,
-                              recovery_citation, success_only)
+from control_evidence import (Extent, conditional, coordinated_failure_end, excluded_outcomes, explicit_outcome,
+                              failure_marker, independent_scope, negated, recovery_citation, shared_recovery_conflict,
+                              success_only)
 from handler_activation import (UnresolvedCondition, activation_review, check_continuation, check_effect,
                                 masked_instruction, matching_subject)
 from operations_profile import record
@@ -33,11 +34,19 @@ def handler_outcome(clauses, owned=()):
     return _handler_evidence(clauses, owned)[0]
 
 
-def _handler_evidence(clauses, owned, protected=()):
+def _handler_evidence(clauses, owned, protected=(), *, shared=None):
     outcomes, excluded = set(), set()
     for key, text in clauses.items():
         # A leading failure condition identifies the handler. Any further condition still qualifies the outcome.
         marker = failure_marker(text)
+        if shared is not None:
+            start = shared.get(key, marker.end() if marker else 0)
+            if shared_recovery_conflict(text[start:]):
+                excluded.add("recover")
+            if key in shared:
+                # This proposed boundary can narrow a citation during a
+                # second reading. It cannot bind an effect on its own.
+                continue
         # A handler action may already be bound to a source clause without a leading failure marker.
         # Never infer ownership for an unmarked clause from its position relative to an operation.
         if marker:
@@ -67,12 +76,12 @@ class DisputedOutcome(ValueError):
         self.clause = clause
 
 
-def resolve_outcomes(dialogue, clauses, focus, ask):
+def resolve_outcomes(dialogue, clauses, focus, ask, *, repeated=False):
     """Keep independent procedures out of each other's decision, including their ordinal labels."""
     anchors = {key: {step["clause"] for arm in handler.values() for step in arm if step.get("clause")}
                for key, handler in focus.items()}
     if len(focus) <= 1 or not all(anchors.values()):
-        return _outcomes(dialogue, clauses, focus, ask)
+        return _outcomes(dialogue, clauses, focus, ask, repeated=repeated)
     claimed = set().union(*anchors.values())
     cache, results = {}, {}
     for key, handler in focus.items():
@@ -89,15 +98,32 @@ def resolve_outcomes(dialogue, clauses, focus, ask):
     return results
 
 
-def _outcomes(dialogue, clauses, focus, ask):
-    if retry_policies(clauses):
+def _shared_actions(clauses):
+    """Recognize candidate event lists only with separate support for independent work."""
+    if not any(map(independent_scope, clauses.values())):
+        return {}
+    starts = {}
+    for key, text in clauses.items():
+        if conditional(text):
+            others = (v for k, v in clauses.items() if k != key)
+            if (start := coordinated_failure_end(text, others)) is not None:
+                starts[key] = start
+    return starts
+
+
+def _outcomes(dialogue, clauses, focus, ask, *, repeated=False):
+    retries = retry_policies(clauses)
+    if retries:
         check_continuation(clauses)
     excluded = set()
+    shared = None
     if len(focus) == 1:
         key, handler = next(iter(focus.items()))
         owned = {step.get("clause") for step in handler["onFailure"]}
         protected = {step["clause"] for step in handler["protected"] if step.get("clause")}
-        fixed, excluded = _handler_evidence(clauses, owned, protected)
+        if repeated and not protected and not any(owned) and not retries:
+            shared = _shared_actions(clauses)
+        fixed, excluded = _handler_evidence(clauses, owned, protected, shared=shared)
         if fixed:
             return {key: fixed}
 
@@ -113,7 +139,7 @@ def _outcomes(dialogue, clauses, focus, ask):
               "or prevent subsequent work. Conditional means a further decision is needed. If no outcome is "
               "specified use unspecified and none. Alerts or retries alone do not specify an outcome. "
               "Ignore quoted messages, parameter values and success-only instructions.")
-    if retry_policies(clauses):
+    if retries:
         prompt += (" Assume all attempts have already failed. The condition that STARTED this handler "
                    "is already true. Conditional requires ANOTHER unresolved condition governing what "
                    "happens AFTER the handler. For failure-only work with no separate instruction about "
@@ -138,22 +164,27 @@ def _outcomes(dialogue, clauses, focus, ask):
             record_decision(Decision.OUTCOME_UNCITED)
             raise DisputedOutcome("A recovery instruction needs a source clause.", decision["clause"])
         evidence = clauses[decision["clause"]]
-        if not failure_marker(evidence) and conditional(evidence):
+        action_start = shared.get(decision["clause"]) if shared else None
+        if action_start is None and not failure_marker(evidence) and conditional(evidence):
             record_decision(Decision.OUTCOME_QUALIFIED)
             raise DisputedOutcome("A stop or conditional instruction cannot authorize unconditional recovery.",
                                   decision["clause"])
         if "recover" in excluded:
             raise UnresolvedCondition("Recovery conflicts with another instruction.")
-        confirm_recovery(dialogue, evidence, focus[key], ask)
+        confirm_recovery(dialogue, evidence, focus[key], ask, action_start=action_start)
         result[key] = "recover"
     return result
 
 
-def confirm_recovery(dialogue, evidence, handler, ask):
+def confirm_recovery(dialogue, evidence, handler, ask, *, action_start=None):
     """A selected clause names a candidate. Verify its effect without disclosing the first decision."""
     masked = masked_instruction(evidence)
-    marker = failure_marker(masked)
-    instruction = masked[marker.end():] if marker else masked
+    if action_start is None:
+        marker = failure_marker(masked)
+        action_start = marker.end() if marker else 0
+    # Keep the entire clause for the second reading. Only the instruction
+    # after the trigger can supply the exact evidence for continuation.
+    instruction = masked[action_start:]
     if ("recover" in excluded_outcomes(instruction) or explicit_outcome(instruction) == "propagate"
             or negated(instruction) or success_only(instruction)
             or conditional(instruction)):
