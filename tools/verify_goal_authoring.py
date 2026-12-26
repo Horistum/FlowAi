@@ -193,6 +193,9 @@ def verify_source_goal(run, work, config, root, author, sequence, counter):
     folder = work / "source-checkout"
     plan = run(0, "plan", goal, "--out", folder, "--config", config)
     captured = loads(read(folder / "requirements-0.json"))
+    reviewed = loads(read(folder / "contracts.json"))
+    require(reviewed.get("sourceTarget") == "jenkins" and not plan.get("target"),
+            "The portable preview must retain the original renderer identity without selecting it")
     public = loads(read(folder / "attempt-000/provider-request.json"))["input"]
     require(plan["sourceGoalReview"] == {"state": "REQUIREMENTS_SATISFIED", "unmet": []}
             and public["sourceOperation"]["parameters"] == {"branch": branch, "url": repo}

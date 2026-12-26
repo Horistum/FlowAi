@@ -104,9 +104,15 @@ class AuthoringHostTests(unittest.TestCase):
                     transport.target_ids(self.config)
 
     def source_inventory(self, *targets):
-        self.request = {"userText": "Create a bundle.spec with a Git checkout."}
-        operation = dict(capability="CHECKOUT", parameters={})
-        rules = [dict(id="checkout", sourceQuote="Git checkout", check=dict(kind="exact-operations", operations=[operation]))]
+        fields = {"url": "https://example.org/R.git", "branch": "Canary-9"}
+        text = f"Write a bundle.spec to fetch branch {fields['branch']} from {fields['url']}."
+        self.request = {"userText": text, "mode": "DRAFT", "context": {}}
+        operation = dict(capability="CHECKOUT", parameters=fields)
+        rules = [dict(id="checkout-scope", sourceQuote=text, check=dict(kind="sole-operation", capability="CHECKOUT"))]
+        for field, value in fields.items():
+            check = dict(kind="literal-parameter", selector=dict(capability="CHECKOUT", parameters={}),
+                         parameter=field, expected=value, evaluationScope="EXECUTION")
+            rules.append(dict(id=f"checkout-{field}", sourceQuote=value, check=check))
         document = dict(formatVersion=6, request=self.request, origin="SOURCE_DECLARED",
                         confirmation="SOURCE_DEFINED", requirements=rules)
         coverage = [dict(unconsumedClauses=[], partial=False, contract=dict(
