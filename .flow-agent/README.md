@@ -174,3 +174,11 @@ S4.11 adds [path-sensitive occurrence review](reports/path-sensitive-operation-r
 The [work package](work-packages/path-sensitive-operation-review.yaml) follows merged PR #290.
 See [control declarations](../docs/GOAL_AUTHORING.md#declaring-control-regions) and
 [private review criteria](../docs/REQUEST_FIDELITY_REVIEW.md#operations-in-control-regions).
+
+S4.12 stabilized [operation interpretation](reports/operation-interpretation-stability.md).
+The [matched measurement](https://github.com/Horistum/FlowAi/actions/runs/51908751127)
+completed the replay and quality prerequisites for S4.13.
+
+S4.13 adds [explicit output joins](../docs/GOAL_AUTHORING.md#joining-outputs-after-a-decision)
+to a declared operation scope. See the [work package](work-packages/explicit-operation-joins.yaml)
+and [verification boundaries](reports/explicit-operation-joins.md).

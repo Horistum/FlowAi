@@ -8,12 +8,14 @@ from dataclasses import dataclass
 import json
 import re
 
-from operations_profile import GroundedArguments, OperationDialogue, StepChoice, bound_choices, literal_value, record
+from operations_profile import (GroundedArguments, JoinedOutput, OperationDialogue, StepChoice,
+                                bound_choices, literal_value, record)
 
 
 # Bounds enforced by the structured Intent frontend as well as the provider.
 MAX_STATEMENTS = 2000
 MAX_DEPTH = 64
+CONCRETE_OUTPUTS = frozenset(("text", "number", "boolean", "list", "map", "duration", "artifact", "json", "yaml"))
 
 # Recognize only clause-local total invocations. "Retry twice" and an
 # arbitrary bound elsewhere can mean different things; do not infer them.
@@ -171,6 +173,13 @@ class Slot:
         return bool(self.choice.fields) and not self.choice.required
 
 
+@dataclass(frozen=True)
+class JoinBinding:
+    symbol: str
+    kind: str
+    guaranteed: bool
+
+
 def reserve_name(used, name):
     """Reserve the compiler's result spelling as well as the external ID."""
     candidate = name
@@ -200,9 +209,54 @@ class OperationFields:
                 raise ValueError("Invalid or duplicate Boolean input.")
             self.predicates.add(name)
         self.slots = {}
+        self.joins = {}
         self.controls = 0
         self.control_names = set(self.predicates)
         self.body = self._walk(outline["body"], {}, None)
+
+    def _check_budget(self, additional):
+        # A join adds two value statements and one merge, never operation slots.
+        if len(self.slots) + self.controls + 3 * len(self.joins) + additional > MAX_STATEMENTS:
+            raise ValueError("Workflow outline exceeds the Intent statement limit.")
+
+    def _branch_joins(self, control, pairs, available):
+        """Only direct arm-local producers may escape, and only through their declared pair."""
+        if self.inputs is None or not self.bound:
+            raise ValueError("Joins require a fully declared operation inventory.")
+        self._check_budget(3 * len(pairs))
+        arms = ("then", "otherwise")
+        producers = {arm: {node["id"] for node in control[arm] if node["kind"] == "operation"} for arm in arms}
+        merges = []
+        for pair in pairs:
+            if not isinstance(pair, JoinedOutput) or pair in self.joins:
+                raise ValueError("Expected one declaration per joined output.")
+            index = len(self.joins) + 1
+            sources = []
+            kind = None
+            guaranteed = True
+            for arm, (step, output) in zip(arms, (pair.then, pair.otherwise), strict=True):
+                key = f"s{step}"
+                if key not in producers[arm]:
+                    raise ValueError("A joined output must come directly from its declared branch arm.")
+                selector = self.slots[key].choice.selector
+                action = self.dialogue.actions.get(selector.get("uses"), {})
+                produced = action.get("outputs", {}).get(output)
+                if (not isinstance(produced, str) or produced not in CONCRETE_OUTPUTS
+                        or output in action.get("sensitiveOutputs", ()) or kind is not None and kind != produced):
+                    raise ValueError("Both join sources must declare the same public concrete output type.")
+                kind = produced
+                required = action.get("requiredOutputs", [])
+                guaranteed &= isinstance(required, list) and output in required
+                alias = reserve_name(self.control_names, f"alias-{index}-{arm}")
+                # Resolve the projection after allocation of collision-free operation IDs.
+                control[arm].append(dict(kind="value", id=alias, value=(key, output)))
+                sources.append("ref:" + alias.replace("-", "_"))
+            merge = reserve_name(self.control_names, f"merge-{index}")
+            merges.append(dict(kind="merge", id=merge, sources=sources))
+            symbol = merge.replace("-", "_")
+            self.joins[pair] = JoinBinding(symbol, kind, guaranteed)
+            available[symbol] = kind
+        return merges
 
     def _walk(self, group, available, previous, *, retrying=False, depth=0):
         if depth > MAX_DEPTH:
@@ -212,8 +266,7 @@ class OperationFields:
         available = dict(available)
         body = []
         for item in group:
-            if len(self.slots) + self.controls >= MAX_STATEMENTS:
-                raise ValueError("Workflow outline exceeds the Intent statement limit.")
+            self._check_budget(1)
             if not isinstance(item, dict):
                 raise ValueError("Expected a statement in the outline.")
             if set(item) in ({"do", "for"}, {"do", "for", "at"}) or self.bound and set(item) == {"do"}:
@@ -245,7 +298,7 @@ class OperationFields:
                 control.update(kind="attempt", disposition=item["disposition"],
                                body=self._walk(item["attempt"], available, previous, depth=depth + 1),
                                onFailure=self._walk(item["onFailure"], available, previous, depth=depth + 1))
-            elif set(item) == {"if", "then", "otherwise"}:
+            elif set(item) in ({"if", "then", "otherwise"}, {"if", "then", "otherwise", "joins"}):
                 ref = item["if"]
                 if self.inputs is not None:
                     if not isinstance(ref, str) or ref not in self.predicates:
@@ -270,6 +323,8 @@ class OperationFields:
             else:
                 raise ValueError("Unknown workflow control.")
             body.append(control)
+            if "joins" in item:
+                body.extend(self._branch_joins(control, item["joins"], available))
             # Results local to an attempt arm or an individual retry iteration
             # are not guaranteed to be available outside that region.
         return body
@@ -365,6 +420,7 @@ class OperationFields:
         used = set(self.control_names)
         ids = {key: reserve_name(used, key if self.inputs is None else f"step-{n}")
                for n, key in enumerate(self.slots, 1)}
+        consumed = set()
         for key, slot in self.slots.items():
             choice = slot.choice
             args = fields[key]
@@ -376,9 +432,22 @@ class OperationFields:
             for field, value in args.items():
                 if value is None and field not in choice.required:
                     continue
-                if isinstance(value, dict) and set(value) == {"from"}:
+                if isinstance(value, JoinedOutput):
+                    binding = self.joins.get(value)
+                    if binding is None or binding.symbol not in slot.sources:
+                        raise ValueError("A joined argument must follow its branch in the same scope or a descendant.")
+                    action = self.dialogue.actions.get(choice.selector.get("uses"), {})
+                    if (field in ("system", "executionEnvironment", "workloadEnvironment")
+                            or field in action.get("sensitiveInputs", ())
+                            or action.get("inputs", {}).get(field) not in (binding.kind, "any")):
+                        raise ValueError("A joined argument requires a declared compatible public input.")
+                    if field in choice.required and not binding.guaranteed:
+                        raise ValueError("A required joined argument needs required outputs from both arms.")
+                    params[field] = "ref:" + binding.symbol
+                    consumed.add(value)
+                elif isinstance(value, dict) and set(value) == {"from"}:
                     ref = value["from"]
-                    if ref not in self.sources(slot, field):
+                    if ref not in self.sources(slot, field) or ref.partition(".")[0] not in ids:
                         eligible = self.sources(slot, field)
                         raise ValueError(f"No compatible earlier result {ref!r} for {key}.{field}. "
                                          f"Visible compatible results: {', '.join(eligible) or 'none'}. "
@@ -403,12 +472,17 @@ class OperationFields:
                     system["config"] = system_config[key]
                 systems.append(system)
             materialized[key] = node
+        if consumed != self.joins.keys():
+            raise ValueError("The reviewed layout contains an unrequested join.")
 
         def populate(group):
             result = []
             for node in group:
                 if node["kind"] == "operation":
                     result.append(materialized[node["id"]])
+                elif node["kind"] == "value":
+                    producer, output = node["value"]
+                    result.append(dict(node, value="ref:" + ids[producer].replace("-", "_") + "." + output))
                 else:
                     result.append({k: populate(v) if k in ("body", "onFailure", "then", "otherwise") else v for k, v in node.items()})
             return result

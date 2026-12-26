@@ -1,5 +1,5 @@
 roadmap: "ARCHITECTURE-RECOVERY"
-revision: 108
+revision: 109
 status: "active"
 purpose: "Restore Flow to one target-neutral compiler architecture, move concrete target implementations behind enforced adapter boundaries, and close all 22 findings from the project-wide production-code audit without turning them into 22 disconnected roadmap items."
 
@@ -33,11 +33,11 @@ authoringDevelopment:
   investigationFollowup: .flow-agent/work-packages/evidence-driven-authoring.yaml
   selectedFollowup: docs/GOAL_AUTHORING.md
   systemAutomationDirection: docs/SYSTEM_AUTOMATION_DIRECTION.md
-  selectedFollowupSlice: AI-A3-S4.12
-  selectedFollowupWorkPackage: .flow-agent/work-packages/operation-interpretation-stability.yaml
-  selectedFollowupCorrection: Preserve every source declaration and the exact boundary of local exhaustion handlers through construction and repair. Keep original input identities for independent comparisons.
-  previousFollowupCorrection: S4.11 checked occurrence identity and value availability in explicit control regions.
-  nextFollowupSlice: Require complete replay coverage and passing measured quality before S4 explicit joins. Compare all registered batches, one fresh batch and six historical cohorts. Keep unavailable cohorts open.
+  selectedFollowupSlice: AI-A3-S4.13
+  selectedFollowupWorkPackage: .flow-agent/work-packages/explicit-operation-joins.yaml
+  selectedFollowupCorrection: Bind one typed output from each arm of a completed decision and verify the exact projections and merged consumers on the canonical plan.
+  previousFollowupCorrection: S4.12 preserved source and handler identity. Run 51908751127 passed matched quality and coverage including all six historical cohorts.
+  nextFollowupSlice: Add independent reviewer criteria for explicit joined field projections in a new requirements version. Preserve direct-only criteria and rerun matched measurement before extending inference.
   outcome: Whole environment changes across infrastructure, DevOps, identity, data, recovery and retirement; delivery is one use case.
   parentMilestone: AR-07
   status: active

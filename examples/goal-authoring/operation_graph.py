@@ -12,8 +12,9 @@ from dataclasses import dataclass, replace
 from types import MappingProxyType
 
 from anchored_arguments import bind_anchored_arguments
+from operations_profile import JoinedOutput
 from record_integrity import occurrences
-from staged_profile import OperationFields
+from staged_profile import MAX_DEPTH, MAX_STATEMENTS, OperationFields
 from source_actions import requested_actions
 from source_identity import literal_identity, source_bindings
 
@@ -78,6 +79,7 @@ class Branch:
     condition: str
     then: tuple
     otherwise: tuple = ()
+    joins: tuple[JoinedOutput, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -124,7 +126,10 @@ def _outline(dialogue, operations, manual, inputs):
 
     def lower(item, row):
         if isinstance(item, Branch):
-            return {"if": item.condition, "then": group(item.then, row), "otherwise": group(item.otherwise, row)}
+            shape = {"if": item.condition, "then": group(item.then, row), "otherwise": group(item.otherwise, row)}
+            if item.joins:
+                shape["joins"] = item.joins
+            return shape
         if isinstance(item, Call):
             if item.label not in dialogue.choices:
                 raise ValueError("Unknown catalog operation.")
@@ -176,32 +181,86 @@ def bound_program(dialogue, operations, inputs):
     return plan.reply({key: call.arguments for key, call in zip(plan.slots, bound, strict=True)})
 
 
-def declared_program(layout, calls):
+def declared_program(layout, calls, *, declarations=None):
     """Decode public positions into the same Call, Region and Branch tree as source-driven outlines."""
-    cursor = 0
+    cursor = controls = 0
+    predicates = set()
+    if declarations is not None and (not isinstance(layout, dict) or set(layout) != {"body", "inputs"}
+                                     or len(declarations) != len(calls)):
+        raise ValueError("Expected the complete reviewed layout and operation inventory.")
 
-    def decode(items):
-        nonlocal cursor
+    def decode(items, path=()):
+        nonlocal cursor, controls
+        if not isinstance(items, list) or len(path) > MAX_DEPTH:
+            raise ValueError("Invalid reviewed control depth or body.")
         decoded = []
-        for item in items:
+        for pos, item in enumerate(items, 1):
             if type(item) is int:
                 if cursor >= len(calls) or item != cursor + 1:
                     raise ValueError("Invalid reviewed operation position")
+                if declarations is not None:
+                    declared = declarations[cursor].get("regionPath", [])
+                    if literal_identity(declared) != literal_identity(path):
+                        raise ValueError("The reviewed layout changed an operation's control path.")
                 decoded.append(calls[cursor])
                 cursor += 1
-            elif item["kind"] == "branch" and item["when"].startswith("ref:"):
-                decoded.append(Branch(item["when"][4:], decode(item["then"]), decode(item.get("otherwise", []))))
+                continue
+            if not isinstance(item, dict) or "kind" not in item:
+                raise ValueError("Invalid reviewed control.")
+            controls += 1
+
+            def validate_control(*fields, optional=()):
+                required = {"kind", *fields}
+                if declarations is not None:
+                    if item.get("id") != f"control-{controls}" or item.keys() - required - {"id"} - set(optional):
+                        raise ValueError("The reviewed layout changed a control.")
+                if not required <= item.keys() or "joins" in item and "joins" not in optional:
+                    raise ValueError("Invalid reviewed control fields.")
+
+            def arm(name, kind, **settings):
+                part = dict(node=pos, kind=kind, arm="errorHandler" if name == "onFailure" else name, **settings)
+                return decode(item.get(name, []), (*path, part))
+
+            if item["kind"] == "branch" and isinstance(item.get("when"), str) and item["when"].startswith("ref:"):
+                validate_control("when", "then", optional=("otherwise", "joins"))
+                condition = item["when"][4:]
+                if declarations is not None and any(p.get("condition") == condition for p in path):
+                    raise ValueError("Nested conditions cannot retest a Boolean input.")
+                predicates.add(condition)
+                joins = ()
+                if "joins" in item:
+                    pairs = item["joins"]
+                    if (declarations is None or not isinstance(pairs, list)
+                            or not 1 <= len(pairs) <= MAX_STATEMENTS // 3):
+                        raise ValueError("Invalid branch joins.")
+                    joins = tuple(JoinedOutput.read(pair) for pair in pairs)
+                    if tuple(sorted(set(joins))) != joins:
+                        raise ValueError("Each branch join must appear once in canonical order.")
+                decoded.append(Branch(condition, arm("then", "condition", condition=condition),
+                                      arm("otherwise", "condition", condition=condition), joins))
             elif item["kind"] == "retry":
-                decoded.append(Region(decode(item["body"]), retry=(item["maxAttempts"], item["delaySeconds"])))
+                validate_control("body", "maxAttempts", "delaySeconds")
+                retry = item["maxAttempts"], item["delaySeconds"]
+                decoded.append(Region(arm("body", "retry", max=retry[0], delay=f"{retry[1]}s", backoff="fixed"),
+                                      retry=retry))
             elif item["kind"] == "attempt":
+                validate_control("body", "onFailure", "disposition")
                 if not item["onFailure"]:
                     raise ValueError("A declared handler cannot be empty.")
-                decoded.append(Region(decode(item["body"]), decode(item["onFailure"]), item["disposition"]))
+                propagate = item["disposition"] == "propagate"
+                decoded.append(Region(arm("body", "try", propagate=propagate),
+                                      arm("onFailure", "try", propagate=propagate), item["disposition"]))
             else:
                 raise ValueError("Unknown reviewed control")
         return tuple(decoded)
 
     program = decode(layout["body"])
+    if declarations is not None:
+        inputs = layout["inputs"]
+        if (not isinstance(inputs, list) or not all(isinstance(field, dict) and isinstance(field.get("name"), str)
+                                                   for field in inputs)
+                or {field["name"] for field in inputs} != predicates):
+            raise ValueError("The reviewed layout changed the branch inputs.")
     if cursor != len(calls):
         raise ValueError("Incomplete reviewed operation inventory")
     return program

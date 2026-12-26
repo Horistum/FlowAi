@@ -7,12 +7,13 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import scope_regions
+from . import join_review, scope_regions
 from .contracts import MAX_COLLECTION_ITEMS, HostError, canonical, keys, loads, read, require
 
 READY = "scope-ready"
 BLOCKED = "implementation-unavailable"
 PLACEMENT_FIELDS = {"runner": "executionEnvironment", "reuse": "workloadEnvironment"}
+PUBLIC_OUTPUT_TYPES = frozenset(("text", "number", "boolean", "list", "map", "duration", "artifact", "json", "yaml"))
 # Captures made before the target-ID inventory existed retain their original selection vocabulary.
 V6_TARGETS = ("jenkins", "github-actions", "tekton")
 RESOURCE = re.compile(r"(?:[a-z0-9][a-z0-9._/-]{0,127} )?[a-z0-9/][a-z0-9_./:@-]{0,255}", re.I)
@@ -51,7 +52,10 @@ def _checked_literal(binding, field, value):
 
     def check(item):
         if isinstance(item, str):
-            require(bool(item) and not any(ord(c) < 32 for c in item) and not item.startswith(("ref:", "expr:", "secret:", "$")),
+            # Embedded Intent templates also read bindings. The canonical
+            # renderer can print them with the same spelling as input text.
+            require(bool(item) and not any(ord(c) < 32 for c in item)
+                    and not item.startswith(("ref:", "expr:", "secret:", "$")) and "${" not in item,
                     "Supply a literal value without expressions or references")
         elif type(item) is float and item.is_integer():
             require(-(2**63) <= item < 2**63, "Integral number exceeds exact compiler representation")
@@ -444,6 +448,8 @@ def _decision(scope, inventory):
         if not available:
             return BLOCKED, None, "The selected operation cannot bind the named resource."
         return ask("scope-resource-field", f"Which input of {selected} identifies {resource}? Choose " + ", ".join(available) + ".")
+    references = scope.get("valueFrom", {})
+    require(not references.keys() & scope["parameters"].keys(), "An input may have only one value source")
     for field in sorted(binding["requiredInputs"]):
         if field in binding["sensitiveInputs"] or not binding["literalKinds"].get(binding["inputs"].get(field)):
             return BLOCKED, None, f"{selected} requires a {field} input outside the supported non-sensitive literal inputs."
@@ -509,29 +515,55 @@ def _from_declaration(item, source):
             "managedResource": None}
 
 
-def _validate_connections(item, declarations, preceding_count, bindings):
+@dataclass(frozen=True)
+class _ConnectionInventory:
+    bindings: dict
+    catalog: dict
+
+    @classmethod
+    def from_contracts(cls, contracts):
+        return cls({row["uses"]: row for row in contracts["moduleBindings"]},
+                   {row["capability"]: row for row in contracts.get("capabilityCatalog", ())})
+
+    def validate(self, item, field, sources, declarations):
+        consumer = self.bindings.get(item["uses"])
+        message = "The selected output is unavailable or has an incompatible input type"
+        require(consumer and field in consumer["inputs"] and field not in consumer["sensitiveInputs"], message)
+        expected = consumer["inputs"][field]
+        capability_info = self.catalog.get(item.get("capability"), {})
+        required = (field in consumer["requiredInputs"] or
+                    field != "system" and field in capability_info.get("requiredParams", ()))
+        for source in sources:
+            producer = self.bindings.get(declarations[source["step"] - 1]["uses"], {})
+            output = source["output"]
+            actual = producer.get("outputs", {}).get(output)
+            require(isinstance(actual, str) and actual and expected in (actual, "any"), message)
+            if len(sources) == 2:
+                require(field != "system" and field not in capability_info.get("bindingOnlyParams", ())
+                        and output not in producer.get("sensitiveOutputs", ()) and actual in PUBLIC_OUTPUT_TYPES,
+                        "A join needs public fields with a concrete output type")
+                guaranteed = producer.get("requiredOutputs", [])
+                require(not required or isinstance(guaranteed, list) and output in guaranteed,
+                        "A required input needs guaranteed outputs in both condition arms")
+                # Even an unconstrained destination cannot make two different
+                # output types interchangeable.
+                expected = actual
+
+
+def _validate_connections(item, declarations, preceding_count, inventory):
     references = item.get("valueFrom", {})
     require(isinstance(references, dict), "valueFrom must map input names to preceding step outputs")
     require(not references.keys() & set(PLACEMENT_FIELDS.values()), "Placement cannot depend on an operation result")
     require(not references.keys() & item["inputs"].keys(), "An input may have only one value source")
-    consumer = bindings.get(item["uses"])
     for field, reference in references.items():
-        keys(reference, ("step", "output"))
-        number, output = reference["step"], reference["output"]
-        require(type(number) is int and 1 <= number <= preceding_count, "Select a preceding producer step")
-        require(isinstance(output, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", output), "Invalid output name")
-        require(scope_regions.covers(declarations[number - 1], item),
-                "A scoped input requires a producer available on every path to this operation")
-        producer = bindings.get(declarations[number - 1]["uses"], {})
-        output_type = producer.get("outputs", {}).get(output)
-        require(consumer and field in consumer["inputs"] and field not in consumer["sensitiveInputs"] and output_type
-                and consumer["inputs"][field] in (output_type, "any"), "The selected output is unavailable or has an incompatible input type")
+        sources = scope_regions.value_sources(declarations, preceding_count, item, reference)
+        inventory.validate(item, field, sources, declarations)
 
 
-def _check_declaration(item, declarations, preceding_count, bindings):
-    binding = bindings.get(item["uses"])
+def _check_declaration(item, declarations, preceding_count, inventory):
+    binding = inventory.bindings.get(item["uses"])
     require(binding and item["capability"] in binding["capabilities"], "Choose an installed action and one of its capabilities")
-    _validate_connections(item, declarations, preceding_count, bindings)
+    _validate_connections(item, declarations, preceding_count, inventory)
     _named_inputs(binding, item["inputs"])
 
 
@@ -539,9 +571,9 @@ def validate_declarations(source, contracts):
     declarations = source.get("declarations", [])
     if declarations:
         scope_regions.control_layout(declarations)
-        bindings = {row["uses"]: row for row in contracts["moduleBindings"]}
+        inventory = _ConnectionInventory.from_contracts(contracts)
         for index, item in enumerate(declarations):
-            _check_declaration(item, declarations, index, bindings)
+            _check_declaration(item, declarations, index, inventory)
 
 
 def assess(source, contracts, answers):
@@ -549,7 +581,7 @@ def assess(source, contracts, answers):
     rows = source.pop("operandRows", [])
     following = source.pop("following", []) or []
     declarations = source.pop("declarations", None)
-    bindings = {row["uses"]: row for row in contracts["moduleBindings"]}
+    inventory = _ConnectionInventory.from_contracts(contracts)
     role_answer = answers[:1] if source["clusterRole"] is None else []
     role = role_answer[0]["answer"].strip().lower() if role_answer else ""
     editing = role in ("reuse sequence", "runner sequence")
@@ -575,7 +607,7 @@ def assess(source, contracts, answers):
             require(len(declarations) < MAX_COLLECTION_ITEMS, "Scoped sequence exceeds the host collection limit")
             item = loads(packet["answer"])
             _from_declaration(item, source)
-            _check_declaration(item, declarations, len(declarations), bindings)
+            _check_declaration(item, declarations, len(declarations), inventory)
             if not declarations:
                 require(item["uses"].partition(".")[0].casefold() == source["implementation"].casefold(),
                         "The first action must belong to the requested implementation")
@@ -608,7 +640,7 @@ def assess(source, contracts, answers):
         require(source["implementation"].casefold() == declarations[0]["uses"].partition(".")[0].casefold(),
                 "The first action must belong to the requested implementation")
         for index, item in enumerate(declarations):
-            _validate_connections(item, declarations, index, bindings)
+            _validate_connections(item, declarations, index, inventory)
         sources += [_from_declaration(item, source) for item in declarations[len(sources):]]
     finished = []
     chosen_target = source.get("orchestrationTarget")
@@ -642,7 +674,7 @@ def assess(source, contracts, answers):
             connection = dict(uses=review["scope"]["selectedBinding"], inputs=item["sourceInputs"],
                               valueFrom=item["valueFrom"])
             try:
-                _validate_connections(connection, preceding, index, bindings)
+                _validate_connections(connection, preceding, index, inventory)
             except HostError as error:
                 return dict(scope=review["scope"], status=BLOCKED, questions=[], reason=str(error))
         finished.append(review["scope"])
@@ -678,16 +710,24 @@ def match_candidate(scope, plans):
     triggers = workflows[0]["canonicalPlan"].get("triggers", [])
     if not isinstance(triggers, list) or any(not isinstance(t, dict) or t.get("type") != "MANUAL" for t in triggers):
         return [], "Automatic triggers require independent review outside the operation scope."
-    nodes = workflows[0]["canonicalPlan"]["nodes"]
+    plan = workflows[0]["canonicalPlan"]
+    nodes = plan["nodes"]
     regions = ("then", "otherwise", "branches", "cases", "errorCase", "defaultSteps", "body", "errorHandler")
     operations = scope.get("operations", [scope])
     structured = any(operation.get("regionPath") for operation in operations)
-    if structured:
+    joined = any(isinstance(source, dict) and "join" in source
+                 for op in operations for source in op.get("valueFrom", {}).values())
+    if structured or joined:
+        try:
+            layout = scope_regions.control_layout(operations)
+            if joined:
+                nodes = join_review.review_joins(plan, layout, operations)
+        except HostError as error:
+            return [], str(error)
         nodes, mismatch = scope_regions.match_tasks(nodes, operations)
         if mismatch:
             return [], mismatch
-        layout = scope_regions.control_layout(operations)
-        if layout and not scope_regions.match_inputs(workflows[0]["canonicalPlan"].get("inputs", []), layout):
+        if layout and not scope_regions.match_inputs(plan.get("inputs", []), layout):
             return [], "The compiled Boolean inputs differ from the scoped conditions."
     elif len(nodes) != len(operations) or any(node.get(region) for node in nodes for region in regions):
         return [], "The compiled operations do not match the scoped sequence."
@@ -702,6 +742,8 @@ def match_candidate(scope, plans):
                     return [], "The compiled prerequisite is unavailable on this path."
         references = operation.get("valueFrom", {})
         for field, source in references.items():
+            if "join" in source:
+                continue  # Both projections and the merged input were checked against the original plan.
             number = source["step"]
             if type(number) is not int or not 1 <= number <= index or not scope_regions.covers(operations[number - 1], operation):
                 return [], "The selected producer does not precede this operation on every path."
@@ -710,7 +752,7 @@ def match_candidate(scope, plans):
             expected_input = f"{result}.{source['output']}"
             if not result or task.get("inputs", {}).get(field) != expected_input:
                 return [], "A scoped input does not read the selected producer output."
-            relations = workflows[0]["canonicalPlan"].get("dependencyRelations", [])
+            relations = plan.get("dependencyRelations", [])
             if not any(edge.get("sourceNodeId") == producer["id"] and edge.get("targetNodeId") == task["id"]
                        and edge.get("kind") == "VALUE" and edge.get("resolution") == "RESOLVED"
                        and edge.get("channel") == result for edge in relations):
