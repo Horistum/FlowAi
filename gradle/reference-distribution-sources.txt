@@ -1,4 +1,5 @@
 org/flowlang/distribution/reference/ContractResourceResolver.kt
+org/flowlang/distribution/reference/ProjectionComposition.kt
 org/flowlang/distribution/reference/ReferenceAdapterEvidence.kt
 org/flowlang/distribution/reference/ReferenceStandardArtifacts.kt
 org/flowlang/distribution/reference/ReferenceTargetProjections.kt

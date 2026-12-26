@@ -30,7 +30,6 @@ import org.flowlang.targets.builtin.JenkinsMatchProjectionScope
 import org.flowlang.targets.builtin.JenkinsParallelProjectionScope
 import org.flowlang.targets.builtin.JenkinsLoopProjectionScope
 import org.flowlang.safety.StandardEnvironmentSafetyPolicyNotes
-import org.flowlang.safety.EnvironmentSafetyPolicy
 import org.flowlang.generators.manifest.TargetEnvironmentSafetyEvidenceResolver
 import org.flowlang.generators.manifest.TargetProjectionProvider
 import org.flowlang.generators.manifest.TargetProjectionRegistry
@@ -45,36 +44,32 @@ import org.flowlang.targets.builtin.TektonManifestRenderer
 object ReferenceTargetProjections {
     internal val scopedContinuity = BuiltInAdapterContinuityScopedSupport.declarations + JenkinsDataProjectionScope.support
 
-    val registry: TargetProjectionRegistry by lazy { create(StandardEnvironmentSafetyPolicyNotes.policy()) }
-
-    fun fromContracts(rootDir: File): TargetProjectionRegistry = create(StandardEnvironmentSafetyPolicyNotes.policy(rootDir))
-
-    private fun create(policy: EnvironmentSafetyPolicy): TargetProjectionRegistry = TargetProjectionRegistry.of(
-        TargetProjectionProvider(JenkinsManifestGenerator(), JenkinsManifestRenderer()),
-        TargetProjectionProvider(GitHubActionsManifestGenerator(), GitHubActionsManifestRenderer(TargetEnvironmentSafetyEvidenceResolver(policy))),
-        TargetProjectionProvider(TektonManifestGenerator(), TektonManifestRenderer())
+    private val jenkins = ProjectionRegistration(
+        JenkinsManifestGenerator(), { JenkinsManifestRenderer() },
+        ::JenkinsDataProjectionScope, ::JenkinsRetryProjectionScope, ::JenkinsLoopProjectionScope,
+        ::JenkinsMatchProjectionScope, ::JenkinsParallelProjectionScope
     )
+    private val composition = ProjectionComposition(listOf(
+        jenkins,
+        ProjectionRegistration(
+            GitHubActionsManifestGenerator(),
+            { policy -> GitHubActionsManifestRenderer(TargetEnvironmentSafetyEvidenceResolver(policy)) },
+            { AdapterContinuityScopedCapabilityResolver() }, ::GitHubConditionProjectionScope
+        ),
+        ProjectionRegistration(TektonManifestGenerator(), { TektonManifestRenderer() })
+    ))
+
+    val registry: TargetProjectionRegistry by lazy { composition.providers(StandardEnvironmentSafetyPolicyNotes.policy()) }
+
+    fun fromContracts(rootDir: File): TargetProjectionRegistry =
+        composition.providers(StandardEnvironmentSafetyPolicyNotes.policy(rootDir))
 
     val nativeCatalogs: Map<String, org.flowlang.generators.manifest.TargetNativeProjectionCatalog>
         get() = registry.targetIds.associateWith { registry.requireProvider(it).nativeProjectionCatalog }
 
     internal fun capabilityResolver(
         projections: AdapterCatalog<TargetProjectionProvider>
-    ): TargetProjectionCapabilityResolver = TargetProjectionCapabilityResolver { authorization, target, declared ->
-        val base = AdapterContinuityScopedCapabilityResolver().resolve(authorization, target, declared)
-        val continuity = JenkinsDataProjectionScope(projections.providerFor(target)?.nativeProjectionCatalog)
-            .resolve(authorization, target, base)
-        val retry = JenkinsRetryProjectionScope(projections.providerFor(target)?.nativeProjectionCatalog)
-            .resolve(authorization, target, continuity)
-        val loop = JenkinsLoopProjectionScope(projections.providerFor(target)?.nativeProjectionCatalog)
-            .resolve(authorization, target, retry)
-        val match = JenkinsMatchProjectionScope(projections.providerFor(target)?.nativeProjectionCatalog)
-            .resolve(authorization, target, loop)
-        val parallel = JenkinsParallelProjectionScope(projections.providerFor(target)?.nativeProjectionCatalog)
-            .resolve(authorization, target, match)
-        GitHubConditionProjectionScope(projections.providerFor(target)?.nativeProjectionCatalog)
-            .resolve(authorization, target, parallel)
-    }
+    ): TargetProjectionCapabilityResolver = composition.capabilityResolver(projections)
 
     internal fun control(
         rootDir: File = FlowRepository.root(),
@@ -86,15 +81,15 @@ object ReferenceTargetProjections {
         val declared = AdapterControlMaterializationAuthority(rootDir, targets, projections, documentOverride)
         // Historical profile sources remain byte-pinned. Explicit caller documents retain
         // their own authority; invalid source evidence must never be repaired by composition.
-        if (documentOverride != null || "jenkins" !in targets) return declared
-        val retry = projections.providerFor("jenkins")?.nativeProjectionCatalog?.structuralDefinitions?.singleOrNull {
+        if (documentOverride != null || jenkins.target !in targets) return declared
+        val retry = projections.providerFor(jenkins.target)?.nativeProjectionCatalog?.structuralDefinitions?.singleOrNull {
             it.structure == TargetStructuralProjectionKind.RETRY && it.kind == "JENKINS_STRUCTURE" &&
                 it.reference == "retry" && it.supportScope == TargetStructuralProjectionSupportScope.PLAN_SCOPED
         } ?: return declared
-        val declaredJenkins = targets.getValue("jenkins")
+        val declaredJenkins = targets.getValue(jenkins.target)
         val verifiedFixedDelay = scopedJenkinsAuthorization?.let {
-            JenkinsRetryProjectionScope(projections.providerFor("jenkins")?.nativeProjectionCatalog)
-                .resolve(it, "jenkins", declaredJenkins) !== declaredJenkins
+            JenkinsRetryProjectionScope(projections.providerFor(jenkins.target)?.nativeProjectionCatalog)
+                .resolve(it, jenkins.target, declaredJenkins) !== declaredJenkins
         } == true
         val admittedRetrySemantics = setOf("retry.attempt-limit") +
             if (verifiedFixedDelay) setOf("retry.delay.fixed") else emptySet()
@@ -102,7 +97,7 @@ object ReferenceTargetProjections {
         val active = source.copy(targets = source.targets.filter { it.target in targets })
         if (declared.analyze(active).status != "PASS") return declared
         val composed = source.copy(targets = source.targets.map { record ->
-            if (record.target != "jenkins") record else record.copy(claims = record.claims.map { claim ->
+            if (record.target != jenkins.target) record else record.copy(claims = record.claims.map { claim ->
                 if (claim.family != AdapterControlFamily.RETRY) claim else claim.copy(
                     status = AdapterControlClaimStatus.PARTIAL,
                     mechanism = "Native Jenkins retry(count) re-enters the complete sequential body and preserves the attempt limit and early success; leaf materialization and lexical bindings remain independently required.",
@@ -133,7 +128,7 @@ object ReferenceTargetProjections {
         target: String
     ): AdapterControlAssessment =
         control(rootDir, targets, projections,
-            scopedJenkinsAuthorization = authorization.takeIf { target == "jenkins" })
+            scopedJenkinsAuthorization = authorization.takeIf { target == jenkins.target })
             .assess(authorization, target)
 
     fun pipeline(
