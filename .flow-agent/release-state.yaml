@@ -917,6 +917,7 @@ recoveryBoundedAuthoring:
     predecessorPullRequest: 300
     workPackage: .flow-agent/work-packages/explicit-operation-joins.yaml
     report: .flow-agent/reports/explicit-operation-joins.md
+    sourceLanguageReview: .flow-agent/reports/source-language-boundaries.md
     previousReport: .flow-agent/reports/operation-interpretation-stability.md
     nextSlice: Add independent reviewer criteria for explicit joined field projections in a new requirements version. Preserve direct-only criteria and rerun matched measurement before extending inference.
     previousMeasurement: https://github.com/Horistum/FlowAi/actions/runs/51908751127

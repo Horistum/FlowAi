@@ -1,0 +1,20 @@
+version: AI-A3-S4.13-review
+name: Remove sentence-specific decisions from request processing
+status: candidate
+stream: architecture-recovery
+roadmapReference: .flow-agent/roadmap-architecture-recovery.yaml#AI-A3
+baseline: 589ec32f47190c1470f2cc0e1baa7f1bd24ab6a2
+predecessorWorkPackage: .flow-agent/work-packages/explicit-operation-joins.yaml
+objective: Keep user prose out of scenario selection and derive typed source evidence compositionally.
+architecturePurpose: Distinguish language vocabulary from control, action, scope and authorization. Use a single interpretation of each fact across provider paths. Preserve existing source coverage and independent review.
+invariants:
+  - No sentence or example lookup, including translated or tokenized copies of example sentences.
+  - A packaged reference requires an explicit selection. Ordinary text cannot silently route around planning.
+  - Source spans preserve case-sensitive identifiers and quotes. Numbers, controls, operands, prerequisites and handler ownership remain independently checkable.
+  - Reject partial coverage and unsupported or conflicting qualifications. Never infer approval or a right to recover from an unverified model reply.
+  - Preserve protocol names, syntax, diagnostics, conformance fixtures and independent measurement inputs.
+verification:
+  - Audit executable sources across the repository. Exercise paraphrases, permutations, embedded data, negation, scope, missing evidence and contradictory clauses.
+  - Verify installed host, compiler and provider, existing regression tests and unchanged matched measurement gates.
+limits:
+  - A finite vocabulary is not a universal language model. Use constrained inference or ask for clarification when unambiguous structural evidence is absent.

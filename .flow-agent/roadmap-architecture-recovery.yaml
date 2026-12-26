@@ -35,6 +35,7 @@ authoringDevelopment:
   systemAutomationDirection: docs/SYSTEM_AUTOMATION_DIRECTION.md
   selectedFollowupSlice: AI-A3-S4.13
   selectedFollowupWorkPackage: .flow-agent/work-packages/explicit-operation-joins.yaml
+  sourceLanguageReview: .flow-agent/work-packages/source-language-boundaries.yaml
   selectedFollowupCorrection: Bind one typed output from each arm of a completed decision and verify the exact projections and merged consumers on the canonical plan.
   previousFollowupCorrection: S4.12 preserved source and handler identity. Run 51908751127 passed matched quality and coverage including all six historical cohorts.
   nextFollowupSlice: Add independent reviewer criteria for explicit joined field projections in a new requirements version. Preserve direct-only criteria and rerun matched measurement before extending inference.

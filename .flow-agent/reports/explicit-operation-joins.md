@@ -1,5 +1,8 @@
 # AI-A3-S4.13 · Explicit joins of operation outputs
 
+The [source language review](source-language-boundaries.md) records the
+follow-up changes to request interpretation and explicit kit selection.
+
 ## Entry evidence
 
 The tree merged by [PR #300](https://github.com/Horistum/FlowAi/pull/300)

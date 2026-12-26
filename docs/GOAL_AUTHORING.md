@@ -314,6 +314,31 @@ field selections, the merge and each consuming input against the compiled graph.
 This explicit declaration creates a draft for review. It grants no export permission.
 Independent `operation-at` criteria in versions 9 and 10 only support direct reads.
 
+### How the reader checks instructions
+
+The goal reader separates names and literal values from instructions. The
+installed catalog supplies operations, fields and types. A model selection
+must agree with the source evidence for the relevant operation. Quoted
+messages, assigned values and paths do not grant permission to start a
+workflow or continue after a failure. A reference kit requires a separate
+[explicit selection](#release-to-an-existing-aks-cluster).
+
+Language support is bounded. The compiler reads a subset of English.
+The composed profile also recognizes specific grammatical roles in other
+languages. It keeps the original character ranges when interpreting counts,
+time units, limits and failure decisions. A delay must describe spacing
+between attempts. A timeout alone cannot supply that delay. An instruction
+to continue cannot override a prohibition in the same scope.
+
+If a draft needs a decision that cannot be established from the request,
+clarify the affected operation or use an explicit scope file. Check the
+compiled proposal against independent requirements before export.
+
+In the optional scenario normalizer, keep a cleanup resource and its
+complete age limit in one instruction. Extra clauses require review.
+An environment assignment can identify a production destination even
+when the value is quoted. A conflicting default requires clarification.
+
 ### Using an explicit Boolean condition in text
 
 The composed catalog profile also accepts a named Boolean decision in English, Czech or German without a scope file. For example, try a read-only request against a catalog offering a method and a relative path.
@@ -510,16 +535,23 @@ Terraform with deployment. These results keep v3 experimental.
 
 ## Release to an existing AKS cluster
 
-After installing the CLI, try the release goal directly:
+Select the installed reference explicitly, review the session and copy the kit
+to a new directory.
 
 ```sh
-flow-author chat 'Give me an AKS release pipeline. Reuse an existing cluster, sign the SBOM, and roll out only after a human approves the canary results.'
+flow-author reference --kit aks-canary --out aks-session
+flow-author status --run aks-session
+flow-author materialize --run aks-session --target jenkins --out release
 ```
 
-Select `jenkins` when prompted. The command writes a Jenkinsfile, release driver,
-example configuration and setup instructions. In a scripted session pass the same
-goal to `flow-author plan --out SESSION`, then run the `materializeCommand` in the
-JSON response. This reference works without a model configuration or an Azure
+Both `reference` and `status` return exit code 3 while target selection is pending.
+For interactive selection use `flow-author chat --run aks-session` and enter `jenkins`
+instead of the final command. This writes a Jenkinsfile, release driver, example
+configuration and setup instructions under `aks-session/release`.
+The session records the selected kit and file digests. If the kit changes, or if
+an older session offered it automatically, select the kit again in a new directory.
+Ordinary prose in `chat` and `plan` always follows the planning path.
+This reference works without a model configuration or an Azure
 connection. It uses an existing stable/canary Deployment pair and an image-bound
 build SBOM. Configured reviewer access, an acceptance probe and a trusted release
 agent are deployment inputs. The kit is a maintained target-specific reference,
