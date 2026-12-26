@@ -87,15 +87,25 @@ class SourceTargetCatalogTests {
             assertEquals("north", SourceGoalContract.parse(AiIntentRequest(request), catalog)?.target)
             partial(request, SourceTargetCatalog.EMPTY)
         }
-        for (prefix in listOf("North pipeline", "Write a North Report.plan")) {
-            val placement = "$prefix to deploy service to existing Lab using Tool."
-            val active = assertNotNull(SourceGoalContract.inspect(AiIntentRequest(placement), catalog).infrastructure)
-            assertEquals("north", active.orchestrationTarget)
-            assertEquals("Tool", active.implementation)
-            partial(placement, SourceTargetCatalog.EMPTY)
+        for (prefix in listOf("North pipeline", "Write a North Report.plan", "North Report.plan")) {
+            for (body in listOf("to deploy service to existing Lab using Tool", "for existing Lab with Tool",
+                "on a new Lab using Tool")) {
+                val placement = "$prefix $body."
+                val active = assertNotNull(SourceGoalContract.inspect(AiIntentRequest(placement), catalog).infrastructure)
+                assertEquals("north", active.orchestrationTarget)
+                assertEquals("Tool", active.implementation)
+                partial(placement, SourceTargetCatalog.EMPTY)
+            }
+        }
+        for (body in listOf("Deploy service to existing Lab using Tool.", "Create a workflow for existing Lab with Tool.")) {
+            val request = AiIntentRequest(body)
+            val portable = assertNotNull(SourceGoalContract.inspect(request).infrastructure)
+            assertNull(portable.orchestrationTarget)
+            assertEquals(portable, SourceGoalContract.inspect(request, catalog).infrastructure)
         }
         for (note in listOf("Read the North Report.plan with colleagues.",
             "Write a memo about a pipeline.", "North pipeline status for the weekly meeting.",
+            "Write a memo for the team with Alex.", "Take a note on maintenance with Alex.",
             "Write a report to discuss service on existing Lab using Tool.")) {
             val ordinary = SourceGoalContract.inspect(AiIntentRequest(note), catalog)
             assertFalse(ordinary.partial, note)

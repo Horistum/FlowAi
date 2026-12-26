@@ -27,8 +27,10 @@ internal object InfrastructureGoalReader {
     private val qualifiers = setOf("and", "or", "but", "then", "when", "if", "unless", "except", "after",
         "before", "without", "only", "never", "not", "with", "using", "-", "—")
     private val locations = setOf("on", "inside", "in")
-    private val destinations = locations + "to"
-    private val reserved = qualifiers + destinations + setOf("for", "also")
+    private const val PURPOSE = "to"
+    private val subjects = setOf("for", "on")
+    private val destinations = locations + PURPOSE
+    private val reserved = qualifiers + destinations + subjects + "also"
     private val capabilities = StandardCapability.entries.associateBy { it.name.lowercase().split('_') }
 
     private data class Place(val name: String, val state: String?)
@@ -186,8 +188,28 @@ internal object InfrastructureGoalReader {
             if (words.keyword !in SourceWords.containers) return null
             words.read()
         }
-        words.take("to")
+        words.take(PURPOSE)
         return Heading(target, tool, words.remaining)
+    }
+
+    /**
+     * A file can introduce a placement without a request verb or a container noun.
+     * Check just the first relation after the unknown name. A later destination
+     * cannot stand in for the action of an unrecognized opening instruction.
+     */
+    fun hasUnresolvedPlacement(tokens: List<String>): Boolean {
+        val boundary = tokens.indexOfFirst { it.lowercase() in reserved || it == "," }
+        if (boundary !in 1 until tokens.lastIndex) return false
+        val relation = tokens[boundary].lowercase()
+        if (relation != PURPOSE && relation !in subjects) return false
+        val start = if (relation == PURPOSE) boundary + 1 else boundary
+        val body = tokens.subList(start, tokens.size)
+        val placement = if (body.any { it.equals("then", true) })
+            inspect(body.joinToString(" "), SourceTargetCatalog.EMPTY)?.infrastructure
+        else read(body, SourceTargetCatalog.EMPTY)
+        if (placement == null) return false
+        // An unqualified subject and companion can also describe ordinary prose.
+        return relation == PURPOSE || placement.operation != null || placement.clusterState != null
     }
 
     /** A tool can explicitly lead or trail the action. Never remove an inner qualifier. */
@@ -218,7 +240,7 @@ internal object InfrastructureGoalReader {
         fun scope(place: Place, role: String?, op: String?, managed: String?) =
             InfrastructureGoal(place.name, tool, place.state, role, op, managed, target)
         val verb = operands.first().lowercase()
-        if (!explicitRunner && (verb == "for" || verb == "on") && "," !in operands) {
+        if (!explicitRunner && verb in subjects && "," !in operands) {
             val subject = place(operands.drop(1)) ?: return null
             return if (subject.state == "new") scope(subject, "provision", "provision", subject.name)
                    else scope(subject, null, null, null)

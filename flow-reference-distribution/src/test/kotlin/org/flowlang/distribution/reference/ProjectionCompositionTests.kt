@@ -62,6 +62,27 @@ class ProjectionCompositionTests {
         }
     }
 
+    @Test fun theSameIdOrReassembledComponentsCannotInheritAnotherRegistrationsEvidence() {
+        val id = "shared"
+        val trusted = ProjectionComposition(listOf(registration(id, {
+            TargetProjectionCapabilityResolver { _, _, state -> state.copy(description = "checked") }
+        })))
+        val policy = StandardEnvironmentSafetyPolicyNotes.policy()
+        val original = trusted.providers(policy).requireProvider(id)
+        val foreign = ProjectionComposition(listOf(registration(id))).providers(policy).requireProvider(id)
+        val declared = TargetCapability(id, "base")
+        for (replacement in listOf(foreign, TargetProjectionProvider(original.generator, original.renderer),
+            TargetProjectionProvider(original.generator, foreign.renderer),
+            TargetProjectionProvider.Registration(original.generator).bind(original.renderer))) {
+            val resolver = trusted.capabilityResolver(TargetProjectionRegistry.of(replacement))
+            assertSame(declared, resolver.resolve(authorization, id, declared))
+        }
+        for (provider in listOf(original, trusted.providers(policy).requireProvider(id))) {
+            val resolver = trusted.capabilityResolver(TargetProjectionRegistry.of(provider))
+            assertEquals("checked", resolver.resolve(authorization, id, declared).description)
+        }
+    }
+
     @Test fun duplicateClaimsAndCrossTargetChangesAreRejected() {
         val first = registration("one", { TargetProjectionCapabilityResolver { _, _, state -> state.copy(target = "other") } })
         assertFailsWith<IllegalArgumentException> { ProjectionComposition(listOf(first, first)) }

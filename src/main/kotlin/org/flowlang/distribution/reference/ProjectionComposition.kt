@@ -17,14 +17,17 @@ import org.flowlang.safety.EnvironmentSafetyPolicy
 
 /** Only the distribution can associate a chain of trusted rules with a provider. */
 internal class ProjectionRegistration(
-    private val generator: TargetManifestGenerator,
+    generator: TargetManifestGenerator,
     private val renderer: (EnvironmentSafetyPolicy) -> TargetManifestRenderer,
     vararg rules: (TargetNativeProjectionCatalog) -> TargetProjectionCapabilityResolver
 ) {
     val target = generator.target
+    private val registration = TargetProjectionProvider.Registration(generator)
     private val scopes = rules.toList()
 
-    fun provider(policy: EnvironmentSafetyPolicy) = TargetProjectionProvider(generator, renderer(policy))
+    fun provider(policy: EnvironmentSafetyPolicy) = registration.bind(renderer(policy))
+
+    fun owns(provider: TargetProjectionProvider) = registration.owns(provider)
 
     fun resolvers(catalog: TargetNativeProjectionCatalog): List<TargetProjectionCapabilityResolver> {
         require(catalog.target == target) { "A projection scope cannot consume another provider's catalog." }
@@ -45,6 +48,7 @@ internal class ProjectionComposition(registrations: List<ProjectionRegistration>
             require(declared.target == target) { "The capability belongs to a different target." }
             val provider = active.providerFor(target) ?: return@TargetProjectionCapabilityResolver declared
             val registration = entries.adapterFor(target) ?: return@TargetProjectionCapabilityResolver declared
+            if (!registration.owns(provider)) return@TargetProjectionCapabilityResolver declared
             registration.resolvers(provider.nativeProjectionCatalog).fold(declared) { current, resolver ->
                 resolver.resolve(authorization, target, current).also {
                     require(it.target == target) { "A projection scope cannot change the selected target." }

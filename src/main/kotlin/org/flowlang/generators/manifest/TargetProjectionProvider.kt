@@ -63,10 +63,25 @@ fun interface TargetProjectionExecutionGate {
     fun requireAuthorized(authorization: CompilationAuthorization, target: String)
 }
 
-class TargetProjectionProvider(
+class TargetProjectionProvider private constructor(
     val generator: TargetManifestGenerator,
-    val renderer: TargetManifestRenderer
+    val renderer: TargetManifestRenderer,
+    private val registration: Registration?
 ) {
+    constructor(generator: TargetManifestGenerator, renderer: TargetManifestRenderer) :
+        this(generator, renderer, null)
+
+    /**
+     * A composition root can associate its own rules with the provider pairs
+     * it creates. Reusing an ID or reassembling the same public components does
+     * not convey the registration. This identity grants no execution authority.
+     */
+    class Registration(private val generator: TargetManifestGenerator) {
+        fun bind(renderer: TargetManifestRenderer) = TargetProjectionProvider(generator, renderer, this)
+
+        fun owns(provider: TargetProjectionProvider): Boolean = provider.registration === this
+    }
+
     val target: String = generator.target
     val nativeProjectionCatalog: TargetNativeProjectionCatalog = generator.nativeProjectionCatalog
     val artifactFileName: String = renderer.artifactFileName

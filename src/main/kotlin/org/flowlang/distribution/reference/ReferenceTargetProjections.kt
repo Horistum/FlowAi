@@ -82,13 +82,14 @@ object ReferenceTargetProjections {
         // Historical profile sources remain byte-pinned. Explicit caller documents retain
         // their own authority; invalid source evidence must never be repaired by composition.
         if (documentOverride != null || jenkins.target !in targets) return declared
-        val retry = projections.providerFor(jenkins.target)?.nativeProjectionCatalog?.structuralDefinitions?.singleOrNull {
+        val provider = projections.providerFor(jenkins.target)?.takeIf(jenkins::owns) ?: return declared
+        val retry = provider.nativeProjectionCatalog.structuralDefinitions.singleOrNull {
             it.structure == TargetStructuralProjectionKind.RETRY && it.kind == "JENKINS_STRUCTURE" &&
                 it.reference == "retry" && it.supportScope == TargetStructuralProjectionSupportScope.PLAN_SCOPED
         } ?: return declared
         val declaredJenkins = targets.getValue(jenkins.target)
         val verifiedFixedDelay = scopedJenkinsAuthorization?.let {
-            JenkinsRetryProjectionScope(projections.providerFor(jenkins.target)?.nativeProjectionCatalog)
+            JenkinsRetryProjectionScope(provider.nativeProjectionCatalog)
                 .resolve(it, jenkins.target, declaredJenkins) !== declaredJenkins
         } == true
         val admittedRetrySemantics = setOf("retry.attempt-limit") +

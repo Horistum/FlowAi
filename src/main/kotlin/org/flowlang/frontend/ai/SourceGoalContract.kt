@@ -144,12 +144,12 @@ sealed interface SourceGoalContract {
                 val unnamed = rest.drop(container).joinToString(" ")
                 if (InfrastructureGoalReader.inspect(unnamed, SourceTargetCatalog.EMPTY)?.infrastructure != null) return true
             }
-            if (!requested && container <= 0) return false
             // A removed artifact can have spaces and any extension. Look for
             // a complete action, within the opening sentence, after its name.
             val statement = sentenceBreak.split(rest.joinToString(" "), limit = 2).first()
             val tokens = SourceWords.tokenize(statement)
-            val purpose = tokens.indexOfFirst { it.equals("to", true) }
+            if (container < 0 && InfrastructureGoalReader.hasUnresolvedPlacement(tokens)) return true
+            if (!requested && container <= 0) return false
             for (i in 1 until tokens.lastIndex) {
                 if (!requested && i != container + 1) continue
                 when (tokens[i].lowercase()) {
@@ -157,10 +157,6 @@ sealed interface SourceGoalContract {
                     "to", "that" -> {
                         val action = tokens.drop(i + 1).joinToString(" ")
                         if (SourceGoalClauses.startsWithOperation(action)) return true
-                        // Only the opening purpose introduces an infrastructure
-                        // action. Later prepositions may name its destinations.
-                        if (requested && i == purpose && container < 0 &&
-                            InfrastructureGoalReader.inspect(action, SourceTargetCatalog.EMPTY)?.infrastructure != null) return true
                     }
                 }
             }

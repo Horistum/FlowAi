@@ -37,9 +37,12 @@ class SourceTargetCompositionTests {
         return assertIs<SourceGoalCoverage>(assertIs<List<*>>(coverage.value).single())
     }
 
-    private fun proposal(root: File, name: String, vararg options: String): ProposalCliResult {
+    private fun proposal(root: File, name: String, vararg options: String): ProposalCliResult =
+        proposal(root, request(name), *options)
+
+    private fun proposal(root: File, request: AiIntentRequest, vararg options: String): ProposalCliResult {
         val proposal = Json.mapper.readTree(File(root, "examples/proposals/accepted.json"))
-        (proposal.path("request") as ObjectNode).put("userText", request(name).userText)
+        (proposal.path("request") as ObjectNode).put("userText", request.userText)
         val intent = proposal.path("response").path("normalizedIntent") as ObjectNode
         intent.putArray("inputs")
         val steps = intent.path("workflows")[0].path("steps") as ArrayNode
@@ -66,6 +69,25 @@ class SourceTargetCompositionTests {
                 assertEquals(CliProcessExit.INVALID_INPUT, conflict.review.outcome)
                 assertEquals("PROPOSAL_TARGET_CONFLICT", conflict.review.diagnostics.single().code)
                 assertFalse(conflict.review.renderAuthorized)
+            }
+        }
+    }
+
+    @Test fun aFreshExplicitTargetCannotReplaceAMissingArtifactInAPlacement() {
+        ContractResourceResolver().open().use { resources ->
+            val root = resources.root
+            val removed = provider("north", "North Report.plan")
+            val before = sourceTargetCatalog(listOf(removed.target), TargetProjectionRegistry.of(removed))
+            val replacement = ReferenceTargetProjections.fromContracts(root).targetIds.first { it != removed.target }
+            for (text in listOf("North Report.plan to deploy service to existing Lab using Tool.",
+                "Write a North Report.plan for existing Lab with Tool.")) {
+                val request = AiIntentRequest(text)
+                assertEquals(removed.target, SourceGoalContract.inspect(request, before).infrastructure?.orchestrationTarget)
+                val rejected = proposal(root, request, "--target", replacement)
+                assertEquals(CliProcessExit.INVALID_INPUT, rejected.review.outcome)
+                assertEquals("PROPOSAL_SOURCE_CLAUSE_UNREVIEWED", rejected.review.diagnostics.single().code)
+                assertFalse(rejected.review.renderAuthorized)
+                assertTrue(rejected.artifacts.none { it.role == CliArtifactRole.RENDERED_TARGET })
             }
         }
     }
