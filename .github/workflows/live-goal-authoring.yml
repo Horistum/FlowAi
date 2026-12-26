@@ -69,7 +69,27 @@ jobs:
         id: primary
         env:
           GH_TOKEN: ${{ matrix.suite == 'archive' && github.token || '' }}
-        run: python tools/authoring_replays.py prepare
+          SUITE: ${{ matrix.suite }}
+        run: |
+          set -euo pipefail
+          if [[ "$SUITE" != archive ]]; then
+            exec python tools/authoring_replays.py prepare
+          fi
+          # Before key use, run only the reviewed metadata reader and its
+          # exact dependency closure. Exclude checkout import paths and caches.
+          umask 077
+          isolated="$(mktemp -d "$RUNNER_TEMP/archive-reader.XXXXXXXX")"
+          trap 'rm -rf -- "$isolated"' EXIT
+          cp --parents tools/authoring_{replays,vault}.py tools/authoring_host/{__init__,contracts}.py \
+            .flow-agent/evidence/{authoring-replays,archive-origins}.json "$isolated"
+          cd "$isolated"
+          sha256sum --strict --check <<'PINNED'
+          a69f53ca9f412641fc3d42733a267cd69c9e69a1cc872619d1be679ee17e581f  tools/authoring_replays.py
+          d10100ab06cdc838aeebcadba5990a87d4cc6779dd764fc2fdef80b2ee30b3b3  tools/authoring_vault.py
+          18d5ff2cb358fdefd6b8494d68a18891c8e0279439da4feab15e677cf39ffb48  tools/authoring_host/__init__.py
+          ea211dc822f94f5bb38c2c1634369b5ea2700526cae9bd7acf67f6c63308a91d  tools/authoring_host/contracts.py
+          PINNED
+          python -E -s -S tools/authoring_replays.py prepare
       - name: Install archive recovery dependency
         if: >-
           matrix.suite == 'archive' &&

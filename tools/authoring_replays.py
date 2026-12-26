@@ -14,6 +14,7 @@ import sys
 import tempfile
 
 from authoring_host.contracts import HostError, canonical, digest, integer, keys, loads, read, require
+from authoring_vault import origins
 
 ROOT = Path(__file__).resolve().parents[1]
 REGISTRY = ROOT / ".flow-agent/evidence/authoring-replays.json"
@@ -123,9 +124,14 @@ def api(endpoint):
     return loads(proc.stdout)
 
 
-def fetch_archive(repository, index, checksum, output):
+def fetch_archive(repository, index, checksum, output, *, origin=None):
     """Inspect trusted metadata first. Pass no credentials to model or compiler jobs."""
     require(valid_id(index) and valid_hash(checksum), "Invalid archive pin")
+    if origin is not None:
+        if origin["repository"] != repository:
+            return "archive-origin"
+        if origin["id"] != index or origin["sha256"] != checksum:
+            return "archive-identity"
     endpoint = f"repos/{repository}/actions/artifacts/{index}"
     try:
         try:
@@ -138,6 +144,13 @@ def fetch_archive(repository, index, checksum, output):
             return "archive-identity"
         run_id = str(artifact["workflow_run"]["id"])
         require(valid_id(run_id), "Invalid source run")
+        # A self-consistent API response cannot override a registered source,
+        # even when the artifact has expired and cannot be downloaded.
+        if origin is not None:
+            if run_id != origin["run"]:
+                return "archive-origin"
+            if artifact["size_in_bytes"] != origin["size"]:
+                return "archive-identity"
         try:
             run = api(f"repos/{repository}/actions/runs/{run_id}")
         except FileNotFoundError as error:
@@ -188,7 +201,9 @@ def main():
     require(job in plan, "Unplanned cohort")
     root = Path(os.environ["RUNNER_TEMP"])
     if job["suite"] == "archive":
-        status = fetch_archive(repo, job["index"], job["digest"], root / "archive.zip")
+        index = job["index"]
+        origin = origins(ROOT)[index] if any(row["id"] == index for row in registry["archives"]) else None
+        status = fetch_archive(repo, index, job["digest"], root / "archive.zip", origin=origin)
     elif job["suite"] == "repeat" or job["suite"] == "heldout":
         run = job["index"] if job["suite"] == "repeat" else os.environ["GITHUB_RUN_ID"]
         try:

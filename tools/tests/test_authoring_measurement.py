@@ -81,6 +81,59 @@ class AuthoringMeasurementTests(unittest.TestCase):
         with self.assertRaises(HostError):
             select(registry, self.event([conflict]), "owner/project")
 
+    def test_archive_preparation_only_executes_the_pinned_reader(self):
+        workflow = TOOLS.parent / ".github/workflows/live-goal-authoring.yml"
+        jobs = yaml.safe_load(workflow.read_text())["jobs"]
+        steps = jobs["measure"]["steps"]
+        primary = next(step for step in steps if step.get("id") == "primary")
+        self.assertTrue(all("uses" in s for s in steps[:steps.index(primary)]))
+        self.assertEqual("${{ matrix.suite }}", primary["env"]["SUITE"])
+        registry = json.loads(REGISTRY.read_bytes())
+        row = registry["archives"][0]
+        job = dict(suite="archive", index=row["id"], digest=row["sha256"])
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            scripts = root / "tools"
+            (scripts / "authoring_host").mkdir(parents=True)
+            data = root / ".flow-agent/evidence"
+            data.mkdir(parents=True)
+            files = ("authoring_replays.py", "authoring_vault.py", "authoring_host/__init__.py",
+                     "authoring_host/contracts.py")
+            for name in files:
+                (scripts / name).write_bytes((TOOLS / name).read_bytes())
+            for name in ("authoring-replays.json", "archive-origins.json"):
+                (data / name).write_bytes((REGISTRY.parent / name).read_bytes())
+            # Neither a sibling module nor a user site hook can run during preflight.
+            for name in ("argparse.py", "sitecustomize.py"):
+                (scripts / name).write_text('raise RuntimeError("unexpected import")')
+            (root / "event").write_text("{}")
+            (root / "gh").write_text("#!/bin/sh\necho 'HTTP 404' >&2\nexit 1\n")
+            (root / "gh").chmod(0o700)
+            output = root / "status"
+            env = dict(PATH=str(root) + os.pathsep + os.environ["PATH"], PYTHONPATH=str(scripts),
+                       RUNNER_TEMP=work, JOB_SPEC=json.dumps(job), SUITE="archive", GITHUB_OUTPUT=str(output),
+                       GITHUB_REPOSITORY="Horistum/FlowAi", GITHUB_EVENT_PATH=str(root / "event"))
+
+            def prepare():
+                output.unlink(missing_ok=True)
+                return subprocess.run(["bash", "-c", primary["run"]], env=env, cwd=work, timeout=10,
+                                      text=True, capture_output=True)
+
+            run = prepare()
+            self.assertEqual(0, run.returncode, run.stderr)
+            self.assertEqual("status=archive-missing\n", output.read_text())
+            for name in files:
+                with self.subTest(name=name):
+                    script = scripts / name
+                    original = script.read_bytes()
+                    script.write_bytes(original + b"\n")
+                    mutation = prepare()
+                    self.assertNotEqual(0, mutation.returncode)
+                    self.assertIn("FAILED", mutation.stdout)
+                    self.assertFalse(output.exists())
+                    script.write_bytes(original)
+            self.assertFalse(list(root.glob("archive-reader.*")))
+
     def test_recovery_is_scoped_and_cannot_override_a_live_integrity_failure(self):
         workflow = TOOLS.parent / ".github/workflows/live-goal-authoring.yml"
         jobs = yaml.safe_load(workflow.read_text())["jobs"]
