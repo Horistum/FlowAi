@@ -1,0 +1,4 @@
+interface:
+  display_name: "Horistum Architecture"
+  short_description: "Resolve active work and trace production module ownership"
+  default_prompt: "Use $flowai-architecture to trace this change to the selected work and the module that owns the decision."

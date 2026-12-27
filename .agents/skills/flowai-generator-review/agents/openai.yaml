@@ -1,0 +1,4 @@
+interface:
+  display_name: "Horistum Authoring Review"
+  short_description: "Audit how source evidence survives drafting and repair"
+  default_prompt: "Use $flowai-generator-review to test how this proposal handles reordered work and disputed inputs."

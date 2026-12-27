@@ -1,0 +1,4 @@
+interface:
+  display_name: "Horistum Semantics"
+  short_description: "Trace an occurrence, its inputs and its control paths"
+  default_prompt: "Use $flowai-semantic-model to check whether the compiled graph preserves the requested dependencies."
