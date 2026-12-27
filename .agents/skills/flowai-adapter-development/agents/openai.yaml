@@ -1,0 +1,4 @@
+interface:
+  display_name: "Horistum Adapters"
+  short_description: "Check target composition, isolation and evidence for support"
+  default_prompt: "Use $flowai-adapter-development to assess which target behavior belongs behind the adapter boundary."

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Horistum Evaluations"
+  short_description: "Distinguish comparable trials, coverage and live acceptance"
+  default_prompt: "Use $flowai-evaluation to evaluate what the available measurements support and identify unmeasured cases."

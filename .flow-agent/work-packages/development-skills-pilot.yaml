@@ -1,0 +1,43 @@
+version: development-skills-pilot
+name: Project-local engineering workflows for Horistum
+stream: architecture-recovery
+status: candidate
+authorization: Maintainer requested a developer tooling pilot limited to FlowAi.
+roadmapReference: .flow-agent/roadmap-architecture-recovery.yaml
+objective: Reduce repeated investigation and shorten the first reliable feedback loop for contributors.
+architecturePurpose: Reuse the repository's existing roadmap, source partitions and tests as evidence for engineering decisions.
+universalInvariant: A development aid cannot select a new milestone, grant target support or replace independent acceptance.
+scope:
+  include:
+    - Project-scoped architecture, adapter, semantic, generator and evaluation skills.
+    - Read-only navigation of active authoring documents and production source ownership.
+    - Focused local test selection, regression tests and an evaluation report.
+  exclude: [compiler changes, provider changes, new capabilities, product releases, workflow changes]
+forbiddenScope:
+  - New authority over roadmap activation or support. Live model calls and private test data.
+  - Embedding particular platforms, scenario vocabulary or private dependencies into the core model.
+completionEvidence:
+  - Validate active pointers on merged and in-flight inputs. Fail on missing or contradictory evidence.
+  - Confirm manifest ownership, focused checks, tooling suite, structure and generated context.
+  - Compare a new task with and without project guidance and disclose limits.
+expectedFilesToInspect:
+  - .flow-agent/README.md
+  - .flow-agent/agent-contract.md
+  - .flow-agent/architecture-constitution.md
+  - .flow-agent/release-state.yaml
+  - docs/ARCHITECTURE.md
+  - tools/flow_agent_runner.py
+  - gradle/production-source-ownership.gradle.kts
+expectedFilesToAdd:
+  - AGENTS.md
+  - .agents/skills/
+  - tools/flow_dev.py
+  - tools/authoring_context.py
+  - tools/tests/test_authoring_context.py
+  - tools/tests/test_flow_dev.py
+  - .flow-agent/reports/development-skills-pilot.md
+validationPlan:
+  - Run the focused checks, then the full tooling suite, flow_agent_validate and flow_agent_runner.
+  - Verify command references and file ownership on a second revision.
+  - Leave the existing isolation, Gradle and live gates in place.
+releaseBoundary: Contributor tooling only. No public contract, conformance vector, release version, roadmap selector or release-state change.
