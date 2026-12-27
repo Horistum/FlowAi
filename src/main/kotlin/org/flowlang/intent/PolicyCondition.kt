@@ -55,7 +55,7 @@ sealed interface PolicyCondition {
                 val prefix = normalizeStandardToken(original.substring(0, separator))
                 val kind = RetentionConstraintKind.fromNormalized(prefix) ?: return null
                 val value = original.substring(separator + 1).trim()
-                if (value.isBlank() || value.startsWith(':')) {
+                if (!RetentionDuration.isPositive(value)) {
                     return malformedRetention(original, kind)
                 }
                 return PolicyConditionParseResult(RetentionRule(kind, value, original))
@@ -72,12 +72,45 @@ sealed interface PolicyCondition {
             condition = Requirement(SafetyRequirement.REQUIRES_CLARIFICATION),
             issue = PolicyConditionParseIssue(
                 code = "MALFORMED_RETENTION_POLICY",
-                message = "Retention condition '${original.ifBlank { kind.wireName }}' must use '${kind.wireName}:<value>'."
+                message = "Retention condition '${original.ifBlank { kind.wireName }}' must use '${kind.wireName}:<positive duration>'."
             )
         )
 
         private fun normalizeStandardToken(value: String): String =
             value.replace("-", "").replace("_", "").replace(" ", "").lowercase()
+    }
+}
+
+/**
+ * The wire value is preserved verbatim. A policy and a step parameter must
+ * prove the same positive duration before either can authorize cleanup.
+ * Parse the entire operand so a signed or qualified duration cannot be
+ * shortened to a positive substring.
+ */
+internal object RetentionDuration {
+    private val iso = Regex(
+        """P(?:[0-9]+W|(?:[0-9]+Y)?(?:[0-9]+M)?(?:[0-9]+D)?(?:T(?=[0-9])(?:[0-9]+H)?(?:[0-9]+M)?(?:[0-9]+(?:[.,][0-9]+)?S)?)?)"""
+    )
+    private val quantity = Regex(
+        """([0-9]+(?:[.,][0-9]+)?) ?(?:minutes?|mins?|m|hours?|hrs?|h|days?|d|weeks?|wks?|w|months?|mos?|mo|years?|yrs?|y)\b"""
+    )
+    private val whitespace = Regex("\\s+")
+
+    fun isPositive(value: String): Boolean =
+        if (value.startsWith('P')) iso.matches(value) && value.any { it in '1'..'9' }
+        else isPositiveQuantity(value)
+
+    fun isPositiveQuantity(value: String): Boolean {
+        val expression = value.lowercase().replace(whitespace, " ")
+        var offset = 0
+        while (offset < expression.length) {
+            val component = quantity.matchAt(expression, offset) ?: return false
+            if (component.groupValues[1].none { it in '1'..'9' }) return false
+            offset = component.range.last + 1
+            if (offset == expression.length) return true
+            if (expression[offset++] != ' ') return false
+        }
+        return false
     }
 }
 

@@ -50,6 +50,15 @@ Closed standard safety requirements continue to use their existing normalized na
 
 The value is preserved as authored text. SI-08 does not invent a new duration standard where the public contract has not defined one.
 
+The subsequent authoring review tightened validation of the three standard
+retention conditions. Their operands must now describe a positive duration,
+for example `14d`, `2 hours 15 minutes` or `P30D`. The wire format and the
+original spelling of accepted values are unchanged. A blank, signed,
+zero-only or qualified operand produces `MALFORMED_RETENTION_POLICY` and
+requires clarification. Only a safety policy can supply a retention guard.
+Keep conditional logic in a separately reviewed policy and supply the
+actual duration explicitly. A custom policy alone cannot authorize cleanup.
+
 Unrelated predicates and arbitrary custom conditions remain non-authoritative custom policy meaning. Examples such as `environment != prod`, `onlyIf maintenanceWindow`, or prose that merely contains the word `retention` cannot satisfy a `RETENTION_GUARD`.
 
 A recognized retention prefix with a missing or malformed value fails closed as a clarification requirement instead of falling back to custom/dynamic policy meaning.

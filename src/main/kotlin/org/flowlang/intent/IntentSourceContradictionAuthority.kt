@@ -4,6 +4,9 @@
 
 package org.flowlang.intent
 
+import org.flowlang.controls.AuthoredControlEvidenceTextAuthority
+import org.flowlang.controls.AuthoredControlEvidenceTextStatus
+
 /**
  * Detects contradictions between retained source language and normalized intent.
  *
@@ -41,15 +44,12 @@ object IntentSourceContradictionAuthority {
         if (steps.any { it.capability == StandardCapability.BACKUP }) return true
 
         return steps.any { step ->
-            when (val value = step.params["backup"]) {
-                is IntentBoolean -> value.value
-                is IntentString -> value.value.trim().lowercase() in POSITIVE_CONFIRMATIONS
-                else -> false
-            }
+            val backup = AuthoredControlEvidenceTextAuthority.assess("backup", step.params["backup"])
+            backup.status == AuthoredControlEvidenceTextStatus.CONFIRMED ||
+                backup.normalizedValue in UNVERIFIED_BACKUP_ASSERTIONS
         }
     }
 
-    private val POSITIVE_CONFIRMATIONS = setOf("true", "yes", "required", "confirmed", "available", "created")
-
-
+    // Historical status labels still contradict a denial, but cannot prove a backup.
+    private val UNVERIFIED_BACKUP_ASSERTIONS = setOf("required", "available", "created")
 }

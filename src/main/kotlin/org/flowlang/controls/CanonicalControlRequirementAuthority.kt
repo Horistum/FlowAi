@@ -236,7 +236,8 @@ object CanonicalControlRequirementAuthority {
         acceptedModes: Set<String> = emptySet(),
         allowIntentWideParameter: Boolean = false
     ): ControlEvidence {
-        var explicitFalse = false
+        val confirmations = mutableListOf<String>()
+        val denials = mutableListOf<String>()
         val candidateSteps = if (
             allowIntentWideParameter &&
             requirement.scope.kind == ControlRequirementScopeKind.INTENT &&
@@ -249,18 +250,24 @@ object CanonicalControlRequirementAuthority {
         candidateSteps.forEach { scoped ->
             val step = scoped.step
             when (step.params[name].asBooleanLike()) {
-                true -> return ControlEvidence(requirement.id, ControlEvidenceStatus.SATISFIED, ControlEvidenceSource.AUTHORED_PARAMETER, "${step.id}.$name=true")
-                false -> explicitFalse = true
+                true -> confirmations += "${step.id}.$name=true"
+                false -> denials += "${step.id}.$name=false"
                 null -> Unit
             }
             val mode = step.params["mode"].asTextOrNull()?.trim()?.lowercase()
             if (mode != null && mode in acceptedModes) {
-                return ControlEvidence(requirement.id, ControlEvidenceStatus.SATISFIED, ControlEvidenceSource.AUTHORED_PARAMETER, "${step.id}.mode=$mode")
+                confirmations += "${step.id}.mode=$mode"
             }
         }
-        return if (explicitFalse) {
-            ControlEvidence(requirement.id, ControlEvidenceStatus.UNSATISFIED, ControlEvidenceSource.AUTHORED_PARAMETER, "$name=false in the required intent scope")
-        } else missing(requirement, "No authored $name evidence was found in the required scope.")
+        if (confirmations.isEmpty() && denials.isEmpty()) {
+            return missing(requirement, "No authored $name evidence was found in the required scope.")
+        }
+        return ControlEvidence(
+            requirement.id,
+            if (denials.isEmpty()) ControlEvidenceStatus.SATISFIED else ControlEvidenceStatus.UNSATISFIED,
+            ControlEvidenceSource.AUTHORED_PARAMETER,
+            (denials + confirmations).sorted().joinToString()
+        )
     }
 
     private fun backupEvidence(requirement: ControlRequirement, graph: IntentControlGraph): ControlEvidence {
@@ -313,7 +320,9 @@ object CanonicalControlRequirementAuthority {
     ): ControlEvidence {
         val parameter = confirmedParameterEvidence(requirement, graph, listOf("retention", "safety"))
         if (parameter.status != ControlEvidenceStatus.UNKNOWN) return parameter
-        val policy = intent.policies.firstOrNull { PolicyCondition.parse(it.condition) is PolicyCondition.RetentionRule }
+        val policy = intent.policies.firstOrNull {
+            it.type == IntentPolicyType.SAFETY && PolicyCondition.parse(it.condition) is PolicyCondition.RetentionRule
+        }
         return if (policy != null) {
             ControlEvidence(requirement.id, ControlEvidenceStatus.SATISFIED, ControlEvidenceSource.AUTHORED_POLICY, policy.condition)
         } else missing(requirement, "Cleanup requires an explicit retention or safety guard in the protected scope.")
