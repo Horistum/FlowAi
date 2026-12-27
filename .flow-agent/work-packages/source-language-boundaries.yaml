@@ -12,9 +12,13 @@ invariants:
   - A packaged reference requires an explicit selection. Ordinary text cannot silently route around planning.
   - Source spans preserve case-sensitive identifiers and quotes. Numbers, controls, operands, prerequisites and handler ownership remain independently checkable.
   - Reject partial coverage and unsupported or conflicting qualifications. Never infer approval or a right to recover from an unverified model reply.
+  - Require a complete control value before treating text as rollback, retention or safety evidence. A mentioned term cannot satisfy the control.
   - Preserve protocol names, syntax, diagnostics, conformance fixtures and independent measurement inputs.
 verification:
+  - Check safety controls through policy and parameter inputs. Explicit denial in the same scope must win regardless of traversal order. Require positive retention periods in standard safety policies.
+  - Keep portable deployment steps independent of implementation and registry defaults. Reject ambiguous controller choices and repeated action requests in single-operation templates.
   - Audit executable sources across the repository. Exercise paraphrases, permutations, embedded data, negation, scope, missing evidence and contradictory clauses.
   - Verify installed host, compiler and provider, existing regression tests and unchanged matched measurement gates.
+  - Check qualified, quoted and negative control values at classification and at canonical assessment. Keep explicit confirmations, concrete identifiers and typed input behavior.
 limits:
   - A finite vocabulary is not a universal language model. Use constrained inference or ask for clarification when unambiguous structural evidence is absent.

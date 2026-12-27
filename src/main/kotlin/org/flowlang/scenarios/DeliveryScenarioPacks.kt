@@ -9,6 +9,7 @@ import org.flowlang.intent.*
 import org.flowlang.safety.EnvironmentSafetyPolicy
 import org.flowlang.safety.StandardEnvironmentSafetyPolicyNotes
 import org.flowlang.standard.FlowStandardVersions
+import org.flowlang.standard.StandardIntentCatalog
 
 
 object DeploymentScenarioPack : BaseScenarioPack() {
@@ -18,7 +19,7 @@ object DeploymentScenarioPack : BaseScenarioPack() {
         category = "delivery",
         maturity = FlowStandardVersions.FLOW_STANDARD_VERSION,
         description = "Build, deploy, verify and optionally roll back an application across targets.",
-        triggers = listOf("deploy", "deployment", "argocd"),
+        triggers = listOf("deploy", "deployment"),
         capabilities = listOf(StandardCapability.CHECKOUT, StandardCapability.TEST, StandardCapability.BUILD_IMAGE, StandardCapability.APPROVE, StandardCapability.DEPLOY, StandardCapability.VERIFY, StandardCapability.ROLLBACK, StandardCapability.NOTIFY),
         requiredEntities = listOf("application"),
         optionalEntities = listOf("repository", "environment", "target", "notification channel"),
@@ -62,35 +63,40 @@ object DeploymentScenarioPack : BaseScenarioPack() {
         }
         if (prod && wantsApproval) risks += mediumRisk("production-deployment", "Production deployment detected.", "Explicit approval policy was requested.", mitigated = true)
         val systems = commonSystems(text, request.context, includeSource = true, notify = wantsNotify).toMutableList()
-        val argocd = source.has("argocd") || source.any { words, i ->
-            words[i] == "argo" && words.getOrNull(i + 1) == "cd"
+        val modules = StandardIntentCatalog.byCapability.getValue(StandardCapability.DEPLOY).typicalModules
+        val hints = source.operands(setOf("using", "use", "via", "through"), modules)
+        if (hints.isNotEmpty()) {
+            // A proposed system is visible in the draft. Only an explicit action and
+            // reviewed configuration can bind it to a deployment.
+            hints.singleOrNull()?.takeIf { it in modules }?.let {
+                systems += IntentSystem("controller", it, "requested deployment controller")
+            }
+            questions += requiredQuestion("unresolved-deployment-binding", "steps.deploy.uses",
+                "Which installed action and configured system should perform this deployment?")
         }
-        if (argocd) systems += IntentSystem("argo", "argocd", "application deployment controller", mapOf("url" to IntentSecretRef("ARGOCD_URL"), "token" to IntentSecretRef("ARGOCD_TOKEN")))
-        else systems += IntentSystem("cluster", "kubernetes", "deployment target", mapOf("context" to IntentRef(listOf("environment"))))
-        systems += IntentSystem("registry", "docker", "container image registry")
-        val steps = mutableListOf<IntentStep>()
-        steps += IntentStep("checkout", StandardCapability.CHECKOUT)
-        steps += IntentStep("test", StandardCapability.TEST, requires = listOf("checkout"))
+        val targets = source.operands(setOf("to", "on"), modules).filter { it in modules }
+        if (targets.size > 1) questions += requiredQuestion("conflicting-deployment-targets", "steps.deploy.target",
+            "Which of the named destinations should receive this deployment?")
+        systems += IntentSystem("standard", "standard", "semantic deployment operations")
+        val steps = sourceAcquisition(text).toMutableList()
+        steps += IntentStep("test", StandardCapability.TEST, requires = steps.map { it.id })
         steps += IntentStep("build-image", StandardCapability.BUILD_IMAGE, requires = listOf("test"), params = mapOf("image" to IntentString("${sanitize(name)}:\${version}")))
         if (wantsApproval) steps += IntentStep("approve-prod", StandardCapability.APPROVE, requires = listOf("build-image"), params = mapOf("message" to IntentString("Approve deployment of ${app ?: name}")))
         val dep = if (wantsApproval) "approve-prod" else "build-image"
         val deployParams = buildMap<String, IntentValue> {
-            if (argocd) {
-                put("engine", IntentString("argocd"))
-                put("system", IntentString("argo"))
-                put("app", IntentString(app ?: name))
-            }
+            app?.let { put("subject", IntentString(it)) }
+            targets.singleOrNull()?.let { put("target", IntentString(it)) }
             environment?.let { put("environment", IntentString(it)) }
         }
         steps += IntentStep("deploy", StandardCapability.DEPLOY, requires = listOf(dep), params = deployParams)
-        steps += IntentStep("verify", StandardCapability.VERIFY, requires = listOf("deploy"), params = mapOf("resource" to IntentString("pods"), "selector" to IntentString("app=${app ?: name}")))
+        steps += IntentStep("verify", StandardCapability.VERIFY, requires = listOf("deploy"),
+            params = mapOfNotNullValue("resource" to app?.let(::IntentString)))
         if (wantsRollback) steps += IntentStep("rollback", StandardCapability.ROLLBACK, requires = listOf("verify"), params = mapOf("reason" to IntentString("onFailure")))
         if (wantsNotify) steps += IntentStep("notify", StandardCapability.NOTIFY, requires = listOf(if (wantsRollback) "rollback" else "verify"), params = mapOf("subject" to IntentString("Deployment status: ${app ?: name}")))
         val policies = buildList {
             if (wantsApproval) add(IntentPolicy("production-approval", IntentPolicyType.APPROVAL, "true", "Approval required before deployment."))
             if (requiresApprovalPolicy) add(IntentPolicy("production-approval-required", IntentPolicyType.SAFETY, "requiresApproval", "Production deployment requires explicit approval; the normalizer must not synthesize one."))
         }
-        val assumptions = assumptionsForMissingRepo(text, request.context) + listOf(NormalizationAssumption("default-test-command", "steps.test.params.command", "mvn test", "No build tool was specified; downstream convention resolver may use mvn test.", 0.62))
         return packResult(
             request,
             match,
@@ -101,12 +107,46 @@ object DeploymentScenarioPack : BaseScenarioPack() {
             steps,
             policies,
             IntentFailurePolicy(notify = wantsNotify, rollback = wantsRollback),
-            mapOfNotNull("application" to app, "environment" to environment, "scenario" to "deployment"),
-            assumptions,
+            mapOfNotNull("application" to app, "environment" to environment,
+                "implementation" to hints.singleOrNull(), "scenario" to "deployment"),
+            assumptionsForMissingRepo(text, request.context),
             questions,
             risks,
             listOf("Deployment scenario synthesized build/test/image/deploy/verify flow without auto-approving production risk.")
         )
+    }
+
+    /** Keep unfamiliar operands for clarification. Catalog membership only suggests a spelling. */
+    private fun Evidence.operands(introducers: Set<String>, modules: List<String>): Set<String> {
+        val joins = setOf("and", "or")
+        return buildSet {
+            for (words in clauses) {
+                var deployment = false
+                for (i in words.indices) {
+                    if (words[i] in definition.triggers) deployment = true
+                    if (words[i] in joins) deployment = false
+                    if (words[i] !in introducers || !deployment && i != 0) continue
+                    if (words.getOrNull(i - 1) in applicationLabels) continue
+                    var index = i + 1
+                    while (index < words.size) {
+                        val first = words[index] ?: break
+                        var spelling = first
+                        var end = index + 1
+                        while (end < words.size && words[end] != null && words[end] !in joins &&
+                            modules.any { it.startsWith(spelling + words[end]) }) {
+                            spelling += words[end++]
+                        }
+                        val operand = spelling.takeIf { it in modules } ?: first
+                        if (words[index - 1] == "and" && operand !in modules) break
+                        add(operand)
+                        if (first in modules) add(first)
+                        index = end
+                        if (words.getOrNull(index) !in joins) break
+                        index++
+                    }
+                }
+            }
+        }
     }
 
     private fun requestsHealthCheck(source: Evidence): Boolean {
@@ -173,7 +213,7 @@ object RollbackScenarioPack : BaseScenarioPack() {
             "verify",
             StandardCapability.VERIFY,
             requires = listOf("rollback"),
-            params = mapOf("resource" to IntentString("pods"), "selector" to IntentString("app=$displayName"))
+            params = mapOf("resource" to IntentString(displayName))
         )
         if (wantsNotify) steps += IntentStep("notify", StandardCapability.NOTIFY, requires = listOf("verify"), params = mapOf("subject" to IntentString("Rollback status: $displayName")))
         val questions = if (app == null) {
@@ -237,9 +277,9 @@ object BuildTestScenarioPack : BaseScenarioPack() {
     override fun normalize(request: AiIntentRequest, match: ScenarioPackMatch): ScenarioNormalizationResult {
         val text = request.userText
         val systems = commonSystems(text, request.context, includeSource = true)
-        val steps = listOf(
-            IntentStep("checkout", StandardCapability.CHECKOUT),
-            IntentStep("build", StandardCapability.BUILD, requires = listOf("checkout")),
+        val source = sourceAcquisition(text)
+        val steps = source + listOf(
+            IntentStep("build", StandardCapability.BUILD, requires = source.map { it.id }),
             IntentStep("test", StandardCapability.TEST, requires = listOf("build"))
         )
         return packResult(request, match, "build-test", text, emptyList(), systems, steps, assumptions = assumptionsForMissingRepo(text, request.context), entities = mapOf("scenario" to "build-test"), explanation = listOf("Build/test scenario selected; no deployment was synthesized."))

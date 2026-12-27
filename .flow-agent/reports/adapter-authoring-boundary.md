@@ -92,6 +92,31 @@ from a named operation. A modified or qualified step still needs explicit
 ownership. With fixed simulation responses, these changes reproduce the
 previously accepted output reference without guessing a field or producer.
 
+## Second review against cc9e4baf
+
+The original mistake was to promote a property of the sample to an
+invariant of the reader. A second mistake was to treat matching an ID as
+proof that two implementations had the same behavior. Both mistakes can
+pass tests that vary only the text of the request.
+
+| Counterexample | Required outcome |
+| --- | --- |
+| A provider keeps the ID and rebuilds the generator and renderer pair. | Inherited continuity claims, retry refinements and plan-specific rules are absent. An explicit evidence document remains authoritative, including its errors. An installation with one provider validates that provider's evidence. The portfolio check still validates every file. |
+| A record field is renamed to a noun also used to express row scope. | The two operands and the quantifier occupy separate slots. Changing the count, the field or a qualification still fails. Use the assignment form for ambiguous articles. |
+| An unrelated known system is added to a request with an explicit argument. | Capture and repair must still reject a rewritten argument. A later user answer has its own conversation path. |
+| A citation ends before the direct object or prerequisite of a recovery verb. | Inspect the entire source complement. Do not drop a requested recovery operation or authorize continuation on a partial citation. |
+| A possessive apostrophe precedes a denial. | The denial remains visible. Quoted and assigned data remain opaque. A backup locator and a positive status must both respect the source veto. |
+| A cleanup guard mentions a duration in a discarded or conditional instruction. | Check the complete value. A standard retention policy must be a safety policy with a positive duration. Keep the original value and the [migration guidance](../../docs/TYPED_POLICY_STATE_LIFETIME_MIGRATION.md). Conflicting Boolean controls in the same scope block in either order. |
+| An optional template receives a checkout denial, a restricted schedule or several maintenance actions. | Remove the checkout and its edges. Withhold an incomplete schedule. Require explicit steps when one operation slot cannot represent all the work. |
+| A deployment omits an implementation. | Keep the semantic subject and verification resource. Invent no controller, registry, secrets, test command or pod selector. A destination cannot select a binding. A named controller in a draft requires clarification even when it is a familiar module. |
+
+The deployment template still declares a test and an image build. Only
+the explicitly selected scenario normalizer uses these conventions.
+An example, a standard catalog hint and an installed implementation
+have different owners. The first provides a starting shape, the second
+can identify a name in a draft, and only the last can participate in
+binding a concrete action. A draft can be intentionally incomplete.
+
 ## Limits and next step
 
 The grammar for ordinary prose still has language-specific verbs, particles,
@@ -101,6 +126,25 @@ The optional scenario normalizer still recognizes domain terms. These are
 places to test interpretation on novel inputs. Extending an installed
 target, package or fully declared action needs no new sentence pattern.
 A new semantic capability or execution mechanism still needs evidence.
+
+Three boundaries remain important during the next iterations.
+
+1. Keep the independent joined-field review first. Reject a valid plan
+   that consumes a different field even when both branches and the final
+   type agree. Keep the earlier requirements versions readable.
+2. Record operation identity, origin, role, polarity and owned spans in
+   versioned evidence. `IntentSourceContradictionAuthority` still rereads
+   the description for the backup veto. Retain the veto until replay
+   proves equivalent or stronger coverage. Ambiguous words across languages
+   can still force clarification, including a reflexive particle interpreted
+   as a conditional. A new synonym must never be the sole proof of permission.
+3. Keep `ScenarioPackRegistry.bestMatch` confined to opt-in normalization.
+   The ranked templates cannot represent arbitrary compositions. Migrate
+   reusable fragments to explicit operations, data edges and control
+   regions with source coverage for every occurrence. Exercise an unseen
+   module and provider together, turn the provider off, permute the
+   data and change one dependency. The requested graph must survive a
+   provider change and the altered dependency must fail review.
 
 Requirements versions 6, 7 and 9 describe source operations. A detached
 requirements file by itself cannot prove who owned a filename at an earlier

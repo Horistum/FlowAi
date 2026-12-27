@@ -33,18 +33,22 @@ object KubernetesMaintenanceScenarioPack : BaseScenarioPack() {
         val text = request.userText
         val source = Evidence(text)
         val scope = kubernetesScopeEntity(source, request.context)
-        val operation = listOf("drain", "cordon", "restart", "delete").firstOrNull { source.has(it) }
-            ?: "maintenance"
+        // This template has one operation slot. Neither priority nor input order
+        // can justify dropping one of several requested operations.
+        val operations = source.clauses.flatten().filterNotNull().filter { it in maintenanceOperations }
+        val operation = if (operations.isEmpty()) "maintenance" else operations.singleOrNull()
         val destination = environment(source, request.context, environmentPolicy)
         val prod = destination.sensitive
         val unresolvedEnvironment = destination.unresolved
-        val destructive = operation in setOf("drain", "delete", "restart")
+        val destructive = operations.any { maintenanceOperations.getValue(it) }
         val wantsApproval = explicitApprovalRequested(text)
         val dryRun = dryRunControl(source)
         val wantsDryRun = dryRun == true
         val window = maintenanceWindowEntity(source)
         val wantsNotify = notificationRequested(text)
         val questions = mutableListOf<ClarificationQuestion>()
+        if (operation == null) questions += requiredQuestion("multiple-maintenance-operations", "steps.maintenance.operation",
+            "Which single operation should this template describe? Use explicit steps for multiple operations.")
         if (scope == null) questions += requiredQuestion("missing-kubernetes-scope", "entities.kubernetes.scope", "Which cluster, namespace or resource scope is affected?")
         if (destination.conflicting) questions += requiredQuestion("conflicting-maintenance-environment", "safety.environment", "Which of the conflicting maintenance environments is intended?")
         if (unresolvedEnvironment) questions += requiredQuestion("unclassified-maintenance-environment", "safety.environment", "Which environment and sensitivity apply to this maintenance?")
@@ -60,7 +64,7 @@ object KubernetesMaintenanceScenarioPack : BaseScenarioPack() {
             requires = if (wantsApproval) listOf("approve-maintenance") else emptyList(),
             params = mapOfNotNullValue(
                 "scope" to scope?.let { IntentString(it) },
-                "operation" to IntentString(operation),
+                "operation" to operation?.let { IntentString(it) },
                 "dryRun" to IntentString(wantsDryRun.toString()),
                 "window" to window?.let { IntentString(it) }
             )
@@ -71,9 +75,11 @@ object KubernetesMaintenanceScenarioPack : BaseScenarioPack() {
             if (wantsApproval) add(IntentPolicy("kubernetes-maintenance-approval", IntentPolicyType.APPROVAL, if (prod) "environment == 'prod'" else "true", "Approval required before Kubernetes maintenance."))
             if (prod || destructive) add(IntentPolicy("kubernetes-maintenance-dry-run", IntentPolicyType.SAFETY, "requiresDryRun", "Production or disruptive maintenance must run dry-run first."))
         }
-        val risks = listOf(mediumRisk("kubernetes-disruption", "Kubernetes maintenance can disrupt running workloads.", "Use explicit scope, dry-run and health verification.", mitigated = dryRun != null && !unresolvedEnvironment && !destination.conflicting && ((!prod && !destructive) || wantsDryRun)))
+        val risks = listOf(mediumRisk("kubernetes-disruption", "Kubernetes maintenance can disrupt running workloads.", "Use explicit scope, dry-run and health verification.", mitigated = operation != null && dryRun != null && !unresolvedEnvironment && !destination.conflicting && ((!prod && !destructive) || wantsDryRun)))
         return packResult(request, match, "kubernetes-maintenance-${scope ?: "unknown"}", text, environmentInputs(prod || unresolvedEnvironment || destination.conflicting, destination.inputContext(request.context)), systems, steps, policies, IntentFailurePolicy(notify = wantsNotify), mapOfNotNull("scope" to scope, "operation" to operation, "window" to window, "scenario" to "kubernetes-maintenance"), questions = questions, risks = risks, explanation = listOf("Kubernetes maintenance scenario selected; environment classification uses the standard safety policy and never a substring production guess."))
     }
+
+    private val maintenanceOperations = mapOf("drain" to true, "cordon" to false, "restart" to true, "delete" to true)
 
     private fun dryRunControl(source: Evidence): Boolean? {
         val assigned = source.bindings(setOf("dry-run", "dryrun")).associateBy { it.position }

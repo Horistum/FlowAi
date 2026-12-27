@@ -63,6 +63,46 @@ class ScenarioEvidenceTests {
     }
 
     @Test
+    fun portableStepsDoNotChooseADeploymentPlatformOrTestTool() {
+        fun deploy(text: String) = DeploymentScenarioPack.read("Deploy app telemetry. $text")
+        for (detail in listOf("", "Note 'using helm'.", "Without Argo CD.", "Set label=kubernetes.")) {
+            val draft = deploy(detail)
+            assertTrue(draft.intent.systems.all { it.type in setOf("git", "standard") }, detail)
+            val steps = draft.intent.workflows.single().steps
+            assertEquals(mapOf("subject" to IntentString("telemetry")), steps.single { it.id == "deploy" }.params)
+            assertEquals(mapOf("resource" to IntentString("telemetry")), steps.single { it.id == "verify" }.params)
+            assertTrue(steps.all { it.uses == null })
+            assertFalse(draft.assumptions.any { it.field.startsWith("steps.test.") })
+        }
+        for (controller in listOf("helm", "argocd", "kubernetes")) {
+            val proposal = deploy("Use $controller.")
+            assertTrue(proposal.requires("unresolved-deployment-binding"))
+            assertTrue(proposal.intent.systems.single { it.type == controller }.config.isEmpty())
+            val step = proposal.intent.workflows.single().steps.single { it.id == "deploy" }
+            assertNull(step.uses)
+            assertTrue(step.params.keys.none { it in setOf("engine", "system") })
+        }
+        for (choice in listOf("using a-new-engine", "via helm or Argo CD", "use Argo CD and helm")) {
+            val draft = deploy(choice)
+            assertTrue(draft.requires("unresolved-deployment-binding"), choice)
+            assertTrue(draft.intent.systems.none { it.name == "controller" }, choice)
+        }
+        for (engine in listOf("lunar-v2", "windmill", "zeppelin")) {
+            val draft = deploy("Use $engine.")
+            assertEquals(engine, draft.entities["implementation"])
+            assertTrue(draft.intent.policies.any { it.condition == "requiresClarification" })
+            assertTrue(draft.intent.systems.none { it.name == "controller" })
+        }
+        assertNull(deploy("Notify operators using Helm.").entities["implementation"])
+        assertNull(deploy("Use helm or a-new-engine.").entities["implementation"])
+        val destination = DeploymentScenarioPack.read("Deploy app telemetry to Kubernetes.")
+        val step = destination.intent.workflows.single().steps.single { it.id == "deploy" }
+        assertEquals(IntentString("kubernetes"), step.params["target"])
+        assertNull(step.uses)
+        assertEquals("custom", ScenarioPackRegistry.bestMatch("Inspect argocd", AiIntentContext()).packId)
+    }
+
+    @Test
     fun rollbackTargetComposesRelationAndArtifactWithoutJoiningOpaqueSpans() {
         for (relation in listOf("last", "previous")) {
             for (artifact in listOf("release", "version")) {
@@ -73,6 +113,47 @@ class ScenarioEvidenceTests {
         for (decoy in listOf("not the last release", "'last release'", "last label=x release", "last. Release")) {
             assertEquals("rc42", RollbackScenarioPack.read("Rollback version rc42. $decoy").entities["target"], decoy)
         }
+    }
+
+    @Test
+    fun aSourceDenialCannotLeaveCheckoutOrDanglingEdgesInTheDraft() {
+        for ((pack, action) in listOf(BuildTestScenarioPack to "Build and test", DeploymentScenarioPack to "Deploy application edge")) {
+            val ordinary = pack.read(action)
+            assertTrue(ordinary.intent.workflows.single().steps.any { it.capability == StandardCapability.CHECKOUT })
+            for (modifier in listOf("without checkout", "without a repository", "without Git")) {
+                val result = pack.read("$action $modifier.")
+                val steps = result.intent.workflows.single().steps
+                assertTrue(steps.isNotEmpty())
+                assertFalse(steps.any { it.capability == StandardCapability.CHECKOUT }, modifier)
+                assertTrue(steps.flatMap { it.requires }.all { ref -> steps.any { it.id == ref } }, modifier)
+                assertFalse(result.intent.systems.any { it.name == "source" }, modifier)
+            }
+        }
+    }
+
+    @Test
+    fun aSingleOperationTemplateCannotChooseBetweenSeveralSourceOccurrences() {
+        for (tasks in listOf("Delete pods and cordon workers", "Cordon workers then delete pods",
+            "Restart pods. Restart pods", "Drain a node, then restart pods")) {
+            val result = KubernetesMaintenanceScenarioPack.read("Run Kubernetes maintenance in namespace jobs. $tasks.")
+            assertTrue(result.requires("multiple-maintenance-operations"), tasks)
+            assertNull(result.entities["operation"])
+            assertTrue(result.intent.policies.any { it.condition == "requiresClarification" })
+            assertTrue(result.intent.policies.any { it.condition == "requiresDryRun" })
+            assertFalse(result.risks.single().mitigated)
+        }
+    }
+
+    @Test
+    fun restrictingARecurringScheduleCannotYieldTheUnrestrictedTrigger() {
+        for (detail in listOf("Every 1 hour except Sundays", "Every day only during business hours",
+            "Monthly unless suspended", "Every 2h, except on holidays", "Daily at noon")) {
+            val result = BackupRestoreScenarioPack.read("Backup samples. $detail.")
+            assertTrue(result.intent.triggers.isEmpty(), detail)
+            assertTrue(result.requires("unresolved-schedule"), detail)
+        }
+        val ordinary = BackupRestoreScenarioPack.read("Backup samples. Note 'except'. Every 2h.")
+        assertEquals(IntentSchedule(IntentScheduleKind.INTERVAL, "PT2H"), ordinary.intent.triggers.single().schedule)
     }
 
     @Test

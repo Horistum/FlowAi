@@ -32,6 +32,7 @@ abstract class BaseScenarioPack : ScenarioPack {
         val positions = evidence.affirmedPositions
         val dataPositions = evidence.affirmedDataPositions
         val negated = evidence.negatedPositions
+        val interruptedClauses = evidence.interruptedClauses
 
         fun has(vararg vocabulary: String): Boolean =
             clauses.any { clause -> clause.any { it != null && it in vocabulary } }
@@ -107,6 +108,13 @@ abstract class BaseScenarioPack : ScenarioPack {
         } else {
             emptyList()
         }
+    }
+
+    /** A template's optional source acquisition must agree with the source system it declares. */
+    protected fun sourceAcquisition(text: String): List<IntentStep> {
+        val directive = IntentSourceDirectiveAuthority.analyze(text, IntentSourceDirectiveConcept.REPOSITORY)
+        if (directive.denied || directive.conflicting) return emptyList()
+        return listOf(IntentStep("checkout", StandardCapability.CHECKOUT))
     }
 
     protected fun environmentInputs(prodSensitive: Boolean, context: AiIntentContext): List<IntentInput> =
@@ -278,14 +286,24 @@ abstract class BaseScenarioPack : ScenarioPack {
     ): IntentSchedule? {
         val calendar = mapOf("night" to "nightly", "day" to "daily", "week" to "weekly", "month" to "monthly")
         val candidates = exact.toMutableSet()
-        for (words in source.clauses) {
+        for ((index, words) in source.clauses.withIndex()) {
+            fun addSchedule(schedule: IntentSchedule, end: Int) {
+                // Consuming only a prefix silently broadens a restricted schedule.
+                // A coordinated instruction can follow a complete cadence.
+                val complete = end == words.size || words.getOrNull(end) == "and" && end + 1 < words.size
+                candidates += schedule.takeIf { complete && index !in source.interruptedClauses }
+            }
             for (i in words.indices) {
                 val role = words[i] ?: continue
-                if (role in calendar.values) candidates += IntentSchedule(IntentScheduleKind.CALENDAR, role)
+                if (role in calendar.values) addSchedule(IntentSchedule(IntentScheduleKind.CALENDAR, role), i + 1)
                 if (role != "every" && role != "each") continue
                 val cadence = calendar[words.getOrNull(i + 1)]
-                candidates += if (cadence != null) IntentSchedule(IntentScheduleKind.CALENDAR, cadence)
-                    else duration(words, i + 1)?.let(::intervalSchedule)
+                val interval = duration(words, i + 1)
+                when {
+                    cadence != null -> addSchedule(IntentSchedule(IntentScheduleKind.CALENDAR, cadence), i + 2)
+                    interval != null -> addSchedule(intervalSchedule(interval), interval.end)
+                    else -> candidates.add(null)
+                }
             }
         }
         val schedule = candidates.singleOrNull()

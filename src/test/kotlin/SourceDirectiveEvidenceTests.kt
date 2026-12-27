@@ -5,6 +5,7 @@
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 import org.flowlang.intent.IntentSourceDirectiveAuthority as Authority
 import org.flowlang.intent.IntentSourceDirectiveConcept as Concept
 import org.flowlang.intent.IntentSourceDirectiveStatus as Status
@@ -46,6 +47,21 @@ class SourceDirectiveEvidenceTests {
         }
         assertEquals(Status.DENIED, Authority.analyze("Skip \"ok. but\" backup", Concept.BACKUP).status)
         assertEquals(Status.REQUESTED, Authority.analyze("Log 'skip'. Backup", Concept.BACKUP).status)
+    }
+
+    @Test
+    fun possessiveApostrophesPreserveDirectivesAndSubsequentQuotedData() {
+        for (owner in listOf("customers'", "USERS'", "customers’")) {
+            val prefix = "Migrate the $owner records. "
+            val denied = prefix + "Do not create a backup."
+            assertEquals(Status.DENIED, Authority.analyze(denied, Concept.BACKUP).status, denied)
+            assertTrue(denied.indexOf("backup") in Authority.evidence(denied).negatedPositions)
+            assertEquals(Status.REQUESTED, Authority.analyze(prefix + "Backup orders.", Concept.BACKUP).status)
+            for (note in listOf("'Backup orders.'", "'Backup orders.", "'Do not create a backup.'")) {
+                val text = prefix + "Log " + note
+                assertEquals(Status.ABSENT, Authority.analyze(text, Concept.BACKUP).status, text)
+            }
+        }
     }
 
     @Test

@@ -72,6 +72,7 @@ object IntentSourceDirectiveAuthority {
     private data class Token(val value: String, val index: Int, val start: Int)
 
     private val TOKEN = Regex("""[\p{L}\p{M}0-9_]+(?:[.'/’\-][\p{L}\p{M}0-9_]+)*+""")
+    private val POSSESSIVE_APOSTROPHE = Regex("""'(?=\h+\p{L})""")
 
     private val aliases: Map<IntentSourceDirectiveConcept, List<List<String>>> = mapOf(
         IntentSourceDirectiveConcept.BACKUP to phrases(
@@ -303,7 +304,8 @@ object IntentSourceDirectiveAuthority {
         val affirmedClauses: List<List<String?>>,
         val affirmedPositions: Set<Int>,
         val affirmedDataPositions: Set<Int>,
-        val negatedPositions: Set<Int>
+        val negatedPositions: Set<Int>,
+        val interruptedClauses: Set<Int>
     )
 
     fun evidence(source: String): Evidence {
@@ -311,7 +313,8 @@ object IntentSourceDirectiveAuthority {
         val data = mutableSetOf<Int>()
         val denied = mutableSetOf<Int>()
         // Retain a slot for denied words and opaque data. Their neighbours must not become adjacent.
-        val visible = clauses(source).map { clause ->
+        val interrupted = mutableSetOf<Int>()
+        val visible = clauses(source) { interrupted.add(it) }.map { clause ->
             clause.mapIndexed { i, token ->
                 when {
                     isNegated(clause, i, i + 1) -> denied.add(token.start)
@@ -321,10 +324,10 @@ object IntentSourceDirectiveAuthority {
                 token.value.takeIf { token.start in words }
             }
         }
-        return Evidence(visible, words, data, denied)
+        return Evidence(visible, words, data, denied, interrupted)
     }
 
-    private fun clauses(source: String): List<List<Token>> {
+    private fun clauses(source: String, onContrast: (Int) -> Unit = {}): List<List<Token>> {
         val result = mutableListOf<List<Token>>()
         var clause = mutableListOf<Token>()
         var index = 0
@@ -372,12 +375,20 @@ object IntentSourceDirectiveAuthority {
                             while (source[offset - 1] in ".!?") offset--
                             emit("", start)
                         }
-                        word in CLAUSE_CONNECTORS -> boundary()
+                        word in CLAUSE_CONNECTORS -> {
+                            boundary()
+                            if (result.isNotEmpty()) onContrast(result.lastIndex)
+                        }
                         contraction != null -> {
                             emit(contraction, start)
                             emit("not", start)
                         }
-                        else -> emit(word, start)
+                        else -> {
+                            // A possessive ending in s' belongs to this word. Leave subsequent
+                            // quotes to the data scanner, including an unterminated quote.
+                            if (word.endsWith('s') && POSSESSIVE_APOSTROPHE.matchesAt(source, offset)) offset++
+                            emit(word, start)
+                        }
                     }
                 }
             }
