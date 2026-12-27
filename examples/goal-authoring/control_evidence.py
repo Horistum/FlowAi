@@ -38,7 +38,8 @@ _ANY = {"any", "jakékoli", "jedem", "cualquier"}
 _INDEFINITE = {"některý", "některá", "kterýkoli", "kterákoli", "irgendein", "algún"}
 _STEP = {"step", "operation", "krok", "operace", "schritt"}
 _RUN = {"workflow", "pipeline", "job", "run", "task", "execution", "tarea", "běh", "běhu", "úloha", "úlohu", "úlohy"}
-_BARE_RESUME = {"continue", "recover", "resume"}
+_RESTORE = {"recover"}
+_BARE_RESUME = _RESTORE | {"continue", "resume"}
 _INSTRUMENTAL_RESUME = {"pokračuj"}
 _RESUME = _BARE_RESUME | _INSTRUMENTAL_RESUME | {"fortfahren", "fortsetzen", "weitermachen", "reanuda"}
 _PROCEED = _RESUME | {"proceed", "přejdi"}
@@ -49,6 +50,7 @@ _HALT = {"stop", "halt", "abort", "terminate", "zastav", "zruš", "beende"}
 _ADVANCE = {"proceed", "move", "go", "přejdi", "fahre"}
 _INSTRUMENTAL_NEXT = {"další", "dalším", "dalšími"}
 _NEXT = _INSTRUMENTAL_NEXT | {"next", "dalšímu", "nächsten", "siguiente"}
+_RELATIVE = {"other", "remaining", "another"}
 _CONNECTOR = {"to", "with", "s", "k", "na", "mit"}
 _ARTICLE = {"the", "this", "der", "dem", "den"}
 _TRANSFER = {"propagate", "rethrow", "předej", "gib", "wirf"}
@@ -57,7 +59,8 @@ _STATUS = {"keep", "leave", "mark"}
 _BLOCKED_ACTION = {"of", "in", "during", "while", "to", "after", "before"} | _CONJUNCTION | _CONDITION
 _BOUNDARY = _CONJUNCTION | {".", ",", ";"}
 _ROOT = _BOUNDARY | _SEQUENCE | _PERSIST | {"but", "ale", "aber", "must", "should", ":"}
-_MULTIPLE = (_CONJUNCTION - {"a"}) | {"each", "every", "both", "items", "records", "každý", "alle"}
+_DISTRIBUTIVE = {"each", "every", "každý"}
+_MULTIPLE = (_CONJUNCTION - {"a"}) | _DISTRIBUTIVE | {"both", "items", "records", "alle"}
 _EVENT_END = _FAILURE | _ERROR | _EXHAUSTION
 _MANNER = {"manually", "ručně", "manuálně", "manuell", "manualmente"}
 _MANUAL = _MANNER | {"manual", "on-demand", "ruční", "manuální"}
@@ -66,6 +69,9 @@ _START = {"launch", "launched", "start", "started", "starting", "trigger", "trig
 _DETERMINER = _ARTICLE | {"a", "tuto", "tento", "tu", "ten", "diesen", "diese", "das", "die", "el", "la"}
 _HANDLER = {"handling", "recovery", "handler", "zpracování", "ošetření", "behandlung"}
 _AFTER = {"after", "po", "nach", "tras"}
+_MEMBER_BOUNDARY = (_BOUNDARY - _DETERMINER) | _CONNECTOR
+_NON_MEMBER = (_DETERMINER | _ROOT | _DISTRIBUTIVE | _RELATIVE | _BLOCKED_ACTION |
+               _EVENT | _LIMIT | _PROCEED | _HALT | _TRANSFER | _STOP)
 
 
 def _negative(key):
@@ -308,6 +314,40 @@ def independent_scope(text, quote=None):
     return any(w.key in _INDEPENDENT for i, j in spans for w in words[i:j])
 
 
+def independent_members(sources):
+    """Find source-owned member roles outside the handler being reviewed.
+
+    An independent list establishes scope. A distributive modifier must also
+    identify the member in that scope. A name in a payload or path, or a
+    mere mention elsewhere in the paragraph, cannot ground a reference.
+    """
+    clauses = tuple(sources)
+    if not any(map(independent_scope, clauses)):
+        return frozenset()
+    members = set()
+    for text in clauses:
+        if qualified(text) or success_only(text) or failure_marker(text):
+            continue
+        words = tokens(text)
+        # Preserve the full noun group, including modifiers. A prefix cannot
+        # stand for a different group that happens to share its first word.
+        for i, marker in enumerate(words):
+            if marker.key not in _DISTRIBUTIVE:
+                continue
+            group = []
+            for pos in range(i + 1, len(words)):
+                word = words[pos]
+                if word.key in _MEMBER_BOUNDARY:
+                    break
+                if not word.key.isalpha() or word.key in _NON_MEMBER:
+                    group.clear()
+                    break
+                group.append(word.key)
+            if group:
+                members.add(tuple(group))
+    return frozenset(members)
+
+
 def shared_recovery_conflict(text):
     """Unassigned parts of a shared procedure can veto, never grant, recovery."""
     keys = {w.key for w in tokens(text)}
@@ -385,7 +425,7 @@ def excluded_outcomes(text):
     return excluded
 
 
-def recovery_citation(text, quote, effect):
+def recovery_citation(text, quote, effect, *, members=frozenset()):
     """Validate a positive policy role at the position of the independent citation."""
     if effect == "independent items":
         return quote is not None and independent_scope(text, quote)
@@ -403,11 +443,11 @@ def recovery_citation(text, quote, effect):
             while end < len(words) and words[end].key not in _BOUNDARY - _DETERMINER:
                 end += 1
             frame = [w.key for w in words[pos:end]]
-            if (verb in _PROCEED or end <= j) and _recovery(frame, reviewed=True):
+            if (verb in _PROCEED or end <= j) and _recovery(frame, reviewed=True, members=members):
                 return True
             if end > j:
                 continue
-            if verb in _PROCESS and pos > i and words[pos - 1].key in _PERSIST and _next_item(frame[1:]):
+            if verb in _PROCESS and pos > i and words[pos - 1].key in _PERSIST and _item_reference(frame[1:]):
                 return True
             # A postposed event must be cited in full. An arbitrary delay
             # or prerequisite cannot occupy the failure-event role.
@@ -418,13 +458,16 @@ def recovery_citation(text, quote, effect):
     return False
 
 
-def _next_item(args):
+def _item_reference(args, members=frozenset()):
+    """Relative references require a source antecedent. The table owns the record identities and count."""
     if args and args[0] in _ARTICLE:
         args = args[1:]
+    if args and args[0] in _RELATIVE:
+        return tuple(args[1:]) in members
     return len(args) == 2 and args[0] in _NEXT and args[1].isalpha()
 
 
-def _recovery(keys, *, reviewed=False):
+def _recovery(keys, *, reviewed=False, members=frozenset()):
     """Require a complete continuation or movement to the next item."""
     verb, *args = keys
     if verb not in _RESUME and verb not in _ADVANCE:
@@ -441,10 +484,12 @@ def _recovery(keys, *, reviewed=False):
         if not args:
             return reviewed
     if args[0] in _CONNECTOR:
-        return _next_item(args[1:])
+        # A restore operation can take a recovery resource in this position.
+        peers = members if reviewed and verb in _PROCEED - _RESTORE else frozenset()
+        return _item_reference(args[1:], peers)
     # A direct object can be additional work. An instrumental complement
     # can instead name the next item without a preposition.
-    return verb in _INSTRUMENTAL_RESUME and args[0] in _INSTRUMENTAL_NEXT and _next_item(args)
+    return verb in _INSTRUMENTAL_RESUME and args[0] in _INSTRUMENTAL_NEXT and _item_reference(args)
 
 
 def _propagation(keys):

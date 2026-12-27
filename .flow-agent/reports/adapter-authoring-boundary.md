@@ -117,6 +117,25 @@ have different owners. The first provides a starting shape, the second
 can identify a name in a draft, and only the last can participate in
 binding a concrete action. A draft can be intentionally incomplete.
 
+## Relative references in a shared procedure
+
+The stricter continuation check on `eb20d6ae` also rejected a genuine
+reference to a different member of the same group. A short citation
+cannot establish the object of that reference. Reconstruct the complement
+at its original position. In a single repeated procedure, require a
+separate affirmation of independent work and the same quantified member
+role elsewhere in the source. Keep every modifier in that role. The
+second reading can then confirm the instruction. A role match cannot
+select a route, infer how many records exist, or substitute one row for
+another. The source table and the per-row control review still own
+those decisions.
+
+The tests vary the noun, its modifier, the order of evidence and the
+extent of the citation. A direct object, a quoted noun, a precondition
+or an unrelated group cannot authorize continuation. The procedure
+test changes an otherwise valid disposition after expansion and checks
+that review rejects the mutated record.
+
 ## Limits and next step
 
 The grammar for ordinary prose still has language-specific verbs, particles,

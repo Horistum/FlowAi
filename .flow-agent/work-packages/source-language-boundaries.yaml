@@ -15,6 +15,7 @@ invariants:
   - Require a complete control value before treating text as rollback, retention or safety evidence. A mentioned term cannot satisfy the control.
   - Preserve protocol names, syntax, diagnostics, conformance fixtures and independent measurement inputs.
 verification:
+  - Require a separately quantified record role and explicit independence before accepting a relative continuation. Keep direct objects, cross-role references and qualified instructions blocked through review and repair.
   - Check safety controls through policy and parameter inputs. Explicit denial in the same scope must win regardless of traversal order. Require positive retention periods in standard safety policies.
   - Keep portable deployment steps independent of implementation and registry defaults. Reject ambiguous controller choices and repeated action requests in single-operation templates.
   - Audit executable sources across the repository. Exercise paraphrases, permutations, embedded data, negation, scope, missing evidence and contradictory clauses.

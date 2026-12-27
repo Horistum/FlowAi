@@ -106,6 +106,24 @@ class RecordProcedureTests(unittest.TestCase):
                          [r["body"][0]["params"]["path"].split("/")[2] for r in records])
         self.assertEqual(1, sum(c.args[-1] == "recovery evidence review" for c in model.call_args_list))
 
+    def test_a_relative_reference_preserves_the_original_record_group_and_both_paths(self):
+        self.configure_procedure(" Report each station to the lab. Track calibration and sampling."
+                                 " Upon sampling failure or calibration error log and proceed to the other station.")
+        notice = [dict(destination="c3", heading="absent"), {"kind": "constant"}, {"value": "field-office"}]
+        model = Mock(side_effect=[self.layout, {"handler1": {"effect": "continue", "clause": "c6"}},
+                                  {"effect": "continue", "quote": "proceed"}, {"rows": self.rows},
+                                  {"table": "exact"}, *notice, *notice])
+        proposal = self.compile(model)
+        self.selection.check(proposal["normalizedIntent"], self.chosen)
+        records = proposal["normalizedIntent"]["workflows"][0]["body"]
+        for record, row in zip(records, self.rows, strict=True):
+            self.assertEqual("recover", record["disposition"])
+            self.assertEqual("/samples/{station}/{sensor}".format(**row), record["body"][0]["params"]["path"])
+            self.assertEqual(1, len(record["onFailure"]))
+        records[0]["disposition"] = "propagate"
+        with self.assertRaises(ValueError):
+            self.selection.check(proposal["normalizedIntent"], self.chosen)
+
     def test_record_input_fields_are_explicit_and_literals_remain_source_bound(self):
         model = Mock(side_effect=[self.message_sources, {'kind': 'constant'}, {'value': 'field-office'},
                                   {'kind': 'record field'}, {'column': 'station'}])

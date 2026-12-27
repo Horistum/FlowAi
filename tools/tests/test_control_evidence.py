@@ -146,6 +146,51 @@ class ControlEvidenceTests(TestCase):
                 review = Mock(return_value={"effect": "continue", "quote": quote})
                 self.assertEqual(quote, confirm_recovery(Mock(), text, {}, review))
 
+    def test_relative_continuation_needs_the_same_independently_quantified_member(self):
+        focus = {"h": {"protected": [{"operation": "p"}], "onFailure": [{"operation": "q"}]}}
+
+        def verify(work, scope, action, quote, *, repeated=True, reverse=False):
+            clauses = {"work": work, "scope": scope, "event": f"Upon error log and {action}."}
+            if reverse:
+                clauses = dict(reversed(clauses.items()))
+            self.assertIsNone(handler_outcome(clauses))
+            review = Mock(side_effect=[{"h": {"effect": "continue", "clause": "event"}},
+                                       {"effect": "continue", "quote": quote}])
+            return resolve_outcomes(Mock(), clauses, focus, review, repeated=repeated)
+
+        for noun, verb, link in product(("cell", "orchard", "kiln"), ("continue", "proceed"), ("to", "with")):
+            work = "Observe delta and sigma independently."
+            scope = f"Emit one note for each {noun}."
+            action = f"{verb} {link} the other {noun}"
+            for determiner in ("another", "the remaining"):
+                phrase = f"{verb} {link} {determiner} magnetic {noun}"
+                self.assertEqual({"h": "recover"}, verify(work, f"Report every magnetic {noun} to desk.", phrase, verb))
+                with self.assertRaises(ValueError):
+                    verify(work, f"Report every magnetic {noun} sample.", phrase, verb)
+            for citation in (verb, action):
+                with self.subTest(noun=noun, action=action, citation=citation):
+                    self.assertEqual({"h": "recover"}, verify(work, scope, action, citation))
+                    self.assertEqual({"h": "recover"}, verify(work, scope, action, citation, reverse=True))
+                    with self.assertRaises(ValueError):
+                        verify(work, scope, action, citation, repeated=False)
+                    for bad in (f"Name the {noun}.", f"Inspect each unrelated {noun}.", f"Set 'each {noun}'.",
+                                f"Do not validate each {noun}.", f"Inspect each {noun} if ready."):
+                        with self.assertRaises(ValueError):
+                            verify(work, bad, action, citation)
+            for bad in (action + " after approval", action + " only if ready", action + " except on Friday",
+                        f"{verb} the other {noun}", f"{verb} {link} the other journal",
+                        f"{verb} {link} the first {noun}", f"{verb} {link} the other '{noun}'"):
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    verify(work, scope, bad, verb)
+            for bad in ("Observe delta and sigma.", "Observe delta and sigma independently unless busy."):
+                with self.assertRaises(ValueError):
+                    verify(bad, scope, action, verb)
+            for constraint in ("after signoff", "only after confirmation", "before sunset", "during maintenance"):
+                with self.subTest(constraint=constraint), self.assertRaises(ValueError):
+                    verify(work, f"Report each {noun} {constraint}.", f"{action} {constraint}", verb)
+            with self.assertRaises(ValueError):
+                verify(work, scope, f"recover with the other {noun}", "recover")
+
     def test_event_coordination_can_only_locate_an_independently_reviewed_action(self):
         focus = {"h": {"protected": [{"operation": "p"}], "onFailure": [{"operation": "q"}]}}
         for index, (opening, noun, conjunction, verb) in product(

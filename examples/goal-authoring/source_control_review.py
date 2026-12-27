@@ -7,8 +7,8 @@ import json
 
 from catalog_diagnostics import Decision, record_decision
 from control_evidence import (Extent, conditional, coordinated_failure_end, excluded_outcomes, explicit_outcome,
-                              failure_marker, independent_scope, negated, recovery_citation, shared_recovery_conflict,
-                              success_only)
+                              failure_marker, independent_members, independent_scope, negated, recovery_citation,
+                              shared_recovery_conflict, success_only)
 from handler_activation import (UnresolvedCondition, activation_review, check_continuation, check_effect,
                                 masked_instruction, matching_subject)
 from operations_profile import record
@@ -175,12 +175,17 @@ def _outcomes(dialogue, clauses, focus, ask, *, repeated=False, attempts=None):
                                   decision["clause"])
         if "recover" in excluded:
             raise UnresolvedCondition("Recovery conflicts with another instruction.")
-        confirm_recovery(dialogue, evidence, focus[key], ask, action_start=action_start)
+        # Only a single unanchored, repeated procedure can use a separate
+        # clause to identify a peer. Never pool evidence from other handlers.
+        members = frozenset()
+        if shared is not None:
+            members = independent_members(v for k, v in clauses.items() if k != decision["clause"])
+        confirm_recovery(dialogue, evidence, focus[key], ask, action_start=action_start, members=members)
         result[key] = "recover"
     return result
 
 
-def confirm_recovery(dialogue, evidence, handler, ask, *, action_start=None):
+def confirm_recovery(dialogue, evidence, handler, ask, *, action_start=None, members=frozenset()):
     """A selected clause names a candidate. Verify its effect without disclosing the first decision."""
     masked = masked_instruction(evidence)
     if action_start is None:
@@ -206,7 +211,7 @@ def confirm_recovery(dialogue, evidence, handler, ask, *, action_start=None):
             or reply["effect"] not in ("continue", "independent items")):
         raise ValueError("The cited clause does not confirm unconditional recovery.")
     quote = reply["quote"]
-    if not recovery_citation(instruction, quote, reply["effect"]):
+    if not recovery_citation(instruction, quote, reply["effect"], members=members):
         raise UnresolvedCondition("Recovery requires a cited instruction to continue or process independent items.")
     return quote
 
