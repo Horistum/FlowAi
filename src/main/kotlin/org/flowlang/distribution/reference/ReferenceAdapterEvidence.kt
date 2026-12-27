@@ -43,7 +43,7 @@ object ReferenceAdapterEvidence {
         rootDir: File = FlowRepository.root(),
         targets: Map<String, TargetCapability>,
         projections: AdapterCatalog<TargetProjectionProvider>,
-        scopedSupports: List<AdapterContinuityScopedSupport> = ReferenceTargetProjections.scopedContinuity
+        scopedSupports: List<AdapterContinuityScopedSupport> = ReferenceTargetProjections.scopedContinuity(targets.keys, projections)
     ): AdapterExecutableReferencePromotionAuthority = AdapterExecutableReferencePromotionAuthority(
         rootDir = rootDir,
         targets = targets,
@@ -108,7 +108,7 @@ object ReferenceAdapterEvidence {
         rootDir = rootDir,
         targets = targets,
         projections = projections,
-        scopedSupports = ReferenceTargetProjections.scopedContinuity,
+        scopedSupports = ReferenceTargetProjections.scopedContinuity(targets.keys, projections),
         capabilityResolver = ReferenceTargetProjections.capabilityResolver(projections)
     )
 
@@ -118,7 +118,7 @@ object ReferenceAdapterEvidence {
         projections: AdapterCatalog<TargetProjectionProvider> = ReferenceTargetProjections.fromContracts(rootDir),
         documentOverride: AdapterContinuityEvidenceDocument? = null,
         scopedSupports: List<AdapterContinuityScopedSupport> =
-            ReferenceTargetProjections.scopedContinuity
+            ReferenceTargetProjections.scopedContinuity(targets.keys, projections)
     ): AdapterContinuitySatisfactionAuthority = AdapterContinuitySatisfactionAuthority(
         rootDir = rootDir,
         targets = targets,
@@ -141,7 +141,7 @@ object ReferenceAdapterEvidence {
 
     fun scopedSupportIntegrity(
         rootDir: File = FlowRepository.root(),
-        declarations: List<AdapterContinuityScopedSupport> = ReferenceTargetProjections.scopedContinuity
+        declarations: List<AdapterContinuityScopedSupport> = ReferenceTargetProjections.allContinuity()
     ): AdapterContinuityScopedSupportIntegrityAuthority = AdapterContinuityScopedSupportIntegrityAuthority(
         rootDir = rootDir,
         declarations = declarations

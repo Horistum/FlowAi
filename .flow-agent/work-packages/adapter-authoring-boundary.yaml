@@ -16,5 +16,7 @@ invariants:
   - Keep reference kit contents and target declarations in the distribution. A kit never supplies an executable projection.
   - Test unknown names, canonical collisions, alternate catalogs in the same process, detached requirements and the installed CLI across multiple targets.
 verification:
+  - Vary registration identity, unrelated context, record field labels and ownership of an apparent control verb. Check both loss of requested work and unwarranted continuation.
+  - Keep scoped continuity and control evidence with the provider that supplied it. Validate the full distribution separately and reject attempts to relabel an existing registration.
   - Test additional synthetic adapter registrations, mislabelled providers, missing providers, unlisted kit members and changes after review.
   - Run the focused composition tests, product isolation, installed checks and the matched workflow evaluation without changing acceptance thresholds.
