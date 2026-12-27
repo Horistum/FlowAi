@@ -180,6 +180,24 @@ class InstalledSignatureTests(TestCase):
             self.assertIs(third["params"]["enabled"], False)
             self.assertEqual([node["params"]["count"] for node in (first, third)], [7, 2])
 
+    def test_unrelated_context_cannot_unpin_an_explicit_operation_or_operand(self):
+        data = fixture("lagoon7", "route8", "alpha")
+        intent = complete(data)[0]["normalizedIntent"]
+        for context in ({}, {"knownSystems": {"satellite": "A separate installation"}},
+                        {"defaultEnvironment": "preview"}, {"notificationChannel": "events"}):
+            with self.subTest(context=context):
+                data["input"]["request"]["context"] = context
+                selection = RequestedOperations(StagedDialogue(data))
+                selected = selection.read({"operations": ["lagoon7.route8", "lagoon7.mirror"]})
+                selection.check(intent, selected)
+                for replacement in (2, 99):
+                    changed = deepcopy(intent)
+                    changed["workflows"][0]["body"][0]["params"]["count"] = replacement
+                    with self.assertRaises(ValueError):
+                        selection.check(changed, selected)
+                with self.assertRaises(ValueError):
+                    selection.read({"operations": ["lagoon7.route8"]})
+
     def test_explicit_inputs_remain_attached_across_repairs_and_review(self):
         data = fixture("lagoon7", "route8", "Jičín")
         selection = RequestedOperations(StagedDialogue(data))

@@ -104,8 +104,8 @@ class SourceRequest:
 def explicit_field_equivalence(statement, left, right, *, record_count=None):
     """Prove an alias only from direct assignment or an exhaustive field mapping.
 
-    Both field names must occur exactly once. Bind their roles independently
-    from the stated record scope and reject any unconsumed qualification.
+    Match the two field positions independently of words used to declare
+    the assignment or its scope. Reject any unconsumed qualification.
     """
     text = statement.strip().removesuffix(".").strip()
     fields = {left.casefold(), right.casefold()}
@@ -115,27 +115,31 @@ def explicit_field_equivalence(statement, left, right, *, record_count=None):
         target, _, source = text.partition("=")
         return {target.strip().casefold(), source.strip().casefold()} == fields
     words = [w.key for w in tokens(text)]
-    indexes = [i for i, word in enumerate(words) if word in fields]
-    if len(indexes) != 2 or {words[i] for i in indexes} != fields:
-        return False
-    source, target = indexes
     articles = {"the", "den", "die", "das"}
     assignment = {"use", "assign", "map", "použij", "přiřaď", "verwende"}
     role = {"as", "to", "jako", "als"}
     scope = {"each", "every", "all", "každý", "všechny", "alle"}
     records = {"record", "records", "row", "rows", "záznam", "záznamy", "datensatz", "datensätze"}
-    if (source not in {1, 2} or words[0] not in assignment or
-            source == 2 and words[1] not in articles):
+    if not words or words[0] not in assignment:
         return False
-    relation = words[source + 1:target]
-    if relation and relation[0] in {"name", "value", "hodnotu", "wert"}:
-        relation.pop(0)
-    if relation and relation[-1] in articles:
-        relation.pop()
-    quantifier = words[target + 1:]
-    if len(relation) != 1 or relation[0] not in role or len(quantifier) not in {2, 3}:
+    # Parse from the right so a slot may have the same spelling as a
+    # quantifier, a record noun, or even the assignment verb.
+    scope_start = -3 if words[-1] in records else -2
+    operands = words[1:scope_start]
+    if len(operands) < 3:
         return False
-    prep, amount, *noun = quantifier
+    target = operands.pop()
+    if operands[-1] in articles:
+        operands.pop()
+    if operands.pop() not in role:
+        return False
+    if len(operands) > 1 and operands[0] in articles:
+        operands.pop(0)
+    if len(operands) == 2 and operands[-1] in {"name", "value", "hodnotu", "wert"}:
+        operands.pop()
+    if len(operands) != 1 or {operands[0], target} != fields:
+        return False
+    prep, amount, *noun = words[scope_start:]
     if prep not in {"for", "in", "pro", "für"}:
         return False
     if amount == "both":

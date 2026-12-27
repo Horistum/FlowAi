@@ -113,6 +113,39 @@ class ControlEvidenceTests(TestCase):
                 verify("On failure, post " + value + ".", "continue")
         self.assertEqual("move on", verify("On failure post to edge-1 and move on.", "move on"))
 
+    def test_a_citation_cannot_hide_a_direct_object_outside_the_quote(self):
+        for verb, obj in product(("recover", "resume", "continue"), ("the next log", "table-8", "a workflow",
+                                                                    "/output", "「a saved job」")):
+            action = f"{verb} {obj}"
+            text = f"On error, log and {action}."
+            self.assertIsNone(handler_outcome({"c1": text}))
+            for quote in (verb, action):
+                review = Mock(return_value={"effect": "continue", "quote": quote})
+                with self.subTest(text=text, quote=quote), self.assertRaises(ValueError):
+                    confirm_recovery(Mock(), text, {}, review)
+
+    def test_partial_or_complete_citations_cannot_discard_arguments_or_prerequisites(self):
+        for action, short in (("resume after signoff", "resume"), ("continue to restore a backup", "continue"),
+                              ("recover with a backup", "recover"), ("move on a document", "move on"),
+                              ("reanuda la copia", "reanuda"), ("fortsetzen den Auftrag", "fortsetzen"),
+                              ("still process the next entry pending approval", "still process the next entry")):
+            text = f"On error, log and {action}."
+            self.assertIsNone(handler_outcome({"c1": text}))
+            for quote in (short, action):
+                review = Mock(return_value={"effect": "continue", "quote": quote})
+                with self.subTest(text=text, quote=quote), self.assertRaises(ValueError):
+                    confirm_recovery(Mock(), text, {}, review)
+
+    def test_complete_complements_support_short_in_place_citations(self):
+        for action in ("resume after handling", "continue with the next batch", "proceed to the next shipment",
+                       "pokračuj dalším souborem", "přejdi k dalšímu souboru"):
+            text = f"On error, log and {action}."
+            with self.subTest(action=action):
+                self.assertEqual("recover", handler_outcome({"c1": text}))
+                quote = action.split()[0]
+                review = Mock(return_value={"effect": "continue", "quote": quote})
+                self.assertEqual(quote, confirm_recovery(Mock(), text, {}, review))
+
     def test_event_coordination_can_only_locate_an_independently_reviewed_action(self):
         focus = {"h": {"protected": [{"operation": "p"}], "onFailure": [{"operation": "q"}]}}
         for index, (opening, noun, conjunction, verb) in product(

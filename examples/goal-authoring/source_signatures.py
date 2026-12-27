@@ -112,7 +112,10 @@ def declared_bindings(dialogue, clauses):
     An unlabelled word could be a condition or another command. Outside a
     delimited control arm require either explicit assignments or a quoted value.
     """
-    if not dialogue.actions or dialogue.inputs["userAnswers"] or dialogue.inputs["request"].get("context"):
+    # Context can describe an installation. It cannot change inputs the
+    # author supplied inline. Corrections in follow-up answers still require
+    # the conversation-aware binding path.
+    if not dialogue.actions or dialogue.inputs["userAnswers"]:
         return {}
     owners = Counter(binding["uses"].casefold() for binding in dialogue.inputs["moduleBindings"])
     declarations = {}

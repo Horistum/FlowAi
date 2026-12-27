@@ -409,6 +409,31 @@ class RecordProcedureTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "requires equal values"):
             selection.check(changed, chosen)
 
+    def test_path_fields_can_share_spelling_with_the_assignment_or_scope(self):
+        for source, target in (("station", "id"), ("station", "record"), ("record", "station"),
+                               ("use", "each"), ("as", "for"), ("name", "value")):
+            with self.subTest(source=source, target=target):
+                d = dialogue(f"At https://survey.example.test use GET /samples/{{{source}}}/{{{target}}}. "
+                             f"Inspect reef-3 and reef-9. Use {source} as {target} for each record.")
+                draft, selection = catalog_draft(d), RequestedOperations(d)
+                chosen = selection.read({"operations": ["route1"]})
+                selection.route_coverage.read({"route1": "for each record"})
+                program = 'for val in ["reef-3", "reef-9"]:\n    route1(val, val)'
+                selection.check(draft.read(program)["normalizedIntent"], chosen)
+                changed = draft.read(program.replace('val, val', 'val, "reef-9"'))["normalizedIntent"]
+                with self.assertRaisesRegex(ValueError, "requires equal values"):
+                    selection.check(changed, chosen)
+
+    def test_scope_and_relation_words_cannot_supply_a_missing_field(self):
+        from source_http import explicit_field_equivalence
+        for statement in ("Use station as other for each record.", "Use station as station for each record.",
+                          "Use station as for each record.", "Use as record for each record.",
+                          "Use station as record for each record unless blocked.",
+                          "Use station as record for both records.", "Do not use station as record for each record.",
+                          "Use station as record and as other for each record."):
+            with self.subTest(statement=statement):
+                self.assertFalse(explicit_field_equivalence(statement, "station", "record", record_count=3))
+
     def test_structured_source_records_can_independently_authorize_equal_placeholders(self):
         text = ("Inspect reef-9 and reef-3. Visit https://survey.example.test using HEAD /samples/{station}/{sensor}.")
         d = dialogue(text)

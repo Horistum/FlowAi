@@ -39,14 +39,16 @@ _INDEFINITE = {"některý", "některá", "kterýkoli", "kterákoli", "irgendein"
 _STEP = {"step", "operation", "krok", "operace", "schritt"}
 _RUN = {"workflow", "pipeline", "job", "run", "task", "execution", "tarea", "běh", "běhu", "úloha", "úlohu", "úlohy"}
 _BARE_RESUME = {"continue", "recover", "resume"}
-_RESUME = _BARE_RESUME | {"pokračuj", "fortfahren", "fortsetzen", "weitermachen", "reanuda"}
+_INSTRUMENTAL_RESUME = {"pokračuj"}
+_RESUME = _BARE_RESUME | _INSTRUMENTAL_RESUME | {"fortfahren", "fortsetzen", "weitermachen", "reanuda"}
 _PROCEED = _RESUME | {"proceed", "přejdi"}
 _INDEPENDENT = {"independently", "nezávisle", "samostatně", "unabhängig", "independientemente"}
 _PERSIST = {"still", "nevertheless", "nonetheless", "přesto", "dále", "trotzdem", "dennoch"}
 _PROCESS = {"process", "handle", "inspect", "visit", "zpracuj", "zkontroluj", "verarbeite"}
 _HALT = {"stop", "halt", "abort", "terminate", "zastav", "zruš", "beende"}
 _ADVANCE = {"proceed", "move", "go", "přejdi", "fahre"}
-_NEXT = {"next", "další", "dalším", "dalšími", "dalšímu", "nächsten", "siguiente"}
+_INSTRUMENTAL_NEXT = {"další", "dalším", "dalšími"}
+_NEXT = _INSTRUMENTAL_NEXT | {"next", "dalšímu", "nächsten", "siguiente"}
 _CONNECTOR = {"to", "with", "s", "k", "na", "mit"}
 _ARTICLE = {"the", "this", "der", "dem", "den"}
 _TRANSFER = {"propagate", "rethrow", "předej", "gib", "wirf"}
@@ -389,22 +391,40 @@ def recovery_citation(text, quote, effect):
         return quote is not None and independent_scope(text, quote)
     words = tokens(text)
     for i, j in cited_spans(text, words, quote):
-        keys = [w.key for w in words[i:j]]
         for pos in range(i, j):
             if not _predicate(words, pos) or pos and words[pos - 1].key not in _ROOT:
                 continue
             verb = words[pos].key
-            if verb in _PROCEED:
+            if verb not in _PROCEED | _ADVANCE | _PROCESS:
+                continue
+            # A citation may stop at the verb. Verify every dependent in
+            # the original instruction, including any uncited qualification.
+            end = pos + 1
+            while end < len(words) and words[end].key not in _BOUNDARY - _DETERMINER:
+                end += 1
+            frame = [w.key for w in words[pos:end]]
+            if (verb in _PROCEED or end <= j) and _recovery(frame, reviewed=True):
                 return True
-            if verb in _ADVANCE and pos + 1 < j and words[pos + 1].key in {"on", "fort"}:
+            if end > j:
+                continue
+            if verb in _PROCESS and pos > i and words[pos - 1].key in _PERSIST and _next_item(frame[1:]):
                 return True
-            if verb in _PROCESS and _PERSIST.intersection(keys) and any(
-                    words[n].key in _NEXT and words[n + 1].key.isalpha() for n in range(pos + 1, j - 1)):
-                return True
+            # A postposed event must be cited in full. An arbitrary delay
+            # or prerequisite cannot occupy the failure-event role.
+            if verb in _RESUME and len(frame) > 1 and frame[1] in _AFTER and frame[-1] in _EVENT_END:
+                event = _event(text, words[:end], pos + 1, strict=False)
+                if event and event.end() >= words[end - 1].end:
+                    return True
     return False
 
 
-def _recovery(keys):
+def _next_item(args):
+    if args and args[0] in _ARTICLE:
+        args = args[1:]
+    return len(args) == 2 and args[0] in _NEXT and args[1].isalpha()
+
+
+def _recovery(keys, *, reviewed=False):
     """Require a complete continuation or movement to the next item."""
     verb, *args = keys
     if verb not in _RESUME and verb not in _ADVANCE:
@@ -413,16 +433,18 @@ def _recovery(keys):
         if not args or args.pop() != "fort":
             return False
     if not args:
-        return verb in _RESUME or verb == "fahre"
+        return verb in (_PROCEED if reviewed else _RESUME) or verb == "fahre"
     if args[0] in _AFTER:
         return len(args) == 2 and args[1] in _HANDLER and verb in _RESUME
     if args[0] == "on" and verb in _ADVANCE:
         args.pop(0)
-    if args and args[0] in _CONNECTOR:
-        args.pop(0)
-    if args and args[0] in _ARTICLE:
-        args.pop(0)
-    return len(args) == 2 and args[0] in _NEXT and args[1].isalpha()
+        if not args:
+            return reviewed
+    if args[0] in _CONNECTOR:
+        return _next_item(args[1:])
+    # A direct object can be additional work. An instrumental complement
+    # can instead name the next item without a preposition.
+    return verb in _INSTRUMENTAL_RESUME and args[0] in _INSTRUMENTAL_NEXT and _next_item(args)
 
 
 def _propagation(keys):
