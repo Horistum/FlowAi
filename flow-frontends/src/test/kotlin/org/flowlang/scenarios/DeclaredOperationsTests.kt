@@ -92,6 +92,15 @@ class DeclaredOperationsTests {
         assertEquals("provision", legacy.report.scenarioSelection?.selectedPack)
     }
 
+    @Test fun aFragmentInFreeProseCannotChooseAPackOrClaimTheWholeRequest() {
+        val request = AiIntentRequest("Wait for a technician. Verify resource cleanup after release.")
+        val coverage = SourceGoalContract.inspect(request)
+        assertNull(coverage.contract)
+        assertFalse(coverage.partial)
+        assertTrue(coverage.embeddedOperand)
+        assertBlocked(ScenarioPackIntentNormalizer().draft(request))
+    }
+
     @Test fun deliveryNameNeedsAnUnambiguousOwnerAndConsistentSelection() {
         val targets = SourceTargetCatalog.of(listOf("river"), mapOf("river" to "observations.note"))
         val provider = ScenarioPackIntentNormalizer(targets = targets)

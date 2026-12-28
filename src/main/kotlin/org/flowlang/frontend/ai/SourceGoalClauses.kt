@@ -125,9 +125,12 @@ internal object SourceGoalClauses {
         val forbidden = mutableSetOf<StandardCapability>()
         var target = headingTarget
         var recognized = false
-        val onOperand = { recognized = true }
+        var embedded = false
         var workspaceIndex: Int? = null
         for ((index, clause) in clauses.withIndex()) {
+            // A complete opening operand claims the start of the declaration. Later
+            // prose fragments alone cannot claim unrelated preceding sentences.
+            val onOperand = { if (index == 0) recognized = true else embedded = true }
             val quote = clause.text
             val words = clause.words
             val action = if (index == 0 && headingTarget == null) SourceGoalContract.stripDeliverable(words, targets).let {
@@ -162,6 +165,7 @@ internal object SourceGoalClauses {
                 SourceImageBuild.operation(it.words)?.parameters?.containsKey("path")
             } == true
             val selector = if (suppliesWorkspace) source else operation(action, onOperand)
+            if (selector != null || source != null) recognized = true
             val consumesWorkspace = workspaceIndex == index - 1
             val ordered = index == 0 || clause.ordered || consumesWorkspace
             val overlaps = selector != null && operations.any { other ->
@@ -191,7 +195,8 @@ internal object SourceGoalClauses {
             return SourceGoalCoverage(SourceGoalContract.Scoped(document, target), emptyList())
         }
         if (uncovered.isNotEmpty() || operations.isEmpty())
-            return SourceGoalCoverage(null, uncovered.ifEmpty { clauses.map { it.text } }, recognized || target != null)
+            return SourceGoalCoverage(null, uncovered.ifEmpty { clauses.map { it.text } }, recognized || target != null,
+                embeddedOperand = embedded && !recognized && target == null)
         checks.add(0, RequestRequirement("operation-scope", request.userText.trim(), ExactOperations(operations)))
         val document = RequestRequirementsDocument(7, request, RequirementOrigin.SOURCE_DECLARED,
             RequirementConfirmation.SOURCE_DEFINED, null, checks)

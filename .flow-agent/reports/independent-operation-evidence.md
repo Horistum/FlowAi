@@ -42,16 +42,24 @@ Review now checks the compiled signatures even for reads hidden behind
 local assignments. A third regression covers a valid pair delivered to an
 incompatible receiver. An unsupported tail could also obscure a recognized
 operation and trigger a template. The tests now vary seven openings and
-three continuations and check four explicit placements. All 13 focused
+three continuations and check four explicit placements. All 14 focused
 JVM test methods passed in a direct JDK run. The architecture catalog tracks
 the new callers. The installed-provider test uses bundled policy resources
 so it also runs without development files.
+
+The first PR run exposed a distinction between an opening declaration and
+an embedded phrase in otherwise unstructured prose. Both veto a lossy pack.
+Only the former can establish a partial source declaration on its own.
+The three CLI regressions, architecture recovery inventory, compiler routing
+and its bypass mutation passed on the corrected sources in a direct JDK run.
+The mutation still requires one live call site and a failed convergence check.
 
 The five focused Python groups passed 167 tests. The broader local run
 before the three new host tests had 1,188 passes, 3 skips and 12 failures in
 the deployed observer suite. This environment rejects creation of an
 `AF_UNIX` socket with `EPERM` before binding. Those tests are unchanged.
-All three new host tests passed separately. The archive preparation step
+All three new host tests passed separately. GitHub Actions on `a6e44cc9`
+ran all 1,206 Python tests with 3 skips and zero failures. The archive preparation step
 pins the updated host reader digest. The mutation that changes a pinned
 file still fails preflight. There is no change to dispatch, budgets or cohorts.
 

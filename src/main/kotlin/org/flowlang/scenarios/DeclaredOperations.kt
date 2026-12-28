@@ -30,7 +30,7 @@ internal object DeclaredOperations {
         val coverage = SourceGoalContract.inspect(request, targets)
         val contract = coverage.contract
         if (contract == null) {
-            if (!coverage.partial) return null
+            if (!coverage.partial && !coverage.embeddedOperand) return null
             // Only a standalone creation hint can use the legacy template. A
             // runner, destination or managed environment must retain its role.
             val hint = coverage.infrastructure

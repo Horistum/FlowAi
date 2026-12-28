@@ -108,7 +108,7 @@ class CompilerAxisConformanceTests {
         val cli = File(root, HONEST_CLI)
         replaceExactlyOnce(
             cli,
-            "ReviewedAiProposalFrontend(FrontendCompilerComposition.compiler(registry, StandardEnvironmentSafetyPolicyNotes.policy(contractRoot)))",
+            "ReviewedAiProposalFrontend(FrontendCompilerComposition.compiler(registry, policy))",
             "IntentProposalReview(registry)"
         )
 

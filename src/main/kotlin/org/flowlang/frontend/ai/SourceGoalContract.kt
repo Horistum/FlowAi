@@ -4,17 +4,21 @@
 
 package org.flowlang.frontend.ai
 
+import com.fasterxml.jackson.annotation.JsonIgnore
 import java.net.URI
 import org.flowlang.ai.normalization.AiIntentContext
 import org.flowlang.ai.normalization.AiIntentRequest
 import org.flowlang.ai.normalization.NormalizationMode
 import org.flowlang.intent.StandardCapability
 
-data class SourceGoalCoverage(
+data class SourceGoalCoverage @JvmOverloads constructor(
     val contract: SourceGoalContract?,
     val unconsumedClauses: List<String>,
     val partial: Boolean = false,
-    val infrastructure: InfrastructureGoal? = null
+    val infrastructure: InfrastructureGoal? = null,
+    // An embedded phrase can veto a lossy template without declaring a source
+    // contract for a longer request that has its own independent review.
+    @get:JsonIgnore internal val embeddedOperand: Boolean = false
 )
 
 /** Only complete readings of the original request can become compiler-owned obligations. */

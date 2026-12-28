@@ -57,6 +57,12 @@ clause. A runner, destination or managed environment cannot be dropped to
 select a template. A standalone provisioning hint without such a placement
 can still use the legacy template.
 
+A fragment in a later sentence can rule out a template without establishing
+the meaning of the whole request. For example, an inspection qualified by
+an earlier approval needs its own review. The optional normalizer asks for
+clarification. An independently supplied proposal still goes through the
+original review, compiler and target checks.
+
 This path accepts draft-mode source contracts 6, 7 and 9. Use the same
 explicit target for a named deliverable and omit unrelated context defaults.
 For scoped calls the named installed module must have a unique matching input signature for
