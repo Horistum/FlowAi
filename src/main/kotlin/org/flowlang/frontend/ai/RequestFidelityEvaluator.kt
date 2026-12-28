@@ -43,8 +43,7 @@ object RequestFidelityEvaluator {
     fun evaluate(captured: CapturedRequestRequirements, unit: CompilationUnit): RequestFidelityReview {
         unit.authorization.requireIntegrity()
         requireReviewedProposalSnapshot(unit)
-        val document = captured.document()
-        captured.requireRequest(unit.requireReviewedAiProposalEvidence().request)
+        val document = captured.forRequest(unit.requireReviewedAiProposalEvidence().request)
         val graph = unit.graph
         val withinBudget = graph.nodes.size <= 2000 && graph.dependencyEdges.size <= 10000
         val workflows = graph.workflows.associateBy { it.id }

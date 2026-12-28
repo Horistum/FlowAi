@@ -17,34 +17,35 @@ import org.flowlang.controls.AuthoredControlEvidenceTextStatus
  * protection before AST lowering.
  */
 object IntentSourceContradictionAuthority {
-    fun validationIssues(intent: IntentDocument): List<IntentValidationIssue> {
-        val source = intent.description?.trim().orEmpty()
-        if (source.isBlank()) return emptyList()
+    fun validationIssues(intent: IntentDocument): List<IntentValidationIssue> =
+        validationIssues(intent.workflows.flatMap(IntentWorkflow::operations), intent.sourceDirectives(), null)
 
-        return buildList {
-            if (explicitlyDeniesBackup(source) && declaresPositiveBackupEvidence(intent)) {
-                add(
-                    IntentValidationIssue(
-                        level = "error",
-                        code = "CONTRADICTORY_BACKUP_EVIDENCE",
-                        message = "The retained source explicitly denies an available backup, but the normalized intent declares positive backup evidence. The contradiction must be clarified; a BACKUP step or backup=required value cannot be synthesized from the word 'backup' alone."
-                    )
-                )
-            }
+    /** The submitted description cannot erase a denial in the independently captured request. */
+    internal fun validationIssues(
+        steps: List<IntentStep>,
+        description: IntentSourceDirectiveAuthority.Snapshot,
+        request: IntentSourceDirectiveAuthority.Snapshot?
+    ): List<IntentValidationIssue> {
+        if (!declaresPositiveBackupEvidence(steps)) return emptyList()
+        val concept = IntentSourceDirectiveConcept.BACKUP
+        if (!description[concept].hasNegatedMention && request?.get(concept)?.hasNegatedMention != true) {
+            return emptyList()
         }
+        return listOf(
+            IntentValidationIssue(
+                level = "error",
+                code = "CONTRADICTORY_BACKUP_EVIDENCE",
+                message = "The retained source explicitly denies an available backup, but the normalized intent declares positive backup evidence. The contradiction must be clarified; a BACKUP step or backup=required value cannot be synthesized from the word 'backup' alone."
+            )
+        )
     }
 
-    internal fun explicitlyDeniesBackup(source: String): Boolean =
-        IntentSourceDirectiveAuthority
-            .analyze(source, IntentSourceDirectiveConcept.BACKUP)
-            .hasNegatedMention
-
-    private fun declaresPositiveBackupEvidence(intent: IntentDocument): Boolean {
-        val steps = intent.workflows.flatMap(IntentWorkflow::operations)
+    private fun declaresPositiveBackupEvidence(steps: List<IntentStep>): Boolean {
         if (steps.any { it.capability == StandardCapability.BACKUP }) return true
 
         return steps.any { step ->
-            val backup = AuthoredControlEvidenceTextAuthority.assess("backup", step.params["backup"])
+            val value = step.params["backup"] ?: return@any false
+            val backup = AuthoredControlEvidenceTextAuthority.assess("backup", value)
             backup.status == AuthoredControlEvidenceTextStatus.CONFIRMED ||
                 backup.normalizedValue in UNVERIFIED_BACKUP_ASSERTIONS
         }

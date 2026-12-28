@@ -30,6 +30,8 @@ import org.flowlang.cli.Json
 import org.flowlang.compiler.CompilationUnit
 import org.flowlang.compiler.FlowCompilationService
 import org.flowlang.compiler.requireAccepted
+import org.flowlang.frontend.ai.RequestFidelityEvaluator
+import org.flowlang.frontend.ai.RequestFidelityState
 import org.flowlang.frontend.ai.ReviewedAiProposal
 import org.flowlang.frontend.ai.ReviewedAiProposalFrontend
 import org.flowlang.frontend.intent.IntentYamlFrontend
@@ -361,11 +363,14 @@ private fun runNormalizeCommand(
         "Use flow-author plan with your goal, --config <provider.json> and --out <new-directory>. " +
             "For the heuristic scenario normalizer, select normalize --scenario-pack."
     }
-    val response = ScenarioPackIntentNormalizer(StandardEnvironmentSafetyPolicyNotes.policy(contractRoot)).normalize(request)
+    val registry = moduleRegistry(contractRoot)
+    val policy = StandardEnvironmentSafetyPolicyNotes.policy(contractRoot)
+    val projections = org.flowlang.distribution.reference.ReferenceTargetProjections.fromContracts(contractRoot)
+    val draft = ScenarioPackIntentNormalizer(policy, registry, sourceTargetCatalog(targets.keys, projections)).draft(request)
+    val response = draft.response
     output.section("AI INTENT NORMALIZATION REPORT", response.report)
     output.section("NORMALIZED INTENT JSON", CliIntentDocument.wire(response.normalizedIntent))
-    val registry = moduleRegistry(contractRoot)
-    val decision = IntentDecisionAnalyzer(registry, StandardEnvironmentSafetyPolicyNotes.policy(contractRoot)).analyze(response.normalizedIntent)
+    val decision = IntentDecisionAnalyzer(registry, policy).analyze(response.normalizedIntent)
     output.section("INTENT DECISION REPORT", decision)
     if (strict) response.assertUsableForLowering()
 
@@ -400,7 +405,7 @@ private fun runNormalizeCommand(
         )
     }
 
-    val compilation = ReviewedAiProposalFrontend(FrontendCompilerComposition.compiler(registry, StandardEnvironmentSafetyPolicyNotes.policy(contractRoot)))
+    val compilation = ReviewedAiProposalFrontend(FrontendCompilerComposition.compiler(registry, policy))
         .compile(
             ReviewedAiProposal(
                 providerId = ScenarioPackIntentNormalizer.PROVIDER_ID,
@@ -411,6 +416,13 @@ private fun runNormalizeCommand(
             )
         )
         .requireAccepted()
+    draft.sourceRequirements?.let { requirements ->
+        val review = RequestFidelityEvaluator.evaluate(requirements, compilation)
+        output.section("SOURCE OPERATION REVIEW", review)
+        require(review.state == RequestFidelityState.REQUIREMENTS_SATISFIED) {
+            "The compiled draft does not preserve the declared operations. Review the source operation report."
+        }
+    }
     val proposalEvidence = compilation.requireReviewedAiProposalEvidence()
     val intent = proposalEvidence.intent
     val intentValidation = proposalEvidence.validation
@@ -471,7 +483,7 @@ private fun runNormalizeCommand(
     }
 
     val selection = TargetSelectionAuthority.requireSelected(selectionDecision, "Target materialization")
-    val evidence = CliTargetEvidenceAuthority(targets, org.flowlang.distribution.reference.ReferenceTargetProjections.fromContracts(contractRoot), contractRoot).evaluate(compilation, selection, strict, renderRequested)
+    val evidence = CliTargetEvidenceAuthority(targets, projections, contractRoot).evaluate(compilation, selection, strict, renderRequested)
     printTargetEvidence(evidence, renderRequested, output)
     outputDir?.let {
         writeIntentArtifacts(

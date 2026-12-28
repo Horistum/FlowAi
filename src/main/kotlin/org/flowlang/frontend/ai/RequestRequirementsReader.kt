@@ -23,8 +23,12 @@ class CapturedRequestRequirements internal constructor(
     private val captured = bytes.copyOf()
     internal fun document(): RequestRequirementsDocument = RequestRequirementsReader.decode(captured, targets)
     fun isSourceDefined(): Boolean = document().origin == RequirementOrigin.SOURCE_DECLARED
+    internal fun forRequest(request: AiIntentRequest): RequestRequirementsDocument = document().also {
+        if (it.request != request) throw RequestRequirementsException("FIDELITY_REQUEST_MISMATCH")
+    }
+
     fun requireRequest(request: AiIntentRequest) {
-        if (document().request != request) throw RequestRequirementsException("FIDELITY_REQUEST_MISMATCH")
+        forRequest(request)
     }
 }
 
@@ -68,11 +72,11 @@ object RequestRequirementsReader {
         val document = mapper.treeToValue(tree, RequestRequirementsDocument::class.java)
         require(tree.path("requirements").all { item ->
             val path = item.path("check").get("regionPath")
-            require(path == null || document.formatVersion == 10 && path.isArray)
+            require(path == null || document.formatVersion in 10..11 && path.isArray)
             val field = item.path("check").get("producerPath")
             field == null || (document.formatVersion == 8 && field.isArray && field.all { it.isTextual })
         })
-        if (document.formatVersion in 9..10) {
+        if (document.formatVersion in 9..11) {
             OperationSequence.validate(document)
             if (document.origin == RequirementOrigin.SOURCE_DECLARED)
                 require(document == SourceGoalContract.parse(document.request, targets)?.requirements)

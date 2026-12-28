@@ -28,7 +28,13 @@ data class IntentDocument(
     val workflows: List<IntentWorkflow> = emptyList(),
     val policies: List<IntentPolicy> = emptyList(),
     val failure: IntentFailurePolicy = IntentFailurePolicy()
-)
+) {
+    // Derived from this instance only. Preserve data-class equality and the existing wire contract.
+    @Transient private val directives = IntentSourceDirectiveAuthority.Binding(description.orEmpty())
+
+    fun sourceDirectives(previous: IntentSourceDirectiveAuthority.Snapshot? = null): IntentSourceDirectiveAuthority.Snapshot =
+        directives.snapshot(previous)
+}
 
 data class IntentInput(
     val name: String,

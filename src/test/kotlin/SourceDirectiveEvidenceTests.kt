@@ -4,13 +4,44 @@
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
+import org.flowlang.ai.normalization.AiIntentRequest
+import org.flowlang.intent.IntentSourceMentionRole
 import org.flowlang.intent.IntentSourceDirectiveAuthority as Authority
 import org.flowlang.intent.IntentSourceDirectiveConcept as Concept
 import org.flowlang.intent.IntentSourceDirectiveStatus as Status
 
 class SourceDirectiveEvidenceTests {
+    @Test
+    fun repeatedDirectivesKeepTheirRawOffsetsAndRecoveryOperandsStaySeparate() {
+        // A surrogate pair and a character that expands on lowercasing precede the first directive.
+        val text = "  📦 İD 'backup'. Back  UP records; don't create a Snapshot. Recover from the backup."
+        val request = AiIntentRequest(text)
+        val snapshot = request.sourceDirectives()
+        assertSame(snapshot, request.sourceDirectives())
+        assertEquals(1, snapshot.formatVersion)
+        val backup = snapshot[Concept.BACKUP]
+        assertSame(backup, snapshot[Concept.BACKUP])
+        assertEquals(Status.CONFLICTING, backup.status)
+        assertEquals(listOf("Back  UP", "Snapshot"), backup.mentions.map {
+            text.substring(it.startOffset, it.endOffsetExclusive)
+        })
+        assertTrue(backup.mentions.all { it.role == IntentSourceMentionRole.DIRECTIVE })
+        val relation = snapshot[Concept.RESTORE].mentions.single { it.role == IntentSourceMentionRole.RECOVERY_FROM_SOURCE }
+        assertEquals("Recover from the backup", text.substring(relation.startOffset, relation.endOffsetExclusive))
+        assertEquals(Authority.evidence(text).affirmedClauses, snapshot.evidence.affirmedClauses)
+        for (concept in Concept.entries) assertEquals(Authority.analyze(text, concept), snapshot[concept])
+
+        // Java callers can try to mutate Kotlin read-only views. The retained veto must survive.
+        assertFailsWith<UnsupportedOperationException> { (backup.mentions as MutableList<*>).clear() }
+        assertFailsWith<UnsupportedOperationException> { (snapshot.evidence.affirmedClauses.first() as MutableList<*>).clear() }
+        assertFailsWith<UnsupportedOperationException> { (snapshot.evidence.negatedPositions as MutableSet<*>).clear() }
+        assertTrue(snapshot[Concept.BACKUP].hasNegatedMention)
+    }
+
     @Test
     fun sourceAndDomainRelationsDoNotNeedSentenceAliases() {
         for (article in listOf("", "the ", "a ")) {

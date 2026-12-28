@@ -12,10 +12,23 @@ import org.flowlang.safety.EnvironmentSensitivity
 import org.flowlang.safety.EnvironmentValueKind
 import org.flowlang.standard.FlowStandardVersions
 
+/** Conflict checks follow the retained request, independent of how the steps were composed. */
+internal fun AiIntentRequest.directiveQuestions(): List<ClarificationQuestion> =
+    IntentSourceDirectiveConcept.entries.mapNotNull { concept ->
+        if (!sourceDirectives()[concept].conflicting) return@mapNotNull null
+        val name = concept.name.lowercase()
+        val subject = if (concept == IntentSourceDirectiveConcept.REPOSITORY) "repository access" else name
+        ClarificationQuestion(
+            "conflicting-$name-directive", "source.$name", ClarificationSeverity.REQUIRED,
+            "The request both requires and denies $subject. Which instruction is authoritative?"
+        )
+    }
 
 abstract class BaseScenarioPack : ScenarioPack {
-    override fun match(text: String, context: AiIntentContext): ScenarioPackMatch {
-        val hits = IntentSourceDirectiveAuthority.affirmedPhrases(text, definition.triggers)
+    override fun match(text: String, context: AiIntentContext): ScenarioPackMatch = match(AiIntentRequest(text, context))
+
+    override fun match(request: AiIntentRequest): ScenarioPackMatch {
+        val hits = request.sourceDirectives().affirmedPhrases(definition.triggers)
         val specificity = hits.sumOf { IntentSourceDirectiveAuthority.phraseTokenCount(it) }
         val score = if (hits.isEmpty()) {
             0.0
@@ -26,8 +39,9 @@ abstract class BaseScenarioPack : ScenarioPack {
     }
 
     /** All role lookups keep clause boundaries and holes for negation or embedded data. */
-    protected class Evidence(val text: String) {
-        private val evidence = IntentSourceDirectiveAuthority.evidence(text)
+    protected class Evidence(request: AiIntentRequest) {
+        val text = request.userText
+        private val evidence = request.sourceDirectives().evidence
         val clauses = evidence.affirmedClauses
         val positions = evidence.affirmedPositions
         val dataPositions = evidence.affirmedDataPositions
@@ -88,22 +102,23 @@ abstract class BaseScenarioPack : ScenarioPack {
 
     protected fun sanitize(raw: String): String = raw.lowercase().replace(Regex("[^a-z0-9._-]+"), "-").trim('-').ifBlank { "flow" }
 
-    protected fun commonSystems(text: String, context: AiIntentContext, includeSource: Boolean = false, notify: Boolean = false): List<IntentSystem> = buildList {
-        val repository = IntentSourceDirectiveAuthority.analyze(text, IntentSourceDirectiveConcept.REPOSITORY)
-        val notification = IntentSourceDirectiveAuthority.analyze(text, IntentSourceDirectiveConcept.NOTIFICATION)
+    protected fun commonSystems(request: AiIntentRequest, includeSource: Boolean = false, notify: Boolean = false): List<IntentSystem> = buildList {
+        val context = request.context
+        val repository = request.sourceDirectives()[IntentSourceDirectiveConcept.REPOSITORY]
+        val notification = request.sourceDirectives()[IntentSourceDirectiveConcept.NOTIFICATION]
         val sourceAllowed = !repository.denied && !repository.conflicting
         val notificationAllowed = !notification.denied && !notification.conflicting
         if (sourceAllowed && (includeSource || context.repositoryUrl != null || repository.requested)) {
             add(IntentSystem("source", "git", "source repository", mapOfNotNullValue("url" to context.repositoryUrl?.let { IntentString(it) })))
         }
         if (notificationAllowed && (notify || notification.requested)) {
-            add(IntentSystem("notifier", "notify", "notification channel", mapOf("channel" to IntentString(context.notificationChannel ?: inferredChannel(text)))))
+            add(IntentSystem("notifier", "notify", "notification channel", mapOf("channel" to IntentString(context.notificationChannel ?: inferredChannel(request)))))
         }
     }
 
-    protected fun assumptionsForMissingRepo(text: String, context: AiIntentContext): List<NormalizationAssumption> {
-        val repository = IntentSourceDirectiveAuthority.analyze(text, IntentSourceDirectiveConcept.REPOSITORY)
-        return if (context.repositoryUrl == null && !repository.denied && !repository.conflicting) {
+    protected fun assumptionsForMissingRepo(request: AiIntentRequest): List<NormalizationAssumption> {
+        val repository = request.sourceDirectives()[IntentSourceDirectiveConcept.REPOSITORY]
+        return if (request.context.repositoryUrl == null && !repository.denied && !repository.conflicting) {
             listOf(NormalizationAssumption("source-url", "systems.source.config.url", "not specified", "Repository URL was not provided; target platforms may use their default checkout mechanism when available.", 0.55))
         } else {
             emptyList()
@@ -111,8 +126,8 @@ abstract class BaseScenarioPack : ScenarioPack {
     }
 
     /** A template's optional source acquisition must agree with the source system it declares. */
-    protected fun sourceAcquisition(text: String): List<IntentStep> {
-        val directive = IntentSourceDirectiveAuthority.analyze(text, IntentSourceDirectiveConcept.REPOSITORY)
+    protected fun sourceAcquisition(request: AiIntentRequest): List<IntentStep> {
+        val directive = request.sourceDirectives()[IntentSourceDirectiveConcept.REPOSITORY]
         if (directive.denied || directive.conflicting) return emptyList()
         return listOf(IntentStep("checkout", StandardCapability.CHECKOUT))
     }
@@ -125,20 +140,20 @@ abstract class BaseScenarioPack : ScenarioPack {
      * but it must never synthesize its own APPROVE step or APPROVAL policy. Otherwise the
      * negative corpus case "production deploy without approval" becomes unreachable.
      */
-    protected fun explicitApprovalRequested(source: String): Boolean =
-        IntentSourceDirectiveAuthority.analyze(source, IntentSourceDirectiveConcept.APPROVAL).requested
+    protected fun explicitApprovalRequested(request: AiIntentRequest): Boolean =
+        request.sourceDirectives()[IntentSourceDirectiveConcept.APPROVAL].requested
 
-    protected fun approvalExplicitlyDenied(source: String): Boolean =
-        IntentSourceDirectiveAuthority.analyze(source, IntentSourceDirectiveConcept.APPROVAL).denied
+    protected fun approvalExplicitlyDenied(request: AiIntentRequest): Boolean =
+        request.sourceDirectives()[IntentSourceDirectiveConcept.APPROVAL].denied
 
-    protected fun rollbackExplicitlyDenied(source: String): Boolean =
-        IntentSourceDirectiveAuthority.analyze(source, IntentSourceDirectiveConcept.ROLLBACK).denied
+    protected fun rollbackExplicitlyDenied(request: AiIntentRequest): Boolean =
+        request.sourceDirectives()[IntentSourceDirectiveConcept.ROLLBACK].denied
 
-    protected fun rollbackRequested(source: String): Boolean =
-        IntentSourceDirectiveAuthority.analyze(source, IntentSourceDirectiveConcept.ROLLBACK).requested
+    protected fun rollbackRequested(request: AiIntentRequest): Boolean =
+        request.sourceDirectives()[IntentSourceDirectiveConcept.ROLLBACK].requested
 
-    protected fun notificationRequested(source: String): Boolean =
-        IntentSourceDirectiveAuthority.analyze(source, IntentSourceDirectiveConcept.NOTIFICATION).requested
+    protected fun notificationRequested(request: AiIntentRequest): Boolean =
+        request.sourceDirectives()[IntentSourceDirectiveConcept.NOTIFICATION].requested
 
     protected val articles = setOf("a", "an", "the")
 
@@ -366,24 +381,7 @@ abstract class BaseScenarioPack : ScenarioPack {
         explanation: List<String> = emptyList(),
         triggers: List<IntentTrigger> = emptyList()
     ): ScenarioNormalizationResult {
-        val directiveQuestions = buildList {
-            fun requireResolution(
-                concept: IntentSourceDirectiveConcept,
-                id: String,
-                field: String,
-                question: String
-            ) {
-                if (IntentSourceDirectiveAuthority.analyze(request.userText, concept).conflicting) {
-                    add(requiredQuestion(id, field, question))
-                }
-            }
-            requireResolution(IntentSourceDirectiveConcept.BACKUP, "conflicting-backup-directive", "source.backup", "The request both requires and denies backup. Which instruction is authoritative?")
-            requireResolution(IntentSourceDirectiveConcept.REPOSITORY, "conflicting-repository-directive", "source.repository", "The request both requires and denies repository access. Which instruction is authoritative?")
-            requireResolution(IntentSourceDirectiveConcept.NOTIFICATION, "conflicting-notification-directive", "source.notification", "The request both requires and denies notification. Which instruction is authoritative?")
-            requireResolution(IntentSourceDirectiveConcept.APPROVAL, "conflicting-approval-directive", "source.approval", "The request both requires and denies approval. Which instruction is authoritative?")
-            requireResolution(IntentSourceDirectiveConcept.ROLLBACK, "conflicting-rollback-directive", "source.rollback", "The request both requires and denies rollback. Which instruction is authoritative?")
-        }
-        val resolvedQuestions = (questions + directiveQuestions).distinctBy { it.id }
+        val resolvedQuestions = (questions + request.directiveQuestions()).distinctBy { it.id }
         val blockingPolicies = buildList {
             if (resolvedQuestions.any { it.severity == ClarificationSeverity.REQUIRED }) {
                 add(IntentPolicy("normalization-required-clarification", IntentPolicyType.SAFETY, "requiresClarification", "Required clarification must be resolved before lowering."))
@@ -402,7 +400,7 @@ abstract class BaseScenarioPack : ScenarioPack {
             workflows = listOf(IntentWorkflow("main", workflowKind(definition.id), steps)),
             policies = policies + blockingPolicies,
             failure = failure
-        )
+        ).also { it.sourceDirectives(request.sourceDirectives()) }
         return ScenarioNormalizationResult(intent, classification(definition.id, match.score), entities, assumptions, resolvedQuestions, risks, explanation, match)
     }
 
@@ -439,8 +437,8 @@ abstract class BaseScenarioPack : ScenarioPack {
     protected fun mapOfNotNullValue(vararg pairs: Pair<String, IntentValue?>): Map<String, IntentValue> =
         pairs.mapNotNull { (k, v) -> v?.let { k to it } }.toMap()
 
-    private fun inferredChannel(text: String): String {
-        val source = Evidence(text)
+    private fun inferredChannel(request: AiIntentRequest): String {
+        val source = Evidence(request)
         return when {
             source.has("slack") -> "slack"
             source.has("teams") -> "teams"

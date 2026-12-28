@@ -182,3 +182,9 @@ completed the replay and quality prerequisites for S4.13.
 S4.13 adds [explicit output joins](../docs/GOAL_AUTHORING.md#joining-outputs-after-a-decision)
 to a declared operation scope. See the [work package](work-packages/explicit-operation-joins.yaml)
 and [verification boundaries](reports/explicit-operation-joins.md).
+
+S4.14 introduces [independent joined field review](../docs/REQUEST_FIDELITY_REVIEW.md#independent-review-of-joined-fields)
+and [declared composition](../docs/AI_NORMALIZATION_CONTRACT.md#declared-operations-in-the-optional-normalizer).
+The [work package](work-packages/independent-operation-evidence.yaml) and
+[report](reports/independent-operation-evidence.md) distinguish source evidence,
+compiler fidelity and target support.

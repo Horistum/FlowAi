@@ -87,7 +87,7 @@ class FlowCompilationService(
         )
 
     private fun compileReviewedAiProposal(input: ReviewedAiProposalCompilationInput): CompilationResult {
-        val review = proposalReview.reviewWithEvidence(input.response)
+        val review = proposalReview.reviewWithEvidence(input.response.normalizedIntent, input.request)
         val rejected = review.decision as? IntentProposalDecision.Rejected
         if (rejected != null) {
             return CompilationResult.Rejected(

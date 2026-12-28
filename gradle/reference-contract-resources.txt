@@ -176,6 +176,7 @@ schemas/request-fidelity-review-v2.schema.json
 schemas/request-fidelity-review-v3.schema.json
 schemas/request-fidelity-review.schema.json
 schemas/request-requirements-v10.schema.json
+schemas/request-requirements-v11.schema.json
 schemas/request-requirements-v2.schema.json
 schemas/request-requirements-v3.schema.json
 schemas/request-requirements-v4.schema.json

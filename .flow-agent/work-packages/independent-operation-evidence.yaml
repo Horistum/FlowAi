@@ -1,0 +1,25 @@
+version: AI-A3-S4.14
+name: Review joined fields and preserve source operations through normalization
+stream: architecture-recovery
+status: candidate
+roadmapReference: .flow-agent/roadmap-architecture-recovery.yaml#AI-A3
+baseline: 6128671b7e87317ba3549fcc9cf3ac8421669d25
+predecessorPullRequest: 303
+predecessorWorkPackage: .flow-agent/work-packages/explicit-operation-joins.yaml
+objective: Verify every projected field independently of generation and reduce repeated interpretation of operations in the frontend.
+architecturePurpose: Keep source interpretation with the frontend and compare reviewer expectations to the authorized graph before target selection.
+universalInvariant: A consumer must read the specified producer occurrence and field on every reachable alternative. Neither order nor type equality substitutes for a data edge.
+scope:
+  - P0. Add reviewer-only requirements v11 for explicit joins. Validate occurrence, arm, scope, field, merge, receiver and actual value edges. Keep earlier versions unchanged.
+  - P1 and P2. Retain source-bound structured evidence and share it with contradiction validation. Preserve the veto on fresh and replayed inputs.
+  - P3. Prefer explicit composition to ranked templates where operations are declared. Keep compatibility for bounded optional normalization.
+  - P4. Generate unfamiliar installed names and vary providers, control and data independently. Include wrong but type-compatible alternatives.
+forbiddenScope:
+  - No new scenario templates, vocabulary-based permission, implicit producer guesses, target syntax, runtime execution or model access.
+  - No change to sealed criteria, generation from independent expectations, promotion thresholds or CI policy.
+completionEvidence:
+  - Public positive and negative fixtures, mutation tests, compatibility regressions, JVM and installed command checks.
+  - Actual evidence and pending gates recorded in the accompanying report. AI-A3 and recovery remain open.
+validationPlan:
+  - Verify Python authoring, semantic, adapter, architecture and evaluation regressions and Flow Agent checks.
+  - Build with JDK 25, run JVM tests and conformance, check product isolation and inspect PR checks.

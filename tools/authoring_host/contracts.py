@@ -184,7 +184,7 @@ def reservation(config):
 
 # Versions 6 and 7 are generated exclusively from the source grammar.
 SELECTED_OPERATION_VERSIONS = (5, 8)
-INDEPENDENT_REQUIREMENTS_VERSIONS = (1, 2, 3, 4, *SELECTED_OPERATION_VERSIONS, 9, 10)
+INDEPENDENT_REQUIREMENTS_VERSIONS = (1, 2, 3, 4, *SELECTED_OPERATION_VERSIONS, 9, 10, 11)
 
 
 def requirements(data, request):
@@ -205,8 +205,8 @@ def requirements(data, request):
     _requirements_by_id(value)
     if value["formatVersion"] == 9:
         require(all("regionPath" not in row["check"] for row in value["requirements"]),
-                "Control regions require confirmed version 10 requirements")
-    if value["formatVersion"] in (9, 10) and value["origin"] != "SOURCE_DECLARED":
+                "Control regions require confirmed structured requirements")
+    if value["formatVersion"] in (9, 10, 11) and value["origin"] != "SOURCE_DECLARED":
         rows = value["requirements"]
         require(value["origin"] == "REVIEWER_AUTHORED" and value["confirmation"] == "CONFIRMED"
                 and isinstance(value.get("reviewerId"), str) and value["reviewerId"].strip()
@@ -216,9 +216,9 @@ def requirements(data, request):
                         for n, row in enumerate(rows, 1))
                 and "".join(row["sourceQuote"] for row in rows) == request["userText"],
                 "The reviewer must confirm each operation and cover the exact request in order")
-    if value["formatVersion"] == 10:
+    if value["formatVersion"] in (10, 11):
         from .scope_regions import validate_review
-        validate_review([row["check"] for row in value["requirements"]])
+        validate_review([row["check"] for row in value["requirements"]], joined=value["formatVersion"] == 11)
     # Full requirement schema and semantic authority remain in the product reader.
     return value
 

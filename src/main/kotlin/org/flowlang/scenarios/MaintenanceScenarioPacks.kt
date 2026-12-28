@@ -31,7 +31,7 @@ object KubernetesMaintenanceScenarioPack : BaseScenarioPack() {
 
     override fun normalize(request: AiIntentRequest, match: ScenarioPackMatch, environmentPolicy: EnvironmentSafetyPolicy): ScenarioNormalizationResult {
         val text = request.userText
-        val source = Evidence(text)
+        val source = Evidence(request)
         val scope = kubernetesScopeEntity(source, request.context)
         // This template has one operation slot. Neither priority nor input order
         // can justify dropping one of several requested operations.
@@ -41,11 +41,11 @@ object KubernetesMaintenanceScenarioPack : BaseScenarioPack() {
         val prod = destination.sensitive
         val unresolvedEnvironment = destination.unresolved
         val destructive = operations.any { maintenanceOperations.getValue(it) }
-        val wantsApproval = explicitApprovalRequested(text)
+        val wantsApproval = explicitApprovalRequested(request)
         val dryRun = dryRunControl(source)
         val wantsDryRun = dryRun == true
         val window = maintenanceWindowEntity(source)
-        val wantsNotify = notificationRequested(text)
+        val wantsNotify = notificationRequested(request)
         val questions = mutableListOf<ClarificationQuestion>()
         if (operation == null) questions += requiredQuestion("multiple-maintenance-operations", "steps.maintenance.operation",
             "Which single operation should this template describe? Use explicit steps for multiple operations.")
@@ -55,7 +55,7 @@ object KubernetesMaintenanceScenarioPack : BaseScenarioPack() {
         if (dryRun == null) questions += requiredQuestion("unresolved-dry-run", "safety.dryRun", "Should dry-run be enabled or disabled? Resolve the conflicting or invalid control.")
         if (prod && window == null) questions += requiredQuestion("missing-maintenance-window", "safety.maintenance.window", "Which maintenance window authorizes this production maintenance?")
         if (!wantsDryRun && destructive) questions += recommendedQuestion("maintenance-dry-run", "safety.dryRun", "Should this maintenance run in dry-run mode before applying changes?")
-        val systems = commonSystems(text, request.context, notify = wantsNotify) + IntentSystem("standard", "standard", "semantic Kubernetes maintenance operations")
+        val systems = commonSystems(request, notify = wantsNotify) + IntentSystem("standard", "standard", "semantic Kubernetes maintenance operations")
         val steps = mutableListOf<IntentStep>()
         if (wantsApproval) steps += IntentStep("approve-maintenance", StandardCapability.APPROVE, params = mapOf("message" to IntentString("Approve Kubernetes maintenance")))
         steps += IntentStep(
@@ -114,9 +114,9 @@ object ProvisionScenarioPack : BaseScenarioPack() {
     )
     override fun normalize(request: AiIntentRequest, match: ScenarioPackMatch): ScenarioNormalizationResult {
         val text = request.userText
-        val notify = notificationRequested(text)
-        val terraform = IntentSourceDirectiveAuthority.containsAffirmedPhrase(text, "terraform")
-        val systems = commonSystems(text, request.context, includeSource = terraform, notify = notify) + IntentSystem("standard", "standard", "semantic provisioning operations")
+        val notify = notificationRequested(request)
+        val terraform = request.sourceDirectives().affirmedPhrases(listOf("terraform")).isNotEmpty()
+        val systems = commonSystems(request, includeSource = terraform, notify = notify) + IntentSystem("standard", "standard", "semantic provisioning operations")
         val steps = mutableListOf<IntentStep>()
         steps += IntentStep("plan-provision", StandardCapability.PROVISION, params = mapOfNotNullValue("stack" to if (terraform) IntentString("terraform") else null, "mode" to IntentString("plan")))
         steps += IntentStep("approve-provision", StandardCapability.APPROVE, requires = listOf("plan-provision"), params = mapOf("message" to IntentString("Approve infrastructure provisioning")))
@@ -142,10 +142,10 @@ object CleanupScenarioPack : BaseScenarioPack() {
     )
     override fun normalize(request: AiIntentRequest, match: ScenarioPackMatch): ScenarioNormalizationResult {
         val text = request.userText
-        val source = Evidence(text)
+        val source = Evidence(request)
         val (resource, retention) = cleanupSelection(source)
-        val notify = notificationRequested(text)
-        val systems = commonSystems(text, request.context, notify = notify) + IntentSystem("standard", "standard", "semantic cleanup operations")
+        val notify = notificationRequested(request)
+        val systems = commonSystems(request, notify = notify) + IntentSystem("standard", "standard", "semantic cleanup operations")
         val steps = mutableListOf<IntentStep>()
         steps += IntentStep("cleanup", StandardCapability.CLEANUP, params = mapOfNotNullValue("resource" to resource?.let { IntentString(it) }, "retention" to retention?.let { IntentString(it) }))
         steps += IntentStep("validate", StandardCapability.VALIDATE, requires = listOf("cleanup"), params = mapOf("operation" to IntentString("verify-cleanup")))
@@ -201,8 +201,8 @@ object IncidentRunbookScenarioPack : BaseScenarioPack() {
     )
     override fun normalize(request: AiIntentRequest, match: ScenarioPackMatch): ScenarioNormalizationResult {
         val text = request.userText
-        val notify = notificationRequested(text)
-        val systems = commonSystems(text, request.context, notify = notify) + IntentSystem("standard", "standard", "semantic runbook operations")
+        val notify = notificationRequested(request)
+        val systems = commonSystems(request, notify = notify) + IntentSystem("standard", "standard", "semantic runbook operations")
         val steps = mutableListOf(
             IntentStep("runbook", StandardCapability.RUNBOOK, params = mapOf("description" to IntentString(text))),
             IntentStep("verify", StandardCapability.VALIDATE, requires = listOf("runbook"), params = mapOf("operation" to IntentString("verify-recovery")))
@@ -224,7 +224,7 @@ object CustomScenarioPack : BaseScenarioPack() {
         requiredEntities = listOf("human review"),
         exampleRequests = listOf("Perform an organization-specific automation not covered by standard packs.")
     )
-    override fun match(text: String, context: AiIntentContext): ScenarioPackMatch = ScenarioPackMatch("custom", 0.35, emptyList())
+    override fun match(request: AiIntentRequest): ScenarioPackMatch = ScenarioPackMatch("custom", 0.35, emptyList())
     override fun normalize(request: AiIntentRequest, match: ScenarioPackMatch): ScenarioNormalizationResult = packResult(
         request, match, "custom-flow", request.userText,
         emptyList(), listOf(IntentSystem("standard", "standard", "custom semantic operation")),

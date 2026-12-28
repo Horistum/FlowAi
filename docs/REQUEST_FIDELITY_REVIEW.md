@@ -118,3 +118,54 @@ flow-core proposal conformance/operation-regions/observations.proposal.json \
 The example requires one retry inside a conditional arm and a handler that propagates the original failure. A recovered failure changes the result of the entire enclosing attempt. Merely moving the retry around both arms changes which work may be repeated. Either change violates the review, even when the action list and every literal stay identical.
 
 The evaluator walks the compiler's canonical plan and checks exact control membership, required Boolean input names, the absence of defaults, task identity, literal types, dependencies and resolved output fields. Review is structural and bounded by 256 requirements and the existing Intent limits. It does not enumerate runtime paths or establish that a target can execute them. Direct references across joins, computed predicates, parallel generation, unbound approvals and global failure handlers are outside v10. A successful assessment cannot override a partial automatic source reading or replace placement and target checks.
+
+## Independent review of joined fields
+
+Use [requirements v11](../schemas/request-requirements-v11.schema.json) when a
+structured workflow consumes a field selected by a completed Boolean decision.
+Keep the independent requirements out of the model input. The reviewer writes
+one ordered row per operation, including the exact action and literal arguments.
+The quotes together must reproduce every character of the request. The input
+below belongs to the third row of the [sample review](../conformance/operation-regions/joined.requirements.json).
+
+```json
+{
+  "valueFrom": {
+    "body": {
+      "join": {
+        "then": {"step": 1, "output": "json"},
+        "otherwise": {"step": 2, "output": "json"}
+      }
+    }
+  }
+}
+```
+
+Positions count calls from one in source order. The first call of this pair
+must be directly inside the true arm, the second directly inside the false arm
+of the same condition. Both need the same parent path. Consume the result after
+the condition, in the same parent or in a later sibling's descendant. A result
+cannot escape its enclosing attempt, handler or retry through this mechanism.
+
+Run the [proposal](../conformance/operation-regions/joined.proposal.json) in a
+fresh directory with the installed command.
+
+```sh
+flow-core proposal conformance/operation-regions/joined.proposal.json \
+  --requirements conformance/operation-regions/joined.requirements.json --out ledger-review
+```
+
+The example requires two local projections, one sibling merge and five
+resolved data links with corresponding ordering evidence. The compiler's merge
+records identify the aliases. Their assignments establish the actual fields.
+The evaluator checks each receiving argument, even when two reads share a
+channel. Use a single merge for a repeated pair. Renaming local identifiers
+consistently preserves the result. Changing both projections to `ok` still
+compiles in this example and fails the independent check. A graph-wide join
+mismatch reports `FIDELITY_OPERATION_JOIN` across the closed inventory.
+
+A v11 inventory requires at least one join. Other arguments can use the
+ordinary direct reference shape. Versions 9 and 10 continue to accept only
+direct references. A partial pair, mixed reference shapes, a direct reference
+crossing arms, extra local statements and non-confirmed criteria cannot pass.
+Neither the reviewer nor a successful comparison grants execution authority.

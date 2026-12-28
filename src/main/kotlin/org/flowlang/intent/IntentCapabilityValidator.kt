@@ -24,7 +24,12 @@ import org.flowlang.standard.StandardCapabilityContracts
 class IntentCapabilityValidator(registry: ModuleCatalog) {
     private val registry = ModuleCatalogIndex.capture(registry)
 
-    fun validate(intent: IntentDocument): IntentValidationReport {
+    fun validate(intent: IntentDocument): IntentValidationReport = validate(intent, null)
+
+    internal fun validate(
+        intent: IntentDocument,
+        request: IntentSourceDirectiveAuthority.Snapshot?
+    ): IntentValidationReport {
         val issues = (IntentStructure.issues(intent) + IntentIdentityIndex.issues(intent)).toMutableList()
         if (issues.isNotEmpty()) return IntentValidationReport(
             valid = false,
@@ -116,7 +121,7 @@ class IntentCapabilityValidator(registry: ModuleCatalog) {
             }
         }
 
-        issues += IntentSourceContradictionAuthority.validationIssues(intent)
+        issues += IntentSourceContradictionAuthority.validationIssues(steps, intent.sourceDirectives(request), request)
 
         intent.systems.forEach { system ->
             val bindingType = IntentSystemTypeAuthority.bindingType(system.type)

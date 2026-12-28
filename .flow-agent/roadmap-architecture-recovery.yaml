@@ -1,5 +1,5 @@
 roadmap: "ARCHITECTURE-RECOVERY"
-revision: 109
+revision: 110
 status: "active"
 purpose: "Restore Flow to one target-neutral compiler architecture, move concrete target implementations behind enforced adapter boundaries, and close all 22 findings from the project-wide production-code audit without turning them into 22 disconnected roadmap items."
 
@@ -33,13 +33,13 @@ authoringDevelopment:
   investigationFollowup: .flow-agent/work-packages/evidence-driven-authoring.yaml
   selectedFollowup: docs/GOAL_AUTHORING.md
   systemAutomationDirection: docs/SYSTEM_AUTOMATION_DIRECTION.md
-  selectedFollowupSlice: AI-A3-S4.13
-  selectedFollowupWorkPackage: .flow-agent/work-packages/explicit-operation-joins.yaml
+  selectedFollowupSlice: AI-A3-S4.14
+  selectedFollowupWorkPackage: .flow-agent/work-packages/independent-operation-evidence.yaml
   sourceLanguageReview: .flow-agent/work-packages/source-language-boundaries.yaml
   adapterAuthoringReview: .flow-agent/work-packages/adapter-authoring-boundary.yaml
-  selectedFollowupCorrection: Bind one typed output from each arm of a completed decision and verify the exact projections and merged consumers on the canonical plan.
-  previousFollowupCorrection: S4.12 preserved source and handler identity. Run 51908751127 passed matched quality and coverage including all six historical cohorts.
-  nextFollowupSlice: Add independent reviewer criteria for explicit joined field projections in a new requirements version. Preserve direct-only criteria and rerun matched measurement before extending inference.
+  selectedFollowupCorrection: Verify both output projections against independent criteria and preserve source operations through normalization and proposal review.
+  previousFollowupCorrection: S4.13 added explicit operation joins and provider-owned source targets in PR 301. PR 303 reduced duplicate CI work.
+  nextFollowupSlice: Measure the revised authoring path against matched cohorts before extending inference. Keep unconfirmed language, broader joins and native transport outside this candidate.
   outcome: Whole environment changes across infrastructure, DevOps, identity, data, recovery and retirement; delivery is one use case.
   parentMilestone: AR-07
   status: active

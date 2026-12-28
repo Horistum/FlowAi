@@ -4,6 +4,8 @@
 
 package org.flowlang.intent
 
+import java.util.Collections
+
 /**
  * Source-text concepts whose polarity affects scenario normalization.
  *
@@ -31,11 +33,17 @@ enum class IntentSourceDirectiveStatus {
     ABSENT
 }
 
+enum class IntentSourceMentionRole { DIRECTIVE, RECOVERY_FROM_SOURCE }
+
+/** Token ordinals disambiguate repeated mentions. Offsets index the exact original UTF-16 spelling. */
 data class IntentSourceMention(
     val phrase: String,
     val polarity: IntentSourceMentionPolarity,
     val tokenStart: Int,
-    val tokenEndExclusive: Int
+    val tokenEndExclusive: Int,
+    val startOffset: Int,
+    val endOffsetExclusive: Int,
+    val role: IntentSourceMentionRole
 )
 
 data class IntentSourceDirectiveEvidence(
@@ -69,7 +77,7 @@ data class IntentSourceDirectiveEvidence(
  * and derives polarity from the complete matched span.
  */
 object IntentSourceDirectiveAuthority {
-    private data class Token(val value: String, val index: Int, val start: Int)
+    private data class Token(val value: String, val index: Int, val start: Int, val endExclusive: Int)
 
     private val TOKEN = Regex("""[\p{L}\p{M}0-9_]+(?:[.'/’\-][\p{L}\p{M}0-9_]+)*+""")
     private val POSSESSIVE_APOSTROPHE = Regex("""'(?=\h+\p{L})""")
@@ -96,8 +104,50 @@ object IntentSourceDirectiveAuthority {
         )
     )
 
-    fun analyze(source: String, concept: IntentSourceDirectiveConcept): IntentSourceDirectiveEvidence {
-        val mentions = mentions(clauses(source), aliases.getValue(concept), concept)
+    /**
+     * Per-input evidence. The only constructor argument is the original source. Neither a provider
+     * nor a serialized document can supply a polarity, offset, or list of approved directives.
+     * Keep tokenization lazy so inputs rejected by admission need no language processing.
+     */
+    class Snapshot internal constructor(private val source: String) {
+        val formatVersion: Int = 1
+        private val tokens by lazy {
+            val interruptions = mutableSetOf<Int>()
+            val parsed = clauses(source) { interruptions.add(it) }
+            parsed to Collections.unmodifiableSet(interruptions)
+        }
+        private val directives = IntentSourceDirectiveConcept.entries.associateWith { concept ->
+            lazy { analyze(tokens.first, concept) }
+        }
+        val evidence: Evidence by lazy { IntentSourceDirectiveAuthority.evidence(tokens.first, tokens.second) }
+
+        operator fun get(concept: IntentSourceDirectiveConcept): IntentSourceDirectiveEvidence =
+            directives.getValue(concept).value
+
+        fun affirmedPhrases(candidates: Iterable<String>): List<String> =
+            IntentSourceDirectiveAuthority.affirmedPhrases(tokens.first, candidates)
+
+        internal fun matches(text: String): Boolean = text == source
+    }
+
+    /** A detached copy may reuse an immutable snapshot only for exactly the same spelling. */
+    internal class Binding(private val source: String) {
+        private var bound: Snapshot? = null
+
+        @Synchronized
+        fun snapshot(previous: Snapshot?): Snapshot {
+            bound?.let { return it }
+            val result = previous?.takeIf { it.matches(source) } ?: Snapshot(source)
+            bound = result
+            return result
+        }
+    }
+
+    fun analyze(source: String, concept: IntentSourceDirectiveConcept): IntentSourceDirectiveEvidence =
+        analyze(clauses(source), concept)
+
+    private fun analyze(clauses: List<List<Token>>, concept: IntentSourceDirectiveConcept): IntentSourceDirectiveEvidence {
+        val mentions = mentions(clauses, aliases.getValue(concept), concept)
         val hasAffirmed = mentions.any { it.polarity == IntentSourceMentionPolarity.AFFIRMED }
         val hasNegated = mentions.any { it.polarity == IntentSourceMentionPolarity.NEGATED }
         val status = when {
@@ -106,11 +156,13 @@ object IntentSourceDirectiveAuthority {
             hasNegated -> IntentSourceDirectiveStatus.DENIED
             else -> IntentSourceDirectiveStatus.ABSENT
         }
-        return IntentSourceDirectiveEvidence(concept, status, mentions)
+        return IntentSourceDirectiveEvidence(concept, status, Collections.unmodifiableList(mentions))
     }
 
-    fun affirmedPhrases(source: String, candidates: Iterable<String>): List<String> {
-        val clauses = clauses(source)
+    fun affirmedPhrases(source: String, candidates: Iterable<String>): List<String> =
+        affirmedPhrases(clauses(source), candidates)
+
+    private fun affirmedPhrases(clauses: List<List<Token>>, candidates: Iterable<String>): List<String> {
         return candidates.filter { candidate ->
             val candidateTokens = phraseTokens(candidate)
             candidateTokens.isNotEmpty() &&
@@ -197,7 +249,7 @@ object IntentSourceDirectiveAuthority {
             if (clause.getOrNull(source)?.value in ARTICLES) source++
             if (clause.getOrNull(source)?.value in BACKUP_OBJECTS) {
                 val relation = clause.subList(start, source + 1).map(Token::value)
-                add(mention(clause, relation, start, source + 1))
+                add(mention(clause, relation, start, source + 1, IntentSourceMentionRole.RECOVERY_FROM_SOURCE))
             }
         }
     }
@@ -252,7 +304,8 @@ object IntentSourceDirectiveAuthority {
         clause: List<Token>,
         alias: List<String>,
         start: Int,
-        endExclusive: Int
+        endExclusive: Int,
+        role: IntentSourceMentionRole = IntentSourceMentionRole.DIRECTIVE
     ): IntentSourceMention {
         val polarity = if (isNegated(clause, start, endExclusive)) {
             IntentSourceMentionPolarity.NEGATED
@@ -263,7 +316,10 @@ object IntentSourceDirectiveAuthority {
             phrase = alias.joinToString(" "),
             polarity = polarity,
             tokenStart = clause[start].index,
-            tokenEndExclusive = clause[endExclusive - 1].index + 1
+            tokenEndExclusive = clause[endExclusive - 1].index + 1,
+            startOffset = clause[start].start,
+            endOffsetExclusive = clause[endExclusive - 1].endExclusive,
+            role = role
         )
     }
 
@@ -308,23 +364,30 @@ object IntentSourceDirectiveAuthority {
         val interruptedClauses: Set<Int>
     )
 
-    fun evidence(source: String): Evidence {
+    fun evidence(source: String): Evidence = Snapshot(source).evidence
+
+    private fun evidence(clauses: List<List<Token>>, interrupted: Set<Int>): Evidence {
         val words = mutableSetOf<Int>()
         val data = mutableSetOf<Int>()
         val denied = mutableSetOf<Int>()
         // Retain a slot for denied words and opaque data. Their neighbours must not become adjacent.
-        val interrupted = mutableSetOf<Int>()
-        val visible = clauses(source) { interrupted.add(it) }.map { clause ->
-            clause.mapIndexed { i, token ->
+        val visible = clauses.map { clause ->
+            Collections.unmodifiableList(clause.mapIndexed { i, token ->
                 when {
                     isNegated(clause, i, i + 1) -> denied.add(token.start)
                     token.value.isEmpty() -> data.add(token.start)
                     else -> words.add(token.start)
                 }
                 token.value.takeIf { token.start in words }
-            }
+            })
         }
-        return Evidence(visible, words, data, denied, interrupted)
+        return Evidence(
+            Collections.unmodifiableList(visible),
+            Collections.unmodifiableSet(words),
+            Collections.unmodifiableSet(data),
+            Collections.unmodifiableSet(denied),
+            interrupted
+        )
     }
 
     private fun clauses(source: String, onContrast: (Int) -> Unit = {}): List<List<Token>> {
@@ -338,7 +401,7 @@ object IntentSourceDirectiveAuthority {
         var offset = 0
 
         fun emit(word: String, position: Int) {
-            clause.add(Token(word, index++, position))
+            clause.add(Token(word, index++, position, offset))
         }
 
         // Scan before splitting clauses. Punctuation inside data cannot close a

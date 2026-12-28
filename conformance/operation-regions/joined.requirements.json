@@ -1,0 +1,88 @@
+{
+  "formatVersion": 11,
+  "origin": "REVIEWER_AUTHORED",
+  "confirmation": "CONFIRMED",
+  "reviewerId": "ledger-reviewer",
+  "request": {
+    "userText": "If open, read /primary. Otherwise read /reserve. Post the selected JSON to /ledger.",
+    "mode": "DRAFT",
+    "context": {}
+  },
+  "requirements": [
+    {
+      "id": "primary",
+      "sourceQuote": "If open, read /primary. ",
+      "check": {
+        "kind": "operation-at",
+        "position": 1,
+        "implementation": "rest",
+        "action": "call",
+        "capability": "CALL_API",
+        "inputs": {
+          "method": "GET",
+          "path": "/primary"
+        },
+        "regionPath": [
+          {
+            "kind": "condition",
+            "node": 1,
+            "arm": "then",
+            "condition": "open"
+          }
+        ]
+      }
+    },
+    {
+      "id": "reserve",
+      "sourceQuote": "Otherwise read /reserve. ",
+      "check": {
+        "kind": "operation-at",
+        "position": 2,
+        "implementation": "rest",
+        "action": "call",
+        "capability": "CALL_API",
+        "inputs": {
+          "method": "GET",
+          "path": "/reserve"
+        },
+        "regionPath": [
+          {
+            "kind": "condition",
+            "node": 1,
+            "arm": "otherwise",
+            "condition": "open"
+          }
+        ]
+      }
+    },
+    {
+      "id": "ledger",
+      "sourceQuote": "Post the selected JSON to /ledger.",
+      "check": {
+        "kind": "operation-at",
+        "position": 3,
+        "implementation": "rest",
+        "action": "call",
+        "capability": "CALL_API",
+        "inputs": {
+          "method": "POST",
+          "path": "/ledger"
+        },
+        "valueFrom": {
+          "body": {
+            "join": {
+              "then": {
+                "step": 1,
+                "output": "json"
+              },
+              "otherwise": {
+                "step": 2,
+                "output": "json"
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

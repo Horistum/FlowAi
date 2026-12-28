@@ -32,16 +32,16 @@ object DeploymentScenarioPack : BaseScenarioPack() {
 
     override fun normalize(request: AiIntentRequest, match: ScenarioPackMatch, environmentPolicy: EnvironmentSafetyPolicy): ScenarioNormalizationResult {
         val text = request.userText
-        val source = Evidence(text)
+        val source = Evidence(request)
         val app = applicationEntity(source, request.context)
         val destination = environment(source, request.context, environmentPolicy)
         val environment = destination.value
         val prod = destination.sensitive
-        val approvalDenied = approvalExplicitlyDenied(text)
-        val wantsApproval = explicitApprovalRequested(text)
+        val approvalDenied = approvalExplicitlyDenied(request)
+        val wantsApproval = explicitApprovalRequested(request)
         val requiresApprovalPolicy = prod && !wantsApproval
-        val wantsRollback = rollbackRequested(text)
-        val wantsNotify = notificationRequested(text)
+        val wantsRollback = rollbackRequested(request)
+        val wantsNotify = notificationRequested(request)
         val name = app ?: "deployment"
         val questions = mutableListOf<ClarificationQuestion>()
         if (destination.conflicting) questions += requiredQuestion("conflicting-deployment-environment", "safety.environment", "Which of the conflicting deployment environments is intended?")
@@ -62,7 +62,7 @@ object DeploymentScenarioPack : BaseScenarioPack() {
             )
         }
         if (prod && wantsApproval) risks += mediumRisk("production-deployment", "Production deployment detected.", "Explicit approval policy was requested.", mitigated = true)
-        val systems = commonSystems(text, request.context, includeSource = true, notify = wantsNotify).toMutableList()
+        val systems = commonSystems(request, includeSource = true, notify = wantsNotify).toMutableList()
         val modules = StandardIntentCatalog.byCapability.getValue(StandardCapability.DEPLOY).typicalModules
         val hints = source.operands(setOf("using", "use", "via", "through"), modules)
         if (hints.isNotEmpty()) {
@@ -78,21 +78,25 @@ object DeploymentScenarioPack : BaseScenarioPack() {
         if (targets.size > 1) questions += requiredQuestion("conflicting-deployment-targets", "steps.deploy.target",
             "Which of the named destinations should receive this deployment?")
         systems += IntentSystem("standard", "standard", "semantic deployment operations")
-        val steps = sourceAcquisition(text).toMutableList()
-        steps += IntentStep("test", StandardCapability.TEST, requires = steps.map { it.id })
-        steps += IntentStep("build-image", StandardCapability.BUILD_IMAGE, requires = listOf("test"), params = mapOf("image" to IntentString("${sanitize(name)}:\${version}")))
-        if (wantsApproval) steps += IntentStep("approve-prod", StandardCapability.APPROVE, requires = listOf("build-image"), params = mapOf("message" to IntentString("Approve deployment of ${app ?: name}")))
-        val dep = if (wantsApproval) "approve-prod" else "build-image"
         val deployParams = buildMap<String, IntentValue> {
             app?.let { put("subject", IntentString(it)) }
             targets.singleOrNull()?.let { put("target", IntentString(it)) }
             environment?.let { put("environment", IntentString(it)) }
         }
-        steps += IntentStep("deploy", StandardCapability.DEPLOY, requires = listOf(dep), params = deployParams)
-        steps += IntentStep("verify", StandardCapability.VERIFY, requires = listOf("deploy"),
-            params = mapOfNotNullValue("resource" to app?.let(::IntentString)))
-        if (wantsRollback) steps += IntentStep("rollback", StandardCapability.ROLLBACK, requires = listOf("verify"), params = mapOf("reason" to IntentString("onFailure")))
-        if (wantsNotify) steps += IntentStep("notify", StandardCapability.NOTIFY, requires = listOf(if (wantsRollback) "rollback" else "verify"), params = mapOf("subject" to IntentString("Deployment status: ${app ?: name}")))
+        val steps = orderedOperations(buildList {
+            addAll(sourceAcquisition(request))
+            add(IntentStep("test", StandardCapability.TEST))
+            add(IntentStep("build-image", StandardCapability.BUILD_IMAGE,
+                params = mapOf("image" to IntentString("${sanitize(name)}:\${version}"))))
+            if (wantsApproval) add(IntentStep("approve-prod", StandardCapability.APPROVE,
+                params = mapOf("message" to IntentString("Approve deployment of ${app ?: name}"))))
+            add(IntentStep("deploy", StandardCapability.DEPLOY, params = deployParams))
+            add(IntentStep("verify", StandardCapability.VERIFY, params = mapOfNotNullValue("resource" to app?.let(::IntentString))))
+            if (wantsRollback) add(IntentStep("rollback", StandardCapability.ROLLBACK,
+                params = mapOf("reason" to IntentString("onFailure"))))
+            if (wantsNotify) add(IntentStep("notify", StandardCapability.NOTIFY,
+                params = mapOf("subject" to IntentString("Deployment status: ${app ?: name}"))))
+        })
         val policies = buildList {
             if (wantsApproval) add(IntentPolicy("production-approval", IntentPolicyType.APPROVAL, "true", "Approval required before deployment."))
             if (requiresApprovalPolicy) add(IntentPolicy("production-approval-required", IntentPolicyType.SAFETY, "requiresApproval", "Production deployment requires explicit approval; the normalizer must not synthesize one."))
@@ -109,7 +113,7 @@ object DeploymentScenarioPack : BaseScenarioPack() {
             IntentFailurePolicy(notify = wantsNotify, rollback = wantsRollback),
             mapOfNotNull("application" to app, "environment" to environment,
                 "implementation" to hints.singleOrNull(), "scenario" to "deployment"),
-            assumptionsForMissingRepo(text, request.context),
+            assumptionsForMissingRepo(request),
             questions,
             risks,
             listOf("Deployment scenario synthesized build/test/image/deploy/verify flow without auto-approving production risk.")
@@ -192,11 +196,11 @@ object RollbackScenarioPack : BaseScenarioPack() {
 
     override fun normalize(request: AiIntentRequest, match: ScenarioPackMatch): ScenarioNormalizationResult {
         val text = request.userText
-        val source = Evidence(text)
+        val source = Evidence(request)
         val app = applicationEntity(source, request.context)
         val rollbackTarget = rollbackTargetEntity(source)
-        val wantsNotify = notificationRequested(text)
-        val systems = commonSystems(text, request.context, notify = wantsNotify) + IntentSystem("standard", "standard", "semantic rollback operations")
+        val wantsNotify = notificationRequested(request)
+        val systems = commonSystems(request, notify = wantsNotify) + IntentSystem("standard", "standard", "semantic rollback operations")
         val target = rollbackTarget ?: "previous-version"
         val displayName = app ?: target
         val steps = mutableListOf<IntentStep>()
@@ -267,22 +271,21 @@ object BuildTestScenarioPack : BaseScenarioPack() {
         exampleRequests = listOf("Build and test the repo.")
     )
 
-    override fun match(text: String, context: AiIntentContext): ScenarioPackMatch {
-        if (Evidence(text).has("deploy", "deployment")) {
+    override fun match(request: AiIntentRequest): ScenarioPackMatch {
+        if (Evidence(request).has("deploy", "deployment")) {
             return ScenarioPackMatch(definition.id, 0.0, emptyList())
         }
-        return super.match(text, context)
+        return super.match(request)
     }
 
     override fun normalize(request: AiIntentRequest, match: ScenarioPackMatch): ScenarioNormalizationResult {
         val text = request.userText
-        val systems = commonSystems(text, request.context, includeSource = true)
-        val source = sourceAcquisition(text)
-        val steps = source + listOf(
-            IntentStep("build", StandardCapability.BUILD, requires = source.map { it.id }),
-            IntentStep("test", StandardCapability.TEST, requires = listOf("build"))
-        )
-        return packResult(request, match, "build-test", text, emptyList(), systems, steps, assumptions = assumptionsForMissingRepo(text, request.context), entities = mapOf("scenario" to "build-test"), explanation = listOf("Build/test scenario selected; no deployment was synthesized."))
+        val systems = commonSystems(request, includeSource = true)
+        val steps = orderedOperations(sourceAcquisition(request) + listOf(
+            IntentStep("build", StandardCapability.BUILD),
+            IntentStep("test", StandardCapability.TEST)
+        ))
+        return packResult(request, match, "build-test", text, emptyList(), systems, steps, assumptions = assumptionsForMissingRepo(request), entities = mapOf("scenario" to "build-test"), explanation = listOf("Build/test scenario selected; no deployment was synthesized."))
     }
 }
 

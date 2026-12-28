@@ -103,6 +103,16 @@ with its [independent requirements](../conformance/operation-regions/observation
 Execution order and producer-to-consumer value edges are separate obligations.
 Passing these checks establishes plan fidelity only for the properties tested.
 
+[Requirements 11](../schemas/request-requirements-v11.schema.json) adds
+[explicit joined fields](REQUEST_FIDELITY_REVIEW.md#independent-review-of-joined-fields).
+The frontend projects each operation into `OperationEvidence` with its original
+criterion, origin, position, typed literals and references. Confirmed quotes
+partition the complete source and retain distinct UTF-16 ranges for identical
+instructions. Older grammar-owned checks retain the quoted evidence without
+assuming contiguous ownership of separators. Only grammar-owned contracts
+can supply a normalization draft. A separate path reads reviewer criteria
+and checks the authorized graph after compilation.
+
 The semantic kernel owns canonical capability, control, effect, workflow and dependency meaning. Module contracts describe explicit actions, bindings, schemas and obligations; a module name or concrete platform does not define universal meaning.
 
 The planner is a construction stage. `CanonicalExecutionGraph` owns represented execution meaning. `ExecutionPlan`, `CanonicalExecutionPlan` and `WorkflowExecutionPlanSet` are derived compatibility/public views. [CompilationAuthorization](../src/main/kotlin/org/flowlang/compiler/CompilationAuthorization.kt) validates the graph, recomputes its digest and checks that projected workflow plans still match.

@@ -1,0 +1,119 @@
+// Copyright (c) 2026 Milan Kucera.
+// Horistum — All rights reserved.
+// SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
+package org.flowlang.frontend.ai
+
+import java.io.File
+import kotlin.test.*
+import org.flowlang.cli.Json
+import org.flowlang.compiler.CompilationResult
+import org.flowlang.frontend.FrontendCompilerComposition
+import org.flowlang.modules.ModuleRegistry
+import org.flowlang.planner.PlanDependencyKind
+import org.flowlang.planner.PlanDependencyResolution
+
+class OperationJoinReviewTests {
+    private val folder = File("conformance/operation-regions")
+    private val review = RequestRequirementsReader.read(File(folder, "joined.requirements.json"))
+    private val document = review.document()
+    private val ops = document.requirements.map { it.check as OperationOccurrence }
+    private val pair = (ops.last().valueFrom.getValue("body") as JoinedOutput).join
+    @Test fun evidencePreservesRepeatedQuotesTypedValuesAndOccurrenceOwnership() {
+        val quote = "測定 🌊 "
+        val revised = document.copy(request = document.request.copy(userText = quote.repeat(3)),
+            requirements = document.requirements.map { row ->
+                val op = row.check as OperationOccurrence
+                row.copy(sourceQuote = quote, check = op.copy(inputs = mapOf("scale" to 1, "full" to true, "unit" to "1")))
+            })
+        val captured = RequestRequirementsReader.decode(Json.mapper.writeValueAsBytes(revised))
+        val records = OperationEvidence.occurrences(captured)
+        for ((i, record) in records.withIndex()) {
+            assertEquals(11, record.version)
+            assertEquals(RequirementOrigin.REVIEWER_AUTHORED, record.origin)
+            assertEquals(i + 1, record.position)
+            assertEquals(quote.length * i until quote.length * (i + 1), record.sourceRange)
+            assertEquals(quote, captured.request.userText.substring(requireNotNull(record.sourceRange)))
+            assertEquals(document.requirements[i].id, record.rule.id)
+            assertEquals(ops[i].regionPath, record.occurrence?.regionPath)
+            assertEquals(ops[i].valueFrom, record.occurrence?.valueFrom)
+            assertEquals(org.flowlang.intent.IntentNumber(1.0, true), record.literals["scale"])
+            assertEquals(org.flowlang.intent.IntentBoolean(true), record.literals["full"])
+            assertEquals(org.flowlang.intent.IntentString("1"), record.literals["unit"])
+        }
+        val truncated = revised.copy(request = revised.request.copy(userText = quote.repeat(2)))
+        assertFailsWith<RequestRequirementsException> {
+            RequestRequirementsReader.decode(Json.mapper.writeValueAsBytes(truncated))
+        }
+    }
+
+
+    private fun read(steps: List<OperationOccurrence> = ops, version: Int = 11): RequestRequirementsDocument {
+        val edited = document.copy(formatVersion = version,
+            requirements = document.requirements.mapIndexed { i, row -> row.copy(check = steps[i]) })
+        return RequestRequirementsReader.decode(Json.mapper.writeValueAsBytes(edited))
+    }
+
+    @Test fun explicitPairsAreBoundToOneCompletedDecisionAndItsParent() {
+        assertEquals(document, read())
+        for (version in 9..10) assertFailsWith<RequestRequirementsException> { read(version = version) }
+        val (left, right, consumer) = ops
+        fun changed(ref: OperationInputSource) = consumer.copy(valueFrom = mapOf("body" to ref))
+        val parent = ConditionArm(1, "then", "outer")
+        val nested = ops.map { it.copy(regionPath = listOf(parent) + it.regionPath) }
+        assertEquals(nested, read(nested).requirements.map { it.check })
+        val later = consumer.copy(regionPath = listOf(ConditionArm(2, "then", "later")))
+        read(listOf(left, right, later))
+        for (invalid in listOf(
+            nested.take(2) + consumer,
+            listOf(left, right, consumer.copy(regionPath = right.regionPath)),
+            listOf(left, right, changed(pair.then)),
+            listOf(left, right, changed(JoinedOutput(OutputPair(pair.otherwise, pair.then)))),
+            listOf(left, right, changed(JoinedOutput(pair.copy(otherwise = pair.then)))),
+            listOf(left, right, changed(JoinedOutput(pair.copy(then = OccurrenceOutput(0, "name"))))),
+            listOf(left, right, changed(JoinedOutput(pair.copy(then = OccurrenceOutput(1, "value.hidden"))))),
+            listOf(left, right, consumer.copy(inputs = consumer.inputs + ("Body" to "override"))),
+            listOf(left, right, consumer.copy(valueFrom = emptyMap())),
+            listOf(left, right.copy(regionPath = listOf(ConditionArm(2, "then", "another"))), consumer)
+        )) assertFailsWith<RequestRequirementsException> { read(invalid) }
+    }
+
+    private val compiler by lazy {
+        ReviewedAiProposalFrontend(FrontendCompilerComposition.compiler(ModuleRegistry.fromDirectory(File("modules"))))
+    }
+
+    private fun compile() = assertIs<CompilationResult.Accepted>(compiler.compile(
+        ExternalAiProposalReader.read(File(folder, "joined.proposal.json")).proposal)).unit
+
+    @Test fun everyLocalRelationNeedsAnExactWitnessAndOrderingAloneNeverProvesARead() {
+        val unit = compile()
+        assertEquals(RequestFidelityState.REQUIREMENTS_SATISFIED, RequestFidelityEvaluator.evaluate(review, unit).state)
+        val plan = unit.canonicalPlan
+        val edges = plan.dependencyRelations
+        assertEquals(5, edges.count { it.kind == PlanDependencyKind.VALUE })
+        fun accepts(candidate: org.flowlang.planner.CanonicalExecutionPlan): Boolean {
+            val joins = OperationJoins(unit.graph)
+            val tasks = OperationRegions.match(ops, unit.graph.inputs, candidate.nodes, joins) ?: return false
+            return joins.matches(ops, tasks, candidate.dependencyRelations)
+        }
+        assertTrue(accepts(plan.copy(dependencyRelations = edges.reversed())))
+        for (edge in edges) {
+            val rest = edges - edge
+            assertFalse(accepts(plan.copy(dependencyRelations = rest)))
+            assertFalse(accepts(plan.copy(dependencyRelations = edges + edge)))
+            assertFalse(accepts(plan.copy(dependencyRelations = rest + edge.copy(channel = "elsewhere"))))
+            assertFalse(accepts(plan.copy(dependencyRelations =
+                rest + edge.copy(resolution = PlanDependencyResolution.UNRESOLVED))))
+        }
+        val (branch, merge, consumer) = plan.nodes
+        val alias = branch.then.last()
+        for (nodes in listOf(
+            listOf(branch.copy(then = branch.then.reversed()), merge, consumer),
+            listOf(branch.copy(then = branch.then + alias.copy(id = "extra", detail = "unused = primary.json")), merge, consumer),
+            listOf(branch, consumer, merge),
+            listOf(branch, merge, consumer.copy(dependencies = emptyList())),
+            listOf(branch, merge, consumer.copy(inputs = consumer.inputs + ("body" to "primaryField"))),
+            listOf(branch, merge.copy(detail = "selected = merge(reserveField, primaryField)"), consumer)
+        )) assertFalse(accepts(plan.copy(nodes = nodes)))
+    }
+}

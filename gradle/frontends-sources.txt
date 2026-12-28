@@ -7,6 +7,8 @@ org/flowlang/frontend/FrontendCompilerComposition.kt
 org/flowlang/frontend/ai/ConditionalFidelityEvaluator.kt
 org/flowlang/frontend/ai/ExternalAiProposalReader.kt
 org/flowlang/frontend/ai/InfrastructureGoal.kt
+org/flowlang/frontend/ai/OperationEvidence.kt
+org/flowlang/frontend/ai/OperationJoins.kt
 org/flowlang/frontend/ai/OperationRegions.kt
 org/flowlang/frontend/ai/OperationSequence.kt
 org/flowlang/frontend/ai/RecoveryFidelityEvaluator.kt
@@ -55,6 +57,7 @@ org/flowlang/parser/Token.kt
 org/flowlang/parser/TokenStream.kt
 org/flowlang/safety/StandardEnvironmentSafetyPolicyNotes.kt
 org/flowlang/scenarios/BaseScenarioPack.kt
+org/flowlang/scenarios/DeclaredOperations.kt
 org/flowlang/scenarios/DeliveryScenarioPacks.kt
 org/flowlang/scenarios/MaintenanceScenarioPacks.kt
 org/flowlang/scenarios/OperationsScenarioPacks.kt

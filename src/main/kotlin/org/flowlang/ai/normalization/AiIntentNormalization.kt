@@ -28,7 +28,13 @@ data class AiIntentRequest(
     val userText: String,
     val context: AiIntentContext = AiIntentContext(),
     val mode: NormalizationMode = NormalizationMode.DRAFT
-)
+) {
+    // Derived from this instance only. Preserve data-class equality and the existing wire contract.
+    @Transient private val directives = IntentSourceDirectiveAuthority.Binding(userText)
+
+    fun sourceDirectives(previous: IntentSourceDirectiveAuthority.Snapshot? = null): IntentSourceDirectiveAuthority.Snapshot =
+        directives.snapshot(previous)
+}
 
 data class AiIntentContext(
     val target: String? = null,

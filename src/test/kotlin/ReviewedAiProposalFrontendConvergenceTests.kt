@@ -13,6 +13,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import org.flowlang.ai.normalization.AiIntentContext
 import org.flowlang.ai.normalization.AiIntentRequest
@@ -35,6 +36,7 @@ import org.flowlang.frontend.ai.ReviewedAiProposalFrontend
 import org.flowlang.frontend.intent.IntentYamlFrontend
 import org.flowlang.intent.IntentDocument
 import org.flowlang.intent.IntentStep
+import org.flowlang.intent.IntentString
 import org.flowlang.intent.IntentWorkflow
 import org.flowlang.intent.IntentWorkflowKind
 import org.flowlang.intent.IntentYamlLoader
@@ -48,6 +50,33 @@ class ReviewedAiProposalFrontendConvergenceTests {
     private val intentFrontend = IntentYamlFrontend(compiler)
     private val referenceFile = File("examples/intent/build-test-deploy.intent.yaml")
     private val referenceIntent: IntentDocument = IntentYamlLoader.load(referenceFile)
+
+    @Test
+    fun reviewedRequestsRetainTheirOwnVetoWhenAProviderDropsOrRewritesTheDescription() {
+        val positive = request("Back up the measurements. Log 'Do not backup'.")
+        val negative = positive.copy(userText = "Inspect the measurements. Do not back up the measurements.")
+        val operation = IntentStep("capture", StandardCapability.BACKUP, params = mapOf(
+            "subject" to IntentString("measurements"), "destination" to IntentString("archive"),
+            "retention" to IntentString("7d")
+        ))
+        val candidate = IntentDocument(name = "capture", description = positive.userText,
+            workflows = listOf(IntentWorkflow("observe", IntentWorkflowKind.CUSTOM, listOf(operation))))
+        val accepted = aiFrontend.compile(proposal(response(candidate), request = positive)).requireAccepted()
+        val retained = accepted.requireReviewedAiProposalEvidence()
+        assertSame(positive.sourceDirectives(), retained.request.sourceDirectives())
+        assertSame(retained.request.sourceDirectives(), retained.intent.sourceDirectives())
+
+        for ((request, description) in listOf(
+            negative to null, negative to positive.userText, negative to negative.userText,
+            positive to negative.userText, positive.copy(userText = "Back up the measurements. No backup.") to null
+        )) {
+            val result = aiFrontend.compile(proposal(response(candidate.copy(description = description)), request = request))
+            val rejection = assertIs<CompilationResult.Rejected>(result).rejection
+            assertEquals(CompilationStage.PROPOSAL_REVIEW, rejection.stage)
+            assertEquals(1, rejection.diagnostics.count { it.code == "CONTRADICTORY_BACKUP_EVIDENCE" })
+            assertNull(rejection.ast)
+        }
+    }
 
     @Test
     fun reviewedProposalAndIntentYamlConvergeOnTheSameAuthorizedGraph() {

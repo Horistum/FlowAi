@@ -4,6 +4,8 @@
 
 package org.flowlang.scenarios
 
+import org.flowlang.frontend.ai.SourceTargetCatalog
+import org.flowlang.modules.ModuleCatalog
 import org.flowlang.safety.EnvironmentSafetyPolicy
 import org.flowlang.ai.normalization.*
 import org.flowlang.intent.*
@@ -48,6 +50,7 @@ data class ScenarioNormalizationResult(
 interface ScenarioPack {
     val definition: ScenarioPackDefinition
     fun match(text: String, context: AiIntentContext): ScenarioPackMatch
+    fun match(request: AiIntentRequest): ScenarioPackMatch = match(request.userText, request.context)
     fun normalize(request: AiIntentRequest, match: ScenarioPackMatch): ScenarioNormalizationResult
     fun normalize(request: AiIntentRequest, match: ScenarioPackMatch, environmentPolicy: EnvironmentSafetyPolicy): ScenarioNormalizationResult =
         normalize(request, match)
@@ -69,21 +72,30 @@ object ScenarioPackRegistry {
         IncidentRunbookScenarioPack
     )
 
-    fun bestMatch(text: String, context: AiIntentContext): ScenarioPackMatch {
-        val normalized = normalizeText(text)
-        val best = packs.map { it.match(normalized, context) }.maxByOrNull { it.score }
+    fun bestMatch(text: String, context: AiIntentContext): ScenarioPackMatch = bestMatch(AiIntentRequest(text, context))
+
+    private fun bestMatch(request: AiIntentRequest): ScenarioPackMatch {
+        val best = packs.map { it.match(request) }.maxByOrNull { it.score }
             ?: ScenarioPackMatch("custom", 0.0, emptyList())
         return if (best.score <= 0.05) ScenarioPackMatch("custom", 0.35, emptyList()) else best
     }
 
     fun normalize(request: AiIntentRequest): AiIntentResponse = normalize(request, null)
 
-    fun normalize(request: AiIntentRequest, environmentPolicy: EnvironmentSafetyPolicy?): AiIntentResponse {
+    fun normalize(request: AiIntentRequest, environmentPolicy: EnvironmentSafetyPolicy?): AiIntentResponse =
+        draft(request, environmentPolicy, null, SourceTargetCatalog.EMPTY).response
+
+    internal fun draft(
+        request: AiIntentRequest, environmentPolicy: EnvironmentSafetyPolicy?,
+        modules: ModuleCatalog?, targets: SourceTargetCatalog
+    ): NormalizationDraft {
         val text = request.userText.trim()
         require(text.isNotBlank()) { "Normalization input must not be blank." }
-        val match = bestMatch(text, request.context)
-        val pack = packs.firstOrNull { it.definition.id == match.packId } ?: CustomScenarioPack
         val policy = environmentPolicy ?: org.flowlang.safety.StandardEnvironmentSafetyPolicyNotes.policy()
+        DeclaredOperations.read(request, targets, modules, policy)?.let { return it }
+
+        val match = bestMatch(request)
+        val pack = packs.firstOrNull { it.definition.id == match.packId } ?: CustomScenarioPack
         val candidate = pack.normalize(request, match, policy)
         val missing = IntentEnvironmentDecisions.assess(candidate.intent, policy).missing
         val questions = missing.map { ClarificationQuestion(it.id, it.field, ClarificationSeverity.REQUIRED, it.question) }
@@ -118,7 +130,7 @@ object ScenarioPackRegistry {
                 "Target-specific syntax remains the responsibility of target manifest renderers."
             )
         )
-        return AiIntentResponse(result.intent, report)
+        return NormalizationDraft(AiIntentResponse(result.intent, report), null)
     }
 
     fun markdown(): String = buildString {

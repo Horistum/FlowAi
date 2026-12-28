@@ -36,6 +36,41 @@ CompilationUnit
 reproducible without network access or vendor-specific model behavior. A model-backed provider is
 another implementation of the same interface; Flow core does not call a particular LLM service.
 
+## Declared operations in the optional normalizer
+
+The offline `normalize --scenario-pack` command first checks for a complete
+[source declaration](GOAL_AUTHORING.md). For example, try the installed CLI
+with a resource whose name also occurs in the template vocabulary.
+
+```bash
+flow-core normalize --scenario-pack --lower \
+  'Verify resource cleanup, then back up Basin-8 to Vault-9, then verify resource Basin-8. Never deploy.'
+```
+
+The draft contains three operations in source order. The first inspects the
+resource named `cleanup`. The report has no scenario selection. The CLI
+checks the compiled graph against the captured declaration before target
+projection. Replace the final inspection with an unrecognized clause and the
+normalizer asks for clarification, with no executable prefix.
+
+This path accepts draft-mode source contracts 6, 7 and 9. Use the same
+explicit target for a named deliverable and omit unrelated context defaults.
+For scoped calls the named installed module must have a unique matching input signature for
+the declared capability and a single system type with no implicit
+configuration. Supply typed arguments and use `@1.field` to read an earlier
+result. A required input needs a guaranteed output. Unsupported bindings,
+sensitive values, undeclared defaults and ambiguous ownership require review.
+Existing safety and compilation checks still apply.
+
+Library callers can supply their module and source target catalogs to
+`ScenarioPackIntentNormalizer`. Use `draft(request)` to retain
+`sourceRequirements` alongside the proposal and run
+`RequestFidelityEvaluator.evaluate` on the accepted compilation unit.
+Only the grammar supplies these criteria. Confirmation by a reviewer is a
+separate step. Ordinary prose outside the declaration grammar still uses
+ranked templates when the caller opts in. Use structured Intent for
+branches, retries and failure handlers.
+
 ## Provider reports are advisory
 
 A provider's confidence, risks, assumptions, open questions and explanation are retained as
