@@ -3,7 +3,6 @@
 // SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
 
 import org.flowlang.frontend.FrontendCompilerComposition
-import org.flowlang.conformance.ConformanceRunner
 import org.flowlang.adapters.yaml.IntentYamlLoader
 import org.flowlang.adapters.yaml.TargetRegistryYamlLoader
 import org.flowlang.targets.builtin.BuiltInTargetProjections
@@ -18,11 +17,12 @@ import org.flowlang.modules.ModuleRegistry
 import org.flowlang.planner.FlowPlanner
 import org.flowlang.parser.FlowParser
 import org.flowlang.capabilities.CompatibilityAnalyzer
+import org.flowlang.tests.checkoutConformance
 import java.io.File
 
 fun betaConformanceTests() {
     H.scenario {
-        val summary = ConformanceRunner().run()
+        val summary = checkoutConformance
         H.ok("beta/conformance-runner/all-pass", summary.ok)
         H.ok("beta/conformance-runner/has-checks", summary.checks.size >= 6)
     }

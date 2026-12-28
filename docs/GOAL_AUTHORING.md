@@ -109,12 +109,24 @@ python3 tools/evaluate_goal_scenarios.py --author "$(command -v flow-author)" \
   --out composed-transfer
 ```
 
-Apply the `live-authoring` label to a pull request, or dispatch the **Live goal
-authoring** workflow manually, to run the primary, transfer and generalization
-portfolios on GitHub Actions. Public shards retain their sessions and review
-reports for seven days. The [independent comparison](GOAL_AUTHORING_GROUNDING.md#paired-provider-measurement)
-runs both provider trees against one fresh batch and retains only aggregate
-evidence. Remove the label to opt out of future pushes.
+For quick feedback, run `python3 -B tools/flow_dev.py check evaluation` with
+the CI Python dependencies. This exercises the evaluator and scheduling
+offline. It cannot certify model quality.
+
+To measure a candidate, add any replay pins to the PR description and apply
+`live-authoring` to a ready PR. While the label remains, each new head replaces
+the previous run. Removing the label, returning to draft or closing the PR
+cancels the run. Editing the description alone leaves the current selection
+unchanged. Remove and reapply the label to start with a new selection.
+Manual **Live goal authoring** dispatch compares the selected revision with the
+default branch using the registry alone.
+
+Public partitions and [independent comparisons](GOAL_AUTHORING_GROUNDING.md#paired-provider-measurement)
+start together. Worker warnings give early feedback. Wait for both **Measurement
+coverage** and **Measurement quality** on the intended base and head. Public
+sessions and review reports expire after seven days. Independent comparisons
+retain only aggregate evidence. See [CI scheduling](CI_COST_POLICY.md#live-authoring)
+for the run boundary, parallelism and failure handling.
 
 The reviewer reads expected properties after the authoring session. For an
 executable target, inspect the export and its runtime evidence. A portable

@@ -260,6 +260,13 @@ def main(action):
         message = row["status"]
         if message == "measured":
             message += f" · candidate passed {row['passed']}/{row['planned']}."
+        # Surface confirmed misses as soon as the worker finishes. Preserve the
+        # distinction between completed measurements and operational failures.
+        cohort = f"{job['suite']} {job['index']}"
+        if row["status"] != "measured":
+            print(f"::warning title=Incomplete measurement::{cohort} · {message}")
+        elif row["passed"] < row["planned"]:
+            print(f"::warning title=Quality check will fail::{cohort} · {message}")
         print(message)
         with open(env["GITHUB_STEP_SUMMARY"], "a") as out:
             print(message, file=out)

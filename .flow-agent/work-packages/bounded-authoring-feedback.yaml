@@ -1,0 +1,33 @@
+version: bounded-authoring-feedback
+name: Shorten Horistum CI feedback while preserving measurement coverage
+stream: architecture-recovery
+status: candidate
+authorization: Maintainer requested CI improvements following the runtime analysis of PR 301.
+roadmapReference: .flow-agent/roadmap-architecture-recovery.yaml#AI-A3
+baseline: 32bbed3dbbdf265fddf77b7b07915d8ab9acfc97
+objective: Return fast feedback, cancel superseded work and bound parallelism for the complete evaluation.
+architecturePurpose: Change scheduling in CI and verification tooling only. Keep the product and evidence semantics independent of scheduling.
+universalInvariant: Every selected cohort and installed check remains mandatory for its original gate. No previous run can supply a pass.
+scope:
+  include:
+    - Schedule public and paired measurements together, preserve selection and check identities, and report misses early.
+    - Separate routine feedback from opt-in live inference and cancel obsolete work by PR.
+    - Parallelize independent installed verification and remove redundant work where the checked input is identical.
+    - Test scheduling, failure propagation, replay integrity and workflow triggers. Document costs and rollout.
+  exclude: [product behavior, release changes, changes to private trials or thresholds, deployment of runner infrastructure]
+forbiddenScope:
+  - Dropping checks, sharing model responses across comparisons or treating a partial run as approval.
+  - Executing untrusted pull request code on a persistent private machine.
+expectedFilesToInspect:
+  - .github/workflows/flow-agent-check.yml
+  - .github/workflows/live-goal-authoring.yml
+  - tools/authoring_replays.py
+  - tools/authoring_checks.py
+  - tools/verify_authoring_host.py
+  - tools/tests/test_ci_cost_policy.py
+validationPlan:
+  - Run the tooling suite and structural validation. Exercise subprocess failures, report coverage and schedule invariants.
+  - Replay historical job durations separately from live accuracy evidence. Check both required GitHub jobs.
+completionEvidence:
+  - Review changed workflows and document measured versus simulated runtimes and remaining constraints.
+releaseBoundary: CI only. No public contract, conformance vector, roadmap activation or release-state change.

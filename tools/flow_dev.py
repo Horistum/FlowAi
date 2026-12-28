@@ -18,7 +18,8 @@ CHECKS = {
     "adapters": ("adapter_isolation", "product_isolation"),
     "semantics": ("partial_operation_order", "scoped_operation_order", "operation_repair_identity"),
     "authoring": ("retry_placement_evidence", "source_regions", "handler_activation"),
-    "evaluation": ("authoring_measurement", "compare_authoring_providers", "heldout_separation"),
+    "evaluation": ("authoring_measurement", "authoring_checks", "authoring_replays", "live_authoring_workflow",
+                   "compare_authoring_providers", "heldout_separation", "installed_proof_workers"),
 }
 
 

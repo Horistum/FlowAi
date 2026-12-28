@@ -143,6 +143,15 @@ class CiCostPolicyTests(unittest.TestCase):
                     self.assertNotIn("--tests", step)
                     self.assertNotRegex(step, r"\s-x\s|--exclude-task")
 
+    def test_both_revisions_require_the_complete_parallel_installed_proof(self) -> None:
+        for name in CI_JOBS:
+            step = named_step(job_block(self.ci, name), "Verify Bounded Authoring Host With Installed Product")
+            self.assertIn("tools/verify_authoring_host.py --workers 2 --cli ", run_script(step))
+            self.assertNotIn("--infrastructure-only", step)
+            self.assertNotIn("continue-on-error", step)
+            self.assertNotRegex(step, r"(?m)^        if:")
+            self.assertIn("set -o pipefail", run_script(step))
+
     def test_isolation_has_its_own_budget_and_no_warm_cache_requirement(self) -> None:
         job = job_block(self.ci, "module-isolation")
         self.assertIn("timeout-minutes: 20", job)

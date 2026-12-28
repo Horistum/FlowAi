@@ -272,7 +272,9 @@ class MeasurementChecks(unittest.TestCase):
         def invoke(action):
             return subprocess.run([sys.executable, TOOLS / "authoring_checks.py", action],
                                   capture_output=True, text=True, env=env)
-        self.assertEqual(0, invoke("record").returncode)
+        result = invoke("record")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("::warning title=Quality check will fail::heldout 1 · measured · candidate passed 5/6.", result.stdout)
         saved = self.folder / "measurement-heldout-1"
         saved.mkdir()
         (self.folder / "receipt.json").rename(saved / "receipt.json")

@@ -16,10 +16,10 @@ import org.flowlang.adapters.portfolio.AdapterSupportClass
 import org.flowlang.adapters.yaml.TargetRegistryYamlLoader
 import org.flowlang.conformance.AdapterConformanceRunner
 import org.flowlang.conformance.AdapterPortfolioConformanceChecks
-import org.flowlang.conformance.ConformanceRunner
 import org.flowlang.conformance.ConformanceSuiteInventory
 import org.flowlang.release.SemanticClosureAuthority
 import org.flowlang.targets.builtin.BuiltInTargetProjections
+import org.flowlang.tests.checkoutConformance
 
 class AdapterPortfolioReassessmentTests {
     private val targets = TargetRegistryYamlLoader.loadDirectory(File("targets"))
@@ -103,7 +103,7 @@ class AdapterPortfolioReassessmentTests {
 
     @Test
     fun adapterCertificationRunsAfterFrozenCoreClosure() {
-        val summary = ConformanceRunner().run()
+        val summary = checkoutConformance
         val names = summary.checks.map { it.name }
         val closureIndex = names.indexOf(SemanticClosureAuthority.CHECK_ID)
         val adapterIndex = names.indexOf(AdapterConformanceRunner.INVENTORY_CHECK)
