@@ -147,6 +147,7 @@ def verify(root, cli, work, config, sequence, counter):
     verify_source_export(work, cfg, sequence, command, proposal, cli, counter)
     verify_scoped_sequence(work, cfg, sequence, command, proposal)
     verify_scoped_branches(root, cli, work, cfg, sequence, command)
+    verify_joined_outputs(work, cfg, sequence, command)
     verify_external_scope(cli, work, config, sequence, command, proposal)
     counter.unlink(missing_ok=True)
 
@@ -154,7 +155,6 @@ def verify(root, cli, work, config, sequence, counter):
 def verify_external_scope(cli, work, config, sequence, command, template):
     """Load a fresh module declaration through the native external contract root, then remove its capability."""
     import copy
-    import sys
     import uuid
     import zipfile
 
@@ -185,13 +185,10 @@ def verify_external_scope(cli, work, config, sequence, command, template):
         input={"resource": {"type": "text", "required": True}, "executionEnvironment": {"type": "text", "required": True}},
         output={"ok": {"type": "boolean"}}, effects={"reads": ["archive.state"]}, safety={"destructive": False})
     descriptor.write_text(json.dumps(declaration))
-    # Forward only commands whose native argument schema accepts --contracts.
-    wrapper = work / "external_compiler.py"
-    wrapper.write_text("import os, sys\ncli, root, *args = sys.argv[1:]\n"
-                       "if args[0] in ('modules', 'targets', 'proposal'): args.extend(['--contracts', root])\n"
-                       "os.execv(cli, [cli, *args])\n")
+    # Discovery, the public provider inventory and proposal review must all
+    # use this root through the ordinary compiler configuration.
     cfg = copy.deepcopy(config)
-    cfg["compiler"]["argv"] = [sys.executable, str(wrapper), str(cli), str(contracts)]
+    cfg["compiler"]["contracts"] = str(contracts)
     cfg_path = work / "external-provider.json"
     cfg_path.write_bytes(canonical(cfg))
     proposal = copy.deepcopy(template)
@@ -205,6 +202,8 @@ def verify_external_scope(cli, work, config, sequence, command, template):
     folder = work / "free-prose"
     options = ["--using", module, "--subject", "Ledger room", "--target", "local", "--config", cfg_path]
     opened = command(3, "plan", goal, *options, "--out", folder)
+    require(loads(read(folder / "contracts.json"))["modules"]["notify.yaml"] == descriptor.read_text(),
+            "The public provider inventory did not use the configured contract root")
     require(opened["questions"][0]["id"] == "scope-cluster-role", "Free prose skipped the independent scope decision")
     question = command(3, "answer", "--run", folder, "--reviewer", "operator", "--answer", "scope-cluster-role",
                        "runner to notify channel Night")
@@ -221,6 +220,23 @@ def verify_external_scope(cli, work, config, sequence, command, template):
             {k: json.loads(v) for k, v in graph[0]["inputs"].items()} == {"channel": "Night", "receipt": False,
                                                                        "executionEnvironment": "Ledger room"},
             "Compiler did not observe the selected external action and its typed inputs")
+    # The operator can supply the exact same scope independently of the prose
+    # language. Neither the declaration nor a valid portable graph grants export.
+    declaration_path = work / "night-delivery.json"
+    declaration_path.write_bytes(canonical([dict(uses=module + ".deliver", capability="NOTIFY",
+                                                 inputs=dict(channel="Night", receipt=False))]))
+    translated = work / "explicit-scope"
+    sequence([proposal])
+    command(3, "plan", "帳簿を締めたら夜勤の担当者に連絡してください。", *options,
+            "--scope-file", declaration_path, "--out", translated)
+    declared = command(4, "answer", "--run", translated, "--reviewer", "operator", "--answer", "scope-cluster-role", "runner")
+    operation, = declared["infrastructureScope"]["operations"]
+    require(declared["status"] == "target-blocked" and not declared["renderAuthorized"] and
+            declared["placementReview"]["roles"][0]["graph"] == "matched" and
+            declared["placementReview"]["roles"][0]["projection"] == "unavailable" and
+            all(operation[field] == final["infrastructureScope"][field] for field in
+                ("selectedBinding", "requiredCapability", "parameters", "orchestrationTarget", "executionEnvironment")),
+            "Changing the prose language changed the reviewed operation or projection authority")
     native_out = work / "free-prose-export"
     native = subprocess.run([cli, "proposal", final["proposalFile"], "--contracts", contracts, "--target", "local",
                              "--render", "--out", native_out], capture_output=True, timeout=120)
@@ -412,6 +428,102 @@ def verify_scoped_branches(root, cli, work, cfg, sequence, command):
             "The scoped author could not review the compiler's native retry and failure handler")
     retry["max"] = 2
     require(match_tasks([attempt], expected)[1], "The native retry limit was accepted under a different scope")
+
+
+def verify_joined_outputs(work, cfg, sequence, command):
+    """Capture a branch selection twice, then challenge the compiled field projections on replay."""
+    action = dict(uses="rest.call", capability="CALL_API")
+    choice = dict(node=1, kind="condition", condition="window", arm="then")
+    left, right = dict(step=1, output="json"), dict(step=2, output="json")
+    pair = dict(then=left, otherwise=right)
+    steps = [
+        dict(action, inputs=dict(method="GET", path="/active"), regionPath=[choice]),
+        dict(action, inputs=dict(method="GET", path="/deferred"), regionPath=[dict(choice, arm="otherwise")]),
+        dict(action, inputs=dict(method="POST", path="/audit"), valueFrom=dict(body=dict(join=pair))),
+    ]
+    goal = "Read /active during the window and /deferred otherwise. Send the selected JSON to /audit."
+    args = [goal, "--subject", "Night", "--using", "rest", "--target", "jenkins"]
+    declaration = work / "join-scope.json"
+    for label, source in (
+        ("direct", left),
+        ("missing-arm", dict(join=dict(then=left))),
+        ("reversed", dict(join=dict(then=right, otherwise=left))),
+        ("different-types", dict(join=dict(then=dict(left, output="ok"), otherwise=dict(right, output="code")))),
+    ):
+        rejected = work / ("join-invalid-" + label)
+        declaration.write_bytes(canonical([*steps[:2], dict(steps[2], valueFrom=dict(body=source))]))
+        command(2, "plan", *args, "--scope-file", declaration, "--config", cfg, "--out", rejected)
+        require(not rejected.exists(), f"Invalid {label} join opened a session")
+
+    def answer(folder, key, value):
+        return command(3, "answer", "--run", folder, "--reviewer", "ops", "--answer", key, value)
+
+    captured, interactive = work / "join-captured", work / "join-interactive"
+    declaration.write_bytes(canonical(steps))
+    command(3, "plan", *args, "--scope-file", declaration, "--out", captured)
+    file_scope = answer(captured, "scope-cluster-role", "runner")
+    command(3, "plan", *args, "--out", interactive)
+    answer(interactive, "scope-cluster-role", "runner sequence")
+    for index, row in enumerate(steps, 1):
+        answer(interactive, f"scope-step-{index}", json.dumps(row))
+    entered = answer(interactive, "scope-step-4", "done")
+    require(file_scope["status"] == entered["status"] == "scope-ready"
+            and file_scope["infrastructureScope"]["operations"] == entered["infrastructureScope"]["operations"]
+            and entered["infrastructureScope"]["operations"][2]["valueFrom"] == steps[2]["valueFrom"],
+            "The interactive and file scopes disagree about the joined field")
+
+    selections = {f"step{i}": dict(uses=row["uses"], systemType="rest") for i, row in enumerate(steps, 1)}
+    sequence([{"response": {"sourceSelections": selections}}])
+    view = command(3, "plan", "--from-scope", captured, "--config", cfg, "--out", work / "join-draft")
+    require(view["status"] == "plan-ready-for-review" and not view["renderAuthorized"],
+            "A declared output join did not produce a review-only draft")
+    proposal = loads(read(view["proposalFile"]))
+    body = proposal["response"]["normalizedIntent"]["workflows"][0]["body"]
+    plan = loads(read(view["planFile"]))["workflows"][0]["canonicalPlan"]
+    verify_joined_graph(body, plan)
+
+    # Both fields exist and have the same type across arms. The compiler can accept
+    # either pair, but only the original JSON pair was selected for the audit body.
+    for arm in ("then", "otherwise"):
+        alias = body[0][arm][-1]
+        alias["value"] = alias["value"].removesuffix(".json") + ".ok"
+    sequence([proposal])
+    wrong = command(4, "plan", "--from-scope", interactive, "--config", cfg, "--out", work / "join-wrong-field")
+    require(wrong["semanticAcceptance"] == "accepted" and wrong["graphDigest"] != view["graphDigest"]
+            and wrong["status"] == "scope-mismatch" and not wrong["renderAuthorized"] and "planFile" not in wrong,
+            "A compiler-valid change of both joined fields escaped the operator scope check")
+
+
+def verify_joined_graph(body, plan):
+    """Compare authored aliases and native graph edges without using the host scope matcher."""
+    branch, merge, post = body
+    decision, joined, consumer = plan["nodes"]
+    require(branch["when"] == "ref:window" and decision["condition"] == "window",
+            "The join is controlled by a different predicate")
+    aliases, edges = [], []
+    for arm, path in (("then", "/active"), ("otherwise", "/deferred")):
+        get, value = branch[arm]
+        producer, alias = decision[arm]
+        result = producer["resultName"]
+        name = value["id"].replace("-", "_")
+        aliases.append(name)
+        require(result == get["id"].replace("-", "_") and loads(producer["inputs"]["path"]) == path
+                and loads(producer["inputs"]["method"]) == "GET"
+                and value["kind"] == "value" and value["value"] == f"ref:{result}.json"
+                and alias["kind"] == "set" and alias["detail"] == f"{name} = {result}.json",
+                f"The {arm} arm lost its selected response field")
+        edges.extend([(producer["id"], alias["id"], result), (alias["id"], joined["id"], name)])
+    symbol = merge["id"].replace("-", "_")
+    require(merge["kind"] == "merge" and merge["sources"] == ["ref:" + name for name in aliases]
+            and joined["kind"] == "set" and joined["detail"] == f"{symbol} = merge({', '.join(aliases)})"
+            and post["params"]["body"] == "ref:" + symbol and consumer["inputs"]["body"] == symbol
+            and loads(consumer["inputs"]["method"]) == "POST" and loads(consumer["inputs"]["path"]) == "/audit",
+            "The audit call bypassed the selected output")
+    edges.append((joined["id"], consumer["id"], symbol))
+    values = [edge for edge in plan["dependencyRelations"] if edge["kind"] == "VALUE"]
+    require(all(edge["resolution"] == "RESOLVED" for edge in values)
+            and sorted((edge["sourceNodeId"], edge["targetNodeId"], edge["channel"]) for edge in values) == sorted(edges),
+            "The compiler did not resolve exactly the five declared data dependencies")
 
 
 def verify_source_export(work, config, sequence, command, template, cli, counter):

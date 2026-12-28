@@ -1,0 +1,26 @@
+version: AI-A3-S4.13
+name: Join declared operation outputs across complementary condition arms
+status: candidate
+stream: architecture-recovery
+roadmapReference: .flow-agent/roadmap-architecture-recovery.yaml#AI-A3
+baseline: a39ab851737c7232dc9c7568d87b6b03593d9cac
+predecessorPullRequest: 300
+predecessorWorkPackage: .flow-agent/work-packages/operation-interpretation-stability.yaml
+predecessorEvidence: https://github.com/Horistum/FlowAi/actions/runs/51908751127
+objective: Let a later declared operation consume one explicitly selected field from each alternative of a completed Boolean decision.
+architecturePurpose: Reuse the existing Intent 3.1 value and merge statements, installed module signatures and canonical compiler graph. No execution or target-specific rules.
+finding: Direct references correctly stop at a branch boundary. A scope cannot yet express the pair of producers and a consumer without discarding occurrence identity.
+invariants:
+  - Keep direct valueFrom semantics. Require an explicit then and otherwise pair with preceding producer positions on the same condition, identical ancestry and a consumer dominated by the join.
+  - Use public concrete output types. Check both fields, the consumer type, sensitivity, placement and required field guarantees before dispatch and on replay.
+  - Bind one pair once. Emit one value alias per arm and a sibling merge per distinct pair. Keep synthetic statements outside operator position numbering and inside compiler budgets.
+  - Compare the exact field projections, alias ownership, merge sources, scope, task input and resolved VALUE edges on the authorized plan. An ordering edge cannot establish data flow.
+  - The provider selects installed bindings only. Operator input cannot grant independent review, rendering or runtime authority.
+verification:
+  - Exercise file capture, interactive answers, replay, generated inventories, shared outputs, nested branches, collisions and malformed pairs.
+  - Challenge a valid proposal with wrong producer positions, field swaps, missing and additional aliases, false dependencies and synthetic nodes in the wrong scope.
+  - Run the installed host and real compiler through a positive declaration and negative controls. Check the previous direct path and the matched regression matrix.
+limits:
+  - One complementary pair per joined input. Allow nested decisions but do not infer missing alternatives, join retries or handlers, or merge arbitrary expressions.
+  - Preserve private requirements versions 9 and 10 as direct-only. No new public compiler contract, adapter or automatic language inference.
+  - Keep AI-A3 and architecture recovery open. Live measurement of the existing portfolio does not certify new joined workflows.

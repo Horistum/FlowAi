@@ -269,6 +269,135 @@ Name related arguments together, for example `method=POST path=/first`, followed
 
 The host reserves space for the provider envelope, nested controls and argument values before dispatch. With scalar arguments, up to 28 nested Boolean decisions fit the 64-level JSON limit. Indexed arms and nested data consume more space. Input names take precedence over generated identifiers. If an input is named `step_1`, the provider allocates a different result name and uses it consistently for direct references and prerequisites. A scheduled or event-triggered workflow cannot satisfy an ordinary operation scope.
 
+### Joining outputs after a decision
+
+To pass one selected response to a later operation, append this third object to the
+`observations.json` array above. Leave `body` out of the literal inputs.
+
+```json
+{
+  "uses": "rest.call", "capability": "CALL_API",
+  "inputs": {"method": "POST", "path": "/audit"},
+  "valueFrom": {
+    "body": {"join": {
+      "then": {"step": 1, "output": "json"},
+      "otherwise": {"step": 2, "output": "json"}
+    }}
+  }
+}
+```
+
+```sh
+flow-author plan 'Read /active during the window and /queued otherwise. Send the selected JSON to /audit.' \
+  --subject Lab --using rest --scope-file observations.json --target jenkins --out audit-scope
+flow-author answer --run audit-scope --reviewer operator --answer scope-cluster-role runner
+flow-author plan --from-scope audit-scope --config provider.json --out audit-draft
+```
+
+The same objects work as individual answers in a `runner sequence` or `reuse sequence`.
+Each source must be a direct operation in its named arm of the same decision. The
+consumer must follow the decision in its parent region or inside a later sibling.
+When the decision is nested, the joined value stays inside that parent. A retry or
+failure handler cannot export a local value this way.
+
+Both output fields must be public and have the same concrete catalog type, even
+when the destination accepts `any`. A required input needs two guaranteed outputs.
+Here the body is optional and a response can lack JSON. The plan records the selected
+fields without promising a response at runtime. Use literal values for placement.
+Literal arguments cannot contain the Intent interpolation opener `${`, even inside
+a nested list or map. Use an explicit reference for each read.
+
+Each distinct pair adds two local assignments and one merge to the 2,000-statement
+budget. Reuse the same pair on multiple inputs to share a merge. These generated
+statements do not affect `step` or `node` numbers in the scope. The host checks both
+field selections, the merge and each consuming input against the compiled graph.
+This explicit declaration creates a draft for review. It grants no export permission.
+Independent `operation-at` criteria in versions 9 and 10 only support direct reads.
+
+### Choosing a target from the installed contracts
+
+List the IDs in the active distribution. Supply the same contract root to
+each command when using an external installation.
+
+```sh
+flow-core targets --ids --contracts "$CONTRACT_ROOT"
+flow-core modules --bindings --contracts "$CONTRACT_ROOT"
+flow-core goal-contract request.json --explain --contracts "$CONTRACT_ROOT"
+```
+
+The host uses `compiler.contracts` for these commands and for `proposal`.
+The contracts supply the target IDs. A registered renderer can also supply
+its actual output filename. A descriptor without a provider can appear in
+the list, but cannot produce a rendered file. Support for an individual plan
+is checked separately.
+
+For a numbered request, use the exact installed ID as the first line,
+followed by a colon. For example, on a distribution declaring `edge-lab`,
+the following input binds both operations to that target for review.
+
+```text
+edge-lab:
+1. Verify resource A
+2. Backup A to B
+```
+
+The ID is case-sensitive in this form. In prose, an ambiguous filename
+or a name with several possible owners requires review. The interactive
+scope prompt accepts an exact ID or a unique normalized spelling. Use
+the no-target choice printed by that prompt. It becomes `:portable`
+when a target already owns the ID `portable`. If an old session has
+no inventory and still needs a target decision, start a new scope with
+the original request. A retained selection cannot move to another adapter.
+
+### How the reader checks instructions
+
+The goal reader separates names and literal values from instructions. The
+installed catalog supplies operations, fields and types. A model selection
+must agree with the source evidence for the relevant operation. Quoted
+messages, assigned values and paths do not grant permission to start a
+workflow or continue after a failure. A reference kit requires a separate
+[explicit selection](#release-to-an-existing-aks-cluster).
+
+Descriptions in `context.knownSystems` can make an installed module
+available for consideration. A map key is a local alias. A URL suffix,
+quoted message or parameter value is insufficient to identify a module.
+Inventory descriptions do not schedule work. A separate service address
+and method with a path can describe an available route. The model still
+has to identify which calls the user requested and the review checks
+their arguments and data flow.
+
+For retry instructions, keep the attempt limit and delay with the
+operation or immediately after it. An ambiguous reference to multiple
+attempts requires review. In a repeated procedure, state whether the
+items are independent. If continuation depends on another condition,
+model that decision explicitly.
+
+With the composed profile, a complete instruction can name the installed
+`module.action` and supply its exact `field=value` inputs. Use quotes
+around values containing spaces. For a single required input, a quoted
+positional value is also supported. Each occurrence keeps its original
+position, including repeated calls. These declarations constrain the model
+selection and the resulting plan. Normal source review still applies.
+For unstructured prose in a different language, combine `--subject`,
+`--using` and `--scope-file` as shown in the
+[scope example](#infrastructure-scope-and-installed-bindings).
+
+Language support is bounded. The compiler reads a subset of English.
+The composed profile also recognizes specific grammatical roles in other
+languages. It keeps the original character ranges when interpreting counts,
+time units, limits and failure decisions. A delay must describe spacing
+between attempts. A timeout alone cannot supply that delay. An instruction
+to continue cannot override a prohibition in the same scope.
+
+If a draft needs a decision that cannot be established from the request,
+clarify the affected operation or use an explicit scope file. Check the
+compiled proposal against independent requirements before export.
+
+In the optional scenario normalizer, keep a cleanup resource and its
+complete age limit in one instruction. Extra clauses require review.
+An environment assignment can identify a production destination even
+when the value is quoted. A conflicting default requires clarification.
+
 ### Using an explicit Boolean condition in text
 
 The composed catalog profile also accepts a named Boolean decision in English, Czech or German without a scope file. For example, try a read-only request against a catalog offering a method and a relative path.
@@ -465,16 +594,29 @@ Terraform with deployment. These results keep v3 experimental.
 
 ## Release to an existing AKS cluster
 
-After installing the CLI, try the release goal directly:
+The installed [kit inventory](../tools/release_kits/catalog.json) declares
+the target, review description and exact bundle members for each kit.
+These are reviewed files for an operator. Copying one does not install a
+renderer or grant support for that target in the compiler. If any reviewed
+member, description or target changes, make a fresh selection.
+
+Select the installed reference explicitly, review the session and copy the kit
+to a new directory.
 
 ```sh
-flow-author chat 'Give me an AKS release pipeline. Reuse an existing cluster, sign the SBOM, and roll out only after a human approves the canary results.'
+flow-author reference --kit aks-canary --out aks-session
+flow-author status --run aks-session
+flow-author materialize --run aks-session --target jenkins --out release
 ```
 
-Select `jenkins` when prompted. The command writes a Jenkinsfile, release driver,
-example configuration and setup instructions. In a scripted session pass the same
-goal to `flow-author plan --out SESSION`, then run the `materializeCommand` in the
-JSON response. This reference works without a model configuration or an Azure
+Both `reference` and `status` return exit code 3 while target selection is pending.
+For interactive selection use `flow-author chat --run aks-session` and enter `jenkins`
+instead of the final command. This writes a Jenkinsfile, release driver, example
+configuration and setup instructions under `aks-session/release`.
+The session records the selected kit and file digests. If the kit changes, or if
+an older session offered it automatically, select the kit again in a new directory.
+Ordinary prose in `chat` and `plan` always follows the planning path.
+This reference works without a model configuration or an Azure
 connection. It uses an existing stable/canary Deployment pair and an image-bound
 build SBOM. Configured reviewer access, an acceptance probe and a trusted release
 agent are deployment inputs. The kit is a maintained target-specific reference,

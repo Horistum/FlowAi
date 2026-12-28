@@ -16,9 +16,12 @@ from staged_profile import ClauseSelection, StagedDialogue
 
 class RecordProcedureTests(unittest.TestCase):
     def setUp(self):
+        self.configure_procedure()
+
+    def configure_procedure(self, extra=""):
         text = ("Inspect reef-9 with sensor 43 and reef-3 with sensor 77 independently. "
                 "Visit https://survey.example.test using HEAD /samples/{station}/{sensor} and POST /samples/{station}/commit. "
-                "For success and failure send the station and outcome to field-office.")
+                "For success and failure send the station and outcome to field-office." + extra)
         initial = dialogue(text)
         inputs = initial.inputs.copy()
         inputs["capabilityCatalog"] = [*inputs["capabilityCatalog"], {"capability": "DELIVER", "description": "Deliver a report",
@@ -87,6 +90,39 @@ class RecordProcedureTests(unittest.TestCase):
         with self.assertRaises(UnresolvedRecordIdentity):
             self.compile(unchanged)
         self.assertEqual(7, unchanged.call_count)
+
+    def test_a_common_outcome_for_alternative_events_survives_expansion(self):
+        self.configure_procedure(" Track calibration, drift and sampling."
+                                 " Upon calibration error, drift or sampling failure log and resume.")
+        notice = [dict(destination="c3", heading="absent"), {"kind": "constant"}, {"value": "field-office"}]
+        model = Mock(side_effect=[self.layout, {"handler1": {"effect": "continue", "clause": "c5"}},
+                                  {"effect": "continue", "quote": "resume"}, {"rows": self.rows},
+                                  {"table": "exact"}, *notice, *notice])
+        proposal = self.compile(model)
+        self.selection.check(proposal["normalizedIntent"], self.chosen)
+        records = proposal["normalizedIntent"]["workflows"][0]["body"]
+        self.assertEqual(["recover", "recover"], [r["disposition"] for r in records])
+        self.assertEqual([row["station"] for row in self.rows],
+                         [r["body"][0]["params"]["path"].split("/")[2] for r in records])
+        self.assertEqual(1, sum(c.args[-1] == "recovery evidence review" for c in model.call_args_list))
+
+    def test_a_relative_reference_preserves_the_original_record_group_and_both_paths(self):
+        self.configure_procedure(" Report each station to the lab. Track calibration and sampling."
+                                 " Upon sampling failure or calibration error log and proceed to the other station.")
+        notice = [dict(destination="c3", heading="absent"), {"kind": "constant"}, {"value": "field-office"}]
+        model = Mock(side_effect=[self.layout, {"handler1": {"effect": "continue", "clause": "c6"}},
+                                  {"effect": "continue", "quote": "proceed"}, {"rows": self.rows},
+                                  {"table": "exact"}, *notice, *notice])
+        proposal = self.compile(model)
+        self.selection.check(proposal["normalizedIntent"], self.chosen)
+        records = proposal["normalizedIntent"]["workflows"][0]["body"]
+        for record, row in zip(records, self.rows, strict=True):
+            self.assertEqual("recover", record["disposition"])
+            self.assertEqual("/samples/{station}/{sensor}".format(**row), record["body"][0]["params"]["path"])
+            self.assertEqual(1, len(record["onFailure"]))
+        records[0]["disposition"] = "propagate"
+        with self.assertRaises(ValueError):
+            self.selection.check(proposal["normalizedIntent"], self.chosen)
 
     def test_record_input_fields_are_explicit_and_literals_remain_source_bound(self):
         model = Mock(side_effect=[self.message_sources, {'kind': 'constant'}, {'value': 'field-office'},
@@ -390,6 +426,31 @@ class RecordProcedureTests(unittest.TestCase):
         changed = draft.read('route1("reef-9", "reef-3")\nroute1("reef-3", "reef-3")')["normalizedIntent"]
         with self.assertRaisesRegex(ValueError, "requires equal values"):
             selection.check(changed, chosen)
+
+    def test_path_fields_can_share_spelling_with_the_assignment_or_scope(self):
+        for source, target in (("station", "id"), ("station", "record"), ("record", "station"),
+                               ("use", "each"), ("as", "for"), ("name", "value")):
+            with self.subTest(source=source, target=target):
+                d = dialogue(f"At https://survey.example.test use GET /samples/{{{source}}}/{{{target}}}. "
+                             f"Inspect reef-3 and reef-9. Use {source} as {target} for each record.")
+                draft, selection = catalog_draft(d), RequestedOperations(d)
+                chosen = selection.read({"operations": ["route1"]})
+                selection.route_coverage.read({"route1": "for each record"})
+                program = 'for val in ["reef-3", "reef-9"]:\n    route1(val, val)'
+                selection.check(draft.read(program)["normalizedIntent"], chosen)
+                changed = draft.read(program.replace('val, val', 'val, "reef-9"'))["normalizedIntent"]
+                with self.assertRaisesRegex(ValueError, "requires equal values"):
+                    selection.check(changed, chosen)
+
+    def test_scope_and_relation_words_cannot_supply_a_missing_field(self):
+        from source_http import explicit_field_equivalence
+        for statement in ("Use station as other for each record.", "Use station as station for each record.",
+                          "Use station as for each record.", "Use as record for each record.",
+                          "Use station as record for each record unless blocked.",
+                          "Use station as record for both records.", "Do not use station as record for each record.",
+                          "Use station as record and as other for each record."):
+            with self.subTest(statement=statement):
+                self.assertFalse(explicit_field_equivalence(statement, "station", "record", record_count=3))
 
     def test_structured_source_records_can_independently_authorize_equal_placeholders(self):
         text = ("Inspect reef-9 and reef-3. Visit https://survey.example.test using HEAD /samples/{station}/{sensor}.")

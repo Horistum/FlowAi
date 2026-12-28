@@ -9,8 +9,6 @@ import org.flowlang.ai.normalization.AiIntentContext
 import org.flowlang.ai.normalization.AiIntentRequest
 import org.flowlang.ai.normalization.NormalizationMode
 import org.flowlang.intent.StandardCapability
-import org.flowlang.io.BoundedIo
-import org.flowlang.serialization.FlowJson
 
 data class SourceGoalCoverage(
     val contract: SourceGoalContract?,
@@ -33,70 +31,68 @@ sealed interface SourceGoalContract {
     data class Scoped(override val requirements: RequestRequirementsDocument, override val target: String?) : SourceGoalContract
 
     companion object {
-        private const val URL = """(?<url>https://[A-Za-z0-9.-]+(?::[0-9]{1,5})?/[A-Za-z0-9._~/-]+)"""
-        private const val BRANCH = """(?<branch>[A-Za-z0-9][A-Za-z0-9._/-]{0,199})"""
-        private const val TARGET_NAMES = "targets/authoring/checkout-deliverables-v1.json"
-        private val targets = loadTargetNames()
-        private val targetPhrase = targets.keys.joinToString("|", "(?<target>", ")") { Regex.escape(it) }
-        private const val PREFIX = """(?:give me|write|create|prepare|generate) (?:a |an )?"""
-        private const val SOURCE_FIELD = """(?:the )?(?:source|repository|repository URL) is $URL"""
-        private const val BRANCH_FIELD = """(?:the )?branch is $BRANCH"""
-        private val declaration = """${PREFIX}${targetPhrase} (?:with|containing) (?:one|a single) (?:Git )?checkout[.] """
-        private const val ACTION = """(?:check out|checks out|fetch|fetches)"""
-        private val destination = """(?:${PREFIX}${targetPhrase} (?:to |that ))?"""
-        private const val ONLY = """(?:[.] (?:fetching this source|(?:this|that|the) checkout) is the (?:only step|entire job))?"""
-        private val deliverable = Regex("""^${PREFIX}${targetPhrase} (?:to |that )""", RegexOption.IGNORE_CASE)
-        private val listHeading = Regex("""(?:${PREFIX})?$targetPhrase(?: for (?:this|the) (?:release )?(?:check|build))?:""", RegexOption.IGNORE_CASE)
-        internal fun listTarget(heading: String): String? =
-            listHeading.matchEntire(heading)?.groups?.get("target")?.value?.let { targets.getValue(it.lowercase()) }
+        private val urlSyntax = Regex("""https://[A-Za-z0-9.-]+(?::[0-9]{1,5})?/[A-Za-z0-9._~/-]+""", RegexOption.IGNORE_CASE)
+        private val branchSyntax = Regex("""[A-Za-z0-9][A-Za-z0-9._/-]{0,199}""")
+        private val sentenceBreak = Regex("""\.\s+""")
 
-        private val deliverableSentence = Regex(
-            """(?:(?:our|the|this) (?:release |build )?(?:job|pipeline) (?:needs|requires) (?:a |an )?|${PREFIX})$targetPhrase""",
-            RegexOption.IGNORE_CASE
-        )
-        internal fun sentenceTarget(text: String): String? =
-            deliverableSentence.matchEntire(text)?.groups?.get("target")?.value?.let { targets.getValue(it.lowercase()) }
-
-        private val workspaceSource = Regex("""use $URL at (?:branch |ref )?$BRANCH""", RegexOption.IGNORE_CASE)
-        internal fun workspaceSource(text: String): RequirementSelector? {
-            val match = workspaceSource.matchEntire(text) ?: return null
-            if (!match.groups["url"]!!.value.endsWith(".git")) return null
-            return checkoutSelector(match)
+        private fun requestedTarget(words: SourceWords, targets: SourceTargetCatalog): String? {
+            if (!words.request()) return null
+            return words.deliverable(targets)
         }
 
-        internal fun deliverableTarget(phrase: String): String? = targets[phrase.lowercase()]
-
-        private val whitespace = Regex("""\s+""")
-        private val checkoutForms = listOf(
-            """$ACTION $URL (?:on|at) (?:the )?branch $BRANCH""",
-            """$ACTION (?:the )?branch $BRANCH from $URL"""
-        )
-        private val checkoutClauses = checkoutForms.map { Regex(it, RegexOption.IGNORE_CASE) }
-        private val patterns = (listOf(
-            "$declaration$SOURCE_FIELD and $BRANCH_FIELD$ONLY",
-            "$declaration$BRANCH_FIELD and $SOURCE_FIELD$ONLY"
-        ) + checkoutForms.map { "$destination$it$ONLY" }).map { Regex(it, RegexOption.IGNORE_CASE) }
-
-        private fun loadTargetNames(): Map<String, String> {
-            val text = checkNotNull(SourceGoalContract::class.java.classLoader.getResourceAsStream(TARGET_NAMES)) {
-                "Missing source-goal target vocabulary: $TARGET_NAMES"
-            }.use { BoundedIo.decodeUtf8(BoundedIo.readBytes(it, 8192)) }
-            val document = FlowJson.readTree(text, TARGET_NAMES)
-            require(document.isObject && document.size() in 1..64)
-            val names = mutableMapOf<String, String>()
-            for ((phrase, id) in document.fields()) {
-                require(phrase.matches(Regex("[A-Za-z][A-Za-z0-9 -]{0,79}")) &&
-                    id.isTextual && id.asText().matches(Regex("[a-z][a-z0-9-]{0,63}")))
-                require(names.put(phrase.lowercase(), id.asText()) == null) { "Duplicate deliverable name: $phrase" }
+        internal fun listTarget(heading: String, targets: SourceTargetCatalog): String? {
+            if (!heading.endsWith(':')) return null
+            val label = heading.dropLast(1).trimEnd()
+            fun read(request: Boolean): String? {
+                val words = SourceWords(label)
+                val target = if (request) requestedTarget(words, targets)
+                    else words.deliverable(targets, allowArticle = false)
+                if (target == null) return null
+                if (words.take("for")) {
+                    if (!words.take("this", "the")) return null
+                    words.take("release")
+                    if (!words.take("check", "build")) return null
+                }
+                return target.takeIf { words.finished }
             }
-            return names
+            // The first word can be either an imperative or part of a registered name.
+            val candidates = setOfNotNull(targets.heading(label), read(request = false), read(request = true))
+            if (candidates.size > 1) throw SourceTargetCatalog.Ambiguous()
+            return candidates.singleOrNull()
         }
 
-        fun parse(request: AiIntentRequest): SourceGoalContract? = inspect(request).contract
+        internal fun sentenceTarget(text: String, targets: SourceTargetCatalog): String? {
+            val words = SourceWords(text)
+            val target = if (words.take("our", "the", "this")) {
+                words.take("release", "build")
+                if (!words.take("job", "pipeline") || !words.take("needs", "requires")) return null
+                words.deliverable(targets)
+            } else requestedTarget(words, targets)
+            return target?.takeIf { words.finished }
+        }
 
-        fun inspect(request: AiIntentRequest): SourceGoalCoverage {
+        internal fun workspaceSource(text: String): RequirementSelector? {
+            val words = SourceWords(text)
+            if (!words.take("use")) return null
+            val url = words.name(urlSyntax)?.takeIf { it.endsWith(".git") } ?: return null
+            if (!words.take("at")) return null
+            words.take("branch", "ref")
+            val branch = words.name(branchSyntax) ?: return null
+            return if (words.finished) checkoutSelector(url, branch) else null
+        }
+
+        @JvmOverloads
+        fun parse(request: AiIntentRequest, targets: SourceTargetCatalog = SourceTargetCatalog.EMPTY): SourceGoalContract? =
+            inspect(request, targets).contract
+
+        @JvmOverloads
+        fun inspect(request: AiIntentRequest, targets: SourceTargetCatalog = SourceTargetCatalog.EMPTY): SourceGoalCoverage {
             if (request.userText.length > 4096) return SourceGoalCoverage(null, listOf(request.userText), partial = true)
-            val coverage = inspectText(request)
+            val coverage = try {
+                inspectText(request, targets)
+            } catch (_: SourceTargetCatalog.Ambiguous) {
+                return SourceGoalCoverage(null, listOf(request.userText), partial = true)
+            }
             request.context.operationScope?.let { hint ->
                 val partial = SourceGoalCoverage(null, listOf(request.userText), partial = true)
                 if (request.mode != NormalizationMode.DRAFT || request.context.copy(operationScope = null, target = null) != AiIntentContext() ||
@@ -117,37 +113,80 @@ sealed interface SourceGoalContract {
             return coverage
         }
 
-        private fun inspectText(request: AiIntentRequest): SourceGoalCoverage {
-            singleCheckout(request)?.let { return SourceGoalCoverage(it, emptyList()) }
-            val coverage = SourceGoalClauses.inspect(request)
+        private fun inspectText(request: AiIntentRequest, targets: SourceTargetCatalog): SourceGoalCoverage {
+            singleCheckout(request, targets)?.let { return SourceGoalCoverage(it, emptyList()) }
+            val coverage = SourceGoalClauses.inspect(request, targets)
             if (coverage.contract != null) return coverage
-            InfrastructureGoalReader.inspect(request.userText)?.let { return it }
+            InfrastructureGoalReader.inspect(request.userText, targets)?.let { return it }
             if (coverage.partial) return coverage
             // A declaration that explicitly allows only one checkout cannot become the first
             // operation in a longer sequence. Preserve the remaining sentence for review.
             val text = request.userText.trim()
+            if (unresolvedDeliverable(text, targets)) return SourceGoalCoverage(null, listOf(text), partial = true)
             for (separator in Regex("""[.;,]\s+""").findAll(text).take(4)) {
-                if (singleCheckout(request.copy(userText = text.substring(0, separator.range.first))) != null)
+                if (singleCheckout(request.copy(userText = text.substring(0, separator.range.first)), targets) != null)
                     return SourceGoalCoverage(null, listOf(text.substring(separator.range.last + 1)), partial = true)
             }
             return coverage
         }
 
-        internal fun stripDeliverable(text: String): Pair<String, String?> {
-            val match = deliverable.find(text) ?: return text to null
-            return text.substring(match.range.last + 1) to targets.getValue(match.groups["target"]!!.value.lowercase())
+        /** Removing a provider must not turn a named deliverable into unrestricted prose. */
+        private fun unresolvedDeliverable(text: String, targets: SourceTargetCatalog): Boolean {
+            val words = SourceWords(text.removeSuffix("."))
+            val requested = words.request(allowBuild = true)
+            if (requested && words.deliverable(targets) != null) return true
+            words.article()
+            val rest = words.remaining
+            val container = rest.indexOfFirst { it.lowercase() in SourceWords.containers }
+            if (container > 0) {
+                // Recheck the structure without the unknown name. Its absence
+                // cannot turn the explicit tool into a target or erase the scope.
+                val unnamed = rest.drop(container).joinToString(" ")
+                if (InfrastructureGoalReader.inspect(unnamed, SourceTargetCatalog.EMPTY)?.infrastructure != null) return true
+            }
+            // A removed artifact can have spaces and any extension. Look for
+            // a complete action, within the opening sentence, after its name.
+            val statement = sentenceBreak.split(rest.joinToString(" "), limit = 2).first()
+            val tokens = SourceWords.tokenize(statement)
+            if (container < 0 && InfrastructureGoalReader.hasUnresolvedPlacement(tokens)) return true
+            if (!requested && container <= 0) return false
+            for (i in 1 until tokens.lastIndex) {
+                if (!requested && i != container + 1) continue
+                when (tokens[i].lowercase()) {
+                    "with", "containing" -> if (singleOperation(SourceWords(tokens.drop(i + 1)))) return true
+                    "to", "that" -> {
+                        val action = tokens.drop(i + 1).joinToString(" ")
+                        if (SourceGoalClauses.startsWithOperation(action)) return true
+                    }
+                }
+            }
+            return false
         }
 
-        private fun singleCheckout(request: AiIntentRequest): Checkout? {
+        internal fun stripDeliverable(text: String, targets: SourceTargetCatalog): Pair<String, String?> {
+            val words = SourceWords(text)
+            val target = requestedTarget(words, targets)
+            if (target == null || !words.take("to", "that") || words.finished) return text to null
+            return words.remaining.joinToString(" ") to target
+        }
+
+        private fun singleCheckout(request: AiIntentRequest, targets: SourceTargetCatalog): Checkout? {
             val text = request.userText.trim()
-            // Normalize whitespace only for syntax recognition; keep the original quote in the evidence.
-            val sentence = text.replace(whitespace, " ")
-            // A terminating period is punctuation; it is illegal at the end of a Git branch name.
-            val input = sentence.removeSuffix(".")
-            val match = patterns.firstNotNullOfOrNull { it.matchEntire(input) } ?: return null
-            val selection = checkoutSelector(match) ?: return null
+            // The declaration, its operands and any exclusivity claim must be fully consumed.
+            val statements = sentenceBreak.split(text.removeSuffix("."), limit = 4).iterator()
+            val words = SourceWords(statements.next())
+            val target = requestedTarget(words, targets)
+            if (target == null && !words.untouched) return null
+            val selection = if (target != null && words.take("with", "containing")) {
+                if (!singleOperation(words) || !statements.hasNext()) return null
+                declaredCheckout(SourceWords(statements.next()))
+            } else {
+                if (target != null && !words.take("to", "that")) return null
+                checkoutClause(words)
+            } ?: return null
+            if (statements.hasNext() && !exclusiveScope(SourceWords(statements.next()))) return null
+            if (statements.hasNext()) return null
             val (url, branch) = selection.parameters.getValue("url") to selection.parameters.getValue("branch")
-            val target = match.groups["target"]?.value?.let { targets.getValue(it.lowercase()) }
             val selector = RequirementSelector(StandardCapability.CHECKOUT)
             val checks = listOf(
                 RequestRequirement("checkout-scope", text, SoleOperation(selector.capability)),
@@ -158,12 +197,99 @@ sealed interface SourceGoalContract {
                 RequirementConfirmation.SOURCE_DEFINED, null, checks), target)
         }
 
-        internal fun checkoutClause(text: String): RequirementSelector? =
-            checkoutClauses.firstNotNullOfOrNull { it.matchEntire(text)?.let(::checkoutSelector) }
+        private fun singleOperation(words: SourceWords): Boolean {
+            if (!words.take("one")) {
+                words.take("a")
+                if (!words.take("single")) return false
+            }
+            words.take("git")
+            return words.take("checkout") && words.finished
+        }
 
-        private fun checkoutSelector(match: MatchResult): RequirementSelector? {
-            val branch = match.groups["branch"]!!.value
-            val url = match.groups["url"]!!.value
+        private enum class ScopeRole { CHECKOUT, EXCLUSIVE }
+
+        /** Resolve both sides independently. A statement about another task cannot narrow the scope. */
+        private fun exclusiveScope(words: SourceWords): Boolean {
+            val sides = words.remaining
+            val split = sides.indexOfFirst { it.equals("is", true) }
+            if (split !in 1 until sides.lastIndex) return false
+            val subject = scopeRole(SourceWords(sides.take(split))) ?: return false
+            val predicate = scopeRole(SourceWords(sides.drop(split + 1))) ?: return false
+            return subject != predicate
+        }
+
+        private fun scopeRole(words: SourceWords): ScopeRole? {
+            val sourceAction = words.take("fetching", "retrieving")
+            val referenced = words.take("this", "that", "the")
+            val role = when {
+                sourceAction -> {
+                    if (!referenced || !words.take("source", "repository")) return null
+                    ScopeRole.CHECKOUT
+                }
+                words.take("only", "sole", "single") -> {
+                    if (!words.take("step", "operation", "action", "task")) return null
+                    ScopeRole.EXCLUSIVE
+                }
+                words.take("entire", "whole") -> {
+                    if (!words.take("job", "workflow", "pipeline")) return null
+                    ScopeRole.EXCLUSIVE
+                }
+                referenced -> {
+                    words.take("git")
+                    if (!words.take("checkout")) return null
+                    ScopeRole.CHECKOUT
+                }
+                else -> return null
+            }
+            return role.takeIf { words.finished }
+        }
+
+        /** Each declared field belongs to exactly one role, independent of declaration order. */
+        private fun declaredCheckout(words: SourceWords): RequirementSelector? {
+            var url: String? = null
+            var branch: String? = null
+            do {
+                words.take("the")
+                when {
+                    words.take("branch") -> {
+                        if (branch != null || !words.take("is")) return null
+                        branch = words.name(branchSyntax) ?: return null
+                    }
+                    words.take("source", "repository") -> {
+                        words.take("url")
+                        if (url != null || !words.take("is")) return null
+                        url = words.name(urlSyntax) ?: return null
+                    }
+                    else -> return null
+                }
+            } while (words.take("and"))
+            if (!words.finished || url == null || branch == null) return null
+            return checkoutSelector(url, branch)
+        }
+
+        internal fun checkoutClause(text: String): RequirementSelector? = checkoutClause(SourceWords(text))
+
+        private fun checkoutClause(words: SourceWords): RequirementSelector? {
+            if (!words.take("fetch", "fetches") && !(words.take("check", "checks") && words.take("out"))) return null
+            val url: String
+            val branch: String
+            if (words.keyword == "branch" || words.keyword == "the") {
+                words.take("the")
+                if (!words.take("branch")) return null
+                branch = words.name(branchSyntax) ?: return null
+                if (!words.take("from")) return null
+                url = words.name(urlSyntax) ?: return null
+            } else {
+                url = words.name(urlSyntax) ?: return null
+                if (!words.take("on", "at")) return null
+                words.take("the")
+                if (!words.take("branch")) return null
+                branch = words.name(branchSyntax) ?: return null
+            }
+            return if (words.finished) checkoutSelector(url, branch) else null
+        }
+
+        private fun checkoutSelector(url: String, branch: String): RequirementSelector? {
             val uri = runCatching { URI(url) }.getOrNull() ?: return null
             if (uri.host.isNullOrBlank() || uri.port > 65535 || uri.path.endsWith('/') || uri.path.endsWith('.') ||
                 branch == "HEAD" || branch.endsWith('.') || branch.contains("..") ||

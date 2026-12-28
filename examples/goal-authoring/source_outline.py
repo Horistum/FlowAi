@@ -8,7 +8,7 @@ from dataclasses import dataclass
 import json
 
 from operations_profile import record
-from source_control_review import OUTCOME, QUALIFIER, explicit_launch, failure_marker
+from control_evidence import explicit_launch, failure_marker, outcome_span, qualified
 from source_identity import bare_identifier
 from source_matching import MAX_SOURCES
 from source_retry import only_retry_policy, policy_text, retry_policies
@@ -89,13 +89,14 @@ class _ClauseCoverage:
             marker = failure_marker(text)
             if marker:
                 # A terminal disposition alone is not another failure operation.
-                if failure and not failure[key] and not OUTCOME.fullmatch(text[marker.end():]):
+                effect = outcome_span(text[marker.end():])
+                if failure and not failure[key] and (effect is None or effect[0] != 0):
                     return False
                 continue
             # A qualifier inside a quoted value or a direct object such as
             # "no-7" is data. Keep real prohibitions on the command itself.
             operand = bare_identifier(text)
-            if QUALIFIER.search(head(text) if operand else policy_text(text)) or self.manual and explicit_launch(text):
+            if qualified(head(text) if operand else policy_text(text)) or self.manual and explicit_launch(text):
                 continue
             if not ordinary[key] and not failure[key]:
                 if head(text) in heads:

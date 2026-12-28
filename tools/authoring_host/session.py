@@ -15,8 +15,9 @@ import uuid
 from .contracts import (HostError, INSTRUCTIONS, PROMPT_VERSION, SELECTED_OPERATION_VERSIONS, canonical, checkpoint, contains_credential, digest,
                         integer, keys, loads, nonblank, preserve_requirements, priced_usage, public_contracts, read,
                         require, requirements, reservation, save, validate_config, validate_goal_context, verify_inventory)
-from .transport import capability_catalog, compiler_environment, compiler_fingerprint, credentials, invoke, module_bindings, source_goal_coverage, target_ids
-from . import dialogue, infrastructure, investigation, observations, placement, release_reference, scope_regions
+from .transport import (capability_catalog, compiler_environment, compiler_fingerprint, contract_options,
+                        credentials, invoke, module_bindings, source_goal_coverage, target_ids, verify_source_target)
+from . import dialogue, infrastructure, investigation, observations, placement, scope_regions
 
 
 def _now():
@@ -30,14 +31,10 @@ def start(config, request_data, requirements_data, directory, *, target=None, re
     if scope_steps is not None:
         require(interactive and from_scope is None and requirements_data is None and not render,
                 "A scope file can only start a scoped planning session")
-    eligible_reference = (scope_steps is None and interactive and requirements_data is None and not render and target in (None, "jenkins")
-                          and release_reference.covers(request))
     if from_scope is not None:
-        require(config and interactive and not (eligible_reference or config.get("investigation") or requirements_data or render),
+        require(config and interactive and not (config.get("investigation") or requirements_data or render),
                 "Scope continuation requires an infrastructure draft and a planning provider")
     if config is None:
-        if eligible_reference:
-            return release_reference.offer(directory, request_data)
         require(interactive and requirements_data is None, "This goal requires a provider configuration")
         return _start_scope_only(request, request_data, directory, target, render, scope_steps)
     config = validate_config(loads(canonical(config)))
@@ -52,8 +49,6 @@ def start(config, request_data, requirements_data, directory, *, target=None, re
         require(not target or not requested_target or target == requested_target, "Conflicting target selections")
     if target is not None:
         nonblank(target)
-    if eligible_reference and not config.get("investigation"):
-        return release_reference.offer(directory, request_data)
     environment = credentials(config)
     investigation_config = config.get("investigation")
     require(investigation_config is None or original_requirements is not None, "Investigation sessions require independent requirements")
@@ -73,7 +68,8 @@ def start(config, request_data, requirements_data, directory, *, target=None, re
     source_target = None
     scope = None
     if investigation_config is None and (interactive or requirements_data is None):
-        source, unconsumed, infrastructure_goal = source_goal_coverage(config["compiler"]["argv"], request, config["budget"]["timeoutSeconds"])
+        source, unconsumed, infrastructure_goal = source_goal_coverage(
+            config["compiler"]["argv"], request, config["budget"]["timeoutSeconds"], contracts=config["compiler"]["contracts"])
         if (context.get("operationScope") is not None or scope_steps is not None) and interactive and requirements_data is None:
             require(infrastructure_goal, "The supplied scope conflicts with the original goal or requires independent review")
         if infrastructure_goal and interactive and requirements_data is None:
@@ -86,6 +82,9 @@ def start(config, request_data, requirements_data, directory, *, target=None, re
             contracts["unconsumedSourceClauses"] = unconsumed
         if source is not None:
             source_target = source.get("target")
+            if source_target is not None:
+                nonblank(source_target)
+                contracts["sourceTarget"] = source_target
             selected = target or requested_target
             require(not source_target or not selected or source_target == selected,
                     "The selected target conflicts with the deliverable in the original goal")
@@ -158,6 +157,8 @@ def start(config, request_data, requirements_data, directory, *, target=None, re
              "target": target, "render": render, "requirementsFile": "requirements-0.json" if requirements_data is not None else None,
              "attempts": [], "repairCount": 0, "clarificationCount": 0, "answers": [],
              "reservedTokens": 0, "reservedCostMicrousd": 0, "reportedUsage": [], "pending": []}
+    if render and source_target and not (target or requested_target):
+        state.update(target=source_target, targetFromSource=True)
     if scope:
         state["hostVersion"] = "bounded-authoring-host/6"
         state["answers"] = restored
@@ -223,6 +224,19 @@ def _scope_packets(state):
 def _scope_review(root, state, extra=(), *, refresh_operands=False):
     contracts = loads(read(root / "contracts.json"))
     source = contracts["infrastructureGoal"]
+    if "scopeTargets" not in contracts:
+        # Early host/6 captures stored the reviewed choice but no target list.
+        # Replay only the recorded identity. Never offer an inferred inventory.
+        reviewed = state.get("infrastructureReview", {}).get("scope", {})
+        target = reviewed.get("orchestrationTarget") or source.get("orchestrationTarget")
+        if target is not None:
+            nonblank(target)
+        contracts["scopeTargets"] = [target] if target else []
+        if "capabilityCatalog" not in contracts:
+            capabilities = {cap for row in contracts["moduleBindings"] for cap in row["capabilities"]}
+            contracts["capabilityCatalog"] = [{"capability": cap} for cap in sorted(capabilities)]
+        if any(item["id"].endswith("scope-target") for item in extra):
+            raise HostError("This capture has no target inventory. Start a new scope with the original request.")
     if (refresh_operands or state.get("scopeOperandReview")) and "operandEvidence" not in source:
         request = loads(read(root / "request.json"))
         if request.get("context", {}).get("operationScope"):
@@ -234,7 +248,8 @@ def _scope_review(root, state, extra=(), *, refresh_operands=False):
     decisions = []
     for name in _scope_packets(state):
         decisions.extend(loads(read(root / name))["answers"])
-    return infrastructure.assess(contracts["infrastructureGoal"], contracts, [*decisions, *extra])
+    recorded = infrastructure.replay_answers(decisions, contracts)
+    return infrastructure.assess(contracts["infrastructureGoal"], contracts, [*recorded, *extra])
 
 
 def _selected_bindings_match(scope, previous, current):
@@ -278,10 +293,10 @@ def _restore_scope(root, request_data, source, contracts):
     restored = []
     for packet in history:
         require(packet["runId"] == state["runId"], "Scope decisions belong to a different run")
-        pending = infrastructure.assess(source, contracts, restored)["questions"]
+        pending = infrastructure.assess(source, contracts, infrastructure.replay_answers(restored, contracts))["questions"]
         require(pending and pending[0]["id"] == packet["answers"][0]["id"], "The binding inventory changed the outstanding decision")
         restored.extend(dialogue.answered_questions(pending, packet["answers"]))
-    current = infrastructure.assess(source, contracts, restored)
+    current = infrastructure.assess(source, contracts, infrastructure.replay_answers(restored, contracts))
     if legacy_operands and not state.get("scopeOperandReview"):
         # Let an older complete capture collect newly required operand evidence in the new session.
         checked = dict(current["scope"])
@@ -328,7 +343,7 @@ def _answer_scope(root, state, answers_data, requirements_data):
     require(compiler_fingerprint(compiler) == state["compilerDigest"],
             "Compiler distribution changed. Start flow-author plan with the original --request and a new --out directory.")
     captured = loads(read(root / "contracts.json"))
-    if review["status"] == infrastructure.READY and "scopeTargets" in captured:
+    if review["status"] == infrastructure.READY:
         matches = _selected_bindings_match(review["scope"], captured["moduleBindings"], module_bindings(compiler))
         target = review["scope"]["orchestrationTarget"]
         if not matches or (target is not None and target not in target_ids(compiler)):
@@ -658,10 +673,17 @@ def _compile(root, state, config, attempt, proposal):
     out = root / prefix / "review"
     requirements_file = attempt.get("compilerRequirementsFile", state["requirementsFile"])
     command = config["compiler"]["argv"] + ["proposal", str(root / prefix / "proposal.json"),
-              "--out", str(out)]
+              "--out", str(out), *contract_options(config["compiler"].get("contracts"))]
     if requirements_file is not None:
         command += ["--requirements", str(root / requirements_file)]
     target = state["target"]
+    if state.get("targetFromSource"):
+        require(state["render"] and target == loads(read(root / "contracts.json")).get("sourceTarget"),
+                "The saved source target changed")
+        verify_source_target(config["compiler"]["argv"], proposal["request"], config["budget"]["timeoutSeconds"],
+                             target, contracts=config["compiler"]["contracts"])
+        # Preserve request.userText as the native selection authority.
+        target = None
     if "infrastructureReview" in state:
         scope = _scope_review(root, state)
         require(scope == state["infrastructureReview"] and scope["status"] == infrastructure.READY and not state["render"],
@@ -682,6 +704,8 @@ def _compile(root, state, config, attempt, proposal):
     require(review.get("formatVersion") == expected_version and review.get("exitCode") == result["returncode"] and
             result["returncode"] in (0, 2, 3, 4, 70), "Compiler review and process status disagree")
     require(review.get("inputSource", {}).get("sha256") == digest(canonical(proposal)), "Compiler input receipt mismatch")
+    if state.get("targetFromSource") and review.get("renderAuthorized"):
+        require(review.get("target") == state["target"], "The compiler selected a different source target")
     for path in out.iterdir():
         require(path.is_file() and not path.is_symlink(), "Unexpected compiler evidence entry")
         os.chmod(path, 0o600)

@@ -49,9 +49,12 @@ def main():
     discovery = commands.add_parser("review-discovery", help="Review a captured discovery candidate")
     discovery.add_argument("--run", required=True, type=Path)
     discovery.add_argument("--review", required=True, type=Path)
-    kit = commands.add_parser("materialize", help="Write the reviewed release kit offered for a saved goal")
+    reference = commands.add_parser("reference", help="Review an installed operator kit without planning a goal")
+    reference.add_argument("--kit", required=True, help="Exact ID from the installed kit inventory")
+    reference.add_argument("--out", required=True, type=Path, help="New reference session directory")
+    kit = commands.add_parser("materialize", help="Write the reviewed release kit selected in a reference session")
     kit.add_argument("--run", required=True, type=Path)
-    kit.add_argument("--target", required=True, choices=["jenkins"])
+    kit.add_argument("--target", required=True, help="Target shown during kit review")
     kit.add_argument("--out", required=True, type=Path)
     args = parser.parse_args()
     try:
@@ -62,7 +65,10 @@ def main():
             return operation_check.run(args, Path(__file__).resolve().with_name("flow-core"))
         if args.command == "chat":
             return conversation.chat(args)
-        if args.command == "plan":
+        if args.command == "reference":
+            directory = args.out.absolute()
+            state = release_reference.offer(directory, args.kit)
+        elif args.command == "plan":
             directory = args.out.absolute()
             if args.from_scope and (not args.config or args.requirements or args.render):
                 raise HostError("--from-scope requires --config and creates a review-only draft in a new directory")

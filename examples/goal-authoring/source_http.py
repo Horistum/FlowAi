@@ -10,7 +10,14 @@ import json
 import re
 from urllib.parse import urlsplit
 
+from control_evidence import negated
+from operations_profile import quoted_ranges
 from record_integrity import reconcile_records
+from source_words import tokens
+
+
+_RELATIVE_METHODS = frozenset({"GET", "HEAD", "POST", "PUT", "DELETE", "PATCH"})
+_ROUTE_METHODS = frozenset(form for method in _RELATIVE_METHODS | {"OPTIONS"} for form in (method, method.lower()))
 
 
 def relative_request(verb, resource, fields):
@@ -19,7 +26,7 @@ def relative_request(verb, resource, fields):
         return None
     methods = {"read": "GET", "načti": "GET", "přečti": "GET", "lies": "GET"}
     method = methods.get(verb.casefold(), verb.upper())
-    if method in {"GET", "HEAD", "POST", "PUT", "DELETE", "PATCH"}:
+    if method in _RELATIVE_METHODS:
         return {"method": method, "path": resource}
     return None
 
@@ -94,16 +101,53 @@ class SourceRequest:
         return f"{label}({', '.join(self.slots)}) implements {self.capability} via {self.binding}: {self.method} {self.path} at {self.address}"
 
 
-def explicit_field_equivalence(statement, left, right):
-    """Recognize standalone field assignments. Partial words, negations and exceptions are not bindings."""
+def explicit_field_equivalence(statement, left, right, *, record_count=None):
+    """Prove an alias only from direct assignment or an exhaustive field mapping.
+
+    Match the two field positions independently of words used to declare
+    the assignment or its scope. Reject any unconsumed qualification.
+    """
     text = statement.strip().removesuffix(".").strip()
-    for source, target in ((re.escape(left), re.escape(right)), (re.escape(right), re.escape(left))):
-        assignment = rf"{target}\s*=\s*{source}"
-        instruction = (rf"use (?:the )?{source}(?: name| value)? as (?:the )?{target} "
-                       r"(?:for each|for each record|in every record|for all records|for both records)")
-        if re.fullmatch(assignment, text, re.I) or re.fullmatch(instruction, text, re.I):
-            return True
-    return False
+    fields = {left.casefold(), right.casefold()}
+    if len(fields) != 2:
+        return False
+    if "=" in text:
+        target, _, source = text.partition("=")
+        return {target.strip().casefold(), source.strip().casefold()} == fields
+    words = [w.key for w in tokens(text)]
+    articles = {"the", "den", "die", "das"}
+    assignment = {"use", "assign", "map", "použij", "přiřaď", "verwende"}
+    role = {"as", "to", "jako", "als"}
+    scope = {"each", "every", "all", "každý", "všechny", "alle"}
+    records = {"record", "records", "row", "rows", "záznam", "záznamy", "datensatz", "datensätze"}
+    if not words or words[0] not in assignment:
+        return False
+    # Parse from the right so a slot may have the same spelling as a
+    # quantifier, a record noun, or even the assignment verb.
+    scope_start = -3 if words[-1] in records else -2
+    operands = words[1:scope_start]
+    if len(operands) < 3:
+        return False
+    target = operands.pop()
+    if operands[-1] in articles:
+        operands.pop()
+    if operands.pop() not in role:
+        return False
+    if len(operands) > 1 and operands[0] in articles:
+        operands.pop(0)
+    if len(operands) == 2 and operands[-1] in {"name", "value", "hodnotu", "wert"}:
+        operands.pop()
+    if len(operands) != 1 or {operands[0], target} != fields:
+        return False
+    prep, amount, *noun = words[scope_start:]
+    if prep not in {"for", "in", "pro", "für"}:
+        return False
+    if amount == "both":
+        return record_count == 2 and noun in (["rows"], ["records"])
+    if amount == "jeden":
+        # German accusative 'each' and Czech 'one' have the same spelling.
+        return prep == "für" and noun == ["datensatz"]
+    return amount in scope and (noun[0] in records if noun else amount == "each")
 
 
 class UnresolvedRecordIdentity(ValueError):
@@ -191,7 +235,7 @@ class RouteCoverage:
         statements = [*ClauseSelection(dialogue).clauses.values(), *(a["answer"] for a in dialogue.inputs["userAnswers"])]
         for left, right in combinations(route.slots, 2):
             pair = (left, right)
-            if any(explicit_field_equivalence(text, left, right) for text in statements):
+            if any(explicit_field_equivalence(text, left, right, record_count=len(rows)) for text in statements):
                 if any(row[left] != row[right] for row in rows):
                     raise ValueError(f"The declared field assignment requires equal values for {left} and {right}.")
                 continue
@@ -279,6 +323,41 @@ def grounded_request_path(routes, binding, method, config, value, arguments):
     return matches[0] if len(matches) == 1 else value
 
 
+def _http_operand(raw):
+    """A quoted operand must occupy the entire token, including both delimiters."""
+    raw = raw.removesuffix(")")
+    if (1, len(raw) - 1) in quoted_ranges(raw):
+        return raw[1:-1]
+    return raw
+
+
+def _service_terms(clause):
+    """Keep method evidence local even if a literal occurs elsewhere in the source."""
+    words = tokens(clause, operands=True)
+    addresses, calls = set(), []
+    assigned = False
+    for i, word in enumerate(words):
+        # A spaced assignment can leave its value in a separate token.
+        # A trailing '=' in a URI belongs to that operand.
+        if "/" not in word.text and word.text.rstrip("([{").endswith("="):
+            assigned = True
+            continue
+        if assigned:
+            assigned = word.key in {"(", "[", "{"}
+            continue
+        if word.opaque:
+            address = _http_operand(word.text.removeprefix("("))
+            if re.fullmatch(r'https?://[^\s<>"\x27`]+', address):
+                addresses.add(address)
+            continue
+        if word.text not in _ROUTE_METHODS or i + 1 == len(words) or word.end == words[i + 1].start:
+            continue
+        path = _http_operand(words[i + 1].text)
+        if re.fullmatch(r'/(?!/)[^\s<>"\x27`#]*', path):
+            calls.append((word.text, path))
+    return addresses, calls
+
+
 def source_requests(dialogue, clauses):
     bindings = []
     for label, choice in dialogue.choices.items():
@@ -295,14 +374,12 @@ def source_requests(dialogue, clauses):
         return {}
     binding, capability, field = bindings[0]
     requests = {}
-    clauses = list(clauses)
-    urls = re.compile(r'https?://[^\s<>"\x27`]+')
-    unique_origin = len({m[0].rstrip(".,;:!)") for clause in clauses for m in urls.finditer(clause)}) == 1
+    sources = [(clause, *_service_terms(clause)) for clause in clauses]
+    unique_origin = len({url for _, urls, _ in sources for url in urls}) == 1
     previous = set()
-    for clause in clauses:
+    for clause, urls, calls in sources:
         addresses = set()
-        for match in urls.finditer(clause):
-            address = match.group().rstrip(".,;:!)")
+        for address in urls:
             try:
                 url = urlsplit(address)
                 if url.hostname and "@" not in url.netloc and not url.query and not url.fragment:
@@ -311,16 +388,17 @@ def source_requests(dialogue, clauses):
             except ValueError:
                 continue
         local = addresses
-        if not urls.search(clause) and unique_origin and previous:
+        # A local address in data cannot supply a service origin. Its
+        # presence also makes inheriting an earlier origin ambiguous.
+        if not urls and unique_origin and previous and not re.search(r"https?://", clause, re.I):
             addresses = previous
-        previous = local if re.search(r"\b(?:at|service|api|endpoint|služba|služby|na)\b", clause, re.I) else set()
+        descriptor = {"at", "service", "api", "endpoint", "služba", "služby", "na"}
+        previous = local if (local and not negated(clause) and any(
+            word.key in descriptor for word in tokens(clause))) else set()
         if len(addresses) != 1:
             continue
         address, = addresses
-        for match in re.finditer(r'\b(GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS|get|head|post|put|patch|delete|options)\s+(/[^\s<>"\x27`]*)', clause):
-            method, path = match[1], match[2].rstrip(".,;!)")
-            if path.startswith("//") or "#" in path:
-                continue
+        for method, path in calls:
             slots = tuple(dict.fromkeys(re.findall(r"\{([A-Za-z][A-Za-z0-9_]*)\}", path)))
             try:
                 if slots:

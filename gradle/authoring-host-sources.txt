@@ -8,6 +8,7 @@ authoring_host/discovery_review.py
 authoring_host/infrastructure.py
 authoring_host/inventory_provenance.py
 authoring_host/investigation.py
+authoring_host/join_review.py
 authoring_host/observations.py
 authoring_host/operation_check.py
 authoring_host/operation_expectations.py
@@ -22,3 +23,4 @@ release_kits/aks-canary/Jenkinsfile
 release_kits/aks-canary/README.md
 release_kits/aks-canary/release.example.json
 release_kits/aks-canary/release.py
+release_kits/catalog.json

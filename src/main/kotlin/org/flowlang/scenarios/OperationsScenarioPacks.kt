@@ -16,7 +16,8 @@ object BackupRestoreScenarioPack : BaseScenarioPack() {
         category = "operations",
         maturity = FlowStandardVersions.FLOW_STANDARD_VERSION,
         description = "Create, verify and optionally restore backups with retention and notification policies.",
-        triggers = listOf("backup", "back up", "restore", "recovery", "retention", "snapshot"),
+        // Retention qualifies storage or cleanup. It cannot request a backup by itself.
+        triggers = listOf("backup", "back up", "restore", "recovery", "snapshot"),
         capabilities = listOf(StandardCapability.BACKUP, StandardCapability.VALIDATE, StandardCapability.RESTORE, StandardCapability.NOTIFY),
         requiredEntities = listOf("backup subject"),
         optionalEntities = listOf("schedule", "retention", "destination"),
@@ -25,19 +26,14 @@ object BackupRestoreScenarioPack : BaseScenarioPack() {
     )
     override fun normalize(request: AiIntentRequest, match: ScenarioPackMatch): ScenarioNormalizationResult {
         val text = request.userText
-        val lower = normalizeText(text)
+        val source = Evidence(text)
         val backupDirective = IntentSourceDirectiveAuthority.analyze(text, IntentSourceDirectiveConcept.BACKUP)
         val restoreDirective = IntentSourceDirectiveAuthority.analyze(text, IntentSourceDirectiveConcept.RESTORE)
-        val subject = subjectEntity(text)
-        val retention = extractRetention(lower)
-        val database = if (Regex("""\bdatabase\b|\bdb\b""").containsMatchIn(lower)) subject else null
+        val subject = subjectEntity(source)
+        val retention = backupRetention(source)
+        val database = if (source.has("database", "db")) subject else null
         val wantsRestore = restoreDirective.requested
-        val wantsBackup = when {
-            backupDirective.requested -> true
-            backupDirective.denied || backupDirective.conflicting -> false
-            wantsRestore -> false
-            else -> true
-        }
+        val wantsBackup = backupDirective.requested
         val wantsNotify = notificationRequested(text)
         val questions = mutableListOf<ClarificationQuestion>()
         if (subject == null) questions += requiredQuestion("missing-backup-subject", "entities.backup.subject", "What backup or restore subject is affected?")
@@ -46,28 +42,12 @@ object BackupRestoreScenarioPack : BaseScenarioPack() {
         }
         val systems = commonSystems(text, request.context, notify = wantsNotify).toMutableList()
         systems += IntentSystem("standard", "standard", "semantic backup operations")
-        val triggers = mutableListOf<IntentTrigger>()
-        extractExactCron(text)?.let { cron ->
-            triggers += IntentTrigger(
-                id = "backup-schedule",
-                type = IntentTriggerType.SCHEDULE,
-                workflows = listOf("main"),
-                schedule = IntentSchedule(IntentScheduleKind.CRON, cron)
-            )
-        }
-        if (triggers.isEmpty()) {
-            recurringSchedule(text)?.let { schedule ->
-                triggers += IntentTrigger(
-                    id = "backup-schedule",
-                    type = IntentTriggerType.SCHEDULE,
-                    workflows = listOf("main"),
-                    schedule = schedule
-                )
-                if (schedule.kind == IntentScheduleKind.CALENDAR) {
-                    questions += recommendedQuestion("schedule-timezone", "schedule.timezone", "Which exact time and timezone should be used for the calendar-based backup?")
-                }
+        val triggers = recurringSchedule(source, questions, cronCandidates(source))?.let { schedule ->
+            if (schedule.kind == IntentScheduleKind.CALENDAR) {
+                questions += recommendedQuestion("schedule-timezone", "schedule.timezone", "Which exact time and timezone should be used for the calendar-based backup?")
             }
-        }
+            listOf(IntentTrigger("backup-schedule", IntentTriggerType.SCHEDULE, listOf("main"), schedule))
+        }.orEmpty()
         val steps = mutableListOf<IntentStep>()
         if (wantsBackup) {
             steps += IntentStep("backup", StandardCapability.BACKUP, params = mapOfNotNullValue("subject" to subject?.let { IntentString(it) }, "retention" to retention?.let { IntentString(it) }))
@@ -93,8 +73,29 @@ object BackupRestoreScenarioPack : BaseScenarioPack() {
         val policies = if (wantsRestore) listOf(IntentPolicy("restore-approval", IntentPolicyType.APPROVAL, "true", "Approval required before restore.")) else emptyList()
         return packResult(request, match, "backup-${subject ?: "unknown"}", text, emptyList(), systems, steps, triggers = triggers, policies = policies, failure = IntentFailurePolicy(notify = wantsNotify), entities = mapOfNotNull("subject" to subject, "database" to database, "retention" to retention, "scenario" to "backup-restore"), questions = questions, risks = risks, explanation = listOf("Backup/restore scenario synthesized schedule, backup, verification and notification steps without fabricating exact cron values."))
     }
-    private fun extractRetention(lower: String): String? = Regex("""(?:keep|retain)[^0-9]*(\d+)\s*(day|days|d)""").find(lower)?.let { "${it.groupValues[1]} days" }
-    private fun extractExactCron(text: String): String? = Regex("(?i)cron\\s+['\"]?([0-9*/,-]+\\s+[0-9*/,-]+\\s+[0-9*/,-]+\\s+[0-9*/,-]+\\s+[0-9*/,-]+)['\"]?").find(text)?.groupValues?.getOrNull(1)
+
+    private val cronLabel = Regex("""(?i)cron(?=\s|$)""")
+    private val cronExpression = Regex("""\h+(['"]?)([0-9*/,-]+(?:\h+[0-9*/,-]+){4})\1\h*(?=$|[;\r\n]|[.,](?=\s|$))""")
+    private val cronPart = Regex("""(\*|[0-9]{1,2})(?:-([0-9]{1,2}))?(?:/([0-9]{1,2}))?""")
+    private val ranges = listOf(0..59, 0..23, 1..31, 1..12, 0..7)
+
+    private fun cronCandidates(source: Evidence): List<IntentSchedule?> {
+        if (!source.has("cron")) return emptyList()
+        return cronLabel.findAll(source.text).filter { it.range.first in source.positions }.map { label ->
+            val expression = cronExpression.matchAt(source.text, label.range.last + 1)?.groupValues?.get(2)
+                ?: return@map null
+            val fields = expression.split(Regex("""\h+"""))
+            if (fields.indices.any { i -> !fields[i].split(',').all { validCronPart(it, ranges[i]) } }) return@map null
+            IntentSchedule(IntentScheduleKind.CRON, fields.joinToString(" "))
+        }.toList().ifEmpty { listOf(null) }
+    }
+
+    private fun validCronPart(value: String, allowed: IntRange): Boolean {
+        val (first, last, step) = cronPart.matchEntire(value)?.destructured ?: return false
+        if (step.isNotEmpty() && step.toInt() == 0) return false
+        if (first == "*") return last.isEmpty()
+        return first.toInt() in allowed && (last.isEmpty() || last.toInt() in first.toInt()..allowed.last)
+    }
 }
 
 object DataSyncScenarioPack : BaseScenarioPack() {
@@ -114,7 +115,7 @@ object DataSyncScenarioPack : BaseScenarioPack() {
     override fun normalize(request: AiIntentRequest, match: ScenarioPackMatch): ScenarioNormalizationResult {
         val text = request.userText
         val notify = notificationRequested(text)
-        val (source, destination) = extractFromTo(text)
+        val (source, destination) = extractFromTo(Evidence(text))
         val systems = commonSystems(text, request.context, notify = notify) + IntentSystem("standard", "standard", "semantic data sync operations")
         val steps = mutableListOf(
             IntentStep("data-sync", StandardCapability.DATA_SYNC, params = mapOfNotNullValue("source" to source?.let { IntentString(it) }, "destination" to destination?.let { IntentString(it) })),
@@ -146,8 +147,10 @@ object SecretRotationScenarioPack : BaseScenarioPack() {
     )
     override fun normalize(request: AiIntentRequest, match: ScenarioPackMatch): ScenarioNormalizationResult {
         val text = request.userText
-        val secret = extractSecret(text)
-        val service = extractAffectedService(text)
+        val source = Evidence(text)
+        val secrets = setOf("secret", "credential", "token", "password")
+        val secret = source.entity(secrets, -1) ?: source.entity(secrets)
+        val service = source.entity(applicationLabels) ?: source.entity(applicationLabels, -1)
         val notify = notificationRequested(text)
         val systems = commonSystems(text, request.context, notify = notify) + IntentSystem("standard", "standard", "semantic secret rotation operations")
         val steps = mutableListOf<IntentStep>()
@@ -159,15 +162,6 @@ object SecretRotationScenarioPack : BaseScenarioPack() {
         val policies = listOf(IntentPolicy("secret-rotation-approval", IntentPolicyType.APPROVAL, "true", "Approval required before rotating credentials."))
         return packResult(request, match, "secret-rotation-${secret ?: "unknown"}", text, emptyList(), systems, steps, policies, IntentFailurePolicy(notify = notify), mapOfNotNull("secret" to secret, "service" to service, "scenario" to "secret-rotation"), questions = questions, risks = listOf(highRisk("credential-impact", "Secret rotation can break dependent services if verification fails.", "Verify service health after rotation.", mitigated = true)), explanation = listOf("Secret rotation scenario synthesized rotation and rollout verification steps."))
     }
-    private fun extractSecret(text: String): String? = extractEntity(text,
-        Regex("(?i)([a-z0-9._-]+)\\s+(?:secret|credential|token|password)"),
-        Regex("(?i)(?:secret|credential|token|password)\\s+([a-z0-9._-]+)")
-    )
-
-    private fun extractAffectedService(text: String): String? = extractEntity(text,
-        Regex("(?i)(?:service|application|app)\\s+([a-z0-9._-]+)"),
-        Regex("(?i)([a-z0-9._-]+)\\s+(?:service|application|app)")
-    )
 }
 
 object DatabaseMigrationScenarioPack : BaseScenarioPack() {
@@ -177,7 +171,7 @@ object DatabaseMigrationScenarioPack : BaseScenarioPack() {
         category = "data",
         maturity = FlowStandardVersions.FLOW_STANDARD_VERSION,
         description = "Plan, back up, migrate, validate and optionally roll back database changes.",
-        triggers = listOf("database migration", "db migration", "migrate database", "migrate the database", "migrate a database", "migrate db", "migrate the db", "migrate a db", "schema migration", "migration"),
+        triggers = listOf("database migration", "db migration", "migrate database", "migrate db", "schema migration", "migration"),
         capabilities = listOf(StandardCapability.BACKUP, StandardCapability.APPROVE, StandardCapability.DATABASE_MIGRATE, StandardCapability.VALIDATE, StandardCapability.ROLLBACK, StandardCapability.NOTIFY),
         requiredEntities = listOf("database"),
         optionalEntities = listOf("migration source", "version", "backup", "rollback plan", "notification channel"),
@@ -187,11 +181,11 @@ object DatabaseMigrationScenarioPack : BaseScenarioPack() {
 
     override fun normalize(request: AiIntentRequest, match: ScenarioPackMatch): ScenarioNormalizationResult {
         val text = request.userText
-        val lower = normalizeText(text)
+        val source = Evidence(text)
         val backupDirective = IntentSourceDirectiveAuthority.analyze(text, IntentSourceDirectiveConcept.BACKUP)
-        val database = databaseEntity(text)
-        val version = Regex("(?i)(?:version|to)\\s+([a-z0-9._-]+)").find(text)?.groupValues?.getOrNull(1)
-        val wantsApproval = explicitApprovalRequested(lower)
+        val database = databaseEntity(source)
+        val version = source.operand(setOf("version", "to"))
+        val wantsApproval = explicitApprovalRequested(text)
         val wantsNotify = notificationRequested(text)
         val wantsRollback = rollbackRequested(text)
         val questions = mutableListOf<ClarificationQuestion>()
@@ -261,21 +255,21 @@ object CertificateRenewalScenarioPack : BaseScenarioPack() {
 
     override fun normalize(request: AiIntentRequest, match: ScenarioPackMatch): ScenarioNormalizationResult {
         val text = request.userText
-        val lower = normalizeText(text)
-        val certificate = certificateEntity(text)
-        val namespace = Regex("(?i)(?:namespace|ns)\\s+([a-z0-9._-]+)").find(text)?.groupValues?.getOrNull(1)
-        val service = Regex("(?i)(?:service|endpoint)\\s+([a-z0-9._/-]+)").find(text)?.groupValues?.getOrNull(1)
-        val window = maintenanceWindowEntity(text)
+        val source = Evidence(text)
+        val certificate = certificateEntity(source)
+        val namespace = source.operand(setOf("namespace", "ns"))
+        val service = source.operand(setOf("service", "endpoint"))
+        val window = maintenanceWindowEntity(source)
         val wantsNotify = notificationRequested(text)
-        val wantsApproval = explicitApprovalRequested(lower)
+        val wantsApproval = explicitApprovalRequested(text)
         val questions = mutableListOf<ClarificationQuestion>()
         if (certificate == null) questions += requiredQuestion("missing-certificate", "entities.certificate", "Which certificate should be renewed?")
-        if (!lower.contains("provider") && !lower.contains("cert-manager") && !lower.contains("vault")) {
+        if (!source.has("provider", "cert-manager", "vault")) {
             questions += recommendedQuestion("certificate-provider", "entities.certificate.provider", "Which certificate provider or secret store owns this certificate?")
         }
         if (service == null) questions += recommendedQuestion("certificate-service", "entities.affectedService", "Which service or endpoint should be verified after renewal?")
         val systems = commonSystems(text, request.context, notify = wantsNotify) + IntentSystem("standard", "standard", "semantic certificate renewal operations")
-        val triggers = recurringSchedule(text)?.let { schedule ->
+        val triggers = recurringSchedule(source, questions)?.let { schedule ->
             listOf(IntentTrigger("certificate-renewal-schedule", IntentTriggerType.SCHEDULE, listOf("main"), schedule))
         }.orEmpty()
         if (triggers.firstOrNull()?.schedule?.kind == IntentScheduleKind.CALENDAR) {

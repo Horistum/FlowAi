@@ -332,6 +332,7 @@ authorities:
     callers:
       - "src/main/kotlin/org/flowlang/conformance/ClosureBlockingIntegrityChecks.kt"
       - "src/main/kotlin/org/flowlang/controls/CanonicalControlRequirementAuthority.kt"
+      - "src/main/kotlin/org/flowlang/intent/IntentSourceContradictionAuthority.kt"
   - name: "BoundedDomainCorpusRoadmapLifecycleAuthority"
     path: "src/main/kotlin/org/flowlang/conformance/BoundedDomainCorpusRoadmapLifecycleAuthority.kt"
     role: "lifecycle-boundary"

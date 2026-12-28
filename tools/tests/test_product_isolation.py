@@ -47,6 +47,25 @@ class ProductIsolationTests(unittest.TestCase):
         self.write(isolation.RESOURCE_INVENTORY, "modules/fixture.yaml\n")
         self.write(Path("modules/fixture.yaml"), "contract fixture\n")
 
+    def test_isolation_requires_exact_membership_for_every_packaged_kit(self):
+        kits = {key: {"target": key, "description": "Review bundle", "files": ["result.plan"]}
+                for key in ("fresh-2", "east-84")}
+        self.write(Path("tools/release_kits/catalog.json"), json.dumps(kits))
+        paths = ["authoring_host/session.py", "release_kits/catalog.json"]
+        for key in kits:
+            paths.append(f"release_kits/{key}/result.plan")
+            self.write(Path("tools") / paths[-1], key)
+        extra = "release_kits/east-84/unreviewed.plan"
+        self.write(Path("tools") / extra, "extra")
+        for subset in (paths[:-1], paths + [extra], paths[:1] + paths[2:]):
+            self.write(isolation.AUTHORING_MANIFEST, "\n".join(sorted(subset)) + "\n")
+            with self.assertRaisesRegex(ValueError, "differ"):
+                isolation.prepare_isolated_project(self.root, self.destination)
+        self.write(isolation.AUTHORING_MANIFEST, "\n".join(sorted(paths)) + "\n")
+        digests = isolation.prepare_isolated_project(self.root, self.destination)
+        self.assertTrue(all(f"tools/{path}" in digests for path in paths))
+        self.assertNotIn(f"tools/{extra}", digests)
+
     def write(self, relative, contents):
         target = self.root / relative
         target.parent.mkdir(parents=True, exist_ok=True)

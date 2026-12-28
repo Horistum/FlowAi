@@ -16,9 +16,10 @@ def record(fields, required=None):
 
 
 def literal_value(value):
-    """Preserve literal data through the Intent 2.0 string reader."""
+    """Keep literals free of both whole-value references and interpolated bindings."""
     if isinstance(value, str):
-        if value.startswith(("ref:", "expr:", "secret:")) or re.fullmatch(r"\$(?:[A-Za-z_][\w.-]*|\{[A-Za-z_][\w.-]*})", value, re.ASCII):
+        if (value.startswith(("ref:", "expr:", "secret:")) or "${" in value
+                or re.fullmatch(r"\$[A-Za-z_][\w.-]*", value, re.ASCII)):
             raise ValueError("The full profile is required for an Intent expression or reference.")
     elif isinstance(value, (dict, list)):
         for part in value.values() if isinstance(value, dict) else value:
@@ -26,15 +27,40 @@ def literal_value(value):
     return value
 
 
+_CLOSER = {'"': '"', "'": "'", "`": "`", "«": "»", "‹": "›", "„": "“", "“": "”",
+           "‚": "‘", "‘": "’", "「": "」", "『": "』"}
+
+
+def quoted_spans(text):
+    """Scan once. An unfinished quote can hide controls but cannot supply a literal."""
+    i = 0
+    while i < len(text):
+        closing = _CLOSER.get(text[i])
+        # Paired quotation marks can touch surrounding words. Reserve the
+        # word boundary check for symmetric marks such as apostrophes.
+        paired = closing != text[i]
+        if closing is None or not paired and i and (text[i - 1].isalnum() or text[i - 1] == "_"):
+            i += 1
+            continue
+        start = i
+        i += 1
+        while i < len(text):
+            char = text[i]
+            i += 1
+            if char == "\\" and i < len(text):
+                i += 1
+            elif char == closing and (paired and char != "’" or i == len(text)
+                                      or not (text[i].isalnum() or text[i] == "_")):
+                yield start, i, True
+                break
+        else:
+            yield start, i, False
+
+
 def quoted_ranges(text):
-    """Identify quoted data spans consistently for operand and policy checks."""
-    ranges = set()
-    for opening, closing in (('"', '"'), ("'", "'"), ("`", "`"), ("«", "»"), ("‹", "›"),
-                             ("„", "“"), ("“", "”"), ("‚", "‘"), ("‘", "’"), ("「", "」"), ("『", "』")):
-        quoted = rf"(?<!\w){re.escape(opening)}([^{re.escape(closing)}\n]+){re.escape(closing)}(?!\w)"
-        for match in re.finditer(quoted, text):
-            ranges.add(match.span(1))
-    return ranges
+    """Only complete nonempty source literals can be bound to an argument."""
+    return {(a + 1, b - 1) for a, b, closed in quoted_spans(text)
+            if closed and b > a + 2 and "\n" not in text[a:b]}
 
 
 class GroundedArguments:
@@ -537,6 +563,28 @@ class OperationDialogue:
                 "report": operation_report()}
 
 
+@dataclass(frozen=True, order=True)
+class JoinedOutput:
+    """Two declared projections in arm order. No generated symbol is an operator input."""
+    then: tuple[int, str]
+    otherwise: tuple[int, str]
+
+    @classmethod
+    def read(cls, pair):
+        if not isinstance(pair, dict) or set(pair) != {"then", "otherwise"}:
+            raise ValueError("A join needs exactly one source per branch arm.")
+
+        def projection(source):
+            if (not isinstance(source, dict) or set(source) != {"step", "output"}
+                    or type(source["step"]) is not int or source["step"] < 1
+                    or not isinstance(source["output"], str)
+                    or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", source["output"])):
+                raise ValueError("Expected an operation position and output name.")
+            return source["step"], source["output"]
+
+        return cls(projection(pair["then"]), projection(pair["otherwise"]))
+
+
 def operation_report():
     return {"mode": "DRAFT", "classification": {"type": "operation-graph", "confidence": 0},
             "confidence": {k: 0 for k in ("overall", "intentType", "entities", "dependencies", "safety")},
@@ -626,16 +674,31 @@ class SourceOperationDialogue(OperationDialogue):
                 raise ValueError("Unknown implementation selection for the source operation")
             params = {name: {"quote": value} for name, value in operation["parameters"].items()}
             references = operation.get("valueFrom", {})
+            if references.keys() & params.keys():
+                raise ValueError("An input may have only one source.")
             if self.layout:
                 self.choices[key] = choice
-                params.update({field: {"from": f"s{ref['step']}.{ref['output']}"} for field, ref in references.items()})
+                for field, ref in references.items():
+                    if not isinstance(ref, dict):
+                        raise ValueError("Invalid reviewed reference.")
+                    if set(ref) == {"join"}:
+                        params[field] = JoinedOutput.read(ref["join"])
+                    elif set(ref) == {"step", "output"}:
+                        params[field] = {"from": f"s{ref['step']}.{ref['output']}"}
+                    else:
+                        raise ValueError("Expected one direct output or an explicit join.")
                 steps.append(Call(key, arguments=params))
             else:
+                if any("join" in ref for ref in references.values()):
+                    raise ValueError("A joined output requires a declared control layout.")
                 params.update({field: {"valueFrom": source} for field, source in references.items()})
                 after = sorted({len(steps), *(source["step"] for source in references.values())}) if steps else []
                 steps.append({**choice.selector, "params": params, "after": after})
         if self.layout:
-            program = declared_program(self.layout, steps)
+            joined = any(isinstance(v, JoinedOutput) for step in steps for v in step.arguments.values())
+            scope = self.inputs["infrastructureScope"]
+            operations = scope.get("operations", [scope]) if joined else None
+            program = declared_program(self.layout, steps, declarations=operations)
             reply = bound_program(self, program, self.layout["inputs"])
             reply["normalizedIntent"]["description"] = self.inputs["request"]["userText"]
             reply["report"] = operation_report()

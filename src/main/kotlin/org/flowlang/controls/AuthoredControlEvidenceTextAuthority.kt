@@ -7,6 +7,7 @@ package org.flowlang.controls
 import org.flowlang.intent.IntentBoolean
 import org.flowlang.intent.IntentString
 import org.flowlang.intent.IntentValue
+import org.flowlang.intent.RetentionDuration
 
 enum class AuthoredControlEvidenceTextStatus {
     CONFIRMED,
@@ -54,7 +55,7 @@ object AuthoredControlEvidenceTextAuthority {
         val confirmed = when (parameterName.lowercase()) {
             "backup" -> concreteBackupReference(raw)
             "rollbackplan" -> concreteRollbackPlan(raw)
-            "changeticket", "changerequest", "ticket", "changeid" -> concreteChangeReference(raw)
+            in changeParameters -> concreteChangeReference(raw)
             "retention" -> concreteRetentionRule(raw)
             "safety" -> concreteSafetyControl(raw)
             else -> false
@@ -74,11 +75,24 @@ object AuthoredControlEvidenceTextAuthority {
     }
 
     private fun concreteRollbackPlan(raw: String): Boolean {
-        val value = raw.trim()
-        val hasAction = rollbackActions.any { containsTerm(value, it) }
-        val hasObject = rollbackObjects.any { containsTerm(value, it) }
-        return tokenCount(value) >= 4 && hasAction &&
-            (hasObject || concreteLocator(value) || changeReference.matches(value))
+        val value = normalize(raw).removeSuffix(".")
+        // Never pool an action from one clause with an object from another.
+        // Every clause must describe a complete recovery action.
+        return value.split(planSeparator).all { clause ->
+            val action = rollbackActions.firstOrNull { clause.startsWith("$it ") } ?: return@all false
+            val target = clause.substring(action.length + 1).split(' ')
+            val start = if (target.first() in articles) 1 else 0
+            val versioned = target.getOrNull(start) in versions
+            val subject = target.drop(if (versioned) start + 1 else start)
+            // A version qualifies an object. Alternatively a recovery
+            // artifact can qualify the resource it restores.
+            when (subject.size) {
+                1 -> versioned && subject.single() in rollbackObjects
+                2 -> subject.first() in rollbackObjects && subject.first() !in recoveryArtifacts &&
+                    subject.last() in recoveryArtifacts
+                else -> false
+            }
+        }
     }
 
     private fun concreteChangeReference(raw: String): Boolean {
@@ -88,18 +102,15 @@ object AuthoredControlEvidenceTextAuthority {
 
     private fun concreteRetentionRule(raw: String): Boolean {
         val value = raw.trim()
-        if (isoDurationPrefix.containsMatchIn(value)) {
-            return isoRetentionDuration.matches(value) && value.any { it in '1'..'9' }
-        }
-        val durations = retentionDuration.findAll(value).map { it.groupValues[1] }.toList()
-        return durations.isNotEmpty() && durations.all { amount ->
-            amount.first().isDigit() && amount.any { it in '1'..'9' }
-        }
+        if (RetentionDuration.isPositive(value)) return true
+        val expression = normalize(value).removeSuffix(".")
+        val offset = retentionIntro.matchAt(expression, 0)?.range?.last?.plus(1) ?: 0
+        return RetentionDuration.isPositiveQuantity(expression.substring(offset))
     }
 
     private fun concreteSafetyControl(raw: String): Boolean {
         val value = raw.trim()
-        return dryRunControl.containsMatchIn(value) ||
+        return completeDryRun(value) ||
             concreteBackupReference(value) ||
             concreteRollbackPlan(value) ||
             concreteChangeReference(value) ||
@@ -111,14 +122,22 @@ object AuthoredControlEvidenceTextAuthority {
             unixPathReference.matches(value) ||
             windowsPathReference.matches(value)
 
-    private fun containsTerm(value: String, term: String): Boolean =
-        Regex("(?i)(^|[^A-Za-z0-9])${Regex.escape(term)}([^A-Za-z0-9]|$)").containsMatchIn(value)
+    private fun completeDryRun(raw: String): Boolean {
+        val value = normalize(raw).removeSuffix(".")
+        val control = dryRunControl.matchAt(value, 0) ?: return false
+        val tail = value.substring(control.range.last + 1)
+        if (tail.isEmpty()) return true
+        if (!tail.startsWith(" with ")) return false
+        val reference = tail.removePrefix(" with ")
+        if (concreteChangeReference(reference)) return true
+        val label = reference.substringBeforeLast(' ', "")
+        val kind = label.substringAfterLast(' ')
+        val action = label.substringBeforeLast(' ', "")
+        return kind in changeParameters && (action.isEmpty() || action in rollbackActions) &&
+            concreteChangeReference(reference.substringAfterLast(' '))
+    }
 
     private fun normalize(value: String): String = value.trim().lowercase().replace(Regex("\\s+"), " ")
-
-    private fun tokenCount(value: String): Int = value
-        .split(Regex("[^A-Za-z0-9]+"))
-        .count { it.isNotBlank() }
 
     private fun confirmed(value: String?, reason: String) = AuthoredControlEvidenceTextAssessment(
         AuthoredControlEvidenceTextStatus.CONFIRMED,
@@ -162,19 +181,16 @@ object AuthoredControlEvidenceTextAuthority {
         "(?i)(backup|snapshot|archive)\\s+[A-Za-z0-9._/-]*[0-9:/][A-Za-z0-9._:/-]*"
     )
     private val changeReference = Regex("(?i)([A-Z][A-Z0-9]{1,9}-[0-9]+|CHG[0-9]+|RFC[0-9]+)")
-    // Parse the complete ISO operand. A malformed signed component must never fall
-    // through to the free-text matcher and turn its magnitude into a positive guard.
-    private val isoDurationPrefix = Regex("""^[+-]?[Pp](?=[0-9Tt+-])""")
-    private val isoRetentionDuration = Regex(
-        """P(?:[0-9]+W|(?:[0-9]+Y)?(?:[0-9]+M)?(?:[0-9]+D)?(?:T(?=[0-9])(?:[0-9]+H)?(?:[0-9]+M)?(?:[0-9]+(?:[.,][0-9]+)?S)?)?)"""
-    )
-    private val retentionDuration = Regex(
-        """(?i)(?<![\p{L}\p{N}_.+−-])((?:[+−-]\s*)?[0-9]+(?:[.,][0-9]+)?)\s*(?:minutes?|mins?|m|hours?|hrs?|h|days?|d|weeks?|wks?|w|months?|mos?|mo|years?|yrs?|y)\b"""
-    )
+    private val retentionIntro = Regex("""(?:keep|retain) (?:for )?""")
+    private val planSeparator = Regex(""" *(?:[,;]|\band\b) *""")
+    private val articles = setOf("the", "a", "an")
+    private val versions = setOf("previous", "prior", "original")
+    private val changeParameters = setOf("changeticket", "changerequest", "ticket", "changeid")
     private val dryRunControl = Regex("(?i)\\bdry[ -]?run\\b")
     private val rollbackActions = setOf("restore", "rollback", "roll back", "revert", "redeploy", "fail over", "failover", "recover")
-    private val rollbackObjects = setOf(
-        "snapshot", "backup", "image", "version", "deployment", "database", "release",
+    private val recoveryArtifacts = setOf("snapshot", "backup")
+    private val rollbackObjects = recoveryArtifacts + setOf(
+        "image", "version", "deployment", "database", "release",
         "configuration", "manifest", "commit", "artifact", "service"
     )
 }

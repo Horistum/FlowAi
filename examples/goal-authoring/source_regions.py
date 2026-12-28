@@ -6,27 +6,21 @@
 from dataclasses import replace
 from itertools import groupby
 import json
-import re
 
+from control_evidence import Extent, action_prefix, failure_marker, postfix_kind, qualified
 from operations_profile import record
-from source_retry import policy_text
-
-
-# Only an affirmative leading condition can fix the scope without a second
-# reading. Never use a quoted message, a partial identifier or simple proximity.
-_EXHAUSTION = re.compile(
-    r"^\s*(?:(?:only|pouze|jen|nur)\s+)?(?:on exhaustion|after exhaustion|"
-    r"po vyčerpání pokusů|nach ausschöpfung (?:aller|der) versuche)"
-    r"(?:[,:]?\s+)(?!of\b|or\b|and\b|nebo\b|oder\b)", re.I)
-_GLOBAL = re.compile(r"^\s*(?:on any (?:error|failure)|if any (?:step|operation) fails|"
-                     r"při jakékoli chybě|bei jedem fehler)[,:]?\s+", re.I)
-_QUALIFIED = re.compile(r"\b(?:or|unless|except|if|when|nebo|pokud|jestliže|když|oder|wenn|falls)\b", re.I)
 
 
 def local_exhaustion(text):
-    text = policy_text(text)
-    marker = _EXHAUSTION.match(text)
-    return bool(marker and not _QUALIFIED.search(text[marker.end():]))
+    return postfix_kind(text) == "exhaustion"
+
+
+def global_failure(text):
+    event = failure_marker(text)
+    if not event or event.extent != Extent.GLOBAL:
+        return False
+    instruction = text[event.end():]
+    return action_prefix(instruction) and not qualified(instruction)
 
 
 def _target(dialogue, block, clauses, policies, ask):
@@ -35,9 +29,9 @@ def _target(dialogue, block, clauses, policies, ask):
         if len(policies) != 1:
             raise ValueError("A local exhaustion handler needs one identifiable retry region.")
         return policies[0]
-    if all(_GLOBAL.match(text) for text in evidence.values()):
+    if all(global_failure(text) for text in evidence.values()):
         return "all"
-    if any(local_exhaustion(text) or _GLOBAL.match(text) for text in evidence.values()):
+    if any(local_exhaustion(text) or global_failure(text) for text in evidence.values()):
         raise ValueError("Separate handlers with different activation conditions.")
     # Keep every distinct instruction in the question. A scope vote authorizes
     # only a contiguous retry or the whole group, never an arbitrary subset.

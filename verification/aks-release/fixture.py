@@ -12,8 +12,6 @@ import subprocess
 import time
 
 CASES = ("approve", "reject", "drift", "probe")
-GOAL = ("Give me an AKS release pipeline. Reuse an existing cluster, sign the SBOM, "
-        "and roll out only after a human approves the canary results.")
 
 
 def kubectl(*args, data=None):
@@ -135,9 +133,12 @@ def observe(root, old, new):
 
 def export(root, author):
     run = root / "plan"
-    offered = subprocess.run([author, "plan", GOAL, "--out", run],
+    offered = subprocess.run([author, "reference", "--kit", "aks-canary", "--out", run],
                              capture_output=True, text=True)
-    assert offered.returncode == 3 and json.loads(offered.stdout)["targetOptions"] == ["jenkins"], offered
+    assert offered.returncode == 3, offered
+    view = json.loads(offered.stdout)
+    assert view["kit"] == "aks-canary" and view["targetOptions"] == ["jenkins"], view
+    assert view["evidenceKind"] == "packaged-operator-reference" and "planFile" not in view, view
     subprocess.run([author, "materialize", "--run", run, "--target", "jenkins", "--out", root / "kit"], check=True)
 
 

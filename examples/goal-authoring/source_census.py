@@ -7,23 +7,33 @@ import json
 import re
 
 from operations_profile import GroundedArguments, record
-from source_control_review import QUALIFIER
+from control_evidence import qualified
+from source_words import tokens
 from source_identity import literal_identity, object_roles
 from source_matching import MAX_SOURCES
 from source_operands import standalone
-from source_retry import BOUND, INTERVAL, only_retry_policy, policy_text, retry_policies
+from source_quantities import quantities
+from source_retry import only_retry_policy, retry_policies
 from staged_profile import ClauseSelection
 
 
 # A clause can fund at most one declaration in this recovery pass. A list,
 # conditional, example or instruction to repeat independently needs a fuller
 # reading, even if a model labels the entire clause as a single command.
-_REPETITION = re.compile(
-    r"(?<![\w./@-])(?:again|twice|times|once more|repeat|each|every|znovu|dvakrát|opakuj|každ\w*|"
-    r"nochmals|zweimal|wiederhole|jede\w*|otra vez|cada)(?![\w/@-]|[.:][\w/])", re.I)
-_QUALIFICATION = re.compile(
-    r"example|previously|already|when|else|otherwise|například|když|jinak|beispiel|wenn|sonst|"
-    r"falls|niemals|ejemplo|si", re.I)
+_REPETITION = {"again", "twice", "times", "repeat", "each", "every", "znovu", "dvakrát", "opakuj",
+               "nochmals", "zweimal", "wiederhole", "cada"}
+_BACKGROUND = {"example", "previously", "already", "else", "například", "beispiel", "ejemplo"}
+
+
+def _repeated(text):
+    prior = None
+    for word in tokens(text):
+        if word.key in _REPETITION or word.key.startswith(("každ", "jede")):
+            return True
+        if (prior == "once" and word.key == "more") or (prior == "otra" and word.key == "vez"):
+            return True
+        prior = word.key
+    return False
 
 
 def _signature(dialogue, group):
@@ -77,10 +87,10 @@ def _local_match(text, values):
     mentions = {field: list(standalone(term).finditer(text)) for field, term in values.items()}
     if not any(mentions.values()):
         # A second instruction can refer back without spelling out its inputs.
-        return None if _REPETITION.search(policy_text(text)) else False
+        return None if _repeated(text) else False
     head = re.match(r"([^\W\d_]+)\s+", text)
-    if (not head or QUALIFIER.fullmatch(head[1]) or _QUALIFICATION.fullmatch(head[1])
-            or _REPETITION.fullmatch(head[1]) or any(len(m) != 1 for m in mentions.values())):
+    if (not head or qualified(head[1]) or head[1].casefold() in _BACKGROUND
+            or _repeated(head[1]) or any(len(m) != 1 for m in mentions.values())):
         return None
     # Consume the entire instruction as one head followed by the supplied
     # operands. Extra prose could introduce another verb or change the scope.
@@ -121,8 +131,8 @@ def retry_declarations(dialogue, group, ask):
     previous = None
     for key, raw in clauses.items():
         policy = policies.get(key)
-        prose = policy_text(raw)
-        if policy is None and (BOUND.search(prose) or INTERVAL.search(prose)):
+        amounts = quantities(raw)
+        if policy is None and (amounts.counts or amounts.delays):
             return None  # Incomplete, contradictory or unsupported policy.
         if policy and only_retry_policy(raw):
             # An isolated constraint may refer to a preceding operation.

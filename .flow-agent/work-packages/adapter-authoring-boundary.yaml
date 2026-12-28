@@ -1,0 +1,22 @@
+version: AI-A3-S4.13-composition
+name: Derive source target names from the installed composition
+status: candidate
+stream: architecture-recovery
+roadmapReference: .flow-agent/roadmap-architecture-recovery.yaml#AI-A3
+baseline: f36513db19b8f969ae3166fd0dd805585aab677f
+predecessorWorkPackage: .flow-agent/work-packages/source-language-boundaries.yaml
+objective: Let installed contracts define identity. Keep syntax recognition separate from capability selection and render permission.
+architecturePurpose: Carry an immutable target vocabulary through request inspection, requirements replay, proposal checks and target selection. Keep the frontend independent of the delivery adapters.
+invariants:
+  - Eliminate the checkout-only global target list. No hidden name defaults or binary target fallback in the new reader or tests.
+  - The distribution composes the active target identities and actual renderer artifact names. A description alone cannot authorize an executable.
+  - Ambiguous names, unrelated data, omitted controls and incomplete source statements cannot be used as evidence for export.
+  - Keep old operator sessions bounded by their captured evidence. Do not invent a renderer for an unregistered target.
+  - Compose scoped capability resolvers beside their provider. A lookup must run only the selected target's trusted scopes and preserve authorization integrity.
+  - Keep reference kit contents and target declarations in the distribution. A kit never supplies an executable projection.
+  - Test unknown names, canonical collisions, alternate catalogs in the same process, detached requirements and the installed CLI across multiple targets.
+verification:
+  - Vary registration identity, unrelated context, record field labels and ownership of an apparent control verb. Check both loss of requested work and unwarranted continuation.
+  - Keep scoped continuity and control evidence with the provider that supplied it. Validate the full distribution separately and reject attempts to relabel an existing registration.
+  - Test additional synthetic adapter registrations, mislabelled providers, missing providers, unlisted kit members and changes after review.
+  - Run the focused composition tests, product isolation, installed checks and the matched workflow evaluation without changing acceptance thresholds.

@@ -18,6 +18,8 @@ CONTROLS = {
     "parallel": (("branches",), ("failFast",)),
     "match": (("cases", "errorCase", "defaultSteps"), ("source",)),
 }
+MAX_STATEMENTS = 2000
+RESERVED_IDENTIFIERS = frozenset(("true", "false", "null", "not"))
 
 
 def validate_path(path):
@@ -50,6 +52,64 @@ def covers(producer, consumer):
     return consumer.get("regionPath", [])[:len(path)] == path
 
 
+def value_sources(operations, preceding_count, consumer, reference):
+    """Resolve operator positions before any compiler-generated statements are inserted."""
+    if isinstance(reference, dict) and "join" in reference:
+        keys(reference, ("join",))
+        pair = reference["join"]
+        keys(pair, ("then", "otherwise"))
+        sources = (pair["then"], pair["otherwise"])
+    else:
+        sources = (reference,)
+    for source in sources:
+        keys(source, ("step", "output"))
+        number, output = source["step"], source["output"]
+        require(type(number) is int and 1 <= number <= preceding_count, "Select a preceding producer step")
+        require(isinstance(output, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", output), "Invalid output name")
+    if len(sources) == 1:
+        require(covers(operations[reference["step"] - 1], consumer),
+                "A scoped input requires a producer available on every path to this operation")
+        return sources
+
+    left, right = (operations[src["step"] - 1].get("regionPath", []) for src in sources)
+    require(left and left[-1]["kind"] == "condition" and left[-1]["arm"] == "then"
+            and right == [*left[:-1], dict(left[-1], arm="otherwise")]
+            and sources[0]["step"] < sources[1]["step"],
+            "A join needs a then producer and an otherwise producer directly inside the same condition")
+    # A descendant of a *later* sibling can use the merge. A later operation
+    # still inside the otherwise arm, or outside this parent, cannot.
+    path = consumer.get("regionPath", [])
+    depth = len(left) - 1
+    require(path[:depth] == left[:-1] and (len(path) == depth or path[depth]["node"] > left[-1]["node"]),
+            "The join must be available after the condition on every path to this operation")
+    return sources
+
+
+def join_key(pair):
+    left, right = pair["then"], pair["otherwise"]
+    return left["step"], left["output"], right["step"], right["output"]
+
+
+def _joined_outputs(operations):
+    """Index distinct pairs by the then slot, which belongs to exactly one direct arm."""
+    pending = {}
+    count = 0
+    for pos, operation in enumerate(operations):
+        references = operation.get("valueFrom", {})
+        require(isinstance(references, dict), "valueFrom must map input names to preceding step outputs")
+        for reference in references.values():
+            if not isinstance(reference, dict) or "join" not in reference:
+                continue
+            value_sources(operations, pos, operation, reference)
+            key = join_key(reference["join"])
+            outputs = pending.setdefault(key[0], {})
+            if key not in outputs:
+                count += 1
+                require(len(operations) + 3 * count <= MAX_STATEMENTS, "Structured Intent statement limit exceeded")
+                outputs[key] = reference["join"]
+    return pending, count
+
+
 def _check_envelope(operation, path):
     """Include both the enclosing controls and the deepest nested literal in the host wire budget."""
     # result / normalizedIntent / workflows / [0] / body / [i] / params / system
@@ -76,6 +136,7 @@ def control_layout(operations, *, partial=False):
     for op, path in zip(operations, paths):
         validate_path(path)
         _check_envelope(op, path)
+    pending, join_count = _joined_outputs(operations)
     if not any(paths):
         return None
     cursor = controls = 0
@@ -119,11 +180,18 @@ def control_layout(operations, *, partial=False):
                 predicate = first["condition"]
                 require(not any(p.get("condition") == predicate and p["kind"] == "condition" for p in prefix),
                         "A nested branch may not retest the same Boolean input")
-                require(predicate not in ("true", "false", "null", "not"), "Select a Boolean input, not a literal or operator")
+                require(predicate not in RESERVED_IDENTIFIERS, "Select a Boolean input, not a literal or operator")
                 if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", predicate):
                     supported = False
                 predicates[predicate] = dict(name=predicate, type="boolean", required=True)
-                items.append(dict(base, kind="branch", when="ref:" + predicate, **children))
+                branch = dict(base, kind="branch", when="ref:" + predicate, **children)
+                pairs = {}
+                for slot in children["then"]:
+                    if isinstance(slot, int):
+                        pairs.update(pending.pop(slot, {}))
+                if pairs:
+                    branch["joins"] = [pairs[key] for key in sorted(pairs)]
+                items.append(branch)
             elif kind == "try":
                 require("body" in children and ("errorHandler" in children or partial and cursor == len(paths)),
                         "An attempt requires both a body and a failure handler")
@@ -142,9 +210,11 @@ def control_layout(operations, *, partial=False):
         return items
 
     body = group([])
+    require(not pending and (supported or not join_count), "Joins require supported structured controls")
+    if supported:
+        require(controls + len(paths) + 3 * join_count <= MAX_STATEMENTS, "Structured Intent statement limit exceeded")
     if not supported or partial:
         return None
-    require(controls + len(paths) <= 2000, "Structured Intent statement limit exceeded")
     return dict(body=body, inputs=list(predicates.values()))
 
 

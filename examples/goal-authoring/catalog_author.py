@@ -9,8 +9,9 @@ from dataclasses import replace
 
 from catalog_inference import CatalogInference, IncompleteCompletion, InferenceLimit, compile_grammar
 from operations_profile import record
-from operation_graph import Region, SourceOrder, bound_program, check_program, compile_operations
+from operation_graph import Call, Region, SourceOrder, bound_program, check_program, compile_operations
 from source_guards import guarded_program
+from source_signatures import declared_bindings, result_candidates
 from source_identity import BindingReview
 from source_sequence import (aligned_program, atomic_inventory, check_instruction_order, check_source_object,
                              instruction_order, rebind_reconciled, source_sequence)
@@ -18,12 +19,14 @@ from source_actions import failure_action_phrase
 from record_inputs import prepare_records
 from record_integrity import occurrences
 from handler_activation import UnresolvedCondition
-from source_control_review import explicit_launch, review_control_policy
+from control_evidence import explicit_launch
+from source_control_review import review_control_policy
 from source_http import RouteCoverage, UnresolvedRecordIdentity, source_requests
 from source_occurrences import reconcile_occurrences
 from source_retry import source_retries
 from source_operands import review_source_operands
 from source_slots import bind_source_slots, needs_source_binding, review_result_descriptions
+from source_words import tokens
 from staged_profile import ClauseSelection, StagedDialogue
 from workflow_draft import ConflictingUnaryOperand, WorkflowDraft
 from workflow_source_review import review_expected_states, review_literal_assignments
@@ -158,7 +161,11 @@ class RequestedOperations:
     def __init__(self, dialogue):
         self.catalog = dialogue.capabilities
         self.dialogue = dialogue
-        self.routes = source_requests(dialogue, ClauseSelection(dialogue).clauses.values())
+        clauses = ClauseSelection(dialogue).clauses
+        self.routes = source_requests(dialogue, clauses.values())
+        declarations = declared_bindings(dialogue, clauses) if not self.routes else {}
+        self.declared = {key: Call(label, arguments=args, clause_id=key)
+                         for key, (label, args) in declarations.items()}
         self.route_coverage = RouteCoverage(self.routes)
         self.expected_program = None
         self.pending_program = None
@@ -167,15 +174,28 @@ class RequestedOperations:
         self.confirmed_operations = set()
         self.failure_call = None
         self.labels = {name: name for name in self.catalog}
-        words = set(re.findall(r"[^\W_]+", "\n".join(dialogue.arguments.texts).casefold()))
+        # A system description can identify available implementations, but
+        # cannot declare an action, supply a route or create a source clause.
+        # The map keys are local aliases. Other context fields are data.
+        systems = dialogue.inputs["request"].get("context", {}).get("knownSystems", {})
+        descriptions = (v for v in systems.values() if isinstance(v, str)) if isinstance(systems, dict) else ()
+        words, actions = set(), set()
+        for text in [*clauses.values(), *(answer["answer"] for answer in dialogue.inputs["userAnswers"]),
+                     *descriptions]:
+            for word in tokens(text):
+                if not word.opaque:
+                    words.add(word.key)
+                elif (selector := word.text.partition("(")[0]) in dialogue.actions:
+                    actions.add(selector)
         semantic_names = {name.casefold() for name in self.catalog}
-        route_bindings = {route.binding for route in self.routes.values()}
+        named = {route.binding for route in self.routes.values()} | {call.label for call in self.declared.values()}
+        named.update(result_candidates(dialogue))
         for name, choice in dialogue.choices.items():
             uses = choice.selector.get("uses")
             if not uses:
                 continue
             terms = {uses.partition(".")[0].casefold(), choice.selector["systemType"].casefold()} - semantic_names
-            if name in route_bindings or any(term in words for term in terms):
+            if name in named or uses in actions or not terms.isdisjoint(words):
                 self.labels[name] = choice.selector["capability"]
         self.labels.update({name: route.capability for name, route in self.routes.items()})
         self.bindings = set()
@@ -217,6 +237,8 @@ class RequestedOperations:
             raise ValueError("Unexpected operation in the source inventory.")
         self.bindings = {self.routes[name].binding if name in self.routes else name
                          for name in operations if name not in self.catalog}
+        if self.declared and self.bindings != {call.label for call in self.declared.values()}:
+            raise ValueError("The operation selection disagrees with the declared bindings.")
         return {self.labels[name] for name in operations}
 
     def gate_evidence(self, clauses):
@@ -245,6 +267,8 @@ class RequestedOperations:
         return schema, messages
 
     def pin_program(self, program, operations):
+        if self.declared and tuple(self.declared.values()) != program:
+            raise ValueError("The outline changed a declared source occurrence.")
         if self.expected_program is not None and self.expected_program != program:
             raise ValueError("A repair cannot replace the original source outline.")
         self.expected_program = program
@@ -300,7 +324,18 @@ class RequestedOperations:
             ordered = self.precedence.project(intent) if self.precedence else None
             if draft:
                 check_instruction_order(draft, intent, ordered or commands, ask)
-            bindings = check_program(ordered or self.expected_program, intent["workflows"], rows, self.dialogue)
+            program = ordered or self.expected_program
+            allocated = ()
+            if self.declared:
+                # The same inventory constrains both the initial outline and any repaired draft.
+                declared = tuple(self.declared.values())
+                allocated = intent.get("systems", ())
+                if ((program is not None and program != declared) or len(allocated) != len(declared)
+                        or any(system.get("config") for system in allocated) or intent.get("triggers")
+                        or intent.get("inputs")):
+                    raise ValueError("Keep the declared operations, operands and control scope.")
+                program = declared
+            bindings = check_program(program, intent["workflows"], rows, self.dialogue, systems=allocated)
             if self.failure_call and draft:
                 # A known outline locates the handler but may have failed before
                 # binding its inputs. Keep its independently confirmed phrase.
@@ -370,7 +405,9 @@ class ControlSelection:
             if packet[launch] in gate_clauses:
                 prompt += " This clause requests a gate. Check separately for an explicit start mechanism."
             phrase = cls.source_phrase(dialogue, clause, prompt, "launchMechanism", "workflow launch evidence", ask)
-            if phrase is None and not any(explicit_launch(text) for text in clauses.values()):
+            # A citation can narrow the evidence but cannot override its polarity,
+            # turn data into an instruction or borrow a trigger from another clause.
+            if not explicit_launch(clause, quote=phrase):
                 scope["controls"].remove(launch)
         control = "returned boolean branch"
         if control not in scope["controls"]:
@@ -695,7 +732,7 @@ def catalog_completion(llm, payload, output_tokens, *, observe=None):
 
         if not selection.bindings and not draft.source_calls and not draft.source_retries:
             selected = atomic_inventory(draft, selected, review.clauses, confirmed_gates, structured)
-        if draft.source_calls or draft.source_retries or (len(selected) >= 2 and len(review.clauses) >= 2):
+        if selection.declared or draft.source_calls or draft.source_retries or (len(selected) >= 2 and len(review.clauses) >= 2):
             scope = read_scope()
         controls = set(scope["controls"]) if scope else set()
         compact, operations = None, selected

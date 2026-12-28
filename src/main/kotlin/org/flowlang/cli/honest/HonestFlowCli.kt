@@ -13,7 +13,6 @@ import org.flowlang.io.BoundedIo
 import org.flowlang.io.InputLimits
 import kotlin.system.exitProcess
 import org.flowlang.adapters.rendering.AdapterRenderedArtifactKind
-import org.flowlang.adapters.yaml.TargetRegistryYamlLoader
 import org.flowlang.ai.normalization.AiIntentContext
 import org.flowlang.ai.normalization.AiIntentRequest
 import org.flowlang.ai.normalization.NormalizationMode
@@ -939,12 +938,6 @@ private fun runStandardVerifyCommand(
 
 private fun moduleRegistry(root: File): ModuleRegistry = ModuleRegistry.fromDirectory(File(root, "modules"))
 
-private fun targetRegistry(root: File) = TargetRegistryYamlLoader.loadDirectory(File(root, "targets")) { file ->
-        "contract:${file.relativeTo(root).invariantSeparatorsPath}"
-    }.also {
-    require(it.isNotEmpty()) { "No target registry found in the selected contracts." }
-}
-
 private fun printHelp(output: CliOutputCollector, additionalCommands: Set<String>) {
     output.text("Flow CLI commands: ${(productCommands + additionalCommands).sorted().joinToString()}")
     output.text("Contract commands use packaged resources; --contracts <root> explicitly replaces the complete resource set.")
@@ -956,7 +949,7 @@ private fun printHelp(output: CliOutputCollector, additionalCommands: Set<String
     output.text("preconditions <source> --source-kind intent|proposal --requirements <file> [--observations <file> --trust <file>] [--evaluated-at <instant>] [--out <new-directory>] reassesses existing-resource state, ownership and instance identity; it does not authorize execution.")
 }
 
-private val contractCommands = setOf("intent", "normalize", "proposal", "outcomes", "preconditions", "flow", "targets", "modules", "resources")
+private val contractCommands = setOf("intent", "normalize", "proposal", "outcomes", "preconditions", "flow", "targets", "modules", "resources", "goal-contract")
 
 private val productCommands = setOf("resources", "intent", "normalize", "proposal", "outcomes", "preconditions", "diagnostics", "standard-verify") +
     StandardCliCommands.names

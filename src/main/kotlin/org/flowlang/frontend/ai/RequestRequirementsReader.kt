@@ -15,9 +15,13 @@ import org.flowlang.serialization.ContractReadPolicy
 import org.flowlang.serialization.FlowJson
 
 /** Keeps the reviewed bytes private; each evaluation receives a detached, validated snapshot. */
-class CapturedRequestRequirements internal constructor(bytes: ByteArray, val source: RequestRequirementsSource) {
+class CapturedRequestRequirements internal constructor(
+    bytes: ByteArray,
+    val source: RequestRequirementsSource,
+    private val targets: SourceTargetCatalog
+) {
     private val captured = bytes.copyOf()
-    internal fun document(): RequestRequirementsDocument = RequestRequirementsReader.decode(captured)
+    internal fun document(): RequestRequirementsDocument = RequestRequirementsReader.decode(captured, targets)
     fun isSourceDefined(): Boolean = document().origin == RequirementOrigin.SOURCE_DECLARED
     fun requireRequest(request: AiIntentRequest) {
         if (document().request != request) throw RequestRequirementsException("FIDELITY_REQUEST_MISMATCH")
@@ -35,26 +39,31 @@ object RequestRequirementsReader {
     private val idPattern = Regex("[a-z][a-z0-9-]{0,63}")
     private val outputFieldPattern = Regex("[A-Za-z_][A-Za-z0-9_]{0,127}")
 
-    fun readSourceGoalCoverage(file: File): SourceGoalCoverage = guarded {
-        SourceGoalContract.inspect(mapper.treeToValue(FlowJson.readTree(file), AiIntentRequest::class.java))
+    @JvmOverloads
+    fun readSourceGoalCoverage(file: File, targets: SourceTargetCatalog = SourceTargetCatalog.EMPTY): SourceGoalCoverage = guarded {
+        SourceGoalContract.inspect(mapper.treeToValue(FlowJson.readTree(file), AiIntentRequest::class.java), targets)
     }
 
-    fun fromSource(contract: SourceGoalContract): CapturedRequestRequirements {
+    @JvmOverloads
+    fun fromSource(contract: SourceGoalContract, targets: SourceTargetCatalog = SourceTargetCatalog.EMPTY): CapturedRequestRequirements {
+        if (SourceGoalContract.parse(contract.requirements.request, targets) != contract)
+            throw RequestRequirementsException("FIDELITY_REQUEST_MISMATCH")
         val bytes = mapper.writeValueAsBytes(contract.requirements)
-        return capture(bytes, if (contract is SourceGoalContract.Checkout) "source-goal/v1" else "source-goal/v2")
+        return capture(bytes, if (contract is SourceGoalContract.Checkout) "source-goal/v1" else "source-goal/v2", targets)
     }
 
-    private fun capture(bytes: ByteArray, identity: String): CapturedRequestRequirements =
+    private fun capture(bytes: ByteArray, identity: String, targets: SourceTargetCatalog): CapturedRequestRequirements =
         CapturedRequestRequirements(bytes, RequestRequirementsSource(identity,
-            MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }, bytes.size))
+            MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }, bytes.size), targets)
 
-    fun read(file: File): CapturedRequestRequirements = guarded {
+    @JvmOverloads
+    fun read(file: File, targets: SourceTargetCatalog = SourceTargetCatalog.EMPTY): CapturedRequestRequirements = guarded {
         val bytes = BoundedIo.readBytes(file)
-        decode(bytes)
-        capture(bytes, file.absoluteFile.toPath().normalize().toString())
+        decode(bytes, targets)
+        capture(bytes, file.absoluteFile.toPath().normalize().toString(), targets)
     }
 
-    internal fun decode(bytes: ByteArray): RequestRequirementsDocument = guarded {
+    internal fun decode(bytes: ByteArray, targets: SourceTargetCatalog = SourceTargetCatalog.EMPTY): RequestRequirementsDocument = guarded {
         val tree = FlowJson.readTree(BoundedIo.decodeUtf8(bytes), "<request-requirements>")
         val document = mapper.treeToValue(tree, RequestRequirementsDocument::class.java)
         require(tree.path("requirements").all { item ->
@@ -66,11 +75,11 @@ object RequestRequirementsReader {
         if (document.formatVersion in 9..10) {
             OperationSequence.validate(document)
             if (document.origin == RequirementOrigin.SOURCE_DECLARED)
-                require(document == SourceGoalContract.parse(document.request)?.requirements)
+                require(document == SourceGoalContract.parse(document.request, targets)?.requirements)
             return@guarded document
         }
         if (document.formatVersion in 6..7) {
-            val source = SourceGoalContract.parse(document.request)
+            val source = SourceGoalContract.parse(document.request, targets)
             require(source != null && document == source.requirements)
             return@guarded document
         }

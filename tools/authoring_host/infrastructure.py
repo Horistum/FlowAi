@@ -7,15 +7,18 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import scope_regions
+from . import join_review, scope_regions
 from .contracts import MAX_COLLECTION_ITEMS, HostError, canonical, keys, loads, read, require
 
 READY = "scope-ready"
 BLOCKED = "implementation-unavailable"
 PLACEMENT_FIELDS = {"runner": "executionEnvironment", "reuse": "workloadEnvironment"}
-# Captures made before the target-ID inventory existed retain their original selection vocabulary.
-V6_TARGETS = ("jenkins", "github-actions", "tekton")
+PUBLIC_OUTPUT_TYPES = frozenset(("text", "number", "boolean", "list", "map", "duration", "artifact", "json", "yaml"))
 RESOURCE = re.compile(r"(?:[a-z0-9][a-z0-9._/-]{0,127} )?[a-z0-9/][a-z0-9_./:@-]{0,255}", re.I)
+# Tokens in the existing operator answer protocol. Answers identify an
+# installed capability and one operand, independently of the original prose.
+ARTICLES = frozenset(("a", "an", "the"))
+OPERATORS = frozenset(("and", "or", "if", "then", "unless", "never", "not"))
 # Opaque literals survive translation of the surrounding prose. Their correct field still
 # comes from the installed action and the operator, never from a guessed language synonym.
 SOURCE_OPERAND = re.compile(r"`([^`\n]{1,256})`|(?<![\w./:-])((?:[A-Za-z][A-Za-z0-9+.-]*://|/|[\w.-]+/)[^\s,;\x22\x27`<>()[\]{}]+)")
@@ -33,10 +36,42 @@ def read_work(answer, available):
         for verb in (name.lower(), name.lower().replace("_", " ")):
             if not answer.lower().startswith(verb + " "):
                 continue
-            resource = re.sub(r"^(?:an?|the) ", "", answer[len(verb) + 1:], flags=re.I)
-            if RESOURCE.fullmatch(resource) and not re.search(r"(?:^| )(and|or|if|then|unless|never|not)(?= |$)", resource, re.I):
+            resource = answer[len(verb) + 1:]
+            first, separator, rest = resource.partition(" ")
+            if separator and first.lower() in ARTICLES:
+                resource = rest
+            if RESOURCE.fullmatch(resource) and OPERATORS.isdisjoint(resource.lower().split()):
                 return name.lower(), resource
     raise InvalidScopeAnswer("Choose an installed capability followed by one resource. Available: " + ", ".join(sorted(available)))
+
+
+def _role_answer(text):
+    """Parse the role ID, an optional legacy subject qualifier and one work command."""
+    error = "Choose provision, manage-existing, reuse or runner, optionally with one requested operation"
+    identifier, _, rest = text.partition(" ")
+    role = identifier.lower()
+    if role == "create":
+        role = "provision"
+    require(role in (*PLACEMENT_FIELDS, "provision", "manage-existing"), error)
+    if not rest:
+        return role, ""
+    require(role != "manage-existing", error)
+    parts = rest.split(" ")
+    if parts[0].lower() != "to":
+        # Older saved answers can qualify the subject. Its lifecycle must
+        # agree with the selected role. A qualifier never chooses the role.
+        article = parts.pop(0).lower() if parts[0].lower() in ARTICLES else None
+        state = parts.pop(0).lower() if parts and parts[0].lower() in ("existing", "new") else None
+        require(parts and parts[0].lower() == "cluster", error)
+        parts = parts[1:]
+        if role == "provision":
+            require(article != "an" and state != "existing", error)
+        else:
+            require(state == "existing" or state is None and article == "the", error)
+    if not parts:
+        return role, ""
+    require(role in PLACEMENT_FIELDS and parts[0].lower() == "to" and len(parts) > 1, error)
+    return role, " ".join(parts[1:])
 
 
 def literal(binding, field, answer):
@@ -51,7 +86,10 @@ def _checked_literal(binding, field, value):
 
     def check(item):
         if isinstance(item, str):
-            require(bool(item) and not any(ord(c) < 32 for c in item) and not item.startswith(("ref:", "expr:", "secret:", "$")),
+            # Embedded Intent templates also read bindings. The canonical
+            # renderer can print them with the same spelling as input text.
+            require(bool(item) and not any(ord(c) < 32 for c in item)
+                    and not item.startswith(("ref:", "expr:", "secret:", "$")) and "${" not in item,
                     "Supply a literal value without expressions or references")
         elif type(item) is float and item.is_integer():
             require(-(2**63) <= item < 2**63, "Integral number exceeds exact compiler representation")
@@ -71,6 +109,28 @@ class InvalidScopeAnswer(HostError):
     """An operator can correct this answer without changing the saved session."""
 
 
+def _target_key(name):
+    return "-".join(name.casefold().replace("_", "-").split())
+
+
+def replay_answers(answers, contracts):
+    """Decode a historical v6 filename answer only in an already saved packet."""
+    targets = contracts["scopeTargets"]
+    identities = {_target_key(target) for target in targets}
+    result = []
+    for item in answers:
+        if (re.fullmatch(r"(?:step-[0-9]+-)?scope-target", item["id"])
+                and _target_key(item["answer"]) not in identities):
+            # Old answers were lowercased before comparison. Never assign
+            # an alias to a new ID or override an installed identity.
+            spelling = "-".join(item["answer"].lower().split())
+            legacy = next((name for name in targets if spelling == name + "file"), None)
+            if legacy is not None:
+                item = {**item, "answer": legacy}
+        result.append(item)
+    return result
+
+
 @dataclass(frozen=True)
 class ScopeInventory:
     actions: list
@@ -80,11 +140,32 @@ class ScopeInventory:
     @classmethod
     def from_contracts(cls, tool, contracts):
         actions = [row for row in contracts["moduleBindings"] if row["uses"].partition(".")[0].casefold() == tool.casefold()]
-        # Provider-free v6 captures omitted the standard catalog. Preserve the decisions they could record.
         caps = {entry["capability"] for entry in contracts.get("capabilityCatalog", ())}
-        if "scopeTargets" not in contracts:
-            caps.update(("DEPLOY", "PROVISION", "VERIFY", "CLUSTER_MAINTENANCE"))
-        return cls(actions, tuple(contracts.get("scopeTargets", V6_TARGETS)), caps)
+        require("scopeTargets" in contracts, "Missing captured target inventory")
+        return cls(actions, tuple(contracts["scopeTargets"]), caps)
+
+    @property
+    def portable_choice(self):
+        # A descriptor may itself be named "portable". Keep the no-target
+        # decision distinct without reserving or renaming an adapter ID.
+        choice = "portable"
+        while choice in self.targets:
+            choice = ":" + choice
+        return choice
+
+    @property
+    def target_choices(self):
+        return ", ".join((*self.targets, self.portable_choice))
+
+    def select_target(self, answer):
+        text = answer.strip()
+        choices = (*self.targets, self.portable_choice)
+        if text in choices:
+            return text
+        key = _target_key(text)
+        matches = [target for target in choices if _target_key(target) == key]
+        require(key and len(matches) == 1, "Select an exact ID from " + self.target_choices)
+        return matches[0]
 
 
 def scope_options(parser):
@@ -114,51 +195,82 @@ def source_operands(prose):
 
 # Capture a whole value before scanning for another label. In particular a query
 # string inside a URL and fields inside quoted strings are not new assignments.
-VALUE = r"""(?:`[^`\n]+`|"[^"\n]+"|'[^'\n]+'|[^\s,;()\[\]{}<>"`']+)"""
-ASSIGNMENT = re.compile(r"(?<![\w./?&:-])(?P<field>[A-Za-z_][A-Za-z_0-9]*)\s*[:=]\s*(?P<value>" + VALUE + ")")
-CLAUSE_BREAK = re.compile(r"[.;!?\n。！？]|(?:^|\W)(?:then|otherwise|else|potom|pak|jinak|dann|sonst)\b", re.I)
+QUOTED = r"""`[^`\n]+`|"[^"\n]+"|'[^'\n]+'"""
+VALUE = rf"""(?:{QUOTED}|[^\s,;()\[\]{{}}<>"`']+)"""
+FIELD = r"(?<![\w./?&:-])(?P<field>[A-Za-z_][A-Za-z_0-9]*)\b"
+OPERAND = re.compile(rf"(?<!\w)(?:{QUOTED})|{FIELD}")
+ASSIGNMENT = re.compile(rf"\s*[:=]\s*(?P<value>{VALUE})")
+IMPLICIT = re.compile(rf"[ \t]+(?P<value>{VALUE})")
+DELIMITER = re.compile(r"\s*(?:[,;.!?。！？，]|$)")
+COORDINATORS = frozenset(("and", "using", "with"))
+VALUE_TERMINATORS = COORDINATORS | {"then", "otherwise"}
+
+
+def _implicit_value(prose, start):
+    """Keep short field/value operands from the selected module only."""
+    match = IMPLICIT.match(prose, start)
+    if match is None or DELIMITER.match(prose, match.end()):
+        return match
+    # Older captures also allow a single linking token after a bare value.
+    # This never classifies an action, branch, retry or handler.
+    following = OPERAND.search(prose, match.end())
+    if (following and following["field"] and prose[match.end():following.start()].isspace()
+            and following["field"].casefold() in VALUE_TERMINATORS):
+        return match
+    return None
+
+
+def _named_mentions(prose, spelling, local):
+    """Scan original spans once. An unlabelled quoted span is opaque data."""
+    end = 0
+    for token in OPERAND.finditer(prose):
+        label = token["field"]
+        if token.start() < end or label is None:
+            continue
+        choices = spelling.get(label.casefold())
+        if not choices:
+            continue
+        value = ASSIGNMENT.match(prose, token.end())
+        if value is None and not choices.isdisjoint(local):
+            value = _implicit_value(prose, token.end())
+        if value is None:
+            continue
+        require(label in choices or len(choices) == 1, "Use the exact spelling of an ambiguous input name")
+        field = label if label in choices else next(iter(choices))
+        end = value.end()
+        raw = value["value"]
+        quoted = raw[0] in ('"', "'", "`")
+        literal = raw[1:-1] if quoted else raw.rstrip(".!?。！？")
+        if literal:
+            stop = end if quoted else end - (len(raw) - len(literal))
+            yield token.start(), stop, field, literal
 
 
 def retain_named_fields(source, bindings, prose):
     """Keep both the inventory for interactive questions and the ordered occurrences for review."""
     if "operandEvidence" not in source:
         return
-    local, spelling = set(), {}
+    local, spelling, owners = set(), {}, {}
     for binding in bindings:
         for field in binding["inputs"]:
             if field in binding["sensitiveInputs"]:
                 continue
             spelling.setdefault(field.casefold(), set()).add(field)
+            owners.setdefault(field, set()).add(binding["uses"])
             if binding["uses"].partition(".")[0].casefold() == source["implementation"].casefold():
                 local.add(field)
-    # Only the requested module can supply implicit short phrases such as 'namespace audit'.
-    # Later actions may name inputs from different installed modules explicitly.
-    mentions = []
-    for match in ASSIGNMENT.finditer(prose):
-        label = match["field"]
-        choices = spelling.get(label.casefold())
-        if not choices:
-            continue
-        require(label in choices or len(choices) == 1, "Use the exact spelling of an ambiguous input name")
-        field = label if label in choices else next(iter(choices))
-        mentions.append((match.start(), match.end(), field, match["value"]))
-    for field in local:
-        pattern = (rf"(?<![\w/.-]){re.escape(field)}\s+({VALUE})"
-                   r"(?=\s*(?:[,;.!?]|$)|\s+(?:and|using|with|then|otherwise)\b)")
-        for match in re.finditer(pattern, prose, re.I):
-            mentions.append((match.start(), match.end(), field, match[1]))
-    evidence, rows, end = {}, [], 0
-    for start, stop, field, token in sorted(mentions):
-        if start < end:
-            continue
-        quoted = token[0] in ('"', "'", "`")
-        value = token[1:-1] if quoted else token.rstrip(".!?")
-        if not value:
-            continue
-        if not rows or field in rows[-1] or CLAUSE_BREAK.search(prose[end:start]):
+    # A row spans adjacent assignments that one installed action can own.
+    # Prose between groups cannot infer order beyond the original spans.
+    evidence, rows, end, candidates = {}, [], 0, set()
+    for start, stop, field, value in _named_mentions(prose, spelling, local):
+        common = candidates & owners[field]
+        gap = prose[end:start].strip(" \t,，").casefold()
+        if not common or field in rows[-1] or (gap and gap not in COORDINATORS):
             rows.append({})
+            common = owners[field]
+        candidates = common
         rows[-1][field] = value
-        end = stop if quoted else stop - (len(token) - len(value))
+        end = stop
         if field in local:
             evidence.setdefault(field, {})[value] = None
     if evidence:
@@ -310,29 +422,24 @@ def _apply(scope, question, answer, inventory):
         scope["selectedBinding"] = text
         return
     if question == "scope-target":
-        target = text.lower().replace(" ", "-")
-        if target.endswith("file") and target[:-4] in inventory.targets:
-            target = target[:-4]
-        require(target in (*inventory.targets, "portable"), "Select one of " + ", ".join((*inventory.targets, "portable")))
+        target = inventory.select_target(answer)
         scope["targetSelection"] = target
-        scope["orchestrationTarget"] = None if target == "portable" else target
+        scope["orchestrationTarget"] = None if target == inventory.portable_choice else target
         return
     if question == "scope-cluster-role":
-        if re.fullmatch(r"(?:create|provision)(?:(?: a| the)? (?:new )?cluster)?", text, re.I):
+        role, work = _role_answer(text)
+        if role == "provision":
             require(scope["clusterState"] != "existing", "The source names an existing subject; creation conflicts with that scope")
             scope.update(clusterState="new", clusterRole="provision", operation="provision", managedResource=scope["cluster"])
             return
-        if text.lower() == "manage-existing":
+        if role == "manage-existing":
             scope.update(clusterState="existing", clusterRole="manage-existing", managedResource=scope["cluster"])
             return
-        choice = re.fullmatch(r"(reuse|runner)(?:(?: an?| the)? existing cluster| the cluster)?(?: to (.+))?", text, re.I)
-        require(choice is not None, "Choose provision, manage-existing, reuse or runner, optionally with one requested operation")
-        role = choice[1].lower()
         scope.update(clusterState="existing", clusterRole=role)
         scope[PLACEMENT_FIELDS[role]] = scope["cluster"]
-        if not choice[2]:
+        if not work:
             return
-        text = choice[2]
+        text = work
     available = inventory.capabilities
     if scope["clusterRole"] == "manage-existing":
         operation = capability(text)
@@ -407,7 +514,8 @@ def _decision(scope, inventory):
     if not scope["candidateBindings"]:
         return BLOCKED, None, f"No installed {tool} action implements {required} for the requested resource."
     if scope["targetSelection"] is None:
-        return ask("scope-target", "Which orchestration target should the draft use? Select " + ", ".join((*inventory.targets, "portable")) + ".")
+        return ask("scope-target", "Which orchestration target should the draft use? Select " + inventory.target_choices +
+                   " (" + inventory.portable_choice + " leaves the target unset).")
     if len(scope["candidateBindings"]) > 1 and not scope["selectedBinding"]:
         return ask("scope-binding", "Which installed action should implement this operation? " + ", ".join(scope["candidateBindings"]))
     selected = scope["selectedBinding"] or scope["candidateBindings"][0]
@@ -444,6 +552,8 @@ def _decision(scope, inventory):
         if not available:
             return BLOCKED, None, "The selected operation cannot bind the named resource."
         return ask("scope-resource-field", f"Which input of {selected} identifies {resource}? Choose " + ", ".join(available) + ".")
+    references = scope.get("valueFrom", {})
+    require(not references.keys() & scope["parameters"].keys(), "An input may have only one value source")
     for field in sorted(binding["requiredInputs"]):
         if field in binding["sensitiveInputs"] or not binding["literalKinds"].get(binding["inputs"].get(field)):
             return BLOCKED, None, f"{selected} requires a {field} input outside the supported non-sensitive literal inputs."
@@ -509,29 +619,55 @@ def _from_declaration(item, source):
             "managedResource": None}
 
 
-def _validate_connections(item, declarations, preceding_count, bindings):
+@dataclass(frozen=True)
+class _ConnectionInventory:
+    bindings: dict
+    catalog: dict
+
+    @classmethod
+    def from_contracts(cls, contracts):
+        return cls({row["uses"]: row for row in contracts["moduleBindings"]},
+                   {row["capability"]: row for row in contracts.get("capabilityCatalog", ())})
+
+    def validate(self, item, field, sources, declarations):
+        consumer = self.bindings.get(item["uses"])
+        message = "The selected output is unavailable or has an incompatible input type"
+        require(consumer and field in consumer["inputs"] and field not in consumer["sensitiveInputs"], message)
+        expected = consumer["inputs"][field]
+        capability_info = self.catalog.get(item.get("capability"), {})
+        required = (field in consumer["requiredInputs"] or
+                    field != "system" and field in capability_info.get("requiredParams", ()))
+        for source in sources:
+            producer = self.bindings.get(declarations[source["step"] - 1]["uses"], {})
+            output = source["output"]
+            actual = producer.get("outputs", {}).get(output)
+            require(isinstance(actual, str) and actual and expected in (actual, "any"), message)
+            if len(sources) == 2:
+                require(field != "system" and field not in capability_info.get("bindingOnlyParams", ())
+                        and output not in producer.get("sensitiveOutputs", ()) and actual in PUBLIC_OUTPUT_TYPES,
+                        "A join needs public fields with a concrete output type")
+                guaranteed = producer.get("requiredOutputs", [])
+                require(not required or isinstance(guaranteed, list) and output in guaranteed,
+                        "A required input needs guaranteed outputs in both condition arms")
+                # Even an unconstrained destination cannot make two different
+                # output types interchangeable.
+                expected = actual
+
+
+def _validate_connections(item, declarations, preceding_count, inventory):
     references = item.get("valueFrom", {})
     require(isinstance(references, dict), "valueFrom must map input names to preceding step outputs")
     require(not references.keys() & set(PLACEMENT_FIELDS.values()), "Placement cannot depend on an operation result")
     require(not references.keys() & item["inputs"].keys(), "An input may have only one value source")
-    consumer = bindings.get(item["uses"])
     for field, reference in references.items():
-        keys(reference, ("step", "output"))
-        number, output = reference["step"], reference["output"]
-        require(type(number) is int and 1 <= number <= preceding_count, "Select a preceding producer step")
-        require(isinstance(output, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", output), "Invalid output name")
-        require(scope_regions.covers(declarations[number - 1], item),
-                "A scoped input requires a producer available on every path to this operation")
-        producer = bindings.get(declarations[number - 1]["uses"], {})
-        output_type = producer.get("outputs", {}).get(output)
-        require(consumer and field in consumer["inputs"] and field not in consumer["sensitiveInputs"] and output_type
-                and consumer["inputs"][field] in (output_type, "any"), "The selected output is unavailable or has an incompatible input type")
+        sources = scope_regions.value_sources(declarations, preceding_count, item, reference)
+        inventory.validate(item, field, sources, declarations)
 
 
-def _check_declaration(item, declarations, preceding_count, bindings):
-    binding = bindings.get(item["uses"])
+def _check_declaration(item, declarations, preceding_count, inventory):
+    binding = inventory.bindings.get(item["uses"])
     require(binding and item["capability"] in binding["capabilities"], "Choose an installed action and one of its capabilities")
-    _validate_connections(item, declarations, preceding_count, bindings)
+    _validate_connections(item, declarations, preceding_count, inventory)
     _named_inputs(binding, item["inputs"])
 
 
@@ -539,9 +675,9 @@ def validate_declarations(source, contracts):
     declarations = source.get("declarations", [])
     if declarations:
         scope_regions.control_layout(declarations)
-        bindings = {row["uses"]: row for row in contracts["moduleBindings"]}
+        inventory = _ConnectionInventory.from_contracts(contracts)
         for index, item in enumerate(declarations):
-            _check_declaration(item, declarations, index, bindings)
+            _check_declaration(item, declarations, index, inventory)
 
 
 def assess(source, contracts, answers):
@@ -549,14 +685,14 @@ def assess(source, contracts, answers):
     rows = source.pop("operandRows", [])
     following = source.pop("following", []) or []
     declarations = source.pop("declarations", None)
-    bindings = {row["uses"]: row for row in contracts["moduleBindings"]}
+    inventory = _ConnectionInventory.from_contracts(contracts)
     role_answer = answers[:1] if source["clusterRole"] is None else []
-    role = role_answer[0]["answer"].strip().lower() if role_answer else ""
-    editing = role in ("reuse sequence", "runner sequence")
+    role, _, command = role_answer[0]["answer"].strip().lower().partition(" ") if role_answer else ("", "", "")
+    editing = role in PLACEMENT_FIELDS and command == "sequence"
     if editing:
         require(role_answer[0]["id"] == "scope-cluster-role", "Expected a scope role decision")
         require(not following and declarations is None, "A sequence may not replace operations in the original request")
-        source.update(clusterRole=role.split()[0], clusterState="existing")
+        source.update(clusterRole=role, clusterState="existing")
         declarations = []
         answer_index = 1
         while True:
@@ -575,7 +711,7 @@ def assess(source, contracts, answers):
             require(len(declarations) < MAX_COLLECTION_ITEMS, "Scoped sequence exceeds the host collection limit")
             item = loads(packet["answer"])
             _from_declaration(item, source)
-            _check_declaration(item, declarations, len(declarations), bindings)
+            _check_declaration(item, declarations, len(declarations), inventory)
             if not declarations:
                 require(item["uses"].partition(".")[0].casefold() == source["implementation"].casefold(),
                         "The first action must belong to the requested implementation")
@@ -608,7 +744,7 @@ def assess(source, contracts, answers):
         require(source["implementation"].casefold() == declarations[0]["uses"].partition(".")[0].casefold(),
                 "The first action must belong to the requested implementation")
         for index, item in enumerate(declarations):
-            _validate_connections(item, declarations, index, bindings)
+            _validate_connections(item, declarations, index, inventory)
         sources += [_from_declaration(item, source) for item in declarations[len(sources):]]
     finished = []
     chosen_target = source.get("orchestrationTarget")
@@ -623,8 +759,8 @@ def assess(source, contracts, answers):
             if not review["questions"]:
                 break
             pending = review["questions"][0]
-            if finished and finished[0]["targetSelection"] == "portable" and pending["id"] == "scope-target":
-                step_answers.append({"id": "scope-target", "answer": "portable"})
+            if finished and finished[0]["orchestrationTarget"] is None and pending["id"] == "scope-target":
+                step_answers.append({"id": "scope-target", "answer": finished[0]["targetSelection"]})
                 continue
             key = f"step-{index + 1}-{pending['id']}"
             if pos == len(answers):
@@ -642,7 +778,7 @@ def assess(source, contracts, answers):
             connection = dict(uses=review["scope"]["selectedBinding"], inputs=item["sourceInputs"],
                               valueFrom=item["valueFrom"])
             try:
-                _validate_connections(connection, preceding, index, bindings)
+                _validate_connections(connection, preceding, index, inventory)
             except HostError as error:
                 return dict(scope=review["scope"], status=BLOCKED, questions=[], reason=str(error))
         finished.append(review["scope"])
@@ -678,16 +814,24 @@ def match_candidate(scope, plans):
     triggers = workflows[0]["canonicalPlan"].get("triggers", [])
     if not isinstance(triggers, list) or any(not isinstance(t, dict) or t.get("type") != "MANUAL" for t in triggers):
         return [], "Automatic triggers require independent review outside the operation scope."
-    nodes = workflows[0]["canonicalPlan"]["nodes"]
+    plan = workflows[0]["canonicalPlan"]
+    nodes = plan["nodes"]
     regions = ("then", "otherwise", "branches", "cases", "errorCase", "defaultSteps", "body", "errorHandler")
     operations = scope.get("operations", [scope])
     structured = any(operation.get("regionPath") for operation in operations)
-    if structured:
+    joined = any(isinstance(source, dict) and "join" in source
+                 for op in operations for source in op.get("valueFrom", {}).values())
+    if structured or joined:
+        try:
+            layout = scope_regions.control_layout(operations)
+            if joined:
+                nodes = join_review.review_joins(plan, layout, operations)
+        except HostError as error:
+            return [], str(error)
         nodes, mismatch = scope_regions.match_tasks(nodes, operations)
         if mismatch:
             return [], mismatch
-        layout = scope_regions.control_layout(operations)
-        if layout and not scope_regions.match_inputs(workflows[0]["canonicalPlan"].get("inputs", []), layout):
+        if layout and not scope_regions.match_inputs(plan.get("inputs", []), layout):
             return [], "The compiled Boolean inputs differ from the scoped conditions."
     elif len(nodes) != len(operations) or any(node.get(region) for node in nodes for region in regions):
         return [], "The compiled operations do not match the scoped sequence."
@@ -702,6 +846,8 @@ def match_candidate(scope, plans):
                     return [], "The compiled prerequisite is unavailable on this path."
         references = operation.get("valueFrom", {})
         for field, source in references.items():
+            if "join" in source:
+                continue  # Both projections and the merged input were checked against the original plan.
             number = source["step"]
             if type(number) is not int or not 1 <= number <= index or not scope_regions.covers(operations[number - 1], operation):
                 return [], "The selected producer does not precede this operation on every path."
@@ -710,7 +856,7 @@ def match_candidate(scope, plans):
             expected_input = f"{result}.{source['output']}"
             if not result or task.get("inputs", {}).get(field) != expected_input:
                 return [], "A scoped input does not read the selected producer output."
-            relations = workflows[0]["canonicalPlan"].get("dependencyRelations", [])
+            relations = plan.get("dependencyRelations", [])
             if not any(edge.get("sourceNodeId") == producer["id"] and edge.get("targetNodeId") == task["id"]
                        and edge.get("kind") == "VALUE" and edge.get("resolution") == "RESOLVED"
                        and edge.get("channel") == result for edge in relations):

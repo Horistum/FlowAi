@@ -9,42 +9,54 @@ import org.flowlang.intent.StandardCapability
 
 /** Linear instructions. Evidence uses slices of the original request, including the ordering marker. */
 internal object SourceGoalClauses {
-    private const val NAME = """([A-Za-z0-9][A-Za-z0-9_-]{0,99})"""
+    private val name = Regex("""[A-Za-z0-9][A-Za-z0-9_-]{0,99}""")
     private val whitespace = Regex("""\s+""")
     private val separator = Regex("""(?:(?:\s*[,.;]\s*|\s+)then\s+)|[.;]\s+""", RegexOption.IGNORE_CASE)
     private val listItem = Regex("""(?m)^[ \t]*(\d{1,4})[.)][ \t]+""")
-    private val verify = Regex("""verify resource $NAME""", RegexOption.IGNORE_CASE)
-    private val backup = Regex("""back up $NAME to $NAME""", RegexOption.IGNORE_CASE)
-    private val prohibition = Regex("""(?:do not|never) (deploy|push(?: the image)?)""", RegexOption.IGNORE_CASE)
     private const val MAX_CLAUSES = 12
 
     private fun operation(text: String): RequirementSelector? {
         SourceGoalContract.checkoutClause(text)?.let { return it }
         SourceImageBuild.operation(text)?.let { return it }
-        verify.matchEntire(text)?.let {
-            return RequirementSelector(StandardCapability.VERIFY, parameters = mapOf("resource" to it.groupValues[1]))
+        val words = SourceWords(text)
+        val selection = when {
+            words.take("verify") -> {
+                words.take("the")
+                if (!words.take("resource")) return null
+                val resource = words.name(name) ?: return null
+                RequirementSelector(StandardCapability.VERIFY, parameters = mapOf("resource" to resource))
+            }
+            words.take("backup") || words.take("back") && words.take("up") -> {
+                val subject = words.name(name) ?: return null
+                if (!words.take("to")) return null
+                val destination = words.name(name) ?: return null
+                RequirementSelector(StandardCapability.BACKUP, parameters = mapOf("subject" to subject, "destination" to destination))
+            }
+            else -> return null
         }
-        backup.matchEntire(text)?.let {
-            return RequirementSelector(StandardCapability.BACKUP, parameters = mapOf("subject" to it.groupValues[1], "destination" to it.groupValues[2]))
-        }
-        return null
+        return selection.takeIf { words.finished }
+    }
+
+    fun startsWithOperation(text: String): Boolean {
+        val first = sentences(text).first().words
+        return operation(first) != null || InfrastructureGoalReader.hasScopeMarker(first)
     }
 
     private data class Clause(val text: String, val marker: String, val ordered: Boolean) {
         val words get() = text.trim().replace(whitespace, " ")
     }
 
-    fun inspect(request: AiIntentRequest): SourceGoalCoverage {
+    fun inspect(request: AiIntentRequest, targets: SourceTargetCatalog): SourceGoalCoverage {
         val text = request.userText.trim()
         val items = listItem.findAll(text).take(MAX_CLAUSES + 1).toList()
         if (items.isEmpty()) {
             val clauses = sentences(withoutSentencePeriod(text))
-            val target = SourceGoalContract.sentenceTarget(clauses.first().words)
-            return if (target == null) readClauses(request, clauses, null)
-                else readClauses(request, clauses.drop(1), target)
+            val target = SourceGoalContract.sentenceTarget(clauses.first().words, targets)
+            return if (target == null) readClauses(request, clauses, null, targets)
+                else readClauses(request, clauses.drop(1), target, targets)
         }
         val heading = text.take(items.first().range.first).trim()
-        val target = SourceGoalContract.listTarget(heading)
+        val target = SourceGoalContract.listTarget(heading, targets)
         if (items.size > MAX_CLAUSES || (heading.isNotEmpty() && target == null) ||
             items.withIndex().any { (index, item) -> item.groupValues[1] != (index + 1).toString() })
             return SourceGoalCoverage(null, listOf(text), partial = true)
@@ -52,7 +64,7 @@ internal object SourceGoalClauses {
             val end = items.getOrNull(index + 1)?.range?.first ?: text.length
             Clause(withoutSentencePeriod(text.substring(item.range.last + 1, end).trimEnd()), item.value, true)
         }
-        return readClauses(request, clauses, target)
+        return readClauses(request, clauses, target, targets)
     }
 
     private val dotComponent = Regex("""(?:^|[\s/])\.{1,2}$""")
@@ -80,8 +92,17 @@ internal object SourceGoalClauses {
     }
 
     private fun excludedCapability(action: String, operations: List<RequirementSelector>): StandardCapability? {
-        prohibition.matchEntire(action)?.let {
-            return if (it.groupValues[1].equals("deploy", true)) StandardCapability.DEPLOY else StandardCapability.PUSH_IMAGE
+        val words = SourceWords(action)
+        if (words.take("never") || words.take("do") && words.take("not")) {
+            val forbidden = when {
+                words.take("deploy") -> StandardCapability.DEPLOY
+                words.take("push") -> {
+                    if (words.take("the") && !words.take("image")) return null
+                    StandardCapability.PUSH_IMAGE
+                }
+                else -> return null
+            }
+            return forbidden.takeIf { words.finished }
         }
         if (SourceImageBuild.localOnly(action) && operations.lastOrNull()?.capability == StandardCapability.BUILD_IMAGE &&
             operations.count { it.capability == StandardCapability.BUILD_IMAGE } == 1)
@@ -89,7 +110,9 @@ internal object SourceGoalClauses {
         return null
     }
 
-    private fun readClauses(request: AiIntentRequest, clauses: List<Clause>, headingTarget: String?): SourceGoalCoverage {
+    private fun readClauses(
+        request: AiIntentRequest, clauses: List<Clause>, headingTarget: String?, targets: SourceTargetCatalog
+    ): SourceGoalCoverage {
         if (clauses.isEmpty() || clauses.size > MAX_CLAUSES) return SourceGoalCoverage(null, listOf(request.userText.trim()), partial = true)
         val operations = mutableListOf<RequirementSelector>()
         var scopedCount = 0
@@ -102,7 +125,7 @@ internal object SourceGoalClauses {
         for ((index, clause) in clauses.withIndex()) {
             val quote = clause.text
             val words = clause.words
-            val action = if (index == 0 && headingTarget == null) SourceGoalContract.stripDeliverable(words).let {
+            val action = if (index == 0 && headingTarget == null) SourceGoalContract.stripDeliverable(words, targets).let {
                 target = it.second
                 it.first
             } else words

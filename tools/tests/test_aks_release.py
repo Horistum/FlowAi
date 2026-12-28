@@ -11,13 +11,16 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
-from authoring_host import release_reference
+from authoring_host import release_reference, session
 from authoring_host.contracts import HostError
 
-spec = importlib.util.spec_from_file_location("release_driver", release_reference.KIT / "release.py")
+KIT = TOOLS / "release_kits" / "aks-canary"
+FILES = ("Jenkinsfile", "README.md", "release.example.json", "release.py")
+spec = importlib.util.spec_from_file_location("release_driver", KIT / "release.py")
 driver = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(driver)
 GOAL = ("Give me an AKS release pipeline. Reuse an existing cluster, sign the SBOM, "
@@ -25,21 +28,34 @@ GOAL = ("Give me an AKS release pipeline. Reuse an existing cluster, sign the SB
 
 
 class ReleaseReferenceTests(unittest.TestCase):
-    def test_require_complete_scope_and_explicit_target_choice(self):
-        for goal in (GOAL, "Create a release pipeline for an existing AKS cluster. Sign the SBOM and "
-                     "require human approval of the canary results before promotion.", "Prepare an Azure Kubernetes Service deployment pipeline; sign its software bill of materials; "
-                     "use the existing cluster and require manual approval of the canary results before promotion."):
-            self.assertTrue(release_reference.covers({"userText": goal}))
-        for goal in (GOAL + " Also delete the namespace.", GOAL.replace("existing", "new"),
-                     GOAL.replace("sign the SBOM", "do not sign the SBOM"), GOAL.replace("only after", "before"),
-                     GOAL.replace("release pipeline", "Tekton release pipeline")):
-            self.assertFalse(release_reference.covers({"userText": goal}))
-        self.assertTrue(release_reference.covers({"userText": GOAL, "context": {"target": "jenkins"}}))
-        for context in ({"target": "github-actions"}, {"target": "jenkins", "environment": "prod"}):
-            self.assertFalse(release_reference.covers({"userText": GOAL, "context": context}))
+    def test_no_sentence_can_select_a_release_kit(self):
+        goals = (GOAL, "Create a release pipeline for an existing AKS cluster. Sign the SBOM and "
+                 "require human approval of the canary results before promotion.",
+                 "Prepare an Azure Kubernetes Service deployment pipeline; sign its software bill of materials; "
+                 "use the existing cluster and require manual approval of the canary results before promotion.",
+                 GOAL + " Also delete the namespace.", GOAL.replace("existing", "new"),
+                 GOAL.replace("sign the SBOM", "do not sign the SBOM"), GOAL.replace("only after", "before"),
+                 GOAL.replace("release pipeline", "Tekton release pipeline"), "aks-canary")
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / "session"
+            for goal in goals:
+                for context in ({}, {"target": "jenkins"}, {"target": "github-actions"},
+                                {"target": "jenkins", "environment": "prod"}):
+                    request = {"userText": goal, "context": context}
+                    data = json.dumps(request).encode()
+                    with self.subTest(goal=goal, context=context), patch.object(session, "_start_scope_only") as start:
+                        session.start(None, data, None, path, interactive=True)
+                        start.assert_called_once_with(request, data, path, None, False, None)
+                        self.assertFalse(path.exists())
+
+    def test_require_explicit_kit_and_target_choice(self):
         with tempfile.TemporaryDirectory() as work:
             folder, out = Path(work) / "session", Path(work) / "release"
-            release_reference.offer(folder, json.dumps({"userText": GOAL}).encode())
+            for invalid in ("", GOAL, "../aks-canary", "AKS-CANARY", {"kit": "aks-canary"}):
+                with self.assertRaises(HostError):
+                    release_reference.offer(folder, invalid)
+                self.assertFalse(folder.exists())
+            release_reference.offer(folder, "aks-canary")
             with self.assertRaises(HostError):
                 release_reference.materialize(folder, "tekton", out)
             release_reference.materialize(folder, "jenkins", out)
@@ -51,10 +67,47 @@ class ReleaseReferenceTests(unittest.TestCase):
             with self.assertRaises(HostError):
                 release_reference.materialize(folder, "jenkins", Path(work) / "second")
 
+    def test_explicit_cli_session_can_be_reviewed_and_materialized_without_a_provider(self):
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work) / "selection"
+            cli = [sys.executable, TOOLS / "flow-author"]
+            def invoke(expected, *args, answer=""):
+                result = subprocess.run([*cli, *args], input=answer, text=True, capture_output=True)
+                self.assertEqual(expected, result.returncode, result.stderr)
+                return result.stdout
+            invoke(2, "reference", "--kit", "aks-canary", GOAL, "--out", folder)
+            invoke(2, "reference", "--kit", "aks-canary", "--out", folder, "--render")
+            view = json.loads(invoke(3, "reference", "--kit", "aks-canary", "--out", folder))
+            self.assertEqual(view["kit"], "aks-canary")
+            self.assertEqual(view["targetOptions"], ["jenkins"])
+            self.assertEqual(view, json.loads(invoke(3, "status", "--run", folder)))
+            self.assertNotIn("planFile", view)
+            invoke(3, "chat", "--run", folder, answer=":pause\n")
+            self.assertFalse((folder / "release").exists())
+            invoke(0, "chat", "--run", folder, answer="jenkins\n")
+            self.assertEqual(set(FILES), {path.name for path in (folder / "release").iterdir()})
+            for name in FILES:
+                self.assertEqual((KIT / name).read_bytes(), (folder / "release" / name).read_bytes())
+
+    def test_stale_reference_or_changed_content_requires_fresh_selection(self):
+        with tempfile.TemporaryDirectory() as work:
+            folder, out = Path(work) / "session", Path(work) / "release"
+            state = release_reference.offer(folder, "aks-canary")
+            changed = Path(work) / "changed"
+            shutil.copytree(KIT.parent, changed)
+            (changed / KIT.name / "Jenkinsfile").write_bytes(b"changed")
+            with patch.object(release_reference, "ROOT", changed):
+                with self.assertRaisesRegex(HostError, "changed"):
+                    release_reference.materialize(folder, "jenkins", out)
+            (folder / "state.json").write_text(json.dumps(dict(state, hostVersion="release-reference/1")))
+            with self.assertRaisesRegex(HostError, "explicitly"):
+                release_reference.materialize(folder, "jenkins", out)
+            self.assertFalse(out.exists())
+
     def test_signing_requires_exact_image_subject_and_matching_trusted_key(self):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)
-            shutil.copyfile(release_reference.KIT / "release.example.json", root / "release.json")
+            shutil.copyfile(KIT / "release.example.json", root / "release.json")
             config = json.loads((root / "release.json").read_text())
             config["image"] = "bank.azurecr.io/pay/api@sha256:" + "d" * 64
             (root / "release.json").write_text(json.dumps(config))
@@ -71,7 +124,7 @@ class ReleaseReferenceTests(unittest.TestCase):
             subprocess.run(["openssl", "pkey", "-in", root / "trusted", "-pubout", "-out", public], check=True)
 
             def phase(name, private="trusted"):
-                return subprocess.run([sys.executable, release_reference.KIT / "release.py", name], cwd=root,
+                return subprocess.run([sys.executable, KIT / "release.py", name], cwd=root,
                                       env=dict(os.environ, SBOM_SIGNING_KEY=str(root / private), SBOM_PUBLIC_KEY=str(public)),
                                       capture_output=True, text=True)
 

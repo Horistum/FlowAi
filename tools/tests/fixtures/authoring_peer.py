@@ -43,7 +43,10 @@ def compiler():
         code, fidelity, stage = 2, "unassessed", "INPUT"
     elif requirements is not None and any(i["check"]["kind"] == "unsupported" for i in requirements["requirements"]):
         code, fidelity, stage = 4, "unsupported", "REQUEST_FIDELITY"
-    elif requirements is not None and requirements["confirmation"] != "CONFIRMED":
+    elif requirements is not None and requirements["confirmation"] != "CONFIRMED" and not (
+            requirements.get("origin") == "SOURCE_DECLARED" and requirements["confirmation"] == "SOURCE_DEFINED"
+            and requirements["formatVersion"] in (6, 7, 9) and requirements.get("reviewerId") is None
+            and requirements["request"] == proposal["request"]):
         code, fidelity, stage = 3, "review-required", "REQUEST_FIDELITY"
     elif any(q.get("severity") == "REQUIRED" for q in response.get("report", {}).get("openQuestions", [])):
         code = 3

@@ -59,9 +59,9 @@ def session_exit(status):
 
 
 def session_view(directory, state):
-    request = loads(read(directory / "request.json"))
     if state["status"] == release_reference.STATUS:
-        return release_reference.view(directory, request)
+        return release_reference.view(directory, state)
+    request = loads(read(directory / "request.json"))
     result = {"goal": request["userText"], "status": state["status"], "provider": state["provider"],
               "evidenceKind": state["evidenceKind"]}
     if state.get("reviewerRevisions"):

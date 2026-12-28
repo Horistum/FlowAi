@@ -36,6 +36,25 @@ def inventory(text, module):
 
 
 class GuardedSourceTests(unittest.TestCase):
+    def test_a_transitive_action_is_never_consumed_as_a_continuation(self):
+        prefix = "If enabled is true, mirror /data. On failure, mirror /backup and "
+        for verb, ordinal in (("resume", "next"), ("recover", "next"), ("continue", "next"),
+                              ("move", "next"), ("reanuda", "siguiente"), ("fortsetzen", "nächsten")):
+            for article in ("", "the "):
+                for resource in ("dataset", "transaction", "journal"):
+                    text = f"{prefix}{verb} {article}{ordinal} {resource}."
+                    with self.subTest(text=text):
+                        session = StagedDialogue(inventory(text, "shadow"))
+                        with self.assertRaises(ValueError):
+                            guarded_program(session, lambda *_: self.fail("An action was lost before selection"))
+        for policy in ("continue", "resume", "recover", "propagate the error"):
+            with self.subTest(policy=policy):
+                session = StagedDialogue(inventory(prefix + policy + ".", "shadow"))
+                program, _ = guarded_program(session, lambda *_: {"then1": "shadow.mirror",
+                                                                  "handler1": "shadow.mirror"})
+                self.assertEqual("propagate" if policy == "propagate the error" else "recover",
+                                 program[0].disposition)
+
     def test_free_text_changes_names_locales_order_and_scope_of_retries(self):
         rng = random.Random(431)
         languages = [
