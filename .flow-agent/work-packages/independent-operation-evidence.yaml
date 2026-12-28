@@ -47,3 +47,16 @@ templateIndependence:
     - No widening of compiler authorization, external proposal trust or scope defaults.
   verification:
     - Check frontend isolation, compatibility suggestions and compilation with new catalogs and mutations. Exercise the installed distribution and inspect both GitHub trees.
+moduleOperationIdentity:
+  startingRevision: dd1eeec7a3223d7141683b87a27d22b77d06f9ae
+  requestedIn: 304
+  invariant: A module may define a new qualified operation with its own description, signature and effects. Removing or replacing its owner must never turn it into a portable action, grant a target feature or discard an operand.
+  scope:
+    - Admit module-owned declarations with one qualified identity, exact binding, typed data edges and independent source review.
+    - Preserve qualified identity through proposal, compiler, canonical plan and publication. Keep the existing standard catalog and aliases available.
+    - Derive provider choices from installed declarations. Test substitution, collisions, tampering, missing output guarantees and unsupported projection.
+  exclusions:
+    - No new built-in scenarios, action names, implicit bindings, runtime execution, new renderer or inference from private criteria.
+    - No deployment, live model calls or relaxation of governance and release gates.
+  verification:
+    - Exercise unknown contracts with installed CLI and host, repeat with new names, validate schema and existing conformance behavior, and inspect pull request gates.

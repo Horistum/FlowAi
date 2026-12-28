@@ -61,6 +61,8 @@
           "bindingContractId": {"type": ["string", "null"]},
           "resolvedParameters": {"type": "object", "additionalProperties": {"type": "object"}},
           "parameterSources": {"type": "object", "additionalProperties": {"type": "string"}},
+          "operationDescription": {"type": ["string", "null"]},
+          "operationEffects": {"type": ["array", "null"], "items": {"type": "object"}},
           "effectPolicy": {"type": ["string", "null"]},
           "evidenceReferences": {"type": "array", "items": {"type": "string"}}
         }

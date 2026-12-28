@@ -297,12 +297,23 @@ class StepChoice:
         return " | ".join([*self.selector.values(), ", ".join(params), self.guide])
 
 
+def matches_binding(entry, binding):
+    """A module meaning travels with one exact action and has no unbound interpretation."""
+    name = entry["capability"]
+    if ":" not in name:
+        return True
+    return (binding["uses"].partition(".")[0] == name.partition(":")[0]
+            and binding["capabilities"] == [name] and binding.get("operations") == [entry])
+
+
 def bound_choices(catalog, bindings):
     for binding in bindings:
         for name in binding["capabilities"]:
             if name not in catalog:
                 continue
             entry = catalog[name]
+            if not matches_binding(entry, binding):
+                continue
             fields = dict(binding["inputs"])
             if binding["additionalParams"]:
                 for key in entry["requiredParams"] + entry["optionalParams"]:
@@ -395,6 +406,8 @@ class OperationDialogue:
         else:
             choices = []
             for name, entry in catalog.items():
+                if ":" in name:
+                    continue
                 bound = set(entry["bindingOnlyParams"])
                 required = entry["requiredParams"]
                 if not bound.intersection(required):
@@ -641,6 +654,8 @@ class SourceOperationDialogue(OperationDialogue):
         self.pinned = any("uses" in operation for operation in operations)
         if self.pinned and not all(operation.get("uses") for operation in operations):
             raise ValueError("A named sequence must select every installed action.")
+        if not self.pinned and any(":" in operation["capability"] for operation in operations):
+            raise ValueError("A module operation requires its exact installed action.")
         self.steps = {}
         for index, operation in enumerate(operations, 1):
             params = operation["parameters"].keys() | operation.get("valueFrom", {}).keys()

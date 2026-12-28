@@ -53,7 +53,7 @@ def installed_mentions(dialogue):
         uses = choice.selector.get("uses")
         if uses:
             terms = {uses.partition(".")[0].casefold(), choice.selector["systemType"].casefold()} - semantic_names
-            if uses in actions or not terms.isdisjoint(words):
+            if uses in actions or (":" not in choice.selector["capability"] and not terms.isdisjoint(words)):
                 yield name
 
 
@@ -100,7 +100,8 @@ def _installed(dialogue, verb):
         return []
     if "." in verb:
         return [verb] if verb in dialogue.actions else []
-    return [uses for uses in dialogue.actions if uses.rpartition(".")[2].casefold() == verb.casefold()]
+    return [uses for uses, binding in dialogue.actions.items()
+            if not binding.get("operations") and uses.rpartition(".")[2].casefold() == verb.casefold()]
 
 
 def _arguments(operands):
@@ -154,6 +155,8 @@ def installed_instruction(dialogue, text, *, protocol=None):
     for label, choice in dialogue.choices.items():
         uses = choice.selector.get("uses")
         if not uses or ("." in verb and uses != verb):
+            continue
+        if ":" in choice.selector["capability"] and verb != uses:
             continue
         values = named if uses in names else None
         if unary is not None:

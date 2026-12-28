@@ -103,6 +103,15 @@ object CanonicalModuleLoader {
             list(action["secrets"], "$path.secrets")
             list(action["requiredCapabilities"], "$path.requiredCapabilities")
             val implemented = list(action["implements"], "$path.implements")
+            if ("operation" in action) {
+                val definition = map(action["operation"], "$path.operation", required = true)
+                rejectUnknownFields(definition, setOf("name", "description"), "$path.operation")
+                val local = text(definition, "name", "$path.operation")
+                text(definition, "description", "$path.operation")
+                if ("implements" in action || !ModuleOperation.validName("$name:$local")) {
+                    throw ContractException("$path.operation needs a local name and cannot also declare implements.")
+                }
+            }
             val unknownImplemented = implemented.toSet() - STANDARD_CAPABILITIES
             if (unknownImplemented.isNotEmpty()) {
                 throw ContractException("$path implements unknown standard capabilities: ${unknownImplemented.sorted().joinToString()}.")
@@ -111,7 +120,8 @@ object CanonicalModuleLoader {
             validateErrors(action["errors"], "$path.errors")
         }
 
-        return ModuleYamlLoader.decodeText(yaml, source)
+        val module = ModuleYamlLoader.decodeText(yaml, source)
+        return if (module.actions.values.any { it.operation != null }) validateCatalog(listOf(module)).single() else module
     }
 
     private fun validateCatalog(modules: List<FlowModule>): List<FlowModule> = try {
@@ -280,7 +290,7 @@ object CanonicalModuleLoader {
     private val SYSTEM_TYPE_KEYS = setOf("input")
     private val ACTION_KEYS = setOf(
         "kind", "targetTypes", "input", "output", "effects", "continuity", "safety", "idempotent",
-        "retry", "timeout", "additionalParams", "errors", "secrets", "requiredCapabilities", "implements"
+        "retry", "timeout", "additionalParams", "errors", "secrets", "requiredCapabilities", "implements", "operation"
     )
     private val STANDARD_CAPABILITIES = org.flowlang.intent.StandardCapability.values().map { it.name }.toSet()
     private val SCHEMA_FIELD_KEYS = setOf("type", "required", "sensitive", "default")

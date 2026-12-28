@@ -128,38 +128,46 @@
                 "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,79}$"
               },
               "capability": {
-                "enum": [
-                  "CHECKOUT",
-                  "BUILD",
-                  "TEST",
-                  "PACKAGE",
-                  "BUILD_IMAGE",
-                  "PUSH_IMAGE",
-                  "DEPLOY",
-                  "VERIFY",
-                  "APPROVE",
-                  "ROLLBACK",
-                  "NOTIFY",
-                  "SYNC",
-                  "DATA_SYNC",
-                  "DATA_TRANSFORM",
-                  "TRANSFORM",
-                  "VALIDATE",
-                  "BACKUP",
-                  "RESTORE",
-                  "CLEANUP",
-                  "PROVISION",
-                  "DEPROVISION",
-                  "DATABASE_MIGRATE",
-                  "CERTIFICATE_RENEW",
-                  "CLUSTER_MAINTENANCE",
-                  "RUNBOOK",
-                  "INCIDENT",
-                  "SECRET_ROTATE",
-                  "POLICY_CHECK",
-                  "RUN_COMMAND",
-                  "CALL_API",
-                  "CUSTOM"
+                "oneOf": [
+                  {
+                    "enum": [
+                      "CHECKOUT",
+                      "BUILD",
+                      "TEST",
+                      "PACKAGE",
+                      "BUILD_IMAGE",
+                      "PUSH_IMAGE",
+                      "DEPLOY",
+                      "VERIFY",
+                      "APPROVE",
+                      "ROLLBACK",
+                      "NOTIFY",
+                      "SYNC",
+                      "DATA_SYNC",
+                      "DATA_TRANSFORM",
+                      "TRANSFORM",
+                      "VALIDATE",
+                      "BACKUP",
+                      "RESTORE",
+                      "CLEANUP",
+                      "PROVISION",
+                      "DEPROVISION",
+                      "DATABASE_MIGRATE",
+                      "CERTIFICATE_RENEW",
+                      "CLUSTER_MAINTENANCE",
+                      "RUNBOOK",
+                      "INCIDENT",
+                      "SECRET_ROTATE",
+                      "POLICY_CHECK",
+                      "RUN_COMMAND",
+                      "CALL_API",
+                      "CUSTOM"
+                    ]
+                  },
+                  {
+                    "type": "string",
+                    "pattern": "^[a-z][a-z0-9-]*:[A-Z][A-Z0-9_]{0,63}$"
+                  }
                 ]
               },
               "inputs": {

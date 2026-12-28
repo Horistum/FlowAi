@@ -104,6 +104,7 @@ private abstract class LegacyWorkflowSnapshot {
 private object ReviewedAiProposalSourceViewEncoder {
     private val mapper: ObjectMapper = JsonMapper.builder()
         .addModule(KotlinModule.Builder().build())
+        .addModule(org.flowlang.serialization.ContractReadPolicy.operationIdentities())
         .addMixIn(IntentWorkflow::class.java, LegacyWorkflowSnapshot::class.java)
         .serializationInclusion(JsonInclude.Include.ALWAYS)
         .enable(MapperFeature.SORT_PROPERTIES_ALPHABETICALLY)

@@ -104,7 +104,7 @@ class IntentDecisionAnalyzer(
         detectCleanupDecisions(steps, controls, missing, risks)
         detectBackupScheduleDecisions(steps, intent, missing)
         detectDatabaseMigrationDecisions(steps, intent, controls, missing, risks)
-        val environment = IntentEnvironmentDecisions.assess(intent, environmentPolicy)
+        val environment = IntentEnvironmentDecisions.assess(intent, environmentPolicy, registry)
         missing += environment.missing
         risks += environment.risks
         gates += environment.gates
@@ -287,7 +287,11 @@ data class IntentEnvironmentDecisions(
     val gates: List<IntentSafetyGate>
 ) {
     companion object {
-        fun assess(intent: IntentDocument, environmentPolicy: EnvironmentSafetyPolicy): IntentEnvironmentDecisions {
+        fun assess(
+            intent: IntentDocument,
+            environmentPolicy: EnvironmentSafetyPolicy,
+            registry: ModuleCatalogIndex? = null
+        ): IntentEnvironmentDecisions {
             val missing = mutableListOf<IntentMissingDecision>()
             val risks = mutableListOf<IntentDecisionRisk>()
             val gates = mutableListOf<IntentSafetyGate>()
@@ -295,7 +299,12 @@ data class IntentEnvironmentDecisions(
                 val operations = workflow.operations()
                 val mechanismPresent = operations.any { it.capability == StandardCapability.APPROVE }
                 operations.forEach mutation@ { step ->
-                    val effects = CanonicalIntentEffectAuthority.effectsFor(step.capability, CanonicalIntentMeaningAuthority.semanticParameters(step))
+                    val effects = if (step.capability is ModuleCapability) {
+                        val uses = step.uses ?: return@mutation
+                        val action = registry?.findModule(uses.substringBefore('.'))?.actions?.get(uses.substringAfter('.'))
+                            ?.takeIf { it.operation?.name == step.capability.name } ?: return@mutation
+                        CanonicalIntentMeaningAuthority.boundEffects(step, action)
+                    } else CanonicalIntentEffectAuthority.effectsFor(step.capability, CanonicalIntentMeaningAuthority.semanticParameters(step))
                     if (effects.none { it.operation.changesState }) return@mutation
                     val parameters = step.params.filterKeys(environmentPolicy::recognizesParameter)
                         .map { (name, value) -> environmentParameter(name, value) } +

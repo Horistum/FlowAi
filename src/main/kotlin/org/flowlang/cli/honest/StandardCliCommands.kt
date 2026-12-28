@@ -103,9 +103,19 @@ internal object StandardCliCommands {
     }
 
     /** Declared action inputs; adapter support is assessed separately on an actual plan. */
+    private data class InstalledOperation(
+        val capability: String,
+        val description: String,
+        val requiredParams: List<String>,
+        val optionalParams: List<String>,
+        val bindingOnlyParams: List<String> = emptyList(),
+        val loweringStrategy: String = "module-action"
+    )
+
     private data class ModuleBindingChoice(
         val uses: String,
         val capabilities: List<String>,
+        val operations: List<InstalledOperation>?,
         val requiredSystemConfig: Map<String, List<String>>,
         val publicSystemInputs: Map<String, Map<String, String>>,
         val inputs: Map<String, String>,
@@ -125,7 +135,10 @@ internal object StandardCliCommands {
             return
         }
         val bindings = registry.allModules().sortedBy { it.name }.flatMap { module ->
-            module.actions.toSortedMap().values.filter { it.implementedCapabilities.isNotEmpty() }.map { action ->
+            module.actions.toSortedMap().values.filter { action ->
+                action.implementedCapabilities.isNotEmpty() || action.operation != null &&
+                    CanonicalIntentMeaningAuthority.canSuggest(module, action)
+            }.map { action ->
                 val systems = action.targetTypes.sorted().filter {
                     IntentSystemTypeAuthority.bindingType(it) in action.targetTypes
                 }.associateWith { type ->
@@ -141,12 +154,18 @@ internal object StandardCliCommands {
                     publicSystemFields.values.flatMap { fields -> fields.values.map { it.type } } + SchemaType.ANY
                 ModuleBindingChoice(
                     uses = "${module.name}.${action.name}",
-                    capabilities = action.implementedCapabilities.sorted(),
+                    capabilities = action.operation?.let { listOf(it.name) } ?: action.implementedCapabilities.sorted(),
+                    operations = action.operation?.let {
+                        listOf(InstalledOperation(it.name, it.description,
+                            action.input.filterValues { field -> field.required }.keys.sorted(),
+                            action.input.filterValues { field -> !field.required }.keys.sorted()))
+                    },
                     requiredSystemConfig = systems,
                     publicSystemInputs = publicSystemFields.mapValues { (_, fields) ->
                         fields.mapValues { it.value.type.wireName }.toSortedMap()
                     },
-                    inputs = (action.input - CanonicalIntentMeaningAuthority.BINDING_METADATA_PARAMS)
+                    inputs = (if (action.operation != null) action.input
+                              else action.input - CanonicalIntentMeaningAuthority.BINDING_METADATA_PARAMS)
                         .mapValues { it.value.type.wireName }.toSortedMap(),
                     outputs = publicOutputs.mapValues { it.value.type.wireName }.toSortedMap(),
                     requiredOutputs = publicOutputs.filterValues { it.required }.keys.sorted(),

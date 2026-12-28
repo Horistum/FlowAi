@@ -101,7 +101,7 @@ retiredNow:
     implementation sources and no root JAR.
 deprecatedSources:
 - path: src/main/kotlin/org/flowlang/ai/normalization/RuleBasedIntentNormalizer.kt
-  owner: flow-frontends
+  owner: flow-reference-distribution
   declarationCount: 1
   symbols: RuleBasedIntentNormalizer
   removalTarget: AR-07

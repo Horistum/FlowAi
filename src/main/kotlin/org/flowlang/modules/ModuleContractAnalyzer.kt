@@ -140,7 +140,7 @@ object ModuleContractAnalyzer {
             requiresSafety = safety.requiresSafety,
             secrets = secrets,
             requiredCapabilities = requiredCapabilities,
-            implementedCapabilities = implementedCapabilities.sorted(),
+            implementedCapabilities = operation?.let { listOf(it.name) } ?: implementedCapabilities.sorted(),
             retrySupported = retrySupported,
             timeoutSupported = timeoutSupported
         )

@@ -139,7 +139,7 @@ internal object DeclaredOperations {
         val intent = IntentDocument(name = "declared-operations", description = request.userText, systems = systems.values.toList(),
             workflows = listOf(IntentWorkflow("main", IntentWorkflowKind.CUSTOM, orderedOperations(steps))))
         intent.sourceDirectives(request.sourceDirectives())
-        val questions = request.directiveQuestions() + IntentEnvironmentDecisions.assess(intent, policy).missing.map {
+        val questions = request.directiveQuestions() + IntentEnvironmentDecisions.assess(intent, policy, catalog).missing.map {
             ClarificationQuestion(it.id, it.field, ClarificationSeverity.REQUIRED, it.question)
         }
         return NormalizationDraft(response(request, intent, questions), RequestRequirementsReader.fromSource(contract, targets))
@@ -155,7 +155,7 @@ internal object DeclaredOperations {
     private fun ModuleActionContract.matches(
         op: OperationOccurrence, fields: Set<String>, outputs: Map<String, SchemaField>
     ): Boolean {
-        if (op.capability.name !in implementedCapabilities || !additionalParams && !input.keys.containsAll(fields) ||
+        if (!supportsOperation(op.capability.name) || !additionalParams && !input.keys.containsAll(fields) ||
             input.any { (key, field) -> field.required && field.defaultValue == null && key !in fields }) return false
         for (key in fields) {
             val field = input[key] ?: continue // additionalParams
@@ -179,9 +179,11 @@ internal object DeclaredOperations {
         // An explicitly qualified call must use the exact installed spelling.
         // The uniqueness check above also vetoes case-colliding catalog owners.
         if (op.action != null && module.name != op.implementation) return null
-        if (StandardCapabilityContracts.requireContract(op.capability).loweringStrategy == "approval-gate") return null
+        if (op.capability is ModuleCapability && op.action == null) return null
+        if (op.capability is StandardCapability &&
+            StandardCapabilityContracts.requireContract(op.capability).loweringStrategy == "approval-gate") return null
         val fields = op.inputs.keys + op.valueFrom.keys
-        if (fields.any { it in CanonicalIntentMeaningAuthority.BINDING_METADATA_PARAMS }) return null
+        if (fields.any { it in CanonicalIntentMeaningAuthority.bindingMetadata(op.capability) }) return null
         val params = record.literals.toMutableMap()
         val outputs = op.valueFrom.mapValues { (key, source) ->
             val ref = source as? OccurrenceOutput ?: return null
@@ -193,6 +195,7 @@ internal object DeclaredOperations {
         val (name, action) = module.actions.entries.singleOrNull { (name, action) ->
             (op.action == null || name == op.action) && action.matches(op, fields, outputs)
         } ?: return null
+        if (action.operation != null && !CanonicalIntentMeaningAuthority.canSuggest(module, action)) return null
         val type = action.targetTypes.singleOrNull() ?: return null
         val system = module.systemTypes[type] ?: return null
         if (name != action.name || IntentSystemTypeAuthority.bindingType(type) != type ||
@@ -207,7 +210,7 @@ internal object DeclaredOperations {
             if (input.required && !output.required) return null
             if (input.type != SchemaType.ANY && input.type != output.type) return null
         }
-        val effects = CanonicalIntentEffectAuthority.effectsFor(op.capability, params)
+        val effects = CanonicalIntentMeaningAuthority.boundEffects(IntentStep(id(op.position), op.capability, params = params), action)
         if (effects.any { it.operation == EffectOperation.DELETE } ||
             CanonicalIntentMeaningAuthority.conflictingEffects(effects, action)) return null
 

@@ -339,6 +339,8 @@ flow-core modules --bindings --contracts "$CONTRACT_ROOT"
 flow-core goal-contract request.json --explain --contracts "$CONTRACT_ROOT"
 ```
 
+To introduce a meaning outside the standard catalog, add a [module-defined operation](MODULE_OPERATIONS.md) to the selected contract root. The same guide covers replay with `flow-author check --contracts`.
+
 The host uses `compiler.contracts` for these commands and for `proposal`.
 The contracts supply the target IDs. A registered renderer can also supply
 its actual output filename. A descriptor without a provider can appear in

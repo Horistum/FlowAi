@@ -89,6 +89,8 @@ automatic declarations. The bounded reader accepts up to twelve clauses.
 Keep target selection explicit if a deliverable is requested. Use a reviewed
 proposal for more complex control or mixed forms.
 
+The capability slot can also hold a [qualified module operation](MODULE_OPERATIONS.md). Use its exact namespace and name together with the corresponding installed action.
+
 ### Compatibility previews
 
 `normalize --scenario-pack` preserves the old suggestion surface. It uses

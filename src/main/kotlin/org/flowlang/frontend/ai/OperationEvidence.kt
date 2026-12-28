@@ -8,7 +8,7 @@ import org.flowlang.intent.IntentBoolean
 import org.flowlang.intent.IntentNumber
 import org.flowlang.intent.IntentString
 import org.flowlang.intent.IntentValue
-import org.flowlang.intent.StandardCapability
+import org.flowlang.intent.OperationCapability
 
 /**
  * Read-only projection of an admitted operation inventory. Retain the original criterion for
@@ -20,7 +20,7 @@ internal class OperationEvidence private constructor(
     val origin: RequirementOrigin,
     val rule: RequestRequirement,
     val position: Int,
-    val capability: StandardCapability,
+    val capability: OperationCapability,
     val literals: Map<String, IntentValue>,
     val sourceRange: IntRange?
 ) {
@@ -54,7 +54,7 @@ internal class OperationEvidence private constructor(
         private fun collect(
             document: RequestRequirementsDocument,
             criteria: List<RequestRequirement>,
-            fields: (Int) -> Pair<StandardCapability, Map<String, Any>>
+            fields: (Int) -> Pair<OperationCapability, Map<String, Any>>
         ): List<OperationEvidence> {
             val text = document.request.userText
             var cursor = 0

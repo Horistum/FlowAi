@@ -20,14 +20,15 @@ import org.flowlang.intent.IntentNumber
 import org.flowlang.intent.IntentString
 import org.flowlang.intent.IntentValue
 import org.flowlang.intent.IntentRef
-import org.flowlang.intent.StandardCapability
+import org.flowlang.intent.OperationCapability
+import org.flowlang.intent.ModuleCapability
 import org.flowlang.intent.operations
 import org.flowlang.parser.ExpressionParser
 
 /** The position belongs to the request. Provider-chosen step names cannot select an occurrence. */
 data class OperationOccurrence(
     val position: Int,
-    val capability: StandardCapability,
+    val capability: OperationCapability,
     val implementation: String,
     val action: String? = null,
     val inputs: Map<String, Any>,
@@ -51,6 +52,8 @@ internal object OperationSequence {
     internal val placement = setOf("workloadEnvironment", "executionEnvironment")
 
     fun valid(op: OperationOccurrence): Boolean {
+        if (op.capability is ModuleCapability &&
+            (op.action == null || op.capability.name.substringBefore(':') != op.implementation)) return false
         val fields = op.inputs.keys + op.valueFrom.keys
         if (!implementation.matches(op.implementation) || op.action?.let { !implementation.matches(it) } == true ||
             fields.size > 64 || fields.size != op.inputs.size + op.valueFrom.size ||
@@ -143,7 +146,7 @@ internal object OperationSequence {
         return ops.mapIndexed { i, op ->
             val task = nodes[i]
             val step = authored.getValue(requireNotNull(task.sourceId))
-            val exactOwner = document.origin == RequirementOrigin.SOURCE_DECLARED && op.action != null
+            val exactOwner = op.capability is ModuleCapability || document.origin == RequirementOrigin.SOURCE_DECLARED && op.action != null
             if (task.semanticCapability != op.capability.name || step.capability != op.capability ||
                 !op.implementation.equals(task.module, ignoreCase = !exactOwner) || task.action == null ||
                 op.action != null && op.action != task.action || step.uses != "${task.module}.${task.action}")

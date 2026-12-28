@@ -7,6 +7,8 @@ package org.flowlang.frontend.ai
 import org.flowlang.ai.normalization.AiIntentRequest
 import org.flowlang.intent.SourceCapabilityLabels
 import org.flowlang.intent.StandardCapability
+import org.flowlang.intent.OperationCapability
+import org.flowlang.intent.ModuleCapability
 
 /** Linear instructions. Evidence uses slices of the original request, including the ordering marker. */
 internal object SourceGoalClauses {
@@ -112,7 +114,7 @@ internal object SourceGoalClauses {
         return clauses
     }
 
-    private fun excludedCapability(action: String, operations: List<RequirementSelector>): StandardCapability? {
+    private fun excludedCapability(action: String, operations: List<RequirementSelector>): OperationCapability? {
         SourceCapabilityLabels.denied(SourceWords.tokenize(action))?.let { return it }
         if (SourceImageBuild.localOnly(action) && operations.lastOrNull()?.capability == StandardCapability.BUILD_IMAGE &&
             operations.count { it.capability == StandardCapability.BUILD_IMAGE } == 1)
@@ -129,7 +131,7 @@ internal object SourceGoalClauses {
         var namedCount = 0
         val checks = mutableListOf<RequestRequirement>()
         val uncovered = mutableListOf<String>()
-        val forbidden = mutableSetOf<StandardCapability>()
+        val forbidden = mutableSetOf<OperationCapability>()
         var target = headingTarget
         var recognized = false
         var embedded = false
@@ -146,8 +148,14 @@ internal object SourceGoalClauses {
             } else words
             val capability = excludedCapability(action, operations)
             if (capability != null) {
+                if (capability is ModuleCapability && namedCount == 0) {
+                    uncovered += quote
+                    recognized = true
+                    continue
+                }
                 if (forbidden.add(capability)) {
-                    checks += RequestRequirement("forbid-${capability.name.lowercase().replace('_', '-')}", quote, ForbiddenCapability(capability))
+                    val key = if (capability is ModuleCapability) "module-$index" else capability.name.lowercase().replace('_', '-')
+                    checks += RequestRequirement("forbid-$key", quote, ForbiddenCapability(capability))
                     if (capability == StandardCapability.PUSH_IMAGE)
                         checks += RequestRequirement("forbid-build-push", quote, DisabledOption(StandardCapability.BUILD_IMAGE, "push"))
                 }

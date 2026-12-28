@@ -283,7 +283,7 @@ object RequestFidelityEvaluator {
         if (step.capability != selector.capability || selector.parameters.any { (key, expected) ->
                 (step.params[key] as? IntentString)?.value != expected
             }) return false
-        val operands = StandardIntentCatalog.portableOperands(step.capability)
+        val operands = StandardIntentCatalog.portableOperands(selector.capability)
         return step.params.all { (key, value) ->
             key in selector.parameters || key == "system" || operands[key]?.equivalentWhenOmitted == value
         }

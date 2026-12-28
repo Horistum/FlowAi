@@ -173,7 +173,7 @@ enum class IntentWorkflowKind {
 
 data class IntentStep(
     val id: String,
-    val capability: StandardCapability,
+    val capability: OperationCapability,
     val description: String? = null,
     val uses: String? = null,
     val requires: List<String> = emptyList(),
@@ -181,7 +181,27 @@ data class IntentStep(
     val params: Map<String, IntentValue> = emptyMap()
 )
 
-enum class StandardCapability {
+/** A syntactically valid identity carries no authority until its binding is verified. */
+sealed interface OperationCapability {
+    val name: String
+
+    companion object {
+        fun parseExact(value: String): OperationCapability? =
+            StandardCapability.entries.firstOrNull { it.name == value } ?: ModuleCapability.parse(value)
+    }
+}
+
+data class ModuleCapability(override val name: String) : OperationCapability {
+    init { require(org.flowlang.modules.ModuleOperation.validName(name)) }
+    override fun toString(): String = name
+
+    companion object {
+        fun parse(value: String): ModuleCapability? =
+            if (org.flowlang.modules.ModuleOperation.validName(value)) ModuleCapability(value) else null
+    }
+}
+
+enum class StandardCapability : OperationCapability {
     CHECKOUT,
     BUILD,
     TEST,

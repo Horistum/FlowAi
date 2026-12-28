@@ -165,7 +165,8 @@ class RequestedOperations:
     """Select semantic capabilities from the request before exposing any candidate program."""
 
     def __init__(self, dialogue):
-        self.catalog = dialogue.capabilities
+        # A module meaning can only be selected through a named installed binding.
+        self.catalog = {name: row for name, row in dialogue.capabilities.items() if ":" not in name}
         self.dialogue = dialogue
         clauses = ClauseSelection(dialogue).clauses
         self.routes = source_requests(dialogue, clauses.values())
@@ -202,7 +203,9 @@ class RequestedOperations:
                 rows.append(self.routes[name].describe(name))
             else:
                 choice = self.dialogue.choices[name]
-                rows.append(f"{name}: installed {self.labels[name]} using {', '.join(choice.fields)}")
+                capability = self.labels[name]
+                meaning = " " + self.dialogue.capabilities[capability]["description"] if ":" in capability else ""
+                rows.append(f"{name}: installed {capability}{meaning} using {', '.join(choice.fields)}")
         definitions = "\n".join(rows)
         if self.routes:
             definitions += ("\nThe route entries implement the service operations in the request. Select the "

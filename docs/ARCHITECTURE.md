@@ -121,6 +121,8 @@ assuming contiguous ownership of separators. Only grammar-owned contracts
 can supply a normalization draft. A separate path reads reviewer criteria
 and checks the authorized graph after compilation.
 
+A [module-defined operation](MODULE_OPERATIONS.md) uses a qualified identity. Portable capabilities remain inventory-independent. For an installed meaning the selected action owns the typed signature and effects. Exact target feature checks remain separate.
+
 The semantic kernel owns canonical capability, control, effect, workflow and dependency meaning. Module contracts describe explicit actions, bindings, schemas and obligations; a module name or concrete platform does not define universal meaning.
 
 The planner is a construction stage. `CanonicalExecutionGraph` owns represented execution meaning. `ExecutionPlan`, `CanonicalExecutionPlan` and `WorkflowExecutionPlanSet` are derived compatibility/public views. [CompilationAuthorization](../src/main/kotlin/org/flowlang/compiler/CompilationAuthorization.kt) validates the graph, recomputes its digest and checks that projected workflow plans still match.

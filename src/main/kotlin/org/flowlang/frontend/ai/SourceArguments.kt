@@ -6,17 +6,20 @@ package org.flowlang.frontend.ai
 
 import org.flowlang.intent.SourceCapabilityLabels
 import org.flowlang.intent.StandardCapability
+import org.flowlang.intent.OperationCapability
+import org.flowlang.intent.ModuleCapability
 import org.flowlang.standard.OperandForm
 import org.flowlang.standard.StandardIntentCatalog
 
 /** A single decoder for named inputs. The owning contract decides which fields are legal. */
 internal class SourceArguments private constructor(
-    val capability: StandardCapability,
+    val capability: OperationCapability,
     val literals: Map<String, Any>,
     val references: Map<String, OccurrenceOutput>
 ) {
     /** Portable v7 selectors describe exact text only. Never stringify a typed value or a reference. */
     fun portable(): RequirementSelector? {
+        if (capability !is StandardCapability) return null
         val contract = StandardIntentCatalog.byCapability[capability] ?: return null
         if (references.isNotEmpty() || !literals.keys.containsAll(contract.requiredParams)) return null
         val fields = (contract.requiredParams + contract.optionalParams) - contract.bindingOnlyParams.toSet()
@@ -46,13 +49,15 @@ internal class SourceArguments private constructor(
         private val reserved = (OperationSequence.placement + "system").map { it.lowercase() }.toSet()
 
         fun read(tokens: List<String>, recognized: () -> Unit = {}, allowEmpty: Boolean = false): SourceArguments? {
+            fun label(words: List<String>): OperationCapability? =
+                SourceCapabilityLabels.match(words) ?: if (allowEmpty) words.singleOrNull()?.let(ModuleCapability::parse) else null
             val first = tokens.indexOfFirst { '=' in it }
             if (first < 0 && allowEmpty) {
-                val capability = SourceCapabilityLabels.match(tokens) ?: return null
+                val capability = label(tokens) ?: return null
                 return SourceArguments(capability, emptyMap(), emptyMap())
             }
             if (first < 1) return null
-            val capability = SourceCapabilityLabels.match(tokens.take(first)) ?: return null
+            val capability = label(tokens.take(first)) ?: return null
             recognized()
             if (tokens.size - first !in 1..16) return null
             val literals = linkedMapOf<String, Any>()

@@ -123,7 +123,7 @@ object RequestRequirementsReader {
                     val lowerBound = if (document.formatVersion >= 2) 0 else 1
                     require(check.minimum in lowerBound..10000 && (check.maximum == null || check.maximum in check.minimum..10000))
                 }
-                is ForbiddenCapability -> Unit
+                is ForbiddenCapability -> require(check.capability is org.flowlang.intent.StandardCapability)
                 is ForbiddenEffect -> require(check.resource == null || check.resource.isNotBlank())
                 is RequiredEffect -> { selector(check.selector); require(check.resource == null || check.resource.isNotBlank()) }
                 is LiteralParameter -> {

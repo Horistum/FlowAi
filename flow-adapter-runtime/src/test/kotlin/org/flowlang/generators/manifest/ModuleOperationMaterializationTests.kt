@@ -1,0 +1,130 @@
+// Copyright (c) 2026 Milan Kucera.
+// Horistum — All rights reserved.
+// SPDX-License-Identifier: LicenseRef-Horistum-Proprietary
+
+package org.flowlang.generators.manifest
+
+import kotlin.test.*
+import org.flowlang.ast.*
+import org.flowlang.capabilities.CompatibilityAnalyzer
+import org.flowlang.capabilities.SupportLevel
+import org.flowlang.capabilities.TargetCapability
+import org.flowlang.effects.CanonicalIntentEffectAuthority
+import org.flowlang.effects.CanonicalIntentEffectAuthority.PlanOperands
+import org.flowlang.effects.EffectOperation
+import org.flowlang.frontend.FrontendCompilerComposition
+import org.flowlang.frontend.intent.FlowIntentExpressionParser
+import org.flowlang.intent.*
+import org.flowlang.modules.*
+import org.flowlang.planner.FlowPlanner
+import org.flowlang.planner.TaskNode
+
+class ModuleOperationMaterializationTests {
+    private val operation = ModuleOperation("aperture:COLLATE", "Collect observations from a sensor.")
+    private val action = ModuleActionContract(
+        name = "collect", targetTypes = setOf("instrument"),
+        input = mapOf("sample" to SchemaField(SchemaType.TEXT, required = true)),
+        effects = Effects(reads = listOf("sensor.samples"), creates = listOf("observation.batch")),
+        operation = operation
+    )
+    private fun catalog(contract: ModuleActionContract = action, fields: Map<String, SchemaField> = emptyMap()) =
+        ModuleCatalogIndex.fromModules(listOf(FlowModule("aperture", "1.0",
+            systemTypes = mapOf("instrument" to SystemTypeContract("instrument", input = fields)),
+            actions = mapOf(contract.name to contract))))
+
+    private val step = IntentStep("capture", ModuleCapability(operation.name), uses = "aperture.collect",
+        params = mapOf("system" to IntentString("source"), "sample" to IntentString("beam")))
+    private val intent = IntentDocument(name = "observations", systems = listOf(IntentSystem("source", "instrument")),
+        workflows = listOf(IntentWorkflow("main", IntentWorkflowKind.CUSTOM, steps = listOf(step))))
+    private val modules = catalog()
+    private val planner = FlowPlanner(modules)
+    private fun lower() = FrontendCompilerComposition.intentPlanner(modules).plan(intent)
+
+    @Test fun flowAndIntentRequireTheSameExactExtensionAndRetainItsEffects() {
+        val raw = FlowDocument(imports = listOf(ModuleImportNode(name = "aperture", version = "1.0")),
+            flow = FlowNode(name = "measure", systems = listOf(SystemNode(name = "source", systemType = "instrument")),
+                steps = listOf(ActionNode(module = "aperture", action = "collect", target = ReferenceNode(path = listOf("source")),
+                    params = mapOf("sample" to StringLiteralNode(value = "beam"))))))
+        assertTrue(CanonicalIntentEffectAuthority.effectsFor(step.capability).isEmpty())
+        val feature = "operation.aperture:COLLATE"
+        val candidates = listOf("different", "partial", "exact").associateWith { key ->
+            TargetCapability(key, key, sequentialTasks = SupportLevel.SUPPORTED, nativeRuntime = SupportLevel.SUPPORTED,
+                features = when (key) {
+                    "different" -> mapOf("operation.aperture:COLLATE_MORE" to SupportLevel.SUPPORTED,
+                        "operation.elsewhere:COLLATE" to SupportLevel.SUPPORTED)
+                    "partial" -> mapOf(feature to SupportLevel.PARTIAL)
+                    else -> mapOf(feature to SupportLevel.SUPPORTED)
+                })
+        }
+        for ((document, source) in listOf(raw to null, lower() to intent)) {
+            val plan = planner.plan(document)
+            ExecutionPlanMaterializationValidator.requireValid(plan, modules, PlanOperands(source, FlowIntentExpressionParser))
+            val task = plan.tasks.single()
+            assertEquals(operation.name, task.semanticCapability)
+            assertEquals(listOf(EffectOperation.READ, EffectOperation.CREATE), task.effectModel.map { it.operation })
+            assertEquals(listOf("sensor.samples", "observation.batch"), task.effects)
+            assertTrue(feature in task.requiredCapabilities && feature in plan.requiredCapabilities)
+            val report = CompatibilityAnalyzer(candidates).negotiate(plan)
+            val byTarget = report.targets.associateBy { it.target }
+            assertTrue(feature in byTarget.getValue("different").unsupported)
+            assertTrue(feature in byTarget.getValue("partial").partial)
+            assertTrue(feature in byTarget.getValue("exact").supported)
+            assertTrue(report.recommendedTargets.isEmpty())
+        }
+    }
+
+    @Test fun replayCannotSubstituteTheOperationOrRemoveItsObligations() {
+        val plan = planner.plan(lower())
+        val task = plan.tasks.single()
+        val operands = PlanOperands(intent, FlowIntentExpressionParser)
+        fun rejected(
+            code: String, changed: TaskNode = task,
+            installation: ModuleCatalog = modules, features: List<String> = plan.requiredCapabilities
+        ) {
+            val issues = ExecutionPlanMaterializationValidator.validate(
+                plan.copy(nodes = listOf(changed), requiredCapabilities = features), installation, operands)
+            assertTrue(issues.any { it.code == code }, issues.toString())
+        }
+        val binding = "planning.operation.binding.invalid"
+        rejected(binding, task.copy(semanticCapability = "CUSTOM"))
+        rejected(binding, task.copy(semanticCapability = null))
+        rejected(binding, task.copy(target = "replacement"))
+        rejected(binding, task.copy(sourceId = "other"))
+        val swapped = task.params + ("sample" to "swapped")
+        rejected(binding, task.copy(params = swapped, inputs = swapped))
+        rejected(binding, task.copy(inputs = swapped))
+        val injected = task.params + ("extra" to "unexpected")
+        rejected(binding, task.copy(params = injected, inputs = injected))
+        rejected(binding, installation = catalog(action.copy(input = action.input +
+            ("nonce" to SchemaField(SchemaType.TEXT, required = true)))))
+        rejected(binding, installation = catalog(action.copy(operation = operation.copy(name = "aperture:CLASSIFY"))))
+        rejected(binding, installation = catalog(action.copy(operation = null)))
+        rejected(binding, task.copy(semanticCapability = null), catalog(action.copy(operation = null)))
+        rejected("planning.effect.evidence.invalid", installation = catalog(action.copy(
+            effects = Effects(updates = listOf("sensor.samples"), creates = listOf("observation.batch")))))
+        rejected("planning.operation.feature.missing", task.copy(requiredCapabilities = listOf("task.execute")))
+        rejected("planning.operation.feature.missing", features = listOf("task.execute"))
+        rejected("planning.operation.feature.missing", installation = catalog(
+            action.copy(requiredCapabilities = listOf("transport.independent"))))
+    }
+
+    @Test fun onlyAuthoredFieldsAndActualInheritedValuesAndDefaultsSurviveReplay() {
+        val installed = catalog(action.copy(input = action.input + mapOf(
+            "mode" to SchemaField(SchemaType.TEXT, defaultValue = "relative"),
+            "adjustment" to SchemaField(SchemaType.TEXT)
+        )), fields = mapOf("unit" to SchemaField(SchemaType.TEXT, required = true)))
+        val source = intent.copy(systems = listOf(intent.systems.single().copy(config = mapOf("unit" to IntentString("nm")))))
+        val plan = FlowPlanner(installed).plan(FrontendCompilerComposition.intentPlanner(installed).plan(source))
+        val operands = PlanOperands(source, FlowIntentExpressionParser)
+        val task = plan.tasks.single()
+        assertEquals(setOf("sample", "unit", "mode"), task.params.keys)
+        ExecutionPlanMaterializationValidator.requireValid(plan, installed, operands)
+        for (key in listOf("unit", "mode", "adjustment")) {
+            val params = task.params + (key to "substituted")
+            val changed = task.copy(params = params, inputs = params)
+            val issues = ExecutionPlanMaterializationValidator.validate(
+                plan.copy(nodes = listOf(changed)), installed, operands)
+            assertTrue(issues.any { it.code == "planning.operation.binding.invalid" }, key)
+        }
+    }
+}

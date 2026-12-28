@@ -103,6 +103,163 @@ class AuthoringHostTests(unittest.TestCase):
                 with self.assertRaisesRegex(HostError, "Invalid target inventory"):
                     transport.target_ids(self.config)
 
+    def test_module_meanings_follow_selected_actions_without_changing_the_portable_catalog(self):
+        from test_named_operations import ModuleOperationTests
+        first = ModuleOperationTests.binding("ferry", "open", "READ_7", "on", "ready")
+        other = ModuleOperationTests.binding("other", "open", "READ_7", "on", "ready")
+        self.request["userText"] = "Use ferry.open ferry:READ_7 on=false"
+        check = dict(kind="operation-at", position=1, implementation="ferry", action="open",
+                     capability="ferry:READ_7", inputs={"on": False})
+        rules = [dict(id="step-1", sourceQuote=self.request["userText"], check=check)]
+        document = dict(formatVersion=9, request=self.request, origin="SOURCE_DECLARED",
+                        confirmation="SOURCE_DEFINED", requirements=rules)
+        coverage = dict(contract=dict(requirements=document), unconsumedClauses=[], partial=False)
+        portable = [dict(capability="VERIFY")]
+        self.responses.write_bytes(canonical([{"response": {"kind": "cannot-plan", "reason": "No candidate."}}]))
+        with patch("authoring_host.transport._compiler_list", side_effect=[portable, [coverage], [first, other]]):
+            start(self.config, canonical(self.request), None, self.out, interactive=True)
+        payload = loads(read(self.out / "attempt-000/provider-request.json"))["input"]
+        self.assertEqual([first], payload["moduleBindings"])
+        self.assertEqual(portable + first["operations"], payload["capabilityCatalog"])
+        self.assertEqual(portable, loads(read(self.out / "contracts.json"))["capabilityCatalog"])
+        self.assertNotIn("requirements", payload)
+        with patch("authoring_host.transport._compiler_list", side_effect=[portable, [coverage], [other]]):
+            with self.assertRaises(HostError):
+                start(self.config, canonical(self.request), None, self.root / "missing", interactive=True)
+        self.assertEqual("1", self.counter.read_text())
+        self.assertFalse((self.root / "missing").exists())
+
+    def test_module_declaration_drift_blocks_paid_repair_and_saved_binding_replay(self):
+        from test_named_operations import ModuleOperationTests
+        action = ModuleOperationTests.binding("ferry", "open", "READ_7", "on", "ready")
+        self.config["provider"]["includeModuleBindings"] = True
+        self.responses.write_bytes(canonical([{"response": {"kind": "clarify", "questions": [{"question": "Which input?"}]}},
+                                             {"marker": "accept"}]))
+        with patch("authoring_host.session.module_bindings", return_value=[action]):
+            state = start(self.config, canonical(self.request), canonical(self.requirements), self.out, interactive=True)
+        decision = dict(runId=state["runId"], reviewerId="operator",
+                        answers=[dict(id=state["pending"][0]["id"], answer="Input A")])
+        changed = public_contracts(ROOT)
+        changed["modules"]["ferry.yaml"] = "description: a changed contract"
+        with patch("authoring_host.session.public_contracts", return_value=changed), self.assertRaisesRegex(HostError, "declarations changed"):
+            resume(self.out, canonical(decision))
+        self.assertEqual("1", self.counter.read_text())
+        self.assertEqual(state, loads(read(self.out / "state.json")))
+        self.assertFalse((self.out / "attempt-001").exists())
+
+        statement = dict(uses="ferry.open", capability="ferry:READ_7")
+        intent = dict(workflows=[dict(body=[dict(kind="condition", then=[statement])])])
+        proposal = canonical(dict(response=dict(normalizedIntent=intent)))
+        def replay(bindings):
+            with patch("authoring_host.transport.module_bindings", return_value=bindings):
+                operation_check._verify_module_operations(Path("/installed/flow-core"), self.out, proposal)
+        replay([action])
+        stale = copy.deepcopy(action)
+        stale["operations"][0]["description"] = "A different meaning with the same signature"
+        for inventory in ([], [stale], [dict(action, uses="ferry.close")]):
+            with self.assertRaisesRegex(HostError, "binding changed"):
+                replay(inventory)
+
+    def test_qualified_replay_without_provider_binding_hints_needs_the_original_contracts(self):
+        from authoring_host.session import _check_module_snapshot
+        from test_named_operations import ModuleOperationTests
+        binding = ModuleOperationTests.binding("ferry", "open", "READ_7", "on", "ready")
+        contracts = {"modules": {"ferry.yaml": "first"}}
+        self.out.mkdir()
+        (self.out / "contracts.json").write_bytes(canonical(contracts))
+        intent = dict(workflows=[dict(steps=[dict(uses="ferry.open", capability="ferry:READ_7")])])
+        proposal = canonical(dict(response=dict(normalizedIntent=intent)))
+        compiler = Path("/installed/flow-core")
+        with patch("authoring_host.session.public_contracts", return_value={"modules": {}}):
+            with self.assertRaisesRegex(HostError, "declarations changed"):
+                _check_module_snapshot(self.config, contracts)
+        with patch("authoring_host.transport.module_bindings", return_value=[binding]), \
+                patch("authoring_host.operation_check.public_contracts", return_value=contracts):
+            with self.assertRaisesRegex(HostError, "original module declarations"):
+                operation_check._verify_module_operations(compiler, self.out, proposal)
+            self.assertTrue(operation_check._verify_module_operations(compiler, self.out, proposal, contracts="/chosen"))
+            with patch("authoring_host.operation_check.public_contracts", return_value={"modules": {}}):
+                with self.assertRaisesRegex(HostError, "original module declarations"):
+                    operation_check._verify_module_operations(compiler, self.out, proposal, contracts="/changed")
+
+    def test_explicit_module_check_uses_only_the_chosen_installation_and_the_current_compiler(self):
+        import argparse
+        import io
+        import shutil
+        from contextlib import redirect_stdout, redirect_stderr
+        from test_named_operations import ModuleOperationTests
+
+        binding = ModuleOperationTests.binding("ferry", "open", "READ_7", "on", "ready")
+        root = self.root / "authoring contracts"
+        shutil.copytree(ROOT / "schemas", root / "schemas")
+        (root / "modules").mkdir()
+        descriptor = Path("modules/ferry.yml")
+        (root / descriptor).write_text("effects: {reads: [inbox]}")
+        self.config["compiler"]["contracts"] = str(root)
+        self.request["userText"] = "Use ferry.open ferry:READ_7 on=false"
+        step = dict(uses="ferry.open", capability="ferry:READ_7", params={"on": False})
+        self.responses.write_bytes(canonical([dict(response=dict(
+            normalizedIntent=dict(marker="accept", workflows=[dict(steps=[step])])))]))
+        check = dict(kind="operation-at", position=1, implementation="ferry", action="open",
+                     capability=step["capability"], inputs=step["params"])
+        criteria = dict(formatVersion=9, request=self.request, origin="SOURCE_DECLARED", confirmation="SOURCE_DEFINED",
+                        requirements=[dict(id="step-1", sourceQuote=self.request["userText"], check=check)])
+        coverage = dict(contract=dict(requirements=criteria), unconsumedClauses=[], partial=False)
+        with patch("authoring_host.transport._compiler_list", side_effect=[[dict(capability="VERIFY")], [coverage], [binding]]):
+            state = start(self.config, canonical(self.request), None, self.out, interactive=True)
+        self.assertEqual(state["status"], "accepted")
+        root = root.rename(self.root / "different explicit root")
+        current = self.root / "installed compiler"
+        current.touch()
+        parser = argparse.ArgumentParser()
+        operation_check.add_command(parser.add_subparsers(dest="command"))
+        options = ["check", "--run", str(self.out), "--contracts", str(root), "--json"]
+        independent = self.root / "reviewed.json"
+        independent.write_bytes(canonical(dict(criteria, confirmation="CONFIRMED", origin="REVIEWER_AUTHORED",
+                                               reviewerId="separate-reviewer")))
+        calls = []
+
+        def listing(argv, *args):
+            calls.append(argv)
+            return [binding] if argv[1] == "modules" else [coverage]
+
+        def compile_proposal(argv, *args):
+            calls.append(argv)
+            result = transport.invoke([sys.executable, str(PEER), "compiler", *argv[1:]], *args)
+            path = Path(argv[argv.index("--out") + 1]) / "proposal-review.json"
+            path.write_bytes(canonical(dict(loads(read(path)), artifacts=[])))
+            return result
+
+        with patch("authoring_host.transport._compiler_list", side_effect=listing), \
+                patch("authoring_host.operation_check.invoke", side_effect=compile_proposal):
+            for extra, mode, expected in (([], "source", ["modules", "proposal"]),
+                                          (["--requirements", str(independent)], "independent", ["modules", "proposal"]),
+                                          (["--forbid", "VERIFY"], "listed", ["modules", "goal-contract", "proposal"])):
+                calls.clear()
+                with redirect_stdout(io.StringIO()) as output:
+                    self.assertEqual(operation_check.run(parser.parse_args(options + extra), current), 0)
+                result = json.loads(output.getvalue())
+                self.assertEqual(result["criteria"], mode)
+                self.assertEqual(result["graphDigest"], state["attempts"][0]["review"]["graphDigest"])
+                self.assertEqual([cmd[1] for cmd in calls], expected)
+                for cmd in calls:
+                    self.assertEqual(cmd[0], str(current))
+                    self.assertEqual(cmd.count("--contracts"), 1)
+                    self.assertEqual(cmd[cmd.index("--contracts") + 1], str(root))
+                    self.assertNotIn("--render", cmd)
+            self.assertEqual(self.counter.read_text(), "1")
+            with self.assertRaisesRegex(HostError, "complete module operation check"):
+                operation_check.run(parser.parse_args(options + ["--only", "--expect", "VERIFY"]), current)
+            calls.clear()
+            (root / descriptor).write_text("effects: {writes: [inbox]}")
+            with self.assertRaisesRegex(HostError, "differs from the saved module declarations"):
+                operation_check.run(parser.parse_args(options), current)
+            self.assertFalse(calls)
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            parser.parse_args(options + ["--placement"])
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            parser.parse_args(["export", "--run", str(self.out), "--out", str(self.root / "artifact"), "--contracts", str(root)])
+
     def source_inventory(self, *targets):
         fields = {"url": "https://example.org/R.git", "branch": "Canary-9"}
         text = f"Write a bundle.spec to fetch branch {fields['branch']} from {fields['url']}."

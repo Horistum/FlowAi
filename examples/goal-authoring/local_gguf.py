@@ -296,10 +296,14 @@ def operation_forms(operation, catalog, bindings):
             continue
         required = set(row["requiredParams"])
         public = (required | set(row["optionalParams"])) - set(row.get("bindingOnlyParams", []))
-        if required <= public:
+        if ":" not in cap and required <= public:
             signature = (None, tuple(sorted(required)), tuple(sorted(public)), cap == "CUSTOM")
             groups.setdefault(signature, []).append(cap)
         for binding in actions.get(cap, []):
+            if ":" in cap:
+                from operations_profile import matches_binding
+                if not matches_binding(row, binding):
+                    continue
             required_bound = required | set(binding["requiredInputs"]) | {"system"}
             fields = required_bound | public | set(binding["inputs"])
             signature = (binding["uses"], tuple(sorted(required_bound)), tuple(sorted(fields)), binding["additionalParams"])
@@ -331,6 +335,8 @@ def dialogue_grammar(schema, catalog, bindings=None):
     typed_inventory = (bindings is not None and all({"requiredParams", "optionalParams"} <= row.keys() for row in catalog)
                        and all({"uses", "capabilities", "inputs", "requiredInputs", "additionalParams"} <= row.keys()
                                for row in bindings))
+    if not typed_inventory and any(":" in name for name in capabilities):
+        raise ValueError("Module operations require the typed action inventory.")
 
     def supported(node):
         if not isinstance(node, dict):

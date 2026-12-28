@@ -12,6 +12,9 @@ import org.flowlang.controls.CanonicalControlRequirementAuthority
 import org.flowlang.controls.ControlRequirement
 import org.flowlang.modules.ModuleActionContract
 import org.flowlang.modules.ModuleCatalog
+import org.flowlang.modules.FlowModule
+import org.flowlang.modules.SchemaType
+import org.flowlang.modules.SchemaTypeCompatibility
 import org.flowlang.modules.ModuleCatalogIndex
 import org.flowlang.standard.StandardCapabilityContracts
 import org.flowlang.topology.CanonicalTopologyRequirementAuthority
@@ -46,7 +49,7 @@ data class CanonicalIntentWorkflow(
 
 data class CanonicalIntentStep(
     val id: String,
-    val capability: StandardCapability,
+    val capability: OperationCapability,
     val description: String? = null,
     val requires: List<String> = emptyList(),
     val produces: List<String> = emptyList(),
@@ -58,7 +61,7 @@ enum class IntentBindingStatus { UNBOUND, RESOLVED, INVALID }
 
 data class IntentBindingEvidence(
     val stepId: String,
-    val capability: StandardCapability,
+    val capability: OperationCapability,
     val status: IntentBindingStatus,
     val requestedAction: String? = null,
     val module: String? = null,
@@ -73,7 +76,9 @@ data class IntentBindingEvidence(
     val parameterSources: Map<String, IntentBindingParameterSource> = emptyMap(),
     val effectPolicy: IntentBindingEffectPolicy? = null,
     val evidenceReferences: List<String> = emptyList(),
-    val issues: List<IntentBindingIssue> = emptyList()
+    val issues: List<IntentBindingIssue> = emptyList(),
+    val operationDescription: String? = null,
+    val operationEffects: List<SemanticEffect>? = null
 ) {
     val resolved: Boolean get() = status == IntentBindingStatus.RESOLVED
 }
@@ -115,7 +120,8 @@ class CanonicalIntentMeaningAuthority(registry: ModuleCatalog) {
         val parts = requested.split('.')
         val moduleName = parts.getOrNull(0)?.takeIf { it.isNotBlank() }
         val actionName = parts.getOrNull(1)?.takeIf { it.isNotBlank() }
-        if (parts.size != 2 || moduleName == null || actionName == null) {
+        if (parts.size != 2 || moduleName == null || actionName == null ||
+            (step.capability is ModuleCapability && step.uses != requested)) {
             issues += issue(
                 "USES_REQUIRES_MODULE_ACTION",
                 "Step '${step.id}' must declare uses as exactly '<module>.<action>', got '$requested'."
@@ -131,8 +137,8 @@ class CanonicalIntentMeaningAuthority(registry: ModuleCatalog) {
             issues += issue("BINDING_ACTION_UNKNOWN", "Step '${step.id}' binds to unknown action '$requested'.")
         }
 
-        val implemented = action?.implementedCapabilities.orEmpty().sorted()
-        if (action != null && step.capability.name !in action.implementedCapabilities) {
+        val implemented = action?.operation?.let { listOf(it.name) } ?: action?.implementedCapabilities.orEmpty().sorted()
+        if (action != null && !action.supportsOperation(step.capability.name)) {
             issues += issue(
                 "BINDING_CAPABILITY_NOT_IMPLEMENTED",
                 "Action '$requested' does not declare implementation of canonical capability '${step.capability.name}'."
@@ -140,7 +146,7 @@ class CanonicalIntentMeaningAuthority(registry: ModuleCatalog) {
         }
         val bindingContract = if (
             moduleName != null && actionName != null && action != null &&
-            step.capability.name in action.implementedCapabilities
+            action.supportsOperation(step.capability.name)
         ) {
             IntentBindingContractAuthority.derive(moduleName, actionName, step.capability, action)
         } else {
@@ -168,7 +174,7 @@ class CanonicalIntentMeaningAuthority(registry: ModuleCatalog) {
 
         if (action != null && bindingContract != null) {
             validateParameters(step, requested, action, bindingContract, issues)
-            val effects = CanonicalIntentEffectAuthority.effectsFor(step.capability, semanticParameters(step))
+            val effects = boundEffects(step, action)
             if (conflictingEffects(effects, action)) {
                 issues += issue(
                     "BINDING_EFFECT_CONFLICT",
@@ -201,6 +207,8 @@ class CanonicalIntentMeaningAuthority(registry: ModuleCatalog) {
             resolvedParameters = resolved.values,
             parameterSources = resolved.sources,
             effectPolicy = bindingContract?.effectPolicy,
+            operationDescription = action?.operation?.description?.takeIf { valid },
+            operationEffects = action?.takeIf { valid && it.operation != null }?.let { boundEffects(step, it) },
             evidenceReferences = if (module != null && actionName != null) {
                 listOf("module-contract:${module.name}/${module.version}/actions/$actionName")
             } else {
@@ -217,9 +225,19 @@ class CanonicalIntentMeaningAuthority(registry: ModuleCatalog) {
         binding: IntentBindingContract,
         issues: MutableList<IntentBindingIssue>
     ) {
-        val candidateParams = step.params.filterKeys { it !in BINDING_METADATA_PARAMS }
+        val candidateParams = step.params - bindingMetadata(step.capability)
         action.input.forEach { (required, field) ->
-            if (field.required && field.defaultValue == null && candidateParams[required].isBlankIntent()) {
+            val value = candidateParams[required]
+            if (step.capability is ModuleCapability && value != null) {
+                if ((field.sensitive || field.type == SchemaType.SECRET) && value !is IntentSecretRef) {
+                    issues += issue("BINDING_SECRET_REFERENCE_REQUIRED",
+                        "Action '$requested' requires a secret reference for '$required' on step '${step.id}'.")
+                } else if (!SchemaTypeCompatibility.accepts(field.type, value.schemaValueKind())) {
+                    issues += issue("BINDING_PARAMETER_TYPE_MISMATCH",
+                        "Action '$requested' has an incompatible value for '$required' on step '${step.id}'.")
+                }
+            }
+            if (field.required && field.defaultValue == null && value.isBlankIntent()) {
                 issues += issue(
                     "BINDING_REQUIRED_PARAM_MISSING",
                     "Action '$requested' requires parameter '$required' on step '${step.id}'."
@@ -250,6 +268,12 @@ class CanonicalIntentMeaningAuthority(registry: ModuleCatalog) {
     companion object {
         const val BINDING_SYSTEM_PARAM: String = "system"
         val BINDING_METADATA_PARAMS: Set<String> = setOf(BINDING_SYSTEM_PARAM, "tool", "engine")
+
+        // Portable metadata aliases do not reserve ordinary operands in an installed signature.
+        fun bindingMetadata(capability: OperationCapability): Set<String> = when (capability) {
+            is ModuleCapability -> setOf(BINDING_SYSTEM_PARAM)
+            is StandardCapability -> BINDING_METADATA_PARAMS
+        }
 
         fun canonicalize(intent: IntentDocument): CanonicalIntentMeaning {
             IntentIdentityIndex.capture(intent)
@@ -298,6 +322,28 @@ class CanonicalIntentMeaningAuthority(registry: ModuleCatalog) {
             failure = intent.failure
         )
 
+        /** Shared by automatic composition and the installed authoring surface. */
+        fun canSuggest(module: FlowModule, action: ModuleActionContract): Boolean {
+            val type = action.targetTypes.singleOrNull() ?: return false
+            val system = module.systemTypes[type] ?: return false
+            return IntentSystemTypeAuthority.bindingType(type) == type &&
+                system.input.values.none { it.required || it.defaultValue != null } &&
+                action.input.none { (key, field) -> key == BINDING_SYSTEM_PARAM ||
+                    field.defaultValue != null || field.sensitive || field.type == SchemaType.SECRET } &&
+                action.secrets.isEmpty() && !action.safety.destructive && !action.safety.requiresApproval &&
+                !action.safety.requiresSafety && action.effects.deletes.isEmpty()
+        }
+
+        /** Qualified meanings only acquire effects from the verified owner. */
+        fun boundEffects(step: IntentStep, action: ModuleActionContract): List<SemanticEffect> =
+            when (step.capability) {
+                is StandardCapability -> CanonicalIntentEffectAuthority.effectsFor(step.capability, semanticParameters(step))
+                is ModuleCapability -> {
+                    require(action.operation?.name == step.capability.name)
+                    ModuleEffectCanonicalizer.canonicalize(action.effects)
+                }
+            }
+
         /** Canonical planning must not hide a descriptor's external write or deletion.
          * Local workspace materialization and transport have their own effects. */
         fun conflictingEffects(effects: List<SemanticEffect>, action: ModuleActionContract): Boolean {
@@ -317,10 +363,10 @@ class CanonicalIntentMeaningAuthority(registry: ModuleCatalog) {
             step.params.keys.intersect(allowedSemanticParameterNames(step))
 
         private fun allowedSemanticParameterNames(step: IntentStep): Set<String> {
-            if (step.capability == StandardCapability.CUSTOM) {
-                return step.params.keys - BINDING_METADATA_PARAMS
+            if (step.capability is ModuleCapability || step.capability == StandardCapability.CUSTOM) {
+                return step.params.keys - bindingMetadata(step.capability)
             }
-            val contract = StandardCapabilityContracts.requireContract(step.capability)
+            val contract = StandardCapabilityContracts.requireContract(step.capability as StandardCapability)
             return (contract.requiredParams + contract.optionalParams).toSet() - BINDING_METADATA_PARAMS
         }
 
@@ -331,10 +377,11 @@ class CanonicalIntentMeaningAuthority(registry: ModuleCatalog) {
             semanticNames: Set<String>
         ): Set<String> {
             val actionInputs = action?.input?.keys.orEmpty()
+            val metadata = bindingMetadata(step.capability)
             return step.params.keys.filterTo(linkedSetOf()) { name ->
-                name in BINDING_METADATA_PARAMS ||
+                name in metadata ||
                     name in binding?.bindingOnlyParameters.orEmpty() ||
-                    (action?.additionalParams == true && name !in semanticNames && name !in BINDING_METADATA_PARAMS) ||
+                    (action?.additionalParams == true && name !in semanticNames && name !in metadata) ||
                     (name in actionInputs && name !in semanticNames)
             }
         }

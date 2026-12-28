@@ -16,7 +16,7 @@ object SourceCapabilityLabels {
     }
 
     /** Only an entire negative clause may veto a capability without its operands. */
-    fun denied(words: List<String>): StandardCapability? {
+    fun denied(words: List<String>): OperationCapability? {
         val n = when {
             words.firstOrNull().equals("never", true) -> 1
             words.firstOrNull().equals("do", true) && words.getOrNull(1).equals("not", true) -> 2
@@ -26,7 +26,7 @@ object SourceCapabilityLabels {
         if (label.firstOrNull().equals("push", true) && (label.size == 1 ||
                 label.size == 3 && label[1].equals("the", true) && label[2].equals("image", true)))
             return StandardCapability.PUSH_IMAGE
-        return match(label)
+        return label.singleOrNull()?.let(ModuleCapability::parse) ?: match(label)
     }
 }
 
@@ -190,7 +190,7 @@ object IntentSourceDirectiveAuthority {
         val notifications by lazy { routes(tokens.first, this[IntentSourceDirectiveConcept.NOTIFICATION]) }
         val rollback by lazy { routes(tokens.first, this[IntentSourceDirectiveConcept.ROLLBACK]) }
 
-        internal val deniedCapabilities: Set<StandardCapability> by lazy {
+        internal val deniedCapabilities: Set<OperationCapability> by lazy {
             tokens.first.mapNotNullTo(mutableSetOf()) { clause ->
                 SourceCapabilityLabels.denied(clause.map { it.value })
             }
@@ -514,6 +514,7 @@ object IntentSourceDirectiveAuthority {
                             while (source[offset - 1] in ".!?") offset--
                             emit("", start)
                         }
+                        match.groups[2] != null -> emit(match.value, start)
                         word in CLAUSE_CONNECTORS -> {
                             boundary()
                             if (result.isNotEmpty()) onContrast(result.lastIndex)
@@ -553,7 +554,7 @@ object IntentSourceDirectiveAuthority {
         '‚' to '‘', '‘' to '’', '「' to '」', '『' to '』'
     )
     private val LEXEME = Regex(
-        """([-+−]\h*\d+(?:[.,]\d+)?|(?:[\w.-]+://|[\w.-]+[=@]|[/@]|--)[^\s,;"'`«„“]*)|${TOKEN.pattern}"""
+        """([-+−]\h*\d+(?:[.,]\d+)?|(?:[\w.-]+://|[\w.-]+[=@]|[/@]|--)[^\s,;"'`«„“]*)|([a-z][a-z0-9-]*:[A-Z][A-Z0-9_]{0,63})(?![\w:-])|${TOKEN.pattern}"""
     )
 
     private val ARTICLES = setOf("a", "an", "the")

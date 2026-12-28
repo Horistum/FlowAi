@@ -428,6 +428,7 @@ def revise(directory, reviewer, feedback, requirements_data=None, *, graph_diges
         config = validate_config(loads(read(root / "config.json")))
         environment = credentials(config)
         require(compiler_fingerprint(config) == state["compilerDigest"], "Compiler distribution changed")
+        _check_module_snapshot(config, loads(read(root / "contracts.json")))
         limit = _dispatch_limit(state, config, "repair")
         require(limit is None, f"No revision call is available ({limit})")
         packet = canonical(dict(runId=state["runId"], reviewerId=reviewer, feedback=feedback,
@@ -508,6 +509,7 @@ def resume(directory, answers_data, requirements_data=None):
                     "Requirements still contain unanswered decisions")
             preserve_requirements(prior_requirements, reviewed)
         config = validate_config(loads(read(root / "config.json")))
+        _check_module_snapshot(config, loads(read(root / "contracts.json")))
         if config.get("investigation", {}).get("formatVersion") == 3:
             require(reviewed["formatVersion"] in SELECTED_OPERATION_VERSIONS, "Reviewed discovery requires explicit requirements version 5 or 8")
         environment = credentials(config)
@@ -670,8 +672,18 @@ def _feedback(review):
     return {key: review[key] for key in ("stage", "semanticAcceptance", "diagnostics", "reviewItems")}
 
 
+def _check_module_snapshot(config, contracts):
+    """The executable fingerprint does not cover external module descriptors."""
+    # Providers always receive the raw declarations, even when binding hints are disabled.
+    if "modules" in contracts:
+        require(public_contracts(config["compiler"]["contracts"])["modules"] == contracts["modules"],
+                "Module declarations changed during authoring. Start a new session.")
+
+
 def _compile(root, state, config, attempt, proposal):
     verify_inventory(root, state)
+    contracts = loads(read(root / "contracts.json"))
+    _check_module_snapshot(config, contracts)
     prefix = attempt["directory"]
     save(root, prefix + "/proposal.json", canonical(proposal), state["files"])
     out = root / prefix / "review"
@@ -682,7 +694,7 @@ def _compile(root, state, config, attempt, proposal):
         command += ["--requirements", str(root / requirements_file)]
     target = state["target"]
     if state.get("targetFromSource"):
-        require(state["render"] and target == loads(read(root / "contracts.json")).get("sourceTarget"),
+        require(state["render"] and target == contracts.get("sourceTarget"),
                 "The saved source target changed")
         verify_source_target(config["compiler"]["argv"], proposal["request"], config["budget"]["timeoutSeconds"],
                              target, contracts=config["compiler"]["contracts"])
@@ -701,6 +713,7 @@ def _compile(root, state, config, attempt, proposal):
     require(not result["failure"], "Compiler process did not complete")
     verify_inventory(root, state)
     require(compiler_fingerprint(config) == state["compilerDigest"], "Compiler distribution changed")
+    _check_module_snapshot(config, contracts)
     require((out / "proposal-review.json").is_file(),
             f"The compiler exited with code {result['returncode']} without a proposal review")
     review = loads(read(out / "proposal-review.json"))
@@ -807,6 +820,7 @@ def _advance(root, state, config, environment, kind):
         if limit:
             return _finish(root, state, limit)
         require(compiler_fingerprint(config) == state["compilerDigest"], "Compiler distribution changed")
+        _check_module_snapshot(config, contracts)
         number = len(state["attempts"])
         attempt_id = digest(f"{state['runId']}:{number}".encode())
         payload = {"schema": "command-reasoning/v2", "model": config["provider"]["model"],
@@ -846,8 +860,12 @@ def _advance(root, state, config, environment, kind):
                 selected = {step["selectedBinding"] for step in scope.get("operations", [scope])}
                 payload["input"]["moduleBindings"] = [row for row in contracts["moduleBindings"] if row["uses"] in selected]
         if "moduleBindings" in payload["input"]:
-            payload["input"]["moduleBindings"] = infrastructure.provider_bindings(
-                payload["input"]["moduleBindings"], payload["input"].get("infrastructureScope"))
+            # Keep the retained portable catalog immutable. Only meanings attached to
+            # the visible installed bindings are exposed to this provider invocation.
+            offered = infrastructure.provider_bindings(payload["input"]["moduleBindings"],
+                                                       payload["input"].get("infrastructureScope"))
+            payload["input"]["moduleBindings"] = offered
+            payload["input"]["capabilityCatalog"] = infrastructure.installed_catalog(contracts["capabilityCatalog"], offered)
         data = canonical(payload)
         # Conservative byte bound; token caps must additionally be enforced by the configured adapter.
         if len(data) > budget["maxInputTokensPerCall"]:

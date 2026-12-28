@@ -319,7 +319,8 @@ object IntentYamlLoader {
     private fun nullField(path: String, source: String, expected: String): Nothing =
         fail("INTENT_FIELD_TYPE_MISMATCH", path, source, "Expected $expected but found null; explicit null is not allowed for this field.")
 
-    private fun strictCapability(value: String, stepId: String, path: String, source: String): StandardCapability {
+    private fun strictCapability(value: String, stepId: String, path: String, source: String): OperationCapability {
+        ModuleCapability.parse(value)?.let { return it }
         val normalized = normalizeEnum(value)
         if (normalized == "SCHEDULE") {
             fail("REMOVED_SCHEDULE_CAPABILITY", path, source, "Intent step '$stepId' uses removed capability SCHEDULE. Declare a top-level trigger with type: SCHEDULE instead.")

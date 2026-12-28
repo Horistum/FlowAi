@@ -276,6 +276,7 @@ def verify_external_scope(cli, work, config, sequence, command, template):
     descriptor.write_text(json.dumps(public))
     verify_named_sequence(work, cfg_path, sequence, command, public["name"])
     verify_unscoped_occurrences(work, cfg_path, sequence, command, public["name"])
+    verify_module_operations(work, cfg_path, sequence, command, contracts, uuid.uuid4().hex[:8])
 
 
 def verify_scoped_sequence(cli, work, config, sequence, command, template):
@@ -683,6 +684,62 @@ def verify_occurrences(cli, work, cfg, sequence, command, contracts, module, tem
     rejected = work / "truncated-sequence"
     command(2, "plan", request["userText"], "--config", cfg, "--requirements", path, "--out", rejected)
     require(not rejected.exists(), "A truncated review was sent to the provider")
+
+
+def verify_module_operations(work, cfg, sequence, command, contracts, tag):
+    """Add two modules after packaging. Neither the file names nor the operation labels are in the release."""
+    owners = ["instrument" + tag, "ledger" + tag]
+    local = "OBSERVATION_" + tag.upper()
+    field, argument = "reading" + tag, "entry" + tag
+    choices, names = [], []
+    for index, owner in enumerate(owners):
+        system, action = owner + "Port", "action" + tag
+        label = "Measure the sample" if index == 0 else "Record the sample"
+        slot = {"type": "number", "required": True}
+        definition = dict(kind="action", targetTypes=[system], operation=dict(name=local, description=label),
+                          input={argument: slot} if index else {}, output={} if index else {field: slot},
+                          effects={"creates" if index else "reads": [owner + ".sample"]}, safety={"destructive": False})
+        module = dict(kind="FlowModule", name=owner, version="1.0", description=label,
+                      systemTypes={system: dict(input={})}, actions={action: definition})
+        (contracts / "modules" / (owner + (".yaml" if index else ".yml"))).write_bytes(canonical(module))
+        choices.append(dict(uses=owner + "." + action, systemType=system))
+        names.append(owner + ":" + local)
+    read_call = "Use " + choices[0]["uses"] + " " + names[0]
+    write_call = "Use " + choices[1]["uses"] + " " + names[1]
+    goal = f"{read_call}, then {read_call}, then {write_call} {argument}=@1.{field}."
+    sequence([{"response": {"sourceSelections": dict(step1=choices[0], step2=choices[0], step3=choices[1])}}])
+    invalid = work / "module-operation-missing"
+    command(2, "plan", goal.replace(names[1], names[1] + "_MISSING"), "--config", cfg, "--out", invalid)
+    require(not invalid.exists(), "A fabricated module operation reached dispatch")
+    folder = work / "module-operations"
+    result = command(0, "plan", goal, "--config", cfg, "--out", folder)
+    public = loads(read(folder / "attempt-000/provider-request.json"))["input"]
+    plan = loads(read(folder / "attempt-000/review/execution-plan.json"))
+    require(result["sourceGoalReview"]["state"] == "REQUIREMENTS_SATISFIED"
+            and {row["capability"] for row in public["capabilityCatalog"] if ":" in row["capability"]} == set(names)
+            and not {"requirements", "reviewerId"}.intersection(public)
+            and [task["semanticCapability"] for task in plan["tasks"]] == [names[0], names[0], names[1]]
+            and [task["effectModel"][0]["operation"] for task in plan["tasks"]] == ["READ", "READ", "CREATE"]
+            and all("operation." + name in plan["requiredCapabilities"] for name in names),
+            "An installed operation lost its namespace, effects or target obligations")
+    steps = loads(read(result["proposalFile"]))["response"]["normalizedIntent"]["workflows"][0]["steps"]
+    require(steps[2]["params"][argument] == "ref:step_1." + field,
+            "The reference was redirected to the adjacent producer")
+
+    # The caller selects the installation for replay. A path change is harmless,
+    # but a change in effects is significant even if all public fields match.
+    import shutil
+    moved = work / "relocated-module-operations"
+    shutil.copytree(contracts, moved)
+    check = ("check", "--run", folder, "--contracts", moved, "--json")
+    replay = command(0, *check)
+    require(replay["criteria"] == "source" and replay["sessionStatus"] == "accepted",
+            "The unchanged, relocated installation failed source review")
+    descriptor = moved / "modules" / (owners[0] + ".yml")
+    edited = loads(read(descriptor))
+    edited["actions"][choices[0]["uses"].split(".")[1]]["effects"] = {"writes": [owners[0] + ".sample"]}
+    descriptor.write_bytes(canonical(edited))
+    command(2, *check)
 
 
 def verify_named_sequence(work, cfg, sequence, command, module):

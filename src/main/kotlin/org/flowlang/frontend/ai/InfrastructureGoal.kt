@@ -98,7 +98,7 @@ internal object InfrastructureGoalReader {
         // typed argument or producer reference through a portable text selector.
         if (located.action.any { '=' in it }) {
             val named = SourceArguments.read(located.action) ?: return null
-            capability = named.capability
+            capability = named.capability as? StandardCapability ?: return null
             inputs.putAll(named.literals)
             references.putAll(named.references)
         } else {

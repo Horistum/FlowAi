@@ -409,8 +409,25 @@ class FlowPlanner(registry: ModuleCatalog) {
         val id = ctx.id("${action.module}_${action.action}")
         val contract = registry.findAction(action.module, action.action)
             ?: throw MissingPlanningActionContractException(action.module, action.action)
-        val effectModel = action.semanticEffects.ifEmpty {
-            ModuleEffectCanonicalizer.canonicalize(contract.effects)
+        val operation = contract.operation
+        val effectModel = if (operation != null) {
+            // Raw Flow names the action directly. Lowered Intent must already have
+            // selected this exact operation, including its declared effects.
+            val declared = ModuleEffectCanonicalizer.canonicalize(contract.effects)
+            require(action.semanticCapability == operation.name ||
+                (action.semanticCapability == null && action.sourceId == null)) {
+                "The installed operation for '${action.module}.${action.action}' differs from its source."
+            }
+            require(action.semanticEffects == declared ||
+                (action.semanticEffects.isEmpty() && action.sourceId == null)) {
+                "Operation '${operation.name}' has inconsistent effect evidence."
+            }
+            declared
+        } else {
+            require(':' !in action.semanticCapability.orEmpty()) {
+                "Operation '${action.semanticCapability}' needs a matching installed declaration."
+            }
+            action.semanticEffects.ifEmpty { ModuleEffectCanonicalizer.canonicalize(contract.effects) }
         }
         val effects = effectModel.map(SemanticEffect::resource).distinct()
 
@@ -489,7 +506,7 @@ class FlowPlanner(registry: ModuleCatalog) {
             target = action.target.path.joinToString("."),
             resultName = action.result?.name,
             dependsOn = dependencies,
-            semanticCapability = action.semanticCapability,
+            semanticCapability = operation?.name ?: action.semanticCapability,
             sourceId = action.sourceId,
             sourceDescription = action.sourceDescription,
             bindingMetadata = action.bindingMetadata.mapValues { (_, value) ->
@@ -523,7 +540,10 @@ class FlowPlanner(registry: ModuleCatalog) {
     ): List<String> = buildList {
         add("task.execute")
         addAll(contract.requiredCapabilities)
-        if (action.module == "standard") {
+        val declared = contract.operation
+        if (declared != null) {
+            add(declared.requiredFeature)
+        } else if (action.module == "standard") {
             // The argument named operation can also be a user-supplied operand.
             // Raw Flow actions and compiler-generated handlers carry their own
             // operation. Authored Intent steps carry an independent source ID.

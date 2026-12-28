@@ -60,6 +60,8 @@ object IntentSourceContradictionAuthority {
         if (steps.any { it.capability == StandardCapability.BACKUP }) return true
 
         return steps.any { step ->
+            // A module field with the same spelling carries only its declared data.
+            if (step.capability is ModuleCapability) return@any false
             val value = step.params["backup"] ?: return@any false
             val backup = AuthoredControlEvidenceTextAuthority.assess("backup", value)
             backup.status == AuthoredControlEvidenceTextStatus.CONFIRMED ||

@@ -136,6 +136,35 @@ and review the exact PR head and merge checks before relying on a change.
 The test cases above exercise public generated contracts. They do not
 establish execution readiness for any new adapter.
 
+## Module-owned meanings after dd1eeec7
+
+A new action previously needed a meaning already known to the compiler.
+The [installation example](../../docs/MODULE_OPERATIONS.md) now defines
+a new meaning and a transfer without changing any source code or replacing
+a packaged module. The local name belongs to one module, and a declaration
+cannot also claim a portable capability. Standard names and their aliases
+remain available to existing consumers.
+
+| Boundary | What the check establishes | Counterexample |
+| --- | --- | --- |
+| Source and binding | The request retains the qualified identity and exact action. Only a matching installed declaration supplies description, fields, defaults, effect categories and required features. | A missing module, wrong namespace, padded action, incompatible literal or a bare fallback fails validation. |
+| Control evidence | Module arguments remain data. A portable policy needs its own evidence. | A Boolean named `backup` cannot contradict a veto of portable backup or discharge a backup policy. A `dryRun` field cannot discharge a dry-run policy. A denial of the actual qualified operation still blocks it. |
+| Data flow | A required operand needs the bound, public, typed and guaranteed output of the selected occurrence. | The [frontend test](../../flow-frontends/src/test/kotlin/org/flowlang/frontend/ai/ModuleOperationTests.kt) generates five pairs of owners, reverses registration order and changes the source occurrence or field without changing its type. |
+| Planning and rendering | A task retains its exact semantic feature, declared effects, binding and effective parameters. A target still has to support the operation. | [Plan mutations](../../flow-adapter-runtime/src/test/kotlin/org/flowlang/generators/manifest/ModuleOperationMaterializationTests.kt) change both operand maps, inherited values, effects, feature requirements or the installed contract. |
+| Replay | The host checks captured declarations during authoring and against the caller-selected installation for explicit replay. Provider binding hints are optional. | The [installed probe](../../tools/verify_infrastructure_goals.py) creates two post-build module files with a shared random local name, reads twice and writes from the first result. Replay survives relocation and rejects a single changed effect. |
+
+For local verification the installed CLI also ran with three fresh namespaces
+and randomized signatures. The checks compared plans with and without
+compatibility suggestions, mixed a portable action with a module producer,
+then changed ownership, types, guarantees, safety declarations and availability.
+The public example and installed authoring check use deterministic inputs.
+Neither needs a live model or private evaluation data.
+
+Architecture checks exposed an outdated owner for the legacy normalizer on
+the previous PR head. Its owner is the reference distribution. The updated
+responsibility catalog records the lowering and effect checks that now use
+the binding authorities. The checks themselves keep their original strictness.
+
 ## What remains specialized
 
 - Free prose, natural-language guards, time expressions and some HTTP
@@ -156,9 +185,12 @@ establish execution readiness for any new adapter.
 - Named declarations use one unconfigured system type per action and
   accept at most twelve clauses. Mixed named, placed and portable forms
   require separate review. An optional output cannot feed a required input.
-- Portable steps use the existing capability inventory. An extension
-  needs a declared semantic contract or a reviewed explicit binding. The
-  text-only v7 format cannot distinguish identical repeated selectors.
+- Portable and unbound steps still use standard capabilities. Module
+  meanings require an exact action, a qualified identifier and the installed
+  contract. Descriptors reuse existing data types and effect categories.
+  Module effects do not yet bind a resource to a specific operand for
+  runtime precondition review. The review remains unresolved in that case.
+  The text-only v7 format cannot distinguish identical repeated selectors.
   Use occurrence review for those. The v11 merge language is limited to
   explicit Boolean pairs. It still checks local assignments rendered by
   the canonical planner.
@@ -171,6 +203,9 @@ establish execution readiness for any new adapter.
   feature negotiation can downgrade an installation that relied on prefix
   matching. Declare each supported feature in that target's inventory.
   A compatibility result alone never permits native execution.
+- A plan alone cannot prove that every unused output or descriptive
+  field stayed identical across installations. Full declaration comparison
+  uses the retained host snapshot and an explicit root.
 - A contract can only be checked for the effects its owner declares.
   Independent runtime certification, held-out comparison, promotion and
   recovery closure remain outstanding.

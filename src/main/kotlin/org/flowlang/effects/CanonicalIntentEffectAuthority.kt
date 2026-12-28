@@ -5,30 +5,37 @@
 package org.flowlang.effects
 
 import org.flowlang.intent.CanonicalIntentMeaningAuthority
+import org.flowlang.intent.IntentBindingContractAuthority
 import org.flowlang.intent.IntentDocument
+import org.flowlang.intent.IntentStep
+import org.flowlang.intent.IntentSystemTypeAuthority
 import org.flowlang.intent.operations
 import org.flowlang.lowering.IntentExpressionParser
 import org.flowlang.lowering.IntentValueExpressionLowering
+import org.flowlang.modules.FlowModule
 import org.flowlang.planner.RuntimeParamRenderer
+import org.flowlang.planner.TaskNode
 import org.flowlang.intent.IntentValue
+import org.flowlang.intent.ModuleCapability
+import org.flowlang.intent.OperationCapability
 import org.flowlang.intent.StandardCapability
 import org.flowlang.intent.asTextOrNull
 
 /** One inventory-independent authority for standard intent effects. */
 object CanonicalIntentEffectAuthority {
     fun effectsFor(
-        capability: StandardCapability,
+        capability: OperationCapability,
         params: Map<String, IntentValue> = emptyMap()
     ): List<SemanticEffect> = contractsForText(capability, params.mapValues { it.value.asTextOrNull() }).map { it.effect }
 
     fun effectsForRendered(
-        capability: StandardCapability,
+        capability: OperationCapability,
         params: Map<String, String> = emptyMap()
     ): List<SemanticEffect> = contractsForRendered(capability, params).map { it.effect }
 
     /** The same definitions own effects and operand roles; an empty binding is explicitly unsupported. */
     fun contractsForRendered(
-        capability: StandardCapability,
+        capability: OperationCapability,
         params: Map<String, String>
     ): List<BoundSemanticEffect> = contractsForText(
         capability, params.mapValues { (_, value) -> value.trim().removeSurrounding("\"") }
@@ -38,26 +45,62 @@ object CanonicalIntentEffectAuthority {
      * Capture the authored meaning and the exact runtime spelling together before projection.
      * Distinct operands (a literal, a reference and an expression) can render identically.
      */
-    class PlanOperands(intent: IntentDocument?, expressions: IntentExpressionParser) {
+    class PlanOperands(intent: IntentDocument?, private val expressions: IntentExpressionParser) {
         private data class Operand(val rendered: String, val text: String?)
-        private data class Step(val capability: StandardCapability, val parameters: Map<String, Operand>)
+        private data class Step(
+            val source: IntentStep,
+            val parameters: Map<String, Operand>
+        ) {
+            fun preserves(params: Map<String, String>): Boolean =
+                parameters.all { (key, value) -> params[key] == value.rendered }
+        }
+
+        private val hasIntent = intent != null
+        private val inputs = intent?.inputs?.mapTo(mutableSetOf()) { it.name }.orEmpty()
+        private fun render(value: IntentValue): String =
+            RuntimeParamRenderer.render(IntentValueExpressionLowering.lower(value, expressions), inputs)
 
         private val steps = intent?.let {
-            val inputs = it.inputs.mapTo(mutableSetOf()) { input -> input.name }
             it.workflows.flatMap { workflow -> workflow.operations() }.associate { step ->
-                step.id to Step(step.capability, CanonicalIntentMeaningAuthority.semanticParameters(step).mapValues { (_, value) ->
-                    val expression = IntentValueExpressionLowering.lower(value, expressions)
-                    Operand(RuntimeParamRenderer.render(expression, inputs), value.asTextOrNull())
-                })
+                val parameters = CanonicalIntentMeaningAuthority.semanticParameters(step).mapValues { (_, value) ->
+                    Operand(render(value), value.asTextOrNull())
+                }
+                step.id to Step(step.copy(params = step.params.toMap()), parameters)
             }
         }.orEmpty()
 
+        private val systems = intent?.systems?.associate { it.name to it.copy(config = it.config.toMap()) }.orEmpty()
+
+        /** Preserve the authored identity even if a replacement action no longer declares one. */
+        fun moduleOperation(sourceId: String?): ModuleCapability? = steps[sourceId]?.source?.capability as? ModuleCapability
+
+        /** Reconstruct the complete effective map. Neither an unrequested optional
+         * field nor a changed inherited/default value is an authored operand. */
+        fun matchesOperation(task: TaskNode, owner: FlowModule): Boolean {
+            if (!hasIntent) return task.sourceId == null
+            val step = steps[task.sourceId] ?: return false
+            val source = step.source
+            val action = owner.actions[task.action] ?: return false
+            val system = systems[task.target] ?: return false
+            val type = IntentSystemTypeAuthority.bindingType(system.type)
+            val config = owner.systemTypes[type]?.input ?: return false
+            if (source.capability !is ModuleCapability || source.capability.name != action.operation?.name ||
+                source.uses != "${task.module}.${task.action}" || type !in action.targetTypes ||
+                source.params[CanonicalIntentMeaningAuthority.BINDING_SYSTEM_PARAM].asTextOrNull() != task.target ||
+                !action.input.keys.containsAll(step.parameters.keys) || !step.preserves(task.params) ||
+                action.input.any { (key, field) -> field.required && field.defaultValue == null && key !in step.parameters } ||
+                config.any { (key, field) -> field.required && key !in system.config }) return false
+
+            val binding = IntentBindingContractAuthority.derive(task.module, task.action, source.capability, action)
+            val resolved = IntentBindingContractAuthority.resolveParameters(source, binding, action)
+            val inherited = system.config.filterKeys { it in config }
+            return (inherited + resolved.values).mapValues { render(it.value) } == task.params
+        }
+
         /** A mismatch is invalid evidence. Legacy plans have only rendered operands. */
-        fun contracts(capability: StandardCapability, sourceId: String?, params: Map<String, String>): List<BoundSemanticEffect>? {
+        fun contracts(capability: OperationCapability, sourceId: String?, params: Map<String, String>): List<BoundSemanticEffect>? {
             val step = steps[sourceId] ?: return contractsForRendered(capability, params)
-            if (step.capability != capability || step.parameters.any { (key, value) -> params[key] != value.rendered }) {
-                return null
-            }
+            if (step.source.capability != capability || !step.preserves(params)) return null
             return contractsForText(capability, params.mapValues { (key, value) ->
                 if (key in step.parameters) step.parameters.getValue(key).text else value.trim().removeSurrounding("\"")
             })
@@ -65,6 +108,16 @@ object CanonicalIntentEffectAuthority {
     }
 
     private fun contractsForText(
+        capability: OperationCapability,
+        params: Map<String, String?>
+    ): List<BoundSemanticEffect> = when (capability) {
+        // A qualified name alone carries no effect evidence. Only a resolved action
+        // can supply its effects through ModuleEffectCanonicalizer.
+        is ModuleCapability -> emptyList()
+        is StandardCapability -> standardContracts(capability, params)
+    }
+
+    private fun standardContracts(
         capability: StandardCapability,
         params: Map<String, String?>
     ): List<BoundSemanticEffect> = when (capability) {

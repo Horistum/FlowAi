@@ -45,8 +45,24 @@ data class ModuleActionContract(
     val errors: Map<String, ModuleErrorRule> = emptyMap(),
     val secrets: List<String> = emptyList(),
     val requiredCapabilities: List<String> = emptyList(),
-    val implementedCapabilities: Set<String> = emptySet()
-)
+    val implementedCapabilities: Set<String> = emptySet(),
+    val operation: ModuleOperation? = null
+) {
+    /** Distinguish an installed meaning from a portable implementation claim. */
+    fun supportsOperation(identity: String): Boolean =
+        if (operation != null) operation.name == identity
+        else ':' !in identity && identity in implementedCapabilities
+}
+
+/** The module supplies the namespace. Only the local part is authored in its descriptor. */
+data class ModuleOperation(val name: String, val description: String) {
+    val requiredFeature: String get() = "operation.$name"
+
+    companion object {
+        private val qualified = Regex("[a-z][a-z0-9-]*:[A-Z][A-Z0-9_]{0,63}")
+        fun validName(name: String): Boolean = qualified.matches(name)
+    }
+}
 
 /**
  * Module error rule (docs/06). The `when` condition is parsed into an Expression AST
