@@ -36,6 +36,17 @@ compilations and 90 review verdicts across three provider configurations.
 Six request and description controls exercised the backup veto and input
 boundary. All of these are deterministic checks.
 
+Two counterexamples survived the first implementation. A reviewer and a
+candidate could agree on an undeclared output or mix JSON and numbers.
+Review now checks the compiled signatures even for reads hidden behind
+local assignments. A third regression covers a valid pair delivered to an
+incompatible receiver. An unsupported tail could also obscure a recognized
+operation and trigger a template. The tests now vary seven openings and
+three continuations and check four explicit placements. All 13 focused
+JVM test methods passed in a direct JDK run. The architecture catalog tracks
+the new callers. The installed-provider test uses bundled policy resources
+so it also runs without development files.
+
 The five focused Python groups passed 167 tests. The broader local run
 before the three new host tests had 1,188 passes, 3 skips and 12 failures in
 the deployed observer suite. This environment rejects creation of an

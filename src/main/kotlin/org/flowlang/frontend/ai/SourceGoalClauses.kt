@@ -15,9 +15,10 @@ internal object SourceGoalClauses {
     private val listItem = Regex("""(?m)^[ \t]*(\d{1,4})[.)][ \t]+""")
     private const val MAX_CLAUSES = 12
 
-    private fun operation(text: String): RequirementSelector? {
-        SourceGoalContract.checkoutClause(text)?.let { return it }
-        SourceImageBuild.operation(text)?.let { return it }
+    /** Recognize a complete operand even when a remaining qualifier prevents acceptance. */
+    private fun operation(text: String, recognized: () -> Unit): RequirementSelector? {
+        SourceGoalContract.checkoutClause(text, recognized)?.let { return it }
+        SourceImageBuild.operation(text, recognized)?.let { return it }
         val words = SourceWords(text)
         val selection = when {
             words.take("verify") -> {
@@ -34,12 +35,15 @@ internal object SourceGoalClauses {
             }
             else -> return null
         }
+        recognized()
         return selection.takeIf { words.finished }
     }
 
     fun startsWithOperation(text: String): Boolean {
         val first = sentences(text).first().words
-        return operation(first) != null || InfrastructureGoalReader.hasScopeMarker(first)
+        var recognized = false
+        operation(first) { recognized = true }
+        return recognized || InfrastructureGoalReader.hasScopeMarker(first)
     }
 
     private data class Clause(val text: String, val marker: String, val ordered: Boolean) {
@@ -121,6 +125,7 @@ internal object SourceGoalClauses {
         val forbidden = mutableSetOf<StandardCapability>()
         var target = headingTarget
         var recognized = false
+        val onOperand = { recognized = true }
         var workspaceIndex: Int? = null
         for ((index, clause) in clauses.withIndex()) {
             val quote = clause.text
@@ -139,7 +144,7 @@ internal object SourceGoalClauses {
                 recognized = true
                 continue
             }
-            val scoped = InfrastructureGoalReader.scopedOperation(action, scopedCount + 1, ::operation)
+            val scoped = InfrastructureGoalReader.scopedOperation(action, scopedCount + 1) { operation(it, onOperand) }
             if (scoped != null) {
                 recognized = true
                 if (!clause.ordered || forbidden.isNotEmpty()) uncovered += quote
@@ -150,14 +155,13 @@ internal object SourceGoalClauses {
                 continue
             }
             if (InfrastructureGoalReader.hasScopeMarker(action)) recognized = true
-            val source = SourceGoalContract.workspaceSource(action)
+            val source = SourceGoalContract.workspaceSource(action, onOperand)
             // "Use URL at REF" names a source, not an unconditional extra checkout.
             // A following build with a workspace path is its consumer.
             val suppliesWorkspace = source != null && clauses.getOrNull(index + 1)?.let {
                 SourceImageBuild.operation(it.words)?.parameters?.containsKey("path")
             } == true
-            val selector = if (suppliesWorkspace) source else operation(action)
-            if (selector != null || source != null) recognized = true
+            val selector = if (suppliesWorkspace) source else operation(action, onOperand)
             val consumesWorkspace = workspaceIndex == index - 1
             val ordered = index == 0 || clause.ordered || consumesWorkspace
             val overlaps = selector != null && operations.any { other ->

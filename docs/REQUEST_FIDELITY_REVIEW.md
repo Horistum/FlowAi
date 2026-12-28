@@ -164,6 +164,15 @@ consistently preserves the result. Changing both projections to `ok` still
 compiles in this example and fails the independent check. A graph-wide join
 mismatch reports `FIDELITY_OPERATION_JOIN` across the closed inventory.
 
+The compiler snapshots the input and output declarations for each bound
+action. V11 checks every direct and joined read against those declarations.
+The source fields must exist and have one common concrete type. The receiving
+input must declare that type or accept any value. Required inputs need
+guaranteed outputs. Sensitive fields, secret values and untyped producers
+cannot establish this evidence. Even if the reviewer and proposal agree on
+an undeclared name, the review fails. This check concerns the declared
+interface. Actual service responses remain outside the compiler.
+
 A v11 inventory requires at least one join. Other arguments can use the
 ordinary direct reference shape. Versions 9 and 10 continue to accept only
 direct references. A partial pair, mixed reference shapes, a direct reference

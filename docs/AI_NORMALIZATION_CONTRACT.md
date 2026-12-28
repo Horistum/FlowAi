@@ -51,7 +51,11 @@ The draft contains three operations in source order. The first inspects the
 resource named `cleanup`. The report has no scenario selection. The CLI
 checks the compiled graph against the captured declaration before target
 projection. Replace the final inspection with an unrecognized clause and the
-normalizer asks for clarification, with no executable prefix.
+normalizer asks for clarification, with no executable prefix. This also applies
+when an unsupported qualifier follows a recognized operand in the same
+clause. A runner, destination or managed environment cannot be dropped to
+select a template. A standalone provisioning hint without such a placement
+can still use the legacy template.
 
 This path accepts draft-mode source contracts 6, 7 and 9. Use the same
 explicit target for a named deliverable and omit unrelated context defaults.

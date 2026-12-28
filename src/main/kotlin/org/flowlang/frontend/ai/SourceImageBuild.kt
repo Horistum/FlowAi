@@ -26,13 +26,14 @@ internal object SourceImageBuild {
         return buildReference(words) && words.take("builds") && words.finished
     }
 
-    fun operation(text: String): RequirementSelector? {
+    fun operation(text: String, recognized: () -> Unit = {}): RequirementSelector? {
         val words = SourceWords(text)
         if (!words.take("build")) return null
         if (words.take("the")) {
             if (!words.take("image")) return null
         } else words.take("image")
         val image = words.read()?.takeIf(::validImage) ?: return null
+        recognized()
         val parameters = mutableMapOf("image" to image)
         if (!words.finished) {
             val directory = when {

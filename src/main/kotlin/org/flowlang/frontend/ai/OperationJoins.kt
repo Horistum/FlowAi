@@ -4,7 +4,8 @@
 
 package org.flowlang.frontend.ai
 
-import org.flowlang.compiler.CanonicalExecutionGraph
+import org.flowlang.compiler.CompilationUnit
+import org.flowlang.modules.SchemaType
 import org.flowlang.planner.CanonicalPlanNode
 import org.flowlang.planner.PlanDependencyEvidence
 import org.flowlang.planner.PlanDependencyKind
@@ -16,14 +17,14 @@ import org.flowlang.planner.PlanDependencyResolution
  * the authorized consumer and compiler merge, without reproducing the generator's name allocator
  * or its ordering of independent pairs. All local statements and their edges must be accounted for.
  */
-internal class OperationJoins(graph: CanonicalExecutionGraph) {
+internal class OperationJoins(private val unit: CompilationUnit) {
     private data class Assignment(
         val id: String, val expression: String, val path: List<OperationRegion>, val preceding: Int
     )
     private data class Link(val from: String, val to: String, val kind: PlanDependencyKind)
     private data class Evidence(val channel: String?, val reference: String?)
 
-    private val merges = graph.valueMerges.groupBy { it.resultBinding }
+    private val merges = unit.graph.valueMerges.groupBy { it.resultBinding }
     private val locals = mutableMapOf<String, Assignment>()
     private val projections = mutableSetOf<String>()
     private val bindings = mutableMapOf<OutputPair, String>()
@@ -76,6 +77,29 @@ internal class OperationJoins(graph: CanonicalExecutionGraph) {
         return result.expression == "merge(${sources.joinToString(", ")})"
     }
 
+    /** A local assignment can erase the type of its expression. Recover it from the
+     * bound action signatures, independently of both the proposal and the reviewer. */
+    private fun compatible(tasks: List<CanonicalPlanNode>, consumer: CanonicalPlanNode,
+                           field: String, reference: OperationInputSource): Boolean {
+        val input = unit.inputField(consumer.module ?: return false, consumer.action ?: return false, field)
+            ?: return false
+        if (input.sensitive || input.type == SchemaType.SECRET) return false
+        val sources = when (reference) {
+            is OccurrenceOutput -> listOf(reference)
+            is JoinedOutput -> listOf(reference.join.then, reference.join.otherwise)
+        }
+        val types = sources.map { ref ->
+            val producer = tasks.getOrNull(ref.step - 1) ?: return false
+            val output = unit.outputField(producer.module ?: return false, producer.action ?: return false, ref.output)
+                ?: return false
+            if (output.sensitive || output.type == SchemaType.SECRET || output.type == SchemaType.ANY ||
+                input.required && !output.required) return false
+            output.type
+        }
+        val type = types.distinct().singleOrNull() ?: return false
+        return input.type == SchemaType.ANY || input.type == type
+    }
+
     fun matches(ops: List<OperationOccurrence>, tasks: List<CanonicalPlanNode>,
                 relations: List<PlanDependencyRelation>): Boolean {
         val positions = tasks.mapIndexed { i, task -> task.id to ops[i] }.toMap()
@@ -85,6 +109,7 @@ internal class OperationJoins(graph: CanonicalExecutionGraph) {
             val task = tasks[i]
             val prerequisites = mutableSetOf<String>()
             for ((field, ref) in op.valueFrom) {
+                if (!compatible(tasks, task, field, ref)) return false
                 if (ref !is JoinedOutput) continue
                 val name = task.inputs[field] ?: return false
                 val prior = bindings.putIfAbsent(ref.join, name)

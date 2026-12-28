@@ -63,6 +63,35 @@ class DeclaredOperationsTests {
         assertEquals("build-test", provider.normalize(AiIntentRequest("Build and test the repo.")).report.scenarioSelection?.selectedPack)
     }
 
+    @Test fun aRecognizedOperandWithAnUnsupportedTailNeverSelectsATemplate() {
+        val provider = ScenarioPackIntentNormalizer()
+        for (prefix in listOf(
+                "Verify resource cleanup", "Back up lake to vault", "Build image river:v5",
+                "Build image river:v5 from directory src", "Check out https://example.org/a.git on branch West",
+                "Fetch branch West from https://example.org/a.git", "Use https://example.org/a.git at ref West")) {
+            for (tail in listOf(" and then deploy application samples.", " and deploy application samples.", ", then.")) {
+                val request = AiIntentRequest(prefix + tail)
+                val coverage = SourceGoalContract.inspect(request)
+                assertTrue(coverage.partial, request.userText)
+                assertNull(coverage.contract, request.userText)
+                assertBlocked(provider.draft(request))
+            }
+        }
+    }
+
+    @Test fun anUnresolvedPlacementCannotLoseItsImplementationOrRole() {
+        val provider = ScenarioPackIntentNormalizer()
+        for (text in listOf(
+                "Deploy application samples to the existing Lab using missing.",
+                "Verify resource cleanup on the existing Lab using missing.",
+                "Verify the existing Lab using missing.",
+                "Run missing on the existing Lab to verify resource cleanup.")) {
+            assertBlocked(provider.draft(AiIntentRequest(text)))
+        }
+        val legacy = provider.normalize(AiIntentRequest("Provision infrastructure with terraform."))
+        assertEquals("provision", legacy.report.scenarioSelection?.selectedPack)
+    }
+
     @Test fun deliveryNameNeedsAnUnambiguousOwnerAndConsistentSelection() {
         val targets = SourceTargetCatalog.of(listOf("river"), mapOf("river" to "observations.note"))
         val provider = ScenarioPackIntentNormalizer(targets = targets)

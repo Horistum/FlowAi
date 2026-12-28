@@ -71,13 +71,14 @@ sealed interface SourceGoalContract {
             return target?.takeIf { words.finished }
         }
 
-        internal fun workspaceSource(text: String): RequirementSelector? {
+        internal fun workspaceSource(text: String, recognized: () -> Unit): RequirementSelector? {
             val words = SourceWords(text)
             if (!words.take("use")) return null
             val url = words.name(urlSyntax)?.takeIf { it.endsWith(".git") } ?: return null
             if (!words.take("at")) return null
             words.take("branch", "ref")
             val branch = words.name(branchSyntax) ?: return null
+            recognized()
             return if (words.finished) checkoutSelector(url, branch) else null
         }
 
@@ -267,9 +268,10 @@ sealed interface SourceGoalContract {
             return checkoutSelector(url, branch)
         }
 
-        internal fun checkoutClause(text: String): RequirementSelector? = checkoutClause(SourceWords(text))
+        internal fun checkoutClause(text: String, recognized: () -> Unit): RequirementSelector? =
+            checkoutClause(SourceWords(text), recognized)
 
-        private fun checkoutClause(words: SourceWords): RequirementSelector? {
+        private fun checkoutClause(words: SourceWords, recognized: () -> Unit = {}): RequirementSelector? {
             if (!words.take("fetch", "fetches") && !(words.take("check", "checks") && words.take("out"))) return null
             val url: String
             val branch: String
@@ -286,6 +288,7 @@ sealed interface SourceGoalContract {
                 if (!words.take("branch")) return null
                 branch = words.name(branchSyntax) ?: return null
             }
+            recognized()
             return if (words.finished) checkoutSelector(url, branch) else null
         }
 

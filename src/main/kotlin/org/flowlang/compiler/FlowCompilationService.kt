@@ -335,6 +335,7 @@ class FlowCompilationService(
             CompilationResult.Accepted(
                 CompilationUnit.fromProgram(
                     source = source,
+                    registry = registry,
                     frontendEvidence = evidence,
                     workflows = drafts.map { draft ->
                         CompiledWorkflow(draft.name, draft.ast, draft.validation)
@@ -438,6 +439,7 @@ class FlowCompilationService(
             CompilationResult.Accepted(
                 CompilationUnit.from(
                     source = source,
+                    registry = registry,
                     frontendEvidence = evidence,
                     ast = ast,
                     validation = validation,

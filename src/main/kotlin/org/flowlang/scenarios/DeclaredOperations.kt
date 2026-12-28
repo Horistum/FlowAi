@@ -31,10 +31,10 @@ internal object DeclaredOperations {
         val contract = coverage.contract
         if (contract == null) {
             if (!coverage.partial) return null
-            // A standalone infrastructure hint is not an operation list. Preserve
-            // opt-in template handling for that legacy form, never a scoped call.
+            // Only a standalone creation hint can use the legacy template. A
+            // runner, destination or managed environment must retain its role.
             val hint = coverage.infrastructure
-            if (hint != null && hint.following.isEmpty() && hint.orchestrationTarget == null &&
+            if (hint?.clusterRole == "provision" && hint.following.isEmpty() && hint.orchestrationTarget == null &&
                 request.context.operationScope == null && !InfrastructureGoalReader.hasScopeMarker(request.userText)) return null
             return blocked(request, "source.operations",
                 "Which complete ordered operations, arguments and restrictions should this draft preserve?")

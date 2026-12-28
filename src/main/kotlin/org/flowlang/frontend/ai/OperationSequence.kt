@@ -122,7 +122,7 @@ internal object OperationSequence {
         val graph = unit.graph
         val authored = intent.workflows.singleOrNull()?.operations().orEmpty().associateBy { it.id }
         val structured = document.formatVersion in 10..11
-        val joins = if (document.formatVersion == 11) OperationJoins(graph) else null
+        val joins = if (document.formatVersion == 11) OperationJoins(unit) else null
         if (graph.workflows.size != 1 || graph.nodes.count { it is CanonicalTaskNode } != ops.size || authored.size != ops.size ||
             !structured && (graph.nodes.size != ops.size || graph.inputs.isNotEmpty()) ||
             graph.triggers.any { it.kind != CanonicalTriggerKind.MANUAL } || intent.systems.any { it.config.isNotEmpty() })

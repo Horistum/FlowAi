@@ -85,6 +85,31 @@ class OperationJoinReviewTests {
     private fun compile() = assertIs<CompilationResult.Accepted>(compiler.compile(
         ExternalAiProposalReader.read(File(folder, "joined.proposal.json")).proposal)).unit
 
+    @Test fun agreementOnAnUndeclaredOrIncompatibleFieldCannotEstablishAValueEdge() {
+        val root = kotlin.io.path.createTempDirectory("signature-review").toFile()
+        try {
+            val proposal = File(root, "proposal.json")
+            val criteria = File(root, "review.json")
+            val original = File(folder, "joined.proposal.json").readText()
+            for ((left, right, receiver) in listOf(
+                Triple("absent", "absent", "body"), Triple("code", "json", "body"),
+                Triple("json", "json", "headers")
+            )) {
+                proposal.writeText(original.replace("ref:primary.json", "ref:primary.$left")
+                    .replace("ref:reserve.json", "ref:reserve.$right")
+                    .replace("\"body\": \"ref:selected\"", "\"$receiver\": \"ref:selected\""))
+                val joined = JoinedOutput(OutputPair(pair.then.copy(output = left), pair.otherwise.copy(output = right)))
+                val changed = ops.last().copy(valueFrom = mapOf(receiver to joined))
+                Json.mapper.writeValue(criteria, read(ops.dropLast(1) + changed))
+                val candidate = compiler.compile(ExternalAiProposalReader.read(proposal).proposal)
+                val unit = assertIs<CompilationResult.Accepted>(candidate).unit
+                val result = RequestFidelityEvaluator.evaluate(RequestRequirementsReader.read(criteria), unit)
+                assertEquals(RequestFidelityState.VIOLATED, result.state)
+                assertTrue(result.requirements.all { it.code == "FIDELITY_OPERATION_JOIN" })
+            }
+        } finally { root.deleteRecursively() }
+    }
+
     @Test fun everyLocalRelationNeedsAnExactWitnessAndOrderingAloneNeverProvesARead() {
         val unit = compile()
         assertEquals(RequestFidelityState.REQUIREMENTS_SATISFIED, RequestFidelityEvaluator.evaluate(review, unit).state)
@@ -92,7 +117,7 @@ class OperationJoinReviewTests {
         val edges = plan.dependencyRelations
         assertEquals(5, edges.count { it.kind == PlanDependencyKind.VALUE })
         fun accepts(candidate: org.flowlang.planner.CanonicalExecutionPlan): Boolean {
-            val joins = OperationJoins(unit.graph)
+            val joins = OperationJoins(unit)
             val tasks = OperationRegions.match(ops, unit.graph.inputs, candidate.nodes, joins) ?: return false
             return joins.matches(ops, tasks, candidate.dependencyRelations)
         }
