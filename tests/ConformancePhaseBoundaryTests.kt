@@ -14,7 +14,6 @@ import org.flowlang.conformance.ExecutableContinuityConformanceInventory
 import org.flowlang.conformance.AdapterConformanceInventory
 import org.flowlang.conformance.AdapterConformanceRunner
 import org.flowlang.conformance.AdapterExecutableContinuityConformanceRunner
-import org.flowlang.conformance.ConformanceRunner
 import org.flowlang.conformance.ConformanceSuiteInventory
 import org.flowlang.conformance.RealWorldCorpusConformanceChecks
 import org.flowlang.release.SemanticClosureAuthority
@@ -22,7 +21,7 @@ import org.flowlang.release.SemanticClosureAuthority
 class ConformancePhaseBoundaryTests {
     @Test
     fun postClosureEvidenceCannotRewriteEarlierInventories() {
-        val summary = ConformanceRunner().run()
+        val summary = checkoutConformance
         val names = summary.checks.map { it.name }
         val closureIndex = names.indexOf(SemanticClosureAuthority.CHECK_ID)
         val adapterIndex = names.indexOf(AdapterConformanceRunner.INVENTORY_CHECK)

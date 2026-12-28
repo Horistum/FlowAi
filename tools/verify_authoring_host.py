@@ -5,12 +5,18 @@
 
 """Real installed-compiler process proof with explicitly deterministic provider peers."""
 import argparse
+from concurrent.futures import ProcessPoolExecutor, as_completed
+from contextlib import redirect_stdout
 import copy
 import json
+from multiprocessing import get_context
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
+from time import monotonic
+import traceback
 
 from authoring_host.contracts import HostError, canonical, loads, read, require, verify_inventory
 from authoring_host.evaluation import evaluate
@@ -32,8 +38,7 @@ from verify_runtime_identities import verify as verify_runtime_identities
 from verify_operation_preconditions import verify as verify_operation_preconditions
 
 
-def verify(root, cli, *, infrastructure_only=False):
-    root, cli = Path(root).resolve(), Path(cli).resolve()
+def _verify_corpus(root, cli, *, infrastructure_only=False):
     corpus = root / "conformance/authoring"
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
     with tempfile.TemporaryDirectory(prefix="flow-authoring-proof-") as temp:
@@ -175,20 +180,64 @@ def verify(root, cli, *, infrastructure_only=False):
         print(json.dumps({"status": "PASS", "evidenceKind": "deterministic-test", "corpusRuns": 36,
                           "processAttempts": attempts, "rejectedClarificationMutations": len(mutations), "faithfulCorpusPlans": 15, "heldOutSpecifiedRender": False,
                           "milestoneComplete": False}))
-    verify_investigation(root, cli)
-    verify_system_discovery(root, cli)
-    verify_managed_inventory(root, cli)
-    verify_discovery_review(root, cli)
-    verify_system_automation(root, cli)
-    verify_structured_authoring(root, cli)
-    verify_operation_outcomes(root, cli)
-    verify_failure_regions(root, cli)
-    verify_run_evidence(root, cli)
-    verify_observation_host(root, cli)
-    verify_resource_lineage(root, cli)
-    verify_deployed_observer(root, cli)
-    verify_runtime_identities(root, cli)
-    verify_operation_preconditions(root, cli)
+
+
+def _verify_integrations(root, cli):
+    for check in (
+        verify_investigation, verify_system_discovery, verify_managed_inventory, verify_discovery_review,
+        verify_system_automation, verify_structured_authoring, verify_operation_outcomes, verify_failure_regions,
+        verify_run_evidence, verify_observation_host, verify_resource_lineage, verify_deployed_observer,
+        verify_runtime_identities, verify_operation_preconditions,
+    ):
+        _timed(check.__module__, check, root, cli)
+
+
+def _timed(name, check, root, cli):
+    start_time = monotonic()
+    try:
+        check(root, cli)
+    finally:
+        print(f"Installed proof {name} elapsed {monotonic() - start_time:.2f}s", file=sys.stderr, flush=True)
+
+
+def _record(name, check, root, cli, log):
+    # Keep the JSON reports in serial order even when both checks finish together.
+    with log.open("w", encoding="utf-8") as stream, redirect_stdout(stream):
+        _timed(name, check, root, cli)
+
+
+def verify(root, cli, *, infrastructure_only=False, workers=1):
+    root, cli = Path(root).resolve(), Path(cli).resolve()
+    if workers not in (1, 2):
+        raise ValueError("Expected one or two verification workers")
+    if infrastructure_only:
+        return _verify_corpus(root, cli, infrastructure_only=True)
+    groups = {"corpus": _verify_corpus, "integrations": _verify_integrations}
+    if workers == 1:
+        for name, check in groups.items():
+            _timed(name, check, root, cli)
+        return
+
+    # Inventory tests temporarily patch host functions. Keep them out of the
+    # corpus process, which owns its own provider counter and response stream.
+    failures = set()
+    with tempfile.TemporaryDirectory(prefix="flow-proof-logs-") as temp, \
+            ProcessPoolExecutor(max_workers=workers, mp_context=get_context("spawn")) as pool:
+        pending = {pool.submit(_record, name, check, root, cli, Path(temp) / name): name
+                   for name, check in groups.items()}
+        for future in as_completed(pending):
+            try:
+                future.result()
+            except (Exception, SystemExit):
+                traceback.print_exc()
+                failures.add(pending[future])
+        for name in groups:
+            log = Path(temp) / name
+            if log.is_file():
+                with log.open(encoding="utf-8") as stream:
+                    shutil.copyfileobj(stream, sys.stdout)
+    if failures:
+        raise RuntimeError("Installed proofs failed: " + ", ".join(sorted(failures)))
 
 
 if __name__ == "__main__":
@@ -196,5 +245,7 @@ if __name__ == "__main__":
     parser.add_argument("--root", default=".")
     parser.add_argument("--cli", required=True)
     parser.add_argument("--infrastructure-only", action="store_true", help="Run the installed infrastructure scope checks in isolation")
+    parser.add_argument("--workers", type=int, choices=(1, 2), default=1,
+                        help="Run the corpus and independent integrations serially (1) or in separate processes (2)")
     args = parser.parse_args()
-    verify(args.root, args.cli, infrastructure_only=args.infrastructure_only)
+    verify(args.root, args.cli, infrastructure_only=args.infrastructure_only, workers=args.workers)

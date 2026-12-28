@@ -90,6 +90,54 @@ cached success receipt.
 A cold cache must remain correct. Warm-cache acceleration is an additional
 benefit, not a prerequisite and not a promised five-minute build time.
 
+## Time to first feedback
+
+On a ready PR, read the initial `isolation-candidates` result for tooling,
+structure and revision failures while the longer checks run. During development,
+`python3 -B tools/flow_dev.py check evaluation` runs offline evaluator, workflow,
+replay and installed proof scheduling tests. Neither result grants approval.
+
+Both full jobs run `verify_authoring_host.py --workers 2` on their own installed
+product. One process owns the deterministic response sequence, including all
+36 corpus runs. Another runs the independent integrations. A failure in either
+process fails that job. Timings appear on stderr as checks finish. The parent
+prints captured reports in the original order. Local invocation defaults to
+one worker.
+
+Five tests that inspect the same unchanged checkout read one immutable
+conformance summary per test JVM. The assertions still run individually.
+Tests for other inputs must construct their own runner. No file or Gradle
+cache stores this summary. The installed conformance invocation and the
+two revision checks remain independent.
+
+## Live authoring
+
+Use the [opt-in procedure](GOAL_AUTHORING.md) once the revision is ready.
+The whole workflow shares a concurrency group per PR or manual ref. Changing
+an unrelated label cannot interrupt a measurement. A superseding run cancels
+queued and active work together. Keep the label off during iterative pushes
+when only ordinary CI is wanted.
+
+1. Select the registry plus validated PR additions. Run the focused offline
+   checks before starting any model worker.
+2. Build the candidate CLI once for the exact revision. Publish its distribution
+   as a tar archive for seven days within the run. Each ready worker checks the
+   checkout and archive digest before extracting executable files. A missing,
+   stale or damaged bundle fails the worker. Use a full rerun after expiry.
+3. Allow up to eight jobs. The selector puts four public partitions alongside
+   the fresh pair and up to three complete repeated batches. Remaining public
+   partitions, complete batches and shorter historical selections follow.
+   Actual start times depend on runner availability. This changes ordering
+   only. The same model, per-job budgets, baseline and trial identities apply.
+4. An incomplete measurement or a confirmed miss produces a worker warning.
+   A measured miss still contributes to the denominator. Wait for the
+   independent [coverage and quality decisions](GOAL_AUTHORING_GROUNDING.md#evidence-and-promotion).
+   An interrupted run cannot promote a revision.
+
+Higher parallelism consumes more simultaneous runner capacity. Compare total
+job time and elapsed time independently. The [timing report](../.flow-agent/reports/bounded-authoring-feedback.md)
+separates a schedule simulation from measured results.
+
 ## Explicit offline portability proof
 
 `Flow Offline Proof` has only `workflow_dispatch`. It has no PR, push, or scheduled
@@ -128,7 +176,7 @@ validation is the preferred place for iterative failures before publication.
 Full-validation jobs have a 75-minute ceiling each. The combined JVM regression,
 conformance and installed-host/local-runtime proofs exceeded the former 25-minute
 ceiling on a slower runner after all JVM tests and conformance checks had passed.
-Installed-host output is unbuffered so each completed proof remains visible.
+Installed-host timings are unbuffered. Captured reports follow in deterministic order.
 The shared isolation job has its own 20-minute ceiling and the cheap selector has a three-minute limit.
 The full-validation ceiling includes the installed authoring-host and system
 lifecycle proofs. In PR #260's first run, exact-head validation completed in

@@ -20,7 +20,8 @@ ROOT = Path(__file__).resolve().parents[1]
 REGISTRY = ROOT / ".flow-agent/evidence/authoring-replays.json"
 GENERATOR = ROOT / "tools/heldout_authoring.py"
 PUBLIC = {"instruction-order": 1, "portfolio": 4, "authoring-transfer": 2, "authoring-generalization": 2}
-# Limit total inference work independently of how many IDs are in the PR description.
+# Bound simultaneous CPU jobs separately from total replay work.
+MEASUREMENT_WORKERS = 8
 MAX_PINS = 16
 MAX_ARCHIVES = 6
 PIN = re.compile(r"Replay-(Archive|Batch): ([1-9][0-9]{0,18}) sha256:([a-f0-9]{64})")
@@ -72,11 +73,20 @@ def select(registry, event, repository):
             require(index not in seen and pins.setdefault(index, item) == item, "Conflicting replay reference")
             seen.add(index)
         check_limits(pins)
-    matrix = [dict(suite="heldout", index="1")]
-    matrix.extend(dict(suite=suite, index=index, digest=checksum) for index, (suite, checksum) in pins.items())
-    matrix.extend(dict(suite=suite, shard=f"{i}/{total}", index=str(i))
-                  for suite, total in PUBLIC.items() for i in range(1, total + 1))
-    return matrix
+    # Give public checks room in the first wave alongside the longest paired
+    # comparisons. Preserve the order of public partitions and each replay kind.
+    public = [dict(suite=suite, shard=f"{i}/{total}", index=str(i))
+              for suite, total in PUBLIC.items() for i in range(1, total + 1)]
+    paired = [dict(suite="heldout", index="1")]
+    archives = []
+    for index, (suite, checksum) in pins.items():
+        cohort = dict(suite=suite, index=index, digest=checksum)
+        if suite == "archive":
+            archives.append(cohort)
+        else:
+            paired.append(cohort)
+    half = MEASUREMENT_WORKERS // 2
+    return public[:half] + paired[:half] + public[half:] + paired[half:] + archives
 
 
 def generate(registry, run, expected, output, *, generator=GENERATOR):
@@ -196,6 +206,7 @@ def main():
     plan = select(registry, event, repo)
     if args.action == "select":
         emit("suites", canonical(plan).decode().strip())
+        emit("workers", MEASUREMENT_WORKERS)
         return
     job = loads(os.environ["JOB_SPEC"].encode())
     require(job in plan, "Unplanned cohort")

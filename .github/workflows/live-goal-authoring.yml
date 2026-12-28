@@ -7,18 +7,34 @@ name: Live goal authoring
 on:
   workflow_dispatch:
   pull_request:
-    types: [labeled, synchronize, reopened, ready_for_review]
+    types: [labeled, unlabeled, synchronize, reopened, ready_for_review, converted_to_draft, closed]
 
 permissions:
   contents: read
 
+# A superseding revision must also stop queued shards. An unrelated label
+# event must never acquire the active PR's group, even when its jobs skip.
+concurrency:
+  group: >-
+    ${{ github.workflow }}-${{
+      (github.event.action == 'labeled' || github.event.action == 'unlabeled') &&
+      github.event.label.name != 'live-authoring' && format('ignore-{0}', github.run_id) ||
+      github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   select:
-    if: github.event_name == 'workflow_dispatch' || (!github.event.pull_request.draft && contains(github.event.pull_request.labels.*.name, 'live-authoring') && (github.event.action != 'labeled' || github.event.label.name == 'live-authoring'))
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.pull_request.state == 'open' && !github.event.pull_request.draft &&
+       contains(github.event.pull_request.labels.*.name, 'live-authoring') &&
+       github.event.action != 'unlabeled' &&
+       (github.event.action != 'labeled' || github.event.label.name == 'live-authoring'))
     runs-on: ubuntu-latest
     timeout-minutes: 2
     outputs:
       suites: ${{ steps.plan.outputs.suites }}
+      workers: ${{ steps.plan.outputs.workers }}
       base: ${{ steps.plan.outputs.base }}
     steps:
       - uses: actions/checkout@v6
@@ -37,20 +53,62 @@ jobs:
           [[ "$base" =~ ^[0-9a-f]{40}$ ]]
           python3 tools/authoring_replays.py select
           echo "base=$base" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Check evaluation tooling before allocating measurement runners
+        run: |
+          set -euo pipefail
+          python -m pip install --only-binary=:all: PyYAML==6.0.3 cryptography==50.0.0
+          python -B tools/flow_dev.py check evaluation
+
+  # Only the compiler distribution is shared, within this run. Each worker
+  # still creates and validates its own input, model configuration and reports.
+  compiler:
+    needs: select
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+    outputs:
+      digest: ${{ steps.package.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ env.HEAD_SHA }}
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: gradle/actions/setup-gradle@v5
+      - name: Build and package the exact candidate
+        id: package
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$HEAD_SHA"
+          ./gradlew --no-daemon :flow-cli:installDist
+          tar -C flow-cli/build/install -cf "$RUNNER_TEMP/authoring-cli.tar" flow-core
+          digest=$(sha256sum "$RUNNER_TEMP/authoring-cli.tar")
+          echo "digest=${digest%% *}" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: authoring-cli-${{ env.HEAD_SHA }}
+          path: ${{ runner.temp }}/authoring-cli.tar
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
 
   measure:
-    needs: select
+    needs: [select, compiler]
     permissions:
       contents: read
       actions: read
-    concurrency:
-      group: live-authoring-${{ github.event.pull_request.number || github.ref }}-${{ matrix.suite }}-${{ matrix.index }}
-      cancel-in-progress: true
     runs-on: ubuntu-latest
     timeout-minutes: ${{ matrix.shard && 90 || 180 }}
     strategy:
       fail-fast: false
-      max-parallel: 4
+      max-parallel: ${{ fromJSON(needs.select.outputs.workers) }}
       matrix:
         include: ${{ fromJSON(needs.select.outputs.suites) }}
     env:
@@ -84,7 +142,7 @@ jobs:
             .flow-agent/evidence/{authoring-replays,archive-origins}.json "$isolated"
           cd "$isolated"
           sha256sum --strict --check <<'PINNED'
-          a69f53ca9f412641fc3d42733a267cd69c9e69a1cc872619d1be679ee17e581f  tools/authoring_replays.py
+          0c3beb5e73cb3e48fb9f94751f2951438c3849e33824d7d8768429128ed35ab9  tools/authoring_replays.py
           d10100ab06cdc838aeebcadba5990a87d4cc6779dd764fc2fdef80b2ee30b3b3  tools/authoring_vault.py
           18d5ff2cb358fdefd6b8494d68a18891c8e0279439da4feab15e677cf39ffb48  tools/authoring_host/__init__.py
           ea211dc822f94f5bb38c2c1634369b5ea2700526cae9bd7acf67f6c63308a91d  tools/authoring_host/contracts.py
@@ -135,12 +193,29 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
-      - uses: gradle/actions/setup-gradle@v5
+      - uses: actions/download-artifact@v4
         if: steps.input.outputs.status == 'ready'
-      - name: Install compiler and local inference
+        with:
+          name: authoring-cli-${{ env.HEAD_SHA }}
+          path: ${{ runner.temp }}/compiler
+      - name: Verify the shared compiler before installing local inference
+        if: steps.input.outputs.status == 'ready'
+        env:
+          EXPECTED_DIGEST: ${{ needs.compiler.outputs.digest }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$HEAD_SHA"
+          [[ "$EXPECTED_DIGEST" =~ ^[0-9a-f]{64}$ ]]
+          bundle="$RUNNER_TEMP/compiler/authoring-cli.tar"
+          printf '%s  %s\n' "$EXPECTED_DIGEST" "$bundle" | sha256sum --check --strict
+          mkdir -p flow-cli/build/install
+          test ! -e flow-cli/build/install/flow-core
+          tar -C flow-cli/build/install -xf "$bundle"
+          test -x flow-cli/build/install/flow-core/bin/flow-core
+          test -x flow-cli/build/install/flow-core/bin/flow-author
+      - name: Install local inference
         if: steps.input.outputs.status == 'ready'
         run: |
-          ./gradlew --no-daemon :flow-cli:installDist
           python -m pip install --only-binary=llama-cpp-python --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu llama-cpp-python==0.3.38 PyYAML==6.0.3
           python examples/goal-authoring/local_gguf.py configure --download-example qwen3.5-9b --profile composed --out "$RUNNER_TEMP/author.json"
       - name: Check repair grammar against the installed model vocabulary

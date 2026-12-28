@@ -11,7 +11,7 @@ import org.flowlang.cli.honest.executeCli
 import org.flowlang.verification.executeVerificationCli
 import org.flowlang.conformance.AdapterTargetMaturityConformanceChecks
 import org.flowlang.conformance.ArchitectureRecoveryConformanceRunner
-import org.flowlang.conformance.ConformanceRunner
+import org.flowlang.tests.checkoutConformance
 
 class TargetMaturityCompositionTests {
     @Test
@@ -40,7 +40,7 @@ class TargetMaturityCompositionTests {
 
     @Test
     fun standaloneConformanceIncludesArchitectureRecoveryPhase() {
-        val summary = ConformanceRunner().run()
+        val summary = checkoutConformance
         val names = summary.checks.map { it.name }
         val inventoryIndex = names.indexOf(ArchitectureRecoveryConformanceRunner.INVENTORY_CHECK)
         val publicationIndex = names.indexOf(

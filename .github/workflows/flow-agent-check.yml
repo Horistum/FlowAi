@@ -267,7 +267,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          python3 -u tools/verify_authoring_host.py --cli flow-cli/build/install/flow-core/bin/flow-core 2>&1 | tee ci-logs/authoring-host.log
+          python3 -u tools/verify_authoring_host.py --workers 2 --cli flow-cli/build/install/flow-core/bin/flow-core 2>&1 | tee ci-logs/authoring-host.log
           exit ${PIPESTATUS[0]}
 
       - name: Write CI Summary
@@ -471,7 +471,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          python3 -u tools/verify_authoring_host.py --cli flow-cli/build/install/flow-core/bin/flow-core 2>&1 | tee ci-logs/authoring-host.log
+          python3 -u tools/verify_authoring_host.py --workers 2 --cli flow-cli/build/install/flow-core/bin/flow-core 2>&1 | tee ci-logs/authoring-host.log
           exit ${PIPESTATUS[0]}
 
       - name: Prepare pinned native action for offline scenario tests

@@ -18,7 +18,7 @@ import yaml
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 from compare_authoring_providers import variant_robustness
-from authoring_replays import MAX_PINS, REGISTRY, registered, select
+from authoring_replays import MAX_PINS, MEASUREMENT_WORKERS, PUBLIC, REGISTRY, registered, select
 from authoring_host.contracts import HostError
 
 
@@ -70,9 +70,10 @@ class AuthoringMeasurementTests(unittest.TestCase):
                 env = dict(PATH=os.environ["PATH"], GITHUB_REPOSITORY="owner/project",
                            BASE_SHA="c" * 40, GITHUB_EVENT_PATH=str(event), GITHUB_OUTPUT=str(output))
                 subprocess.run(["bash", "-e", "-c", command], check=True, cwd=TOOLS.parent, env=env)
-                suite, base = output.read_text().splitlines()
-                self.assertEqual("base=" + env["BASE_SHA"], base)
-                result = json.loads(suite.removeprefix("suites="))
+                outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                self.assertEqual(env["BASE_SHA"], outputs["base"])
+                self.assertEqual(str(MEASUREMENT_WORKERS), outputs["workers"])
+                result = json.loads(outputs["suites"])
                 self.assertEqual(len(pins) + 10, len(result))
                 self.assertEqual(pins, {x["index"]: (x["suite"], x["digest"]) for x in result if "digest" in x})
         with self.assertRaises(HostError):
@@ -80,6 +81,25 @@ class AuthoringMeasurementTests(unittest.TestCase):
         conflict = lines[0].split(" sha256:")[0] + " sha256:" + "d" * 64
         with self.assertRaises(HostError):
             select(registry, self.event([conflict]), "owner/project")
+
+    def test_first_wave_mixes_public_and_paired_work_without_changing_coverage(self):
+        archives = [f"Replay-Archive: {i} sha256:{i:064x}" for i in range(1, 7)]
+        repeats = [f"Replay-Batch: {i} sha256:{i:064x}" for i in range(7, MAX_PINS + 1)]
+        public = [(suite, f"{i}/{n}") for suite, n in PUBLIC.items() for i in range(1, n + 1)]
+        self.assertEqual(8, MEASUREMENT_WORKERS)
+        for count in range(len(repeats) + 1):
+            for pins in (archives + repeats[:count], repeats[:count] + archives):
+                jobs = self.matrix(pins)
+                first = jobs[:MEASUREMENT_WORKERS]
+                self.assertEqual(min(4, count + 1), sum(j["suite"] in ("repeat", "heldout") for j in first))
+                self.assertEqual(1, sum(j["suite"] == "heldout" for j in first))
+                self.assertGreaterEqual(sum("shard" in j for j in first), 4)
+                self.assertEqual(public, [(j["suite"], j["shard"]) for j in jobs if "shard" in j])
+                self.assertEqual(len(jobs), len({(j["suite"], j["index"]) for j in jobs}))
+                self.assertEqual(len(pins) + len(public) + 1, len(jobs))
+                self.assertEqual({str(i): f"{i:064x}" for i in range(1, 7 + count)},
+                                 {j["index"]: j["digest"] for j in jobs if "digest" in j})
+                self.assertTrue(all(j["suite"] == "archive" for j in jobs[-len(archives):]))
 
     def test_archive_preparation_only_executes_the_pinned_reader(self):
         workflow = TOOLS.parent / ".github/workflows/live-goal-authoring.yml"
