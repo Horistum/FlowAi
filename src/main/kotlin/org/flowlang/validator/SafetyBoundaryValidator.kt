@@ -25,6 +25,7 @@ import org.flowlang.ast.TransformNode
 import org.flowlang.ast.TryNode
 import org.flowlang.ast.WhenNode
 import org.flowlang.ast.FlowDocument
+import org.flowlang.core.EffectiveActionParameters
 import org.flowlang.modules.Effects
 import org.flowlang.modules.ModuleActionContract
 import org.flowlang.modules.ModuleCatalog
@@ -57,10 +58,15 @@ class SafetyBoundaryValidator(
         val guarded: List<GuardedApproval> = emptyList()
     )
 
+    private data class EnvironmentContext(
+        val parameters: EffectiveActionParameters,
+        val domains: Map<String, Set<String>>
+    )
+
     fun validate(document: FlowDocument): List<ValidationIssue> {
         val issues = mutableListOf<ValidationIssue>()
-        val environmentDomains = document.flow.input.mapNotNull { input ->
-            if (!environmentPolicy.recognizesParameter(input.name)) return@mapNotNull null
+        // The receiving parameter defines the role. Its input may have any name.
+        val domains = document.flow.input.mapNotNull { input ->
             val values = input.valueType.values.mapNotNull { value ->
                 when (value) {
                     is StringLiteralNode -> value.value
@@ -70,13 +76,14 @@ class SafetyBoundaryValidator(
             }.toSet()
             if (values.isEmpty()) null else input.name to values
         }.toMap()
+        val environment = EnvironmentContext(EffectiveActionParameters(document.flow.systems, registry), domains)
 
         validateStatements(
             document.flow.steps,
             issues,
             insideErrorHandler = false,
             inheritedApproval = ApprovalState(),
-            environmentDomains = environmentDomains
+            environment = environment
         )
         document.flow.errorHandler?.steps?.let { handlerSteps ->
             validateStatements(
@@ -84,7 +91,7 @@ class SafetyBoundaryValidator(
                 issues,
                 insideErrorHandler = true,
                 inheritedApproval = ApprovalState(),
-                environmentDomains = environmentDomains
+                environment = environment
             )
         }
         return issues
@@ -95,7 +102,7 @@ class SafetyBoundaryValidator(
         issues: MutableList<ValidationIssue>,
         insideErrorHandler: Boolean,
         inheritedApproval: ApprovalState,
-        environmentDomains: Map<String, Set<String>>,
+        environment: EnvironmentContext,
         depth: Int = 0
     ): ApprovalState {
         if (depth >= MAX_STATEMENT_NESTING_DEPTH) {
@@ -113,7 +120,7 @@ class SafetyBoundaryValidator(
             when (statement) {
                 is ApproveNode -> approval = approval.copy(unconditional = statement)
                 is ActionNode -> {
-                    validateAction(statement, issues, insideErrorHandler, approval, environmentDomains)
+                    validateAction(statement, issues, insideErrorHandler, approval, environment)
                     statement.handler?.rules?.forEach { rule ->
                         if (rule is WhenNode) {
                             validateStatements(
@@ -121,15 +128,15 @@ class SafetyBoundaryValidator(
                                 issues,
                                 insideErrorHandler || rule.isError,
                                 approval,
-                                environmentDomains,
+                                environment,
                                 depth + 1
                             )
                         }
                     }
                 }
                 is IfNode -> {
-                    validateStatements(statement.then, issues, insideErrorHandler, approval, environmentDomains, depth + 1)
-                    validateStatements(statement.otherwise, issues, insideErrorHandler, approval, environmentDomains, depth + 1)
+                    validateStatements(statement.then, issues, insideErrorHandler, approval, environment, depth + 1)
+                    validateStatements(statement.otherwise, issues, insideErrorHandler, approval, environment, depth + 1)
                     if (statement.otherwise.isEmpty()) {
                         statement.then.filterIsInstance<ApproveNode>().lastOrNull()?.let { gate ->
                             approval = if ((statement.condition as? BooleanLiteralNode)?.value == true) {
@@ -138,13 +145,13 @@ class SafetyBoundaryValidator(
                         }
                     }
                 }
-                is ForNode -> validateStatements(statement.body, issues, insideErrorHandler, approval, environmentDomains, depth + 1)
+                is ForNode -> validateStatements(statement.body, issues, insideErrorHandler, approval, environment, depth + 1)
                 is ParallelNode -> statement.branches.forEach { branch ->
-                    validateStatements(branch.steps, issues, insideErrorHandler, approval, environmentDomains, depth + 1)
+                    validateStatements(branch.steps, issues, insideErrorHandler, approval, environment, depth + 1)
                 }
                 is MatchNode -> {
                     statement.cases.forEach { case ->
-                        validateStatements(case.steps, issues, insideErrorHandler, approval, environmentDomains, depth + 1)
+                        validateStatements(case.steps, issues, insideErrorHandler, approval, environment, depth + 1)
                     }
                     statement.errorCase?.let { errorSteps ->
                         validateStatements(
@@ -152,21 +159,21 @@ class SafetyBoundaryValidator(
                             issues,
                             insideErrorHandler = true,
                             inheritedApproval = approval,
-                            environmentDomains = environmentDomains,
+                            environment = environment,
                             depth = depth + 1
                         )
                     }
-                    validateStatements(statement.defaultSteps, issues, insideErrorHandler, approval, environmentDomains, depth + 1)
+                    validateStatements(statement.defaultSteps, issues, insideErrorHandler, approval, environment, depth + 1)
                 }
-                is RetryNode -> validateStatements(statement.steps, issues, insideErrorHandler, approval, environmentDomains, depth + 1)
+                is RetryNode -> validateStatements(statement.steps, issues, insideErrorHandler, approval, environment, depth + 1)
                 is TryNode -> {
-                    validateStatements(statement.steps, issues, insideErrorHandler, approval, environmentDomains, depth + 1)
+                    validateStatements(statement.steps, issues, insideErrorHandler, approval, environment, depth + 1)
                     validateStatements(
                         statement.errorHandler.steps,
                         issues,
                         insideErrorHandler = true,
                         inheritedApproval = approval,
-                        environmentDomains = environmentDomains,
+                        environment = environment,
                         depth = depth + 1
                     )
                 }
@@ -175,7 +182,7 @@ class SafetyBoundaryValidator(
                     issues,
                     insideErrorHandler = true,
                     inheritedApproval = approval,
-                    environmentDomains = environmentDomains,
+                    environment = environment,
                     depth = depth + 1
                 )
                 is TransformNode, is AggregateNode -> Unit
@@ -190,7 +197,7 @@ class SafetyBoundaryValidator(
         issues: MutableList<ValidationIssue>,
         insideErrorHandler: Boolean,
         approval: ApprovalState,
-        environmentDomains: Map<String, Set<String>>
+        environment: EnvironmentContext
     ) {
         val contract = registry.findAction(action.module, action.action)
         if (contract == null) {
@@ -205,12 +212,13 @@ class SafetyBoundaryValidator(
         val actionApproval = action.safety?.let { safety ->
             safety.rule.trim() == "requiresApproval" && safety.condition == null
         } == true
-        val environmentEvidence = environmentEvidence(action, contract)
+        val targets = environment.parameters.forAction(action).filterKeys(environmentPolicy::recognizesParameter)
+        val environmentEvidence = environmentEvidence(action, contract, targets)
         val nonSensitiveEnvironmentGuard = action.safety?.let { safety ->
             safety.rule.trim() == "onlyIf" &&
                 safety.condition?.let { condition ->
-                    conditionProvesFiniteNonSensitiveEnvironment(condition, environmentDomains) &&
-                        (environmentEvidence == null || coversEnvironment(action, condition, environmentDomains, requiredValue = false))
+                    conditionProvesFiniteNonSensitiveEnvironment(condition, environment.domains) &&
+                        (environmentEvidence == null || coversEnvironment(targets, condition, environment.domains, requiredValue = false))
                 } == true
         } == true
         val hasUnconditionalApproval = approval.unconditional != null
@@ -219,7 +227,7 @@ class SafetyBoundaryValidator(
         val needsEnvironmentGate = environmentEvidence != null &&
             environmentEvidence.sensitivity != EnvironmentSensitivity.NON_SENSITIVE
         val gate = approval.unconditional ?: if (needsEnvironmentGate) approval.guarded.lastOrNull {
-            coversEnvironment(action, it.condition, environmentDomains, requiredValue = true)
+            coversEnvironment(targets, it.condition, environment.domains, requiredValue = true)
         }?.gate else null
         val hasEnvironmentApproval = gate != null
         val hasEnvironmentMitigation = hasEnvironmentApproval || nonSensitiveEnvironmentGuard
@@ -282,15 +290,14 @@ class SafetyBoundaryValidator(
 
     /** On sensitive or unknown targets an approval must run, or an onlyIf guard must prevent execution. */
     private fun coversEnvironment(
-        action: ActionNode,
+        targets: Map<String, ExpressionNode>,
         condition: ExpressionNode,
         domains: Map<String, Set<String>>,
         requiredValue: Boolean
     ): Boolean {
-        val targets = action.params.filterKeys(environmentPolicy::recognizesParameter)
         return targets.isNotEmpty() && targets.all { (name, expression) ->
-            val evidence = expression.toEnvironmentEvidence(name)
-            if (environmentPolicy.classify(listOf(evidence)).sensitivity == EnvironmentSensitivity.NON_SENSITIVE) return@all true
+            val evidence = environmentPolicy.classify(listOf(expression.toEnvironmentEvidence(name)))
+            if (!evidence.evidenceAvailable || evidence.sensitivity == EnvironmentSensitivity.NON_SENSITIVE) return@all true
             val parameter = (expression as? ReferenceNode)?.path?.singleOrNull() ?: return@all false
             val domain = domains[parameter] ?: return@all false
             domain.all { value ->
@@ -304,6 +311,7 @@ class SafetyBoundaryValidator(
         expression: ExpressionNode,
         environmentDomains: Map<String, Set<String>>
     ): Boolean = environmentDomains.any { (parameter, domain) ->
+        if (!environmentPolicy.recognizesParameter(parameter)) return@any false
         val evaluations = domain.map { value -> value to evaluateForParameter(expression, parameter, value) }
         if (evaluations.any { (_, result) -> result == null }) return@any false
         val executableValues = evaluations.filter { (_, result) -> result == true }.map(Pair<String, Boolean?>::first)
@@ -361,13 +369,12 @@ class SafetyBoundaryValidator(
 
     private fun environmentEvidence(
         action: ActionNode,
-        contract: ModuleActionContract
+        contract: ModuleActionContract,
+        targets: Map<String, ExpressionNode>
     ): EnvironmentClassificationEvidence? {
         val mutating = action.semanticEffects.any { it.operation.changesState }
         if (!mutating && !contract.effects.mutatesExternalState()) return null
-        val candidates = action.params
-            .filterKeys(environmentPolicy::recognizesParameter)
-            .map { (name, expression) -> expression.toEnvironmentEvidence(name) }
+        val candidates = targets.map { (name, expression) -> expression.toEnvironmentEvidence(name) }
         if (candidates.isEmpty()) return null
         return environmentPolicy.classify(candidates).takeIf(EnvironmentClassificationEvidence::evidenceAvailable)
     }

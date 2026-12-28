@@ -25,27 +25,59 @@ import org.flowlang.safety.StandardEnvironmentSafetyPolicyNotes
 
 /** The reviewer names occurrences and fields. Candidate identifiers belong only to the proposal. */
 class GeneratedOperationProjectionTests {
-    private enum class Mutation { FIELD, PRODUCER, BRANCH }
+    private enum class Mutation { FIELD, PRODUCER, BRANCH, DIRECT_FIELD, REUSED_PAIR, DELAY }
 
     private class Trial(seed: Int) {
         private val random = Random(seed)
         private val suffix = random.nextInt(100000, 999999)
         private val module = "station$suffix"
         private val observe = "observe$suffix"
-        private val send = "send$suffix"
+        private val direct = seed % 2 == 1
+        private val dual = seed >= 2
+        private val guardedReceiver = seed == 3
+        private val attempt = seed == 2 || seed == 5
+        private val retry = seed >= 4
+        private val producerCapability = if (dual && !retry) StandardCapability.VALIDATE else StandardCapability.VERIFY
+        private val receiver = if (retry) "compare$suffix" else "send$suffix"
+        private val receiverCapability = if (retry) StandardCapability.VALIDATE else StandardCapability.NOTIFY
         private val readings = listOf("level$suffix", "limit$suffix").shuffled(random)
         private val valueType = listOf("number", "text", "boolean")[seed / 2]
         private val width = 2 + seed % 3
+        private val decision = if (direct) 2 else 1
+        private val outer = buildList {
+            if (attempt) add(AttemptArm(1, "body", true))
+            if (retry) add(RetryBody(1, "body", 3, "5s", "fixed"))
+        }
+        val mutations = buildList {
+            addAll(listOf(Mutation.FIELD, Mutation.PRODUCER, Mutation.BRANCH))
+            if (direct) add(Mutation.DIRECT_FIELD)
+            if (dual) add(Mutation.REUSED_PAIR)
+            if (retry) add(Mutation.DELAY)
+        }
+
         // Some repeated calls have identical inputs. Only the occurrence can distinguish them.
         private val sites = (1..2 * width).map { "well-$suffix-$it" }.shuffled(random).let { names ->
             if (seed % 2 == 0) names else names.take(width) + List(width) { names.last() }
         }
         private val east = random.nextInt(width)
         private val west = width + random.nextInt(width)
-        private val quotes = sites.mapIndexed { i, site ->
-            val start = when (i) { 0 -> "If open, "; width -> "Otherwise "; else -> "Then " }
-            "${start}inspect $site. "
-        } + "Send ${readings[0]} from inspection ${east + 1} or ${readings[1]} from inspection ${west + 1} to lab-$suffix."
+        private val quotes = buildList {
+            if (direct) add("Inspect base-$suffix. ")
+            for ((i, site) in sites.withIndex()) {
+                val start = when (i) { 0 -> "If open, "; width -> "Otherwise "; else -> "Then " }
+                add("${start}inspect $site. ")
+            }
+            add(buildString {
+                if (guardedReceiver) append("If ready, ")
+                append(if (retry) "Compare" else "Send")
+                append(" ${readings[0]} from inspection ${east + decision} or ${readings[1]} from inspection ${west + decision}")
+                if (dual) append(", a copy of that value and the other field of the chosen inspection")
+                if (direct) append(", with baseline ${readings[0]} and threshold ${readings[1]} of the base inspection")
+                append(" for lab-$suffix.")
+            })
+            if (retry) this[0] = "Allow three attempts, five seconds apart. " + this[0]
+            if (attempt) add(" On failure inspect backup-$suffix and propagate the failure.")
+        }
         val target = "route-$suffix"
         val request = AiIntentRequest(quotes.joinToString(""), AiIntentContext(target = target))
         val modules = ModuleRegistry.fromDescriptors(listOf("""
@@ -58,29 +90,55 @@ class GeneratedOperationProjectionTests {
             actions:
               $observe:
                 kind: action
-                implements: [VERIFY]
+                implements: [$producerCapability]
                 targetTypes: [$module]
                 input: {site: {type: text, required: true}}
                 output: {${readings[0]}: {type: $valueType, required: true}, ${readings[1]}: {type: $valueType, required: true}}
-                effects: {reads: [sample.state]}
+                effects: {reads: [sample$suffix.state]}
                 safety: {destructive: false}
-              $send:
+              $receiver:
                 kind: action
-                implements: [NOTIFY]
+                implements: [$receiverCapability]
                 targetTypes: [$module]
-                input: {lab: {type: text, required: true}, reading: {type: $valueType, required: true}}
+                input:
+                  lab: {type: text, required: true}
+                  reading: {type: $valueType, required: true}
+                  baseline: {type: $valueType}
+                  threshold: {type: $valueType}
+                  duplicate: {type: $valueType}
+                  control: {type: $valueType}
                 output: {ok: {type: boolean}}
-                effects: {writes: [notification.record]}
+                effects: ${if (retry) "{reads: [sample$suffix.limit]}" else "{writes: [notification$suffix.record]}"}
                 safety: {destructive: false}
         """.trimIndent()))
 
         fun writeReview(file: File) {
-            val checks = sites.mapIndexed { i, site ->
-                OperationOccurrence(i + 1, StandardCapability.VERIFY, module, observe, mapOf("site" to site),
-                    regionPath = listOf(ConditionArm(1, if (i < width) "then" else "otherwise", "open")))
-            } + OperationOccurrence(sites.size + 1, StandardCapability.NOTIFY, module, send,
-                inputs = mapOf("lab" to "lab-$suffix"), valueFrom = mapOf("reading" to JoinedOutput(
-                    OutputPair(OccurrenceOutput(east + 1, readings[0]), OccurrenceOutput(west + 1, readings[1])))))
+            fun pair(index: Int) = JoinedOutput(OutputPair(OccurrenceOutput(east + decision, readings[index]),
+                OccurrenceOutput(west + decision, readings[1 - index])))
+            val checks = mutableListOf<OperationOccurrence>()
+            fun inspection(site: String, path: List<OperationRegion>) {
+                checks += OperationOccurrence(checks.size + 1, producerCapability, module, observe,
+                    mapOf("site" to site), regionPath = path)
+            }
+            if (direct) inspection("base-$suffix", outer)
+            sites.forEachIndexed { i, site ->
+                inspection(site, outer + ConditionArm(decision, if (i < width) "then" else "otherwise", "open"))
+            }
+            val sources = buildMap {
+                put("reading", pair(0))
+                if (dual) {
+                    put("control", pair(1))
+                    put("duplicate", pair(0))
+                }
+                if (direct) {
+                    put("baseline", OccurrenceOutput(1, readings[0]))
+                    put("threshold", OccurrenceOutput(1, readings[1]))
+                }
+            }
+            val path = if (guardedReceiver) outer + ConditionArm(decision + 1, "then", "ready") else outer
+            checks += OperationOccurrence(checks.size + 1, receiverCapability, module, receiver,
+                inputs = mapOf("lab" to "lab-$suffix"), valueFrom = sources, regionPath = path)
+            if (attempt) inspection("backup-$suffix", listOf(AttemptArm(1, "errorHandler", true)))
             val document = RequestRequirementsDocument(11, request, RequirementOrigin.REVIEWER_AUTHORED,
                 RequirementConfirmation.CONFIRMED, "lab-review", checks.mapIndexed { i, check ->
                     RequestRequirement("operation-$i", quotes[i], check)
@@ -89,26 +147,59 @@ class GeneratedOperationProjectionTests {
         }
 
         fun proposal(rename: String = "node", mutation: Mutation? = null): ReviewedAiProposal {
-            fun arm(start: Int, producer: Int, output: String, alias: String): List<IntentStatement> {
+            fun inspection(id: String, site: String, requires: List<String> = emptyList()) =
+                IntentOperation(IntentStep(id, producerCapability, uses = "$module.$observe", requires = requires,
+                    params = mapOf("system" to IntentString("river"), "site" to IntentString(site))))
+            // Renaming is allowed to change the order of independent projections and merges.
+            val fields = if (!dual) listOf(0) else if (rename == "node") listOf(0, 1) else listOf(1, 0)
+            fun arm(start: Int, producer: Int, side: String): List<IntentStatement> {
                 val calls = (start until start + width).map { i ->
-                    IntentOperation(IntentStep("$rename$i", StandardCapability.VERIFY, uses = "$module.$observe",
-                        requires = if (i == start) emptyList() else listOf("$rename${i - 1}"),
-                        params = mapOf("system" to IntentString("river"), "site" to IntentString(sites[i]))))
+                    inspection("$rename$i", sites[i], if (i == start) emptyList() else listOf("$rename${i - 1}"))
                 }
-                return calls + IntentLocalValue(alias, IntentRef(listOf("$rename$producer", output)))
+                return calls + fields.map { i ->
+                    val output = if (start != 0) 1 - i else if (mutation == Mutation.FIELD) 1 else i
+                    IntentLocalValue("$rename$side$i", IntentRef(listOf("$rename$producer", readings[output])))
+                }
             }
-            val left = arm(0, east, readings[if (mutation == Mutation.FIELD) 1 else 0], "left")
+            val left = arm(0, east, "Left")
             val otherProducer = width + (west + 1) % width
-            val right = arm(width, if (mutation == Mutation.PRODUCER) otherProducer else west, readings[1], "right")
-            val branch = IntentBranch("choose", IntentRef(listOf("open")), left, right)
-            val merge = IntentMerge("chosen", listOf("left", "right").map { IntentRef(listOf(it)) })
-            val consumer = IntentOperation(IntentStep("report", StandardCapability.NOTIFY, uses = "$module.$send",
-                params = mapOf("system" to IntentString("river"), "lab" to IntentString("lab-$suffix"),
-                    "reading" to IntentRef(listOf("chosen")))))
-            val body = if (mutation == Mutation.BRANCH) listOf(branch.copy(then = right, otherwise = left),
-                merge.copy(sources = merge.sources.reversed()), consumer) else listOf(branch, merge, consumer)
+            val right = arm(width, if (mutation == Mutation.PRODUCER) otherProducer else west, "Right")
+            val swapped = mutation == Mutation.BRANCH
+            val choose = IntentBranch("choose", IntentRef(listOf("open")),
+                if (swapped) right else left, if (swapped) left else right)
+            val merges = fields.map { i ->
+                val refs = listOf("Left", "Right").map { IntentRef(listOf("$rename$it$i")) }
+                IntentMerge("${rename}Chosen$i", if (swapped) refs.reversed() else refs)
+            }
+            val params = buildMap {
+                put("system", IntentString("river"))
+                put("lab", IntentString("lab-$suffix"))
+                put("reading", IntentRef(listOf("${rename}Chosen0")))
+                if (dual) {
+                    put("control", IntentRef(listOf("${rename}Chosen1")))
+                    val repeated = if (mutation == Mutation.REUSED_PAIR) 1 else 0
+                    put("duplicate", IntentRef(listOf("${rename}Chosen$repeated")))
+                }
+                if (direct) {
+                    val baseline = if (mutation == Mutation.DIRECT_FIELD) 1 else 0
+                    put("baseline", IntentRef(listOf("${rename}Base", readings[baseline])))
+                    put("threshold", IntentRef(listOf("${rename}Base", readings[1 - baseline])))
+                }
+            }
+            val consumer = IntentOperation(IntentStep("report", receiverCapability, uses = "$module.$receiver", params = params))
+            var body = buildList {
+                if (direct) add(inspection("${rename}Base", "base-$suffix"))
+                add(choose)
+                addAll(merges)
+                add(if (guardedReceiver) IntentBranch("check", IntentRef(listOf("ready")), listOf(consumer)) else consumer)
+            }
+            if (retry) body = listOf(IntentRetry("repeat", 3, if (mutation == Mutation.DELAY) 6 else 5, body))
+            if (attempt) body = listOf(IntentAttempt("protect", body, listOf(inspection("fallback", "backup-$suffix")),
+                IntentFailureDisposition.PROPAGATE))
             val intent = IntentDocument(intentVersion = "3.1", name = "sampling",
-                inputs = listOf(IntentInput("open", "boolean", required = true)),
+                inputs = (if (guardedReceiver) listOf("open", "ready") else listOf("open")).map {
+                    IntentInput(it, "boolean", required = true)
+                },
                 systems = listOf(IntentSystem("river", module)),
                 workflows = listOf(IntentWorkflow("observe", IntentWorkflowKind.CUSTOM, body = body)))
             val report = NormalizationReport(mode = NormalizationMode.DRAFT,
@@ -133,7 +224,7 @@ class GeneratedOperationProjectionTests {
         }
     )
 
-    @Test fun changingTheAdapterCannotChangeWhichWaterSampleIsReported() {
+    @Test fun changingTheAdapterCannotChangeWhichWaterSampleIsConsumed() {
         val root = createTempDirectory("sampling-").toFile()
         try {
             ContractResourceResolver().open().use { resources ->
@@ -151,7 +242,7 @@ class GeneratedOperationProjectionTests {
         }
         val original = compile(trial.proposal())
         val renamed = compile(trial.proposal(rename = "reading"))
-        val mutants = Mutation.entries.associateWith { compile(trial.proposal(mutation = it)) }
+        val mutants = trial.mutations.associateWith { compile(trial.proposal(mutation = it)) }
         val active = provider(trial.target)
         val other = provider("other-${trial.target}")
         val targets = listOf(active, other).associate { it.target to TargetCapability(it.target, "Observation route") }
@@ -175,9 +266,13 @@ class GeneratedOperationProjectionTests {
                 assertNotEquals(original.graphDigest, unit.graphDigest, "${file.name}: $mutation")
                 val verdict = RequestFidelityEvaluator.evaluate(review, unit)
                 assertEquals(RequestFidelityState.VIOLATED, verdict.state, "${file.name}: $mutation")
-                if (mutation != Mutation.BRANCH) {
-                    assertTrue(verdict.requirements.any { it.code == "FIDELITY_OPERATION_JOIN" }, verdict.toString())
+                val code = when (mutation) {
+                    Mutation.DIRECT_FIELD -> "FIDELITY_OPERATION_PRODUCER"
+                    Mutation.DELAY -> "FIDELITY_OPERATION_REGION"
+                    Mutation.BRANCH -> null
+                    else -> "FIDELITY_OPERATION_JOIN"
                 }
+                if (code != null) assertTrue(verdict.requirements.any { it.code == code }, verdict.toString())
             }
             val pipeline = TargetManifestGenerationPipeline(targets, registry, modules = trial.modules)
             if (active in providers) {

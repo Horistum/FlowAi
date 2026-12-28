@@ -5,6 +5,7 @@
 """Lexical positions for source evidence. No interpretation or model decisions here."""
 from dataclasses import dataclass
 import re
+import unicodedata
 
 from operations_profile import quoted_spans
 
@@ -23,6 +24,34 @@ class Word:
 
 _TOKEN = re.compile(r"[\w]+(?:[-'’][\w]+)*|[^\s]")
 _CHUNK = re.compile(r"\S+")
+
+
+def word_form(text, *, separators="", digits=False):
+    """Test word boundaries without dropping combining marks or normalizing the source."""
+    return bool(text) and all(c.isalpha() or digits and c.isnumeric() or c in separators or
+                              i and unicodedata.category(c).startswith("M")
+                              for i, c in enumerate(text))
+
+
+def command_head(text):
+    """The first plain word before whitespace. This says nothing about its meaning."""
+    match = _CHUNK.match(text)
+    if match and match.end() < len(text) and word_form(match[0]):
+        return match[0]
+    return None
+
+
+def unassigned(words):
+    """Skip a separately spaced assignment value, preserving token positions."""
+    assigned = False
+    for i, word in enumerate(words):
+        # A trailing '=' in a URI belongs to that operand.
+        if "/" not in word.text and word.text.rstrip("([{").endswith("="):
+            assigned = True
+        elif assigned:
+            assigned = word.key in {"(", "[", "{"}
+        else:
+            yield i, word
 
 
 def tokens(text, *, operands=False):

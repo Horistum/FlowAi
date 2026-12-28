@@ -33,8 +33,14 @@ data class CompatibilityReport(
     val expressionSupport: TargetExpressionSupportDeclaration? = null,
     val projectionRules: List<TargetProjectionRule> = emptyList()
 ) {
-    val hasErrors: Boolean get() = issues.any { it.level == CompatibilityLevel.ERROR }
-    val hasWarnings: Boolean get() = issues.any { it.level == CompatibilityLevel.WARNING }
+    // Backing fields give both flags a stable wire order across JVM launches.
+    // Preserve the initial veto and also detect issues added through a mutable
+    // list alias. Reconciliation creates a new report with its own assessment.
+    val hasErrors: Boolean = issues.any { it.level == CompatibilityLevel.ERROR }
+        get() = field || issues.any { it.level == CompatibilityLevel.ERROR }
+    val hasWarnings: Boolean = issues.any { it.level == CompatibilityLevel.WARNING }
+        get() = field || issues.any { it.level == CompatibilityLevel.WARNING }
+
     fun assertAllowed(strict: Boolean = false) {
         if (hasErrors) error("Target '$target' has unsupported Flow features: " + issues.filter { it.level == CompatibilityLevel.ERROR }.joinToString { it.feature + " at " + it.nodeId })
         if (strict && hasWarnings) error("Target '$target' has only partially supported Flow features in strict mode: " + issues.filter { it.level == CompatibilityLevel.WARNING }.joinToString { it.feature + " at " + it.nodeId })

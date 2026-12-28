@@ -10,6 +10,7 @@ import org.flowlang.ast.*
 import org.flowlang.controls.PlanningControlAuthority
 import org.flowlang.core.ActionResultHandlerSupport
 import org.flowlang.core.DataOperationPayloadSupport
+import org.flowlang.core.EffectiveActionParameters
 import org.flowlang.core.InputApprovalValueSupport
 import org.flowlang.core.GlobalVariableInitializerSupport
 import org.flowlang.core.FlowAvailabilityAnalysis
@@ -26,6 +27,7 @@ import org.flowlang.effects.SemanticEffect
 import org.flowlang.intent.IntentScheduleKind
 import org.flowlang.intent.IntentTriggerType
 import org.flowlang.intent.StandardCapability
+import org.flowlang.intent.portableOperation
 import org.flowlang.lowering.IntentLoweringAuthority
 import org.flowlang.modules.ContinuityChannel
 import org.flowlang.modules.ContinuityContract
@@ -89,7 +91,7 @@ class FlowPlanner(registry: ModuleCatalog) {
         availability.requireDirectPlanningSafe()
         val ctx = Ctx(
             inputNames = document.flow.input.map { it.name }.toSet(),
-            systems = document.flow.systems.associateBy { it.name },
+            parameters = EffectiveActionParameters(document.flow.systems, registry),
             nodeIdNamespace = nodeIdNamespace,
             approvalGates = approvalGates,
             continuityBudget = continuityBudget
@@ -475,7 +477,9 @@ class FlowPlanner(registry: ModuleCatalog) {
         }
         ctx.dependencyRelations += orderingRelations + valueRelations + continuityRelations
 
-        val renderedParams = mergeSystemConfig(action, ctx)
+        val renderedParams = ctx.parameters.forAction(action).mapValues { (_, expression) ->
+            RuntimeParamRenderer.render(expression, ctx.inputNames)
+        }
         val continuityCapabilities = (valueRelations + continuityRelations).mapNotNull { it.kind.capability }
         val outputNames = (listOfNotNull(action.result?.name) + action.declaredOutputs).distinct()
         val task = TaskNode(
@@ -513,26 +517,6 @@ class FlowPlanner(registry: ModuleCatalog) {
 
     private data class DataDependency(val sourceNodeId: String, val binding: String)
 
-    /**
-     * Renders action parameters and layers in every schema-declared value from the
-     * targeted system configuration. Explicit action parameters always win.
-     */
-    private fun mergeSystemConfig(action: ActionNode, ctx: Ctx): Map<String, String> {
-        val rendered = action.params.mapValues { (_, expression) ->
-            RuntimeParamRenderer.render(expression, ctx.inputNames)
-        }.toMutableMap()
-        val system = action.target.path.firstOrNull()?.let { ctx.systems[it] } ?: return rendered
-        val systemContract = registry.findSystemType(system.systemType)?.second ?: return rendered
-        systemContract.input.keys.sorted().forEach { key ->
-            if (key !in rendered) {
-                system.config[key]?.let { expression ->
-                    rendered[key] = RuntimeParamRenderer.render(expression, ctx.inputNames)
-                }
-            }
-        }
-        return rendered
-    }
-
     private fun inferRequiredCapabilities(
         action: ActionNode,
         contract: ModuleActionContract
@@ -540,7 +524,12 @@ class FlowPlanner(registry: ModuleCatalog) {
         add("task.execute")
         addAll(contract.requiredCapabilities)
         if (action.module == "standard") {
-            val operation = action.params["operation"]?.let(ExpressionRenderer::render)?.trim('"')
+            // The argument named operation can also be a user-supplied operand.
+            // Raw Flow actions and compiler-generated handlers carry their own
+            // operation. Authored Intent steps carry an independent source ID.
+            val operation = if (action.sourceId != null && action.semanticCapability != null) {
+                StandardCapability.entries.singleOrNull { it.name == action.semanticCapability }?.portableOperation
+            } else action.params["operation"]?.let(ExpressionRenderer::render)?.trim('"')
             if (!operation.isNullOrBlank()) add("standard.$operation")
         }
         if (contract.safety.destructive) add("safety.destructiveOperation")
@@ -605,7 +594,7 @@ class FlowPlanner(registry: ModuleCatalog) {
 
     private class Ctx(
         val inputNames: Set<String>,
-        val systems: Map<String, SystemNode> = emptyMap(),
+        val parameters: EffectiveActionParameters,
         nodeIdNamespace: String? = null,
         val approvalGates: Map<ActionNode, ApproveNode>,
         val continuityBudget: FlowAvailabilityBudget

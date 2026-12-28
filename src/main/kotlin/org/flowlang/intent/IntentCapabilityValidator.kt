@@ -121,7 +121,7 @@ class IntentCapabilityValidator(registry: ModuleCatalog) {
             }
         }
 
-        issues += IntentSourceContradictionAuthority.validationIssues(steps, intent.sourceDirectives(request), request)
+        issues += IntentSourceContradictionAuthority.validationIssues(steps, intent.sourceDirectives(request), request, intent.failure, resolution.bindings)
 
         intent.systems.forEach { system ->
             val bindingType = IntentSystemTypeAuthority.bindingType(system.type)

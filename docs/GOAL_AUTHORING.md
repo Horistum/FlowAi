@@ -237,7 +237,9 @@ flow-author answer --run charts-scope --reviewer operator --answer scope-cluster
 flow-author plan --from-scope charts-scope --config provider.json --out charts-review
 ```
 
-The default local profile uses the installed bindings selected during scope review. The host compares every declared operation and literal with the canonical plan. Consecutive operations in the same execution region need a compiled dependency. To consume a typed output from an earlier operation, set an input through `"valueFrom":{"chart":{"step":1,"output":"path"}}` and leave that input out of `inputs`. The installed catalog supplies the input and output types. The compiled plan must reference the selected output and contain its resolved value edge. An ordering dependency alone cannot establish shared checkout files on the target runner.
+The default local profile uses the installed bindings selected during scope review. The host compares every declared operation and literal with the canonical plan. Consecutive operations in the same execution region need a compiled dependency.
+
+To consume a typed output from an earlier operation, set an input through `"valueFrom":{"chart":{"step":1,"output":"path"}}` and leave that input out of `inputs`. The output must be public and have a concrete, compatible type. A required input needs a guaranteed output. For example, the bundled checkout declares `path` as optional, so this reference cannot supply a mandatory chart. The host stops before dispatch in that case. Use the explicit chart location shown above or an implementation that guarantees the requested output. The compiled plan must reference the selected output and contain its resolved value edge. An ordering dependency alone cannot establish shared checkout files on the target runner.
 
 For nested actions, add a `regionPath` to each affected declaration. See [declaring control regions](#declaring-control-regions) for the public inputs and [independent path review](REQUEST_FIDELITY_REVIEW.md#operations-in-control-regions) for a separate, private assessment. Workflows with approvals or workflow-wide handlers still need their own independent criteria.
 
@@ -792,8 +794,17 @@ criteria, target support and rendering. Inspect `targetDisposition` and
 `renderAuthorized` for the resulting decision. These commands perform no
 deployment or resource removal.
 
-The old `flow-core normalize` scenario classifier now requires `--scenario-pack`.
-Add that flag to existing scripts that intentionally use its heuristic drafts.
+For a complete ordered declaration, [normalize without a provider](AI_NORMALIZATION_CONTRACT.md#declared-operations-in-the-optional-normalizer).
+The `--scenario-pack` flag opts into the legacy heuristic drafts. A user
+who needs open-ended interpretation can still use `flow-author plan`.
+
+The catalog author can match an installed action by its short name with
+named fields or one quoted operand. A short name needs a single owner.
+Use the full `module.action` spelling to disambiguate. A matching portable
+signature alone cannot choose a module. Names in paths, assigned values
+and quoted data cannot supply a missing implementation. A guarded arm
+retains its own operations, ordering, handler and retry bounds. Competing
+protocol and action readings require clarification.
 
 ## Provider replies
 

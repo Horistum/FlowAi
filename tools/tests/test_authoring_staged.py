@@ -261,6 +261,24 @@ class StagedProviderTests(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 self.dialogue.details(outline)
 
+    def test_unavailable_fields_cannot_supply_a_required_operand_or_predicate(self):
+        source = self.payload["input"]["moduleBindings"][0]
+        outline = {"manual": False, "body": [self.body[0], self.body[-1]]}
+        args = {"s1": {"item": "catalog-east"}, "s2": {"source": {"from": "s1.record"}}}
+        for mutation in ({"requiredOutputs": []}, {"requiredOutputs": None}, {"sensitiveOutputs": ["record"]},
+                         *({"outputs": {"record": kind}} for kind in ("secret", "unknown", "any"))):
+            with self.subTest(mutation=mutation), patch.dict(source, mutation):
+                plan = StagedDialogue(self.payload).details(outline)
+                self.assertNotIn("s1.record", json.dumps(plan.schema("s2")))
+                with self.assertRaisesRegex(ValueError, "compatible"):
+                    plan.reply(args)
+        with patch.dict(source, requiredOutputs=["ok"], sensitiveOutputs=["ok"]):
+            dialogue = StagedDialogue(self.payload)
+            self.assertFalse(any(dialogue.predicates.values()))
+            with self.assertRaisesRegex(ValueError, "visible"):
+                dialogue.details({"manual": False, "body": [
+                    self.body[0], {"if": "s1.ok", "then": [self.body[-1]], "otherwise": []}]})
+
     def test_multisentence_coverage_preserves_handler_membership_and_rejects_incomplete_layout(self):
         clauses = ClauseSelection(self.dialogue)
         self.assertEqual(3, len(clauses.clauses))

@@ -5,6 +5,8 @@
 package org.flowlang.intent
 
 import org.flowlang.effects.CanonicalIntentEffectAuthority
+import org.flowlang.effects.EffectOperation
+import org.flowlang.effects.ModuleEffectCanonicalizer
 import org.flowlang.effects.SemanticEffect
 import org.flowlang.controls.CanonicalControlRequirementAuthority
 import org.flowlang.controls.ControlRequirement
@@ -166,6 +168,13 @@ class CanonicalIntentMeaningAuthority(registry: ModuleCatalog) {
 
         if (action != null && bindingContract != null) {
             validateParameters(step, requested, action, bindingContract, issues)
+            val effects = CanonicalIntentEffectAuthority.effectsFor(step.capability, semanticParameters(step))
+            if (conflictingEffects(effects, action)) {
+                issues += issue(
+                    "BINDING_EFFECT_CONFLICT",
+                    "Action '$requested' declares a mutation incompatible with '${step.capability}' on step '${step.id}'."
+                )
+            }
         }
 
         val semanticNames = semanticParameterNames(step)
@@ -288,6 +297,16 @@ class CanonicalIntentMeaningAuthority(registry: ModuleCatalog) {
             policies = intent.policies,
             failure = intent.failure
         )
+
+        /** Canonical planning must not hide a descriptor's external write or deletion.
+         * Local workspace materialization and transport have their own effects. */
+        fun conflictingEffects(effects: List<SemanticEffect>, action: ModuleActionContract): Boolean {
+            val implementation = ModuleEffectCanonicalizer.canonicalize(action.effects)
+            if (effects.none { it.operation == EffectOperation.DELETE } &&
+                implementation.any { it.operation == EffectOperation.DELETE }) return true
+            return effects.all { it.operation == EffectOperation.READ } &&
+                (action.safety.destructive || implementation.any { it.external && it.operation.changesState })
+        }
 
         fun semanticParameters(step: IntentStep): Map<String, IntentValue> {
             val names = semanticParameterNames(step)

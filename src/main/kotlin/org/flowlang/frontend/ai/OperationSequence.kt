@@ -23,8 +23,6 @@ import org.flowlang.intent.IntentRef
 import org.flowlang.intent.StandardCapability
 import org.flowlang.intent.operations
 import org.flowlang.parser.ExpressionParser
-import org.flowlang.planner.PlanDependencyKind
-import org.flowlang.planner.PlanDependencyResolution
 
 /** The position belongs to the request. Provider-chosen step names cannot select an occurrence. */
 data class OperationOccurrence(
@@ -50,7 +48,7 @@ data class OutputPair(val then: OccurrenceOutput, val otherwise: OccurrenceOutpu
 internal object OperationSequence {
     private val implementation = Regex("[A-Za-z][A-Za-z0-9_-]{0,79}")
     private val field = Regex("[A-Za-z_][A-Za-z0-9_]{0,63}")
-    private val placement = setOf("workloadEnvironment", "executionEnvironment")
+    internal val placement = setOf("workloadEnvironment", "executionEnvironment")
 
     fun valid(op: OperationOccurrence): Boolean {
         val fields = op.inputs.keys + op.valueFrom.keys
@@ -122,7 +120,9 @@ internal object OperationSequence {
         val graph = unit.graph
         val authored = intent.workflows.singleOrNull()?.operations().orEmpty().associateBy { it.id }
         val structured = document.formatVersion in 10..11
-        val joins = if (document.formatVersion == 11) OperationJoins(unit) else null
+        val lineage = OperationJoins(unit)
+        // V10 accepts region controls but never local SET or merge statements.
+        val joins = lineage.takeIf { document.formatVersion == 11 }
         if (graph.workflows.size != 1 || graph.nodes.count { it is CanonicalTaskNode } != ops.size || authored.size != ops.size ||
             !structured && (graph.nodes.size != ops.size || graph.inputs.isNotEmpty()) ||
             graph.triggers.any { it.kind != CanonicalTriggerKind.MANUAL } || intent.systems.any { it.config.isNotEmpty() })
@@ -135,12 +135,10 @@ internal object OperationSequence {
         if (nodes.size != ops.size || nodes.map { it.sourceId }.toSet() != authored.keys)
             return List(ops.size) { "FIDELITY_OPERATION_INVENTORY" }
 
-        if (joins != null && !joins.matches(ops, nodes, plan.dependencyRelations))
+        val unproved = lineage.invalidReceivers(ops, nodes, plan.dependencyRelations, authored)
+        if (joins != null && unproved.isNotEmpty())
             return List(ops.size) { "FIDELITY_OPERATION_JOIN" }
 
-        val resolvedValues = plan.dependencyRelations.asSequence()
-            .filter { it.kind == PlanDependencyKind.VALUE && it.resolution == PlanDependencyResolution.RESOLVED }
-            .map { Triple(it.sourceNodeId, it.targetNodeId, it.channel) }.toSet()
         val bySource = nodes.mapIndexed { index, node -> node.sourceId to ops[index] }.toMap()
         return ops.mapIndexed { i, op ->
             val task = nodes[i]
@@ -168,11 +166,12 @@ internal object OperationSequence {
                 val producer = nodes[reference.step - 1]
                 val result = producer.resultName ?: return@mapIndexed "FIDELITY_OPERATION_PRODUCER"
                 val expression = runCatching { ExpressionParser.parseSource(task.inputs.getValue(name)) }.getOrNull()
-                if (step.params[name] !is IntentRef || expression !is ReferenceNode || expression.safe ||
-                    expression.scope != "auto" || expression.path != listOf(result, reference.output) ||
-                    Triple(producer.id, task.id, result) !in resolvedValues) return@mapIndexed "FIDELITY_OPERATION_PRODUCER"
+                val path = listOf(result, reference.output)
+                if (step.params[name] != IntentRef(path) || expression !is ReferenceNode || expression.safe ||
+                    expression.scope != "auto" || expression.path != path) return@mapIndexed "FIDELITY_OPERATION_PRODUCER"
             }
-            null
+            if (task.id !in unproved) null
+            else if (op.valueFrom.isEmpty()) "FIDELITY_OPERATION_ORDER" else "FIDELITY_OPERATION_PRODUCER"
         }
     }
 }

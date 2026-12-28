@@ -4,6 +4,8 @@
 
 package org.flowlang.capabilities
 
+import org.flowlang.intent.StandardCapability
+import org.flowlang.intent.portableOperation
 import org.flowlang.planner.*
 import org.flowlang.topology.ExecutionTopologyEvidenceStatus
 import org.flowlang.topology.ExecutionTopologyMatchingAuthority
@@ -227,13 +229,8 @@ class CompatibilityAnalyzer(private val targets: Map<String, TargetCapability>) 
         else -> emptyList()
     }
 
-    /**
-     * Resolve only explicitly modeled capability families.
-     *
-     * A generally programmable runtime is not evidence for an unknown semantic
-     * capability. Exact feature declarations win; all omitted or unknown values
-     * fail closed instead of inheriting nativeRuntime by folklore.
-     */
+    /** Exact declarations override the built-in execution primitives.
+     * Sharing a prefix with an installed feature conveys no support. */
     private fun supportForCapability(target: TargetCapability, capability: String): SupportLevel {
         target.features[capability]?.let { return it }
         return when {
@@ -254,18 +251,16 @@ class CompatibilityAnalyzer(private val targets: Map<String, TargetCapability>) 
             capability == "trigger.schedule.calendar" -> target.feature("trigger.schedule.calendar", SupportLevel.UNSUPPORTED)
             capability == "trigger.event" -> target.feature("trigger.event", SupportLevel.UNSUPPORTED)
             capability == "trigger.webhook" -> target.feature("trigger.webhook", SupportLevel.UNSUPPORTED)
-            capability.startsWith("approval.") -> target.approvals
-            capability.startsWith("secret.") -> target.secrets
-            capability.startsWith("artifact.") -> target.artifacts
-            capability.startsWith("rollback.") || capability == "standard.rollback" ->
-                target.feature("rollback.native", SupportLevel.UNSUPPORTED)
-            capability == "safety.destructiveOperation" ->
-                target.feature("safety.destructiveOperation", SupportLevel.UNSUPPORTED)
-            capability.startsWith("standard.") -> target.nativeRuntime
-            capability.startsWith("kubernetes.") -> target.feature("kubernetes.api", SupportLevel.UNSUPPORTED)
-            capability.startsWith("container.") -> target.feature("container.image", SupportLevel.UNSUPPORTED)
-            capability.startsWith("notification.") -> target.feature("notification.send", SupportLevel.UNSUPPORTED)
+            capability == "approval.manual" -> target.approvals
+            capability == "standard.rollback" -> target.feature("rollback.native", SupportLevel.UNSUPPORTED)
+            capability in portableFeatures -> target.nativeRuntime
             else -> SupportLevel.UNSUPPORTED
+        }
+    }
+
+    private companion object {
+        val portableFeatures = StandardCapability.entries.mapTo(mutableSetOf("standard.execute", "standard.notify-failure")) {
+            "standard.${it.portableOperation}"
         }
     }
 

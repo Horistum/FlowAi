@@ -217,6 +217,15 @@ enum class StandardCapability {
     companion object
 }
 
+/** The portable operation identity is independent of every supplied argument. */
+val StandardCapability.portableOperation: String
+    get() = when (this) {
+        StandardCapability.RUN_COMMAND -> "manual-runtime-action"
+        StandardCapability.DATA_SYNC, StandardCapability.SYNC -> "data-sync"
+        StandardCapability.DATA_TRANSFORM, StandardCapability.TRANSFORM -> "data-transform"
+        else -> name.lowercase().replace('_', '-')
+    }
+
 data class IntentPolicy(
     val name: String,
     val type: IntentPolicyType,
@@ -238,4 +247,9 @@ data class IntentFailurePolicy(
     val notify: Boolean = false,
     val rollback: Boolean = false,
     val stopOnError: Boolean = true
-)
+) {
+    fun capabilities(): Set<StandardCapability> = buildSet {
+        if (rollback) add(StandardCapability.ROLLBACK)
+        if (notify) add(StandardCapability.NOTIFY)
+    }
+}

@@ -50,14 +50,17 @@ internal object SourceImageBuild {
                 }
                 else -> null
             } ?: return null
-            if (!words.finished || directory.startsWith('/') || directory.removePrefix("./").startsWith('-') ||
-                directory.split('/').any { it == ".." }) return null
+            if (!words.finished || !validDirectory(directory)) return null
             parameters["path"] = directory
         }
         return RequirementSelector(StandardCapability.BUILD_IMAGE, parameters = parameters)
     }
 
-    private fun validImage(image: String): Boolean {
+    fun validDirectory(directory: String): Boolean =
+        path.matches(directory) && !directory.startsWith('/') && !directory.removePrefix("./").startsWith('-') &&
+            directory.split('/').none { it == ".." }
+
+    fun validImage(image: String): Boolean {
         val name = image.substringBeforeLast(':', "")
         if (name.length !in 1..255 || !tag.matches(image.substringAfterLast(':'))) return false
         val parts = name.split('/')

@@ -28,7 +28,7 @@ class ControlInventoryTests(unittest.TestCase):
         self.source = dict(implementation="probe", cluster="Lab", clusterRole="runner",
                            clusterState="existing", operation=None, managedResource=None, orchestrationTarget="dev")
         self.binding = dict(uses="probe.read", capabilities=["VERIFY"], requiredSystemConfig={"sensor": []},
-                            inputs={"ready": "boolean"}, outputs={"ok": "boolean"}, requiredInputs=["ready"],
+                            inputs={"ready": "boolean"}, outputs={"ok": "boolean"}, requiredInputs=["ready"], requiredOutputs=["ok"],
                             additionalParams=False, sensitiveInputs=[], literalKinds={"boolean": ["boolean"]},
                             continuity={"requires": [], "provides": []})
         self.catalog = dict(capability="VERIFY", requiredParams=[], optionalParams=[], bindingOnlyParams=[],
@@ -46,6 +46,22 @@ class ControlInventoryTests(unittest.TestCase):
         source = infrastructure.capture(self.source, None, None, ["dev"], steps)
         infrastructure.validate_declarations(source, self.inventory)
         return infrastructure.assess(source, self.inventory, [])
+
+    def test_direct_reads_need_a_public_guaranteed_output_before_dispatch(self):
+        steps = [self.step(), self.step(source=1)]
+        self.assertEqual(infrastructure.READY, self.review(steps)["status"])
+        for evidence in ([], ["other"], "ok", None):
+            self.binding["requiredOutputs"] = evidence
+            with self.subTest(evidence=evidence), self.assertRaisesRegex(HostError, "guaranteed"):
+                self.review(steps)
+        del self.binding["requiredOutputs"]
+        with self.assertRaisesRegex(HostError, "guaranteed"):
+            self.review(steps)
+        self.binding["requiredInputs"] = []
+        self.assertEqual(infrastructure.READY, self.review(steps)["status"])
+        self.binding["sensitiveOutputs"] = ["ok"]
+        with self.assertRaisesRegex(HostError, "public fields"):
+            self.review(steps)
 
     def test_available_values_depend_on_ancestry_not_depth_first_order(self):
         step = self.step

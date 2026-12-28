@@ -23,3 +23,15 @@ completionEvidence:
 validationPlan:
   - Verify Python authoring, semantic, adapter, architecture and evaluation regressions and Flow Agent checks.
   - Build with JDK 25, run JVM tests and conformance, check product isolation and inspect PR checks.
+continuation:
+  requestedIn: 304
+  startingRevision: 5eb7c4966d46dfca3a976ab403f0407e223bb623
+  invariant: Substituting supported actions, resource names, languages or adapters cannot add work, change the selected producer or silently grant a template authority.
+  scope:
+    - Inspect production Kotlin and external authoring paths for scenario selection, duplicate interpretation, action binding and provider defaults.
+    - Separate generic composition from compatibility packs and ground unfamiliar operations in installed signatures.
+    - Extend independent checks of data flow and control beyond the single fixed generated shape.
+    - Remove confirmed source-specific shortcuts in authoring without allowing uncertain language to authorize operations.
+    - Separate ordinary and failure paths in legacy normalization and protect this distinction in canonical plan tests.
+  evidence:
+    - Record counterexamples and remaining boundaries in the report. Preserve old artifact versions and run installed, mutation and conformance checks.

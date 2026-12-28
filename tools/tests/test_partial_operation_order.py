@@ -13,6 +13,7 @@ import test_catalog_author as catalog
 from operation_graph import Call
 from operations_profile import GroundedArguments
 from source_operands import check_temporal_edges
+from source_identity import bare_identifier
 from source_sequence import temporal_order
 
 
@@ -26,6 +27,19 @@ def operation(value=None):
 
 
 class PartialOrderTests(TestCase):
+    def test_a_marked_word_preserves_the_operand_and_order_without_translating_either(self):
+        for verb, value in (("लेखो", "मण्डी-45"), ("حَدِّد", "مَسْقَط-93"), ("ope\u0301rer", "e\u0301-12")):
+            with self.subTest(verb=verb):
+                self.assertEqual(value, bare_identifier(f"{verb} 「{value}」."))
+                self.assertIsNone(bare_identifier(f'{verb} "{value}.'))
+                self.assertIsNone(bare_identifier(f"Never {value}."))
+                clauses = [f"Review badge-07 after {verb}.", f"{verb} {value}."]
+                incorrect = [operation("badge-07"), operation(value)]
+                with self.assertRaisesRegex(ValueError, "source dependencies"):
+                    check_temporal_edges(incorrect, evidence(clauses))
+                check_temporal_edges(incorrect[::-1], evidence(clauses))
+                check_temporal_edges(incorrect, evidence([*clauses, f"{verb} another-21."]))
+
     def test_projected_dependencies_match_all_permitted_linearizations(self):
         random = Random(621505)
         orders = list(permutations(range(4)))

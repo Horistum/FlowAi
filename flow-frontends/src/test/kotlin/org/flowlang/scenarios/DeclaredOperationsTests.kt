@@ -85,6 +85,9 @@ class DeclaredOperationsTests {
                 "Deploy application samples to the existing Lab using missing.",
                 "Verify resource cleanup on the existing Lab using missing.",
                 "Verify the existing Lab using missing.",
+                "Create backup using missing.",
+                "Provision infrastructure with missing.",
+                "Provision sample using terraform.",
                 "Run missing on the existing Lab to verify resource cleanup.")) {
             assertBlocked(provider.draft(AiIntentRequest(text)))
         }
@@ -132,6 +135,8 @@ class DeclaredOperationsTests {
         val intent = draft.response.normalizedIntent
         val workflow = intent.workflows.single()
         val (first, second, last) = workflow.steps
+        val system = intent.systems.single()
+        assertTrue(workflow.steps.all { it.params["system"] == IntentString(system.name) })
         assertEquals("station.record", last.uses)
         assertEquals(listOf(second.id), last.requires)
         assertEquals(IntentRef(listOf(first.id, "reading")), last.params["sample"])
@@ -154,6 +159,89 @@ class DeclaredOperationsTests {
         }
         val restricted = emit.copy(name = "another", safety = emit.safety.copy(destructive = true))
         assertBlocked(ScenarioPackIntentNormalizer(modules = inventory(emit, restricted, record)).draft(observations))
+    }
+
+    @Test fun runnerLocationAndRoleArePartOfTheSystemIdentity() {
+        val destination = emit.copy(name = "observe", input = mapOf("workloadEnvironment" to textField, "resource" to textField))
+        val modules = inventory(emit, destination)
+        val request = AiIntentRequest("$read, then ${read.replace("Lab", "Bay")}, " +
+            "then using station, verify resource East on the existing Lab, then $read.")
+        val draft = ScenarioPackIntentNormalizer(modules = modules).draft(request)
+        val intent = draft.response.normalizedIntent
+        assertEquals(3, intent.systems.size)
+        val systems = intent.workflows.single().steps.map { it.params.getValue("system") }
+        assertEquals(3, systems.take(3).distinct().size)
+        assertEquals(systems.first(), systems.last())
+        assertEquals(RequestFidelityState.REQUIREMENTS_SATISFIED, review(modules, request, draft))
+    }
+
+    @Test fun typedLiteralsAndProjectedFieldsSelectAnActionIndependentlyOfCatalogOrder() {
+        val number = SchemaField(SchemaType.NUMBER, required = true)
+        val variants = listOf(
+            record,
+            record.copy(name = "number", input = record.input + ("sample" to number)),
+            record.copy(name = "text", input = record.input + ("keep" to textField)),
+            record.copy(name = "flag", input = record.input + ("batch" to SchemaField(SchemaType.BOOLEAN))))
+        val source = emit.copy(output = emit.output + ("limit" to number))
+        val cases = listOf("reading" to "reading", "reading" to "limit", "false" to "no", "3" to "true")
+        for (actions in listOf(variants, variants.reversed())) {
+            val modules = inventory(source, *actions.toTypedArray())
+            for ((index, change) in cases.withIndex()) {
+                val request = AiIntentRequest(observations.userText.replace(change.first, change.second))
+                val draft = ScenarioPackIntentNormalizer(modules = modules).draft(request)
+                val step = draft.response.normalizedIntent.workflows.single().steps.last()
+                assertEquals("station.${variants[index].name}", step.uses)
+                assertEquals(RequestFidelityState.REQUIREMENTS_SATISFIED, review(modules, request, draft))
+            }
+        }
+    }
+
+    @Test fun ambiguousSensitiveOrUnspecifiedTypesNeverBreakATie() {
+        for (other in listOf(
+            record.copy(input = record.input + ("sample" to textField.copy(sensitive = true))),
+            record.copy(input = record.input + ("sample" to SchemaField(SchemaType.SECRET))),
+            record.copy(input = record.input + ("sample" to SchemaField(SchemaType.ANY))),
+            record.copy(input = record.input - "sample", additionalParams = true),
+            record.copy(targetTypes = emptySet()),
+            record.copy(safety = record.safety.copy(requiresApproval = true))
+        )) {
+            val modules = inventory(record, emit, other.copy(name = "alternative"))
+            assertBlocked(ScenarioPackIntentNormalizer(modules = modules).draft(observations))
+        }
+    }
+
+    @Test fun anActionCannotBypassARestrictionWithAnotherLabelOrAnUndeclaredMutation() {
+        val forbidden = AiIntentRequest("$read. Never deploy.")
+        val readOnly = emit.copy(effects = Effects(reads = listOf("telemetry")))
+        val modules = inventory(readOnly)
+        val accepted = ScenarioPackIntentNormalizer(modules = modules).draft(forbidden)
+        assertEquals(RequestFidelityState.REQUIREMENTS_SATISFIED, review(modules, forbidden, accepted))
+        for (action in listOf(
+            readOnly.copy(implementedCapabilities = readOnly.implementedCapabilities + "DEPLOY"),
+            readOnly.copy(effects = Effects(deletes = listOf("telemetry"))),
+            readOnly.copy(effects = Effects(writes = listOf("telemetry")))
+        )) assertBlocked(ScenarioPackIntentNormalizer(modules = inventory(action)).draft(forbidden))
+        val destructive = record.copy(effects = Effects(deletes = listOf("telemetry")))
+        assertBlocked(ScenarioPackIntentNormalizer(modules = inventory(emit, destructive)).draft(observations))
+    }
+
+    @Test fun externallySuppliedBindingsCannotConcealWritesOrForbiddenCapabilities() {
+        val request = AiIntentRequest("$read. Never data sync.")
+        val draft = ScenarioPackIntentNormalizer(modules = inventory(emit)).draft(request)
+        val intent = draft.response.normalizedIntent.copy(description = "Measure.")
+        for ((action, code) in listOf(
+            emit.copy(effects = Effects(writes = listOf("measurements"))) to "BINDING_EFFECT_CONFLICT",
+            emit.copy(effects = Effects(deletes = listOf("measurements"))) to "BINDING_EFFECT_CONFLICT",
+            emit.copy(implementedCapabilities = setOf("VERIFY", "DATA_SYNC")) to "CONTRADICTORY_SOURCE_OPERATION"
+        )) {
+            val frontend = ReviewedAiProposalFrontend(FrontendCompilerComposition.compiler(inventory(action)))
+            val proposal = ReviewedAiProposal("test", request, draft.response.copy(normalizedIntent = intent), "source")
+            val result = frontend.compile(proposal)
+            assertIs<CompilationResult.Rejected>(result)
+            assertContains(result.toString(), code)
+        }
+        val local = inventory(emit.copy(effects = Effects(filesystem = listOf("work"))))
+        assertTrue(IntentCapabilityValidator(local).validate(intent).valid)
     }
 
     @Test fun missingAmbiguousHiddenOrSensitiveBindingsWithholdTheWholeDraft() {

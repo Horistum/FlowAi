@@ -10,6 +10,28 @@ import math
 import re
 
 
+CONCRETE_OUTPUTS = frozenset(("text", "number", "boolean", "list", "map", "duration", "artifact", "json", "yaml"))
+
+
+def public_outputs(action, *, required=False):
+    """Public projected fields only. An absent guarantee never proves a required input."""
+    outputs = action.get("outputs", {})
+    sensitive = action.get("sensitiveOutputs", [])
+    guaranteed = action.get("requiredOutputs")
+    if not isinstance(outputs, dict) or not isinstance(sensitive, list) or required and not isinstance(guaranteed, list):
+        return {}
+    return {name: kind for name, kind in outputs.items()
+            if isinstance(name, str) and name and name not in sensitive and isinstance(kind, str)
+            and kind in CONCRETE_OUTPUTS and (not required or name in guaranteed)}
+
+
+def reference_input(action, field):
+    """Only explicit public input fields receive a projected operation output."""
+    if field in ("system", "executionEnvironment", "workloadEnvironment") or field in action.get("sensitiveInputs", ()):
+        return None
+    return action.get("inputs", {}).get(field)
+
+
 def record(fields, required=None):
     return {"type": "object", "properties": fields, "additionalProperties": False,
             "required": list(fields) if required is None else required}
@@ -563,6 +585,15 @@ class OperationDialogue:
                 "report": operation_report()}
 
 
+def projection(source):
+    if (not isinstance(source, dict) or set(source) != {"step", "output"}
+            or type(source["step"]) is not int or source["step"] < 1
+            or not isinstance(source["output"], str)
+            or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", source["output"])):
+        raise ValueError("Expected an operation position and output name.")
+    return source["step"], source["output"]
+
+
 @dataclass(frozen=True, order=True)
 class JoinedOutput:
     """Two declared projections in arm order. No generated symbol is an operator input."""
@@ -573,14 +604,6 @@ class JoinedOutput:
     def read(cls, pair):
         if not isinstance(pair, dict) or set(pair) != {"then", "otherwise"}:
             raise ValueError("A join needs exactly one source per branch arm.")
-
-        def projection(source):
-            if (not isinstance(source, dict) or set(source) != {"step", "output"}
-                    or type(source["step"]) is not int or source["step"] < 1
-                    or not isinstance(source["output"], str)
-                    or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", source["output"])):
-                raise ValueError("Expected an operation position and output name.")
-            return source["step"], source["output"]
 
         return cls(projection(pair["then"]), projection(pair["otherwise"]))
 
@@ -625,6 +648,17 @@ class SourceOperationDialogue(OperationDialogue):
                 return f"ref:step_{edge['step']}.{edge['output']}"
             return self.validate_value(choice, key, literal_value(ref["quote"]))
         return super().argument_value(choice, key, ref)
+
+    def _direct(self, choice, field, ref, preceding):
+        """Check the selected producer, also for the flat profile without structured slots."""
+        step, output = projection(ref)
+        if step > len(preceding):
+            raise ValueError("A direct input needs one earlier operation and a named output.")
+        producer = self.actions[preceding[step - 1]["uses"]]
+        consumer = self.actions[choice.selector["uses"]]
+        kind = public_outputs(producer, required=field in choice.required).get(output)
+        if kind is None or reference_input(consumer, field) not in (kind, "any"):
+            raise ValueError("A direct input needs a compatible public output, guaranteed for a required field.")
 
     def schema(self):
         if self.needs_regions:
@@ -684,13 +718,16 @@ class SourceOperationDialogue(OperationDialogue):
                     if set(ref) == {"join"}:
                         params[field] = JoinedOutput.read(ref["join"])
                     elif set(ref) == {"step", "output"}:
-                        params[field] = {"from": f"s{ref['step']}.{ref['output']}"}
+                        step, output = projection(ref)
+                        params[field] = {"from": f"s{step}.{output}"}
                     else:
                         raise ValueError("Expected one direct output or an explicit join.")
                 steps.append(Call(key, arguments=params))
             else:
-                if any("join" in ref for ref in references.values()):
+                if any(isinstance(ref, dict) and "join" in ref for ref in references.values()):
                     raise ValueError("A joined output requires a declared control layout.")
+                for field, ref in references.items():
+                    self._direct(choice, field, ref, steps)
                 params.update({field: {"valueFrom": source} for field, source in references.items()})
                 after = sorted({len(steps), *(source["step"] for source in references.values())}) if steps else []
                 steps.append({**choice.selector, "params": params, "after": after})

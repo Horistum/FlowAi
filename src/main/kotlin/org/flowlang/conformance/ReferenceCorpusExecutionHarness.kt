@@ -14,6 +14,7 @@ import org.flowlang.ai.normalization.ScenarioPackIntentNormalizer
 import org.flowlang.artifacts.ReferenceIntentCorpusReport
 import org.flowlang.artifacts.ReferenceIntentScenario
 import org.flowlang.artifacts.StandardSurface
+import org.flowlang.intent.operations
 import org.flowlang.intent.IntentCapabilityValidator
 import org.flowlang.intent.IntentPolicyType
 import org.flowlang.intent.IntentToAstPlanner
@@ -94,7 +95,7 @@ class ReferenceCorpusExecutionHarness(
             val response = normalizer.normalize(AiIntentRequest(scenario.inputText))
             val intent = response.normalizedIntent
             val selectedPack = response.report.scenarioSelection?.selectedPack ?: response.report.classification.type
-            val capabilities = intent.workflows.flatMap { it.steps }.map { it.capability.name }.distinct().sorted()
+            val capabilities = intent.declaredCapabilityNames().sorted()
             val policyTypes = intent.policies.map { it.type.name }.distinct().sorted()
             val requiredClarifications = response.report.openQuestions
                 .filter { it.severity == ClarificationSeverity.REQUIRED }
@@ -250,4 +251,11 @@ class ReferenceCorpusExecutionHarness(
         val planned: Boolean,
         val message: String?
     )
+}
+
+
+/** The reference inventory includes both paths. Path placement is verified separately. */
+internal fun org.flowlang.intent.IntentDocument.declaredCapabilityNames(): Set<String> = buildSet {
+    workflows.flatMap { it.operations() }.mapTo(this) { it.capability.name }
+    failure.capabilities().mapTo(this) { it.name }
 }

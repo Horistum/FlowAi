@@ -642,16 +642,15 @@ class _ConnectionInventory:
             output = source["output"]
             actual = producer.get("outputs", {}).get(output)
             require(isinstance(actual, str) and actual and expected in (actual, "any"), message)
-            if len(sources) == 2:
-                require(field != "system" and field not in capability_info.get("bindingOnlyParams", ())
-                        and output not in producer.get("sensitiveOutputs", ()) and actual in PUBLIC_OUTPUT_TYPES,
-                        "A join needs public fields with a concrete output type")
-                guaranteed = producer.get("requiredOutputs", [])
-                require(not required or isinstance(guaranteed, list) and output in guaranteed,
-                        "A required input needs guaranteed outputs in both condition arms")
-                # Even an unconstrained destination cannot make two different
-                # output types interchangeable.
-                expected = actual
+            require(field != "system" and field not in capability_info.get("bindingOnlyParams", ())
+                    and output not in producer.get("sensitiveOutputs", ()) and actual in PUBLIC_OUTPUT_TYPES,
+                    "References need public fields with a concrete output type")
+            guaranteed = producer.get("requiredOutputs", [])
+            require(not required or isinstance(guaranteed, list) and output in guaranteed,
+                    "A required input needs guaranteed outputs on every path")
+            # Even an unconstrained destination cannot make two different
+            # output types interchangeable.
+            expected = actual
 
 
 def _validate_connections(item, declarations, preceding_count, inventory):

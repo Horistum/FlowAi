@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 from control_evidence import negated
 from operations_profile import quoted_ranges
 from record_integrity import reconcile_records
-from source_words import tokens
+from source_words import tokens, unassigned
 
 
 _RELATIVE_METHODS = frozenset({"GET", "HEAD", "POST", "PUT", "DELETE", "PATCH"})
@@ -335,16 +335,7 @@ def _service_terms(clause):
     """Keep method evidence local even if a literal occurs elsewhere in the source."""
     words = tokens(clause, operands=True)
     addresses, calls = set(), []
-    assigned = False
-    for i, word in enumerate(words):
-        # A spaced assignment can leave its value in a separate token.
-        # A trailing '=' in a URI belongs to that operand.
-        if "/" not in word.text and word.text.rstrip("([{").endswith("="):
-            assigned = True
-            continue
-        if assigned:
-            assigned = word.key in {"(", "[", "{"}
-            continue
+    for i, word in unassigned(words):
         if word.opaque:
             address = _http_operand(word.text.removeprefix("("))
             if re.fullmatch(r'https?://[^\s<>"\x27`]+', address):

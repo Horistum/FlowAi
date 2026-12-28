@@ -1,0 +1,114 @@
+# AI-A3-S4.14 · Production path review after 5eb7c496
+
+## Scope and verdict
+
+This is a candidate for PR 304. The same source declaration can be compiled
+without enabling a scenario provider. Catalog substitution still requires
+evidence of a compatible action, a complete request and an adapter capable
+of the requested work. Open-ended language and execution remain separate
+problems. This review establishes no general model success rate.
+
+I scanned the Kotlin production tree by Gradle source owner and the two
+Python authoring directories. That covers 501 Kotlin files, including 188
+in the conformance kit, 38 Python catalog author files and 32 host files.
+The scan searched for concrete product names, branches on capabilities,
+template access, regular expressions and tokenization. I traced the paths
+below manually. A scan is a way to locate decisions. It cannot certify every
+branch in the tree. Held-out prompts and independent expected answers were
+outside the development inputs.
+
+| Decision | Counterexample on the earlier path | Owner and current check |
+| --- | --- | --- |
+| Source coverage | Even a complete sequence had to opt into heuristic packs. An unknown provisioning tool could be lost to a matching trigger. | The CLI and OperationIntentNormalizer admit complete draft contracts directly. The compatibility registry shares composition and requires a unique owner for a standalone hint. |
+| Operation vocabulary | An unscoped declaration relied on a few verb patterns. A switch, repository branch or build context could gain a different interpretation under a new spelling. | SourceArguments uses standard catalog fields and operand forms. Portable selectors retain text. Scoped signatures preserve typed values and direct reads. The same URL, revision, image and directory validators serve both forms. An isolated assignment such as `method=POST` cannot claim the surrounding conditional request. It also cannot silently supply an argument to a template. |
+| Installed action selection | Module names in operands, unrelated context and partially specified commands could bias available choices. A bare verb could identify two owners. | Python source readers share candidate evidence. Qualified actions, complete argument sets, protocol collisions and portable collisions have separate controls. Kotlin resolves public input and output types before any permission check. |
+| Denial | A replacement description, an action advertising multiple capabilities or an implicit failure action could hide forbidden work. | Independent source and description snapshots retain complete negated capability clauses. Intent validation checks steps, bound declarations and failure actions. The older backup evidence rule also remains in force. |
+| Effective inputs | A source-exact checkout could acquire a depth default or an extra system parameter. System configuration reached rendering after approval checks. | Closed source reviews compare effective task fields. Safety and planning share the same schema-authorized parameters. Explicit action arguments take precedence. |
+| Placement | A sensitive workload could be represented only by its destination. A runner name is a different role. | Baseline policy classifies known workload values. Unknown literal site names convey no environment classification. A dynamic destination remains unknown pending evidence. A sensitive signal cannot be downgraded by a second, benign value. |
+| Mutation | An action claiming to inspect a value could declare external writes. Canonical effects could conceal them. | Binding rejects conflicting declared mutations independently of the generator. Local workspace effects and network transport remain distinct. |
+| Producer and consumer | The earlier v11 check accepted a missing direct edge after a merge. Earlier direct reviews accepted an optional Boolean output as the only source of a required input. | Versions 9–11 compare the complete direct relations and the captured signatures. Each selected field must pass. Only v11 admits local pairs. The synthetic relay explicitly guarantees its two outputs. Optional outputs remain covered by negative tests. |
+| Feature selection | A literal in the parameter named operation changed the required standard feature. A new capability could inherit support from a similarly named one. | FlowPlanner uses the portable operation identity. CompatibilityAnalyzer honors exact feature declarations and modeled execution primitives. An arbitrary suffix never creates a feature. |
+
+## Execution paths and installed authoring
+
+Two compatibility templates used to emit rollback as both a normal step
+and a workflow failure flag. An accepted deployment could therefore undo
+itself after success. All eleven templates that support notification had
+the same routing problem. A bare notification also picked a channel by
+default. The source reader now separates ordinary and failure mentions.
+Explicit channel configuration remains data. The two corpus readers include
+handler capabilities in their inventory. The published expectations are
+unchanged. [Compiled path checks](../../tests/FlowAiNormalizationTests.kt)
+verify the actual handler and the absence of an ordinary rollback. A
+standalone rollback remains an ordinary operation.
+
+An independent installation also exposed a difference between the test
+catalog and the CLI. A fixture used `standard` as a lowering strategy. The
+CLI publishes semantic and module actions. Installed signature matching now
+uses the actual binding and keeps approval gates separate. The installed
+unscoped test exercises a newly named module, a condition, a bounded retry
+and a recovery handler. The provider receives no reviewer-owned criteria.
+
+## Distribution checks
+
+The direct transfer check keeps a negative control with the installed checkout.
+Its optional path cannot guarantee a required chart. The interactive and file
+paths both stop. A separate temporary installation changes only the test
+producer guarantee and exercises the positive transfer and wrong-edge controls.
+No production module gains that guarantee.
+
+The first installed relocation comparison exposed a second issue. A change
+in JVM getter order swapped two compatibility flags and changed the manifest
+digest. The report now gives the flags stable field positions and still checks
+for added issues. In 12 separate launches on the corrected build, each target
+returned identical stdout in four working directories, two with misleading
+local files. This includes the expected unsupported result for one target.
+The comparison covers serialization and exit codes only.
+
+## Evidence
+
+- [Portable and scoped source checks](../../flow-frontends/src/test/kotlin/org/flowlang/frontend/ai/SourceGoalContractTests.kt) cover permutations, Unicode, duplicate fields, partial declarations and typed references.
+- [Binding tests](../../flow-frontends/src/test/kotlin/org/flowlang/scenarios/DeclaredOperationsTests.kt) substitute schemas and reuse an accepted proposal against a different installation. The compiler must veto conflicting effects even when generation is bypassed.
+- [Effective fields](../../flow-frontends/src/test/kotlin/org/flowlang/frontend/ai/SourceOperationScopeTests.kt), [direct reads](../../flow-frontends/src/test/kotlin/org/flowlang/frontend/ai/OperationDirectReviewTests.kt) and [joined reads](../../flow-frontends/src/test/kotlin/org/flowlang/frontend/ai/OperationJoinReviewTests.kt) distinguish an ordering proof from the value it accompanies.
+- [Generated projections](../../flow-cli/src/test/kotlin/org/flowlang/cli/honest/GeneratedOperationProjectionTests.kt) exercise six generated installations, 39 compilations and 117 evaluations across three provider configurations. They include 81 negative verdicts. Cases vary capabilities, two joins, repeated consumption, direct fields, sibling regions and nested recovery.
+- [Safety checks](../../src/test/kotlin/EnvironmentSafetyProductionIntegrationTests.kt) cover explicit overrides, finite input domains, sensitive destinations, opaque sites, runner placement and system configuration in both Flow and Intent.
+- [Negotiation](../../src/test/kotlin/TargetNegotiationReportAnalyzerTests.kt) pairs undeclared siblings with explicit partial support. [Installed signatures](../../tools/tests/test_installed_signatures.py) test owner collisions and renamed operands.
+
+Use the [reproduction commands](independent-operation-evidence.md#verification)
+and review the exact PR head and merge checks before relying on a change.
+The test cases above exercise public generated contracts. They do not
+establish execution readiness for any new adapter.
+
+## What remains specialized
+
+- Free prose, natural-language guards, time expressions and some HTTP
+  forms still use bounded language rules. Unicode identifiers do not
+  imply general multilingual understanding. An unknown verb has no
+  authority over a provider.
+- The opt-in registry still has 12 templates and a fallback. It can rank
+  unstructured legacy requests. The provision template still knows its
+  supported resource and implementation. Legacy deployment can still add
+  preparatory tasks. Treat its output as a suggestion. No new template was added.
+- A workflow failure flag applies to the whole workflow. It cannot limit
+  rollback to a particular failed step or carry a notification recipient.
+  Use an explicit attempt and a bound action for that. The clause reader
+  covers bounded timing expressions. It can ask for confirmation of a
+  shared qualifier and cannot interpret arbitrary coordination.
+- Portable steps use the existing capability inventory. An extension
+  needs a declared semantic contract or a reviewed explicit binding. The
+  text-only v7 format cannot distinguish identical repeated selectors.
+  Use occurrence review for those. The v11 merge language is limited to
+  explicit Boolean pairs. It still checks local assignments rendered by
+  the canonical planner.
+- Source polarity has legacy concept aliases, including recovery and
+  approval. The special backup check handles assertions as well as work.
+  General denials require a complete canonical clause. A denial qualified
+  by a different resource can require human review.
+- Named implementations in concrete adapters, the reference distribution,
+  legacy type aliases and historical migration evidence still exist. Exact
+  feature negotiation can downgrade an installation that relied on prefix
+  matching. Declare each supported feature in that target's inventory.
+  A compatibility result alone never permits native execution.
+- A contract can only be checked for the effects its owner declares.
+  Independent runtime certification, held-out comparison, promotion and
+  recovery closure remain outstanding.

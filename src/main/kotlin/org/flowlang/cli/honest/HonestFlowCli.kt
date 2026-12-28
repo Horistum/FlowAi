@@ -16,6 +16,7 @@ import org.flowlang.adapters.rendering.AdapterRenderedArtifactKind
 import org.flowlang.ai.normalization.AiIntentContext
 import org.flowlang.ai.normalization.AiIntentRequest
 import org.flowlang.ai.normalization.NormalizationMode
+import org.flowlang.ai.normalization.OperationIntentNormalizer
 import org.flowlang.ai.normalization.ScenarioPackIntentNormalizer
 import org.flowlang.artifacts.ArtifactIntegrityAnalyzer
 import org.flowlang.artifacts.ArtifactIntegrityVersionObservation
@@ -359,14 +360,13 @@ private fun runNormalizeCommand(
         ),
         mode
     )
-    require(args.has(CliFlagOption.SCENARIO_PACK)) {
-        "Use flow-author plan with your goal, --config <provider.json> and --out <new-directory>. " +
-            "For the heuristic scenario normalizer, select normalize --scenario-pack."
-    }
     val registry = moduleRegistry(contractRoot)
     val policy = StandardEnvironmentSafetyPolicyNotes.policy(contractRoot)
     val projections = org.flowlang.distribution.reference.ReferenceTargetProjections.fromContracts(contractRoot)
-    val draft = ScenarioPackIntentNormalizer(policy, registry, sourceTargetCatalog(targets.keys, projections)).draft(request)
+    val catalog = sourceTargetCatalog(targets.keys, projections)
+    val draft = if (args.has(CliFlagOption.SCENARIO_PACK)) {
+        ScenarioPackIntentNormalizer(policy, registry, catalog).draft(request)
+    } else OperationIntentNormalizer(policy, registry, catalog).draft(request)
     val response = draft.response
     output.section("AI INTENT NORMALIZATION REPORT", response.report)
     output.section("NORMALIZED INTENT JSON", CliIntentDocument.wire(response.normalizedIntent))
@@ -408,7 +408,8 @@ private fun runNormalizeCommand(
     val compilation = ReviewedAiProposalFrontend(FrontendCompilerComposition.compiler(registry, policy))
         .compile(
             ReviewedAiProposal(
-                providerId = ScenarioPackIntentNormalizer.PROVIDER_ID,
+                providerId = if (response.report.scenarioSelection == null) OperationIntentNormalizer.PROVIDER_ID
+                    else ScenarioPackIntentNormalizer.PROVIDER_ID,
                 request = request,
                 response = response,
                 sourceIdentity = sourceFile?.absoluteFile?.toPath()?.normalize()?.toString() ?: "cli:normalize",
@@ -955,6 +956,7 @@ private fun printHelp(output: CliOutputCollector, additionalCommands: Set<String
     output.text("Contract commands use packaged resources; --contracts <root> explicitly replaces the complete resource set.")
     output.text("Target materialization requires --target. Rendering additionally requires --render.")
     output.text("flow-author plan <goal> --config <provider.json> --out <new-directory> requests a portable plan and reports pending decisions.")
+    output.text("normalize accepts complete ordered operation declarations. Use flow-author plan for free text.")
     output.text("normalize --scenario-pack explicitly enables the legacy heuristic normalizer.")
     output.text("proposal <request.json> [--requirements <reviewed-requirements.json>] [--out <new-directory>] [--target <target>] [--render] imports an external AI proposal; its request may also declare the explicit target.")
     output.text("outcomes <source> --source-kind intent|proposal --requirements <file> [--observations <file> --trust <file>] [--evaluated-at <instant>] [--out <new-directory>] assesses declared operation postconditions; it does not execute work.")

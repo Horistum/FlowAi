@@ -74,6 +74,23 @@ The original production-deployment request requires failure-only notification. I
 
 AI-A3 will add a configured external model host, actual confirmation handling and captured bounded repair attempts. No model calls or model-quality measurements are part of this implementation.
 
+## Effective inputs and direct references
+
+For the closed source selectors in versions 6 and 7, review includes the
+compiled task input names. An installed action cannot silently add a default
+or inherit an extra system value. Generated metadata belongs only to the
+portable lowering that introduced it. The original source slots and their
+case-sensitive values remain authoritative.
+
+Versions 9 through 11 check direct projections against the compiler's
+captured public signatures. A required receiver needs a guaranteed output.
+Sensitive, secret or untyped outputs cannot prove a reference. A direct
+read and explicit ordering may connect the same pair of tasks. Each
+requires its own evidence. Two fields read from one result share a root
+dependency but must each name the correct field. Missing, duplicate,
+unresolved and unexpected edges fail the review. Only version 11 can
+establish a projection through a pair of local assignments and a merge.
+
 ## Ordered occurrences
 
 [Requirements v9](../schemas/request-requirements-v9.schema.json) identifies each occurrence by its one-based position in a closed linear workflow. Earlier versions retain their existing selectors and meanings. A sequence may contain identical operations. Each operation after the first needs its direct predecessor in the compiled ordering dependencies. A separate `valueFrom` entry names an earlier position and output for a particular input. The reviewer never needs a provider-generated node ID.

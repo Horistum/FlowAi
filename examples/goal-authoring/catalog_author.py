@@ -8,10 +8,10 @@ import re
 from dataclasses import replace
 
 from catalog_inference import CatalogInference, IncompleteCompletion, InferenceLimit, compile_grammar
-from operations_profile import record
+from operations_profile import public_outputs, record
 from operation_graph import Call, Region, SourceOrder, bound_program, check_program, compile_operations
 from source_guards import guarded_program
-from source_signatures import declared_bindings, result_candidates
+from source_signatures import declared_bindings, installed_mentions, result_candidates
 from source_identity import BindingReview
 from source_sequence import (aligned_program, atomic_inventory, check_instruction_order, check_source_object,
                              instruction_order, rebind_reconciled, source_sequence)
@@ -26,16 +26,16 @@ from source_occurrences import reconcile_occurrences
 from source_retry import source_retries
 from source_operands import review_source_operands
 from source_slots import bind_source_slots, needs_source_binding, review_result_descriptions
-from source_words import tokens
+from source_value_facts import source_clauses
 from staged_profile import ClauseSelection, StagedDialogue
 from workflow_draft import ConflictingUnaryOperand, WorkflowDraft
 from workflow_source_review import review_expected_states, review_literal_assignments
 
 
-def catalog_draft(dialogue):
+def catalog_draft(dialogue, *, routes=None):
     draft = WorkflowDraft(dialogue, selected_bindings=dialogue.choices, composed=True, source_review=True)
     clauses = ClauseSelection(dialogue).clauses
-    draft.source_calls = source_requests(dialogue, clauses.values())
+    draft.source_calls = source_requests(dialogue, clauses.values()) if routes is None else routes
     draft.source_retries = source_retries(clauses)
     for name, choice in list(draft.choices.items()):
         if choice.selector.get("uses"):
@@ -60,7 +60,9 @@ def instructions(draft, roles=None):
                 fields.append("system=using(" + ", ".join(config) + ")?")
             arguments = "".join(", " + field for field in fields)
             action = draft.dialogue.actions[uses]
-            outputs = ", ".join(f"{key}: {kind}" for key, kind in action["outputs"].items())
+            required = public_outputs(action, required=True)
+            outputs = ", ".join(f"{key}{'' if key in required else '?'}: {kind}"
+                                for key, kind in public_outputs(action).items())
             channels = []
             for direction in ("requires", "provides"):
                 for channel in action.get("continuity", {}).get(direction, []):
@@ -72,6 +74,11 @@ def instructions(draft, roles=None):
             gate = draft.dialogue.capabilities[name].get("loweringStrategy") == "approval-gate"
             result = "no data" if gate else "single value (use the variable itself)"
             description = draft.dialogue.capabilities[name]["description"]
+            if gate:
+                description += " Omit message wording unless supplied."
+            elif (draft.dialogue.capabilities[name].get("category") == "communication"
+                  and {"to", "channel"} <= set(selected)):
+                description += " Use to for a recipient and channel for an explicitly named channel."
             primary = draft.shorthand_field(choice)
             shorthand = f" One positional value denotes {primary}." if primary else ""
             rows.append(f"{name}({', '.join(fields)}) -> {result}. {description}{shorthand}")
@@ -101,12 +108,11 @@ def instructions(draft, roles=None):
     return """Write just the declarative Python-shaped statements for the original request, in execution order.
 Use exact source operands from the clause requesting each operation. Copy display text verbatim.
 A later object's name does not identify an earlier subject. A producer's result is a value, not its name.
-Optional fields can be omitted. An ordinary recipient uses to, and an explicitly named channel uses channel.
-A resource is distinct from its expected state. Omit unspecified criteria, selectors, environments and display text.
-Use a bare approval call for a gate without specified wording. A failed operation already stops the sequence.
+Omit any optional field the source does not supply. Use only the roles declared in each signature.
+A resource is distinct from its expected state. A failed operation already stops the sequence.
 Assign result1 = OP(...) to use returned data. For a scalar pass result1. For a named output pass result1.field.
 Use portable operations for semantic work and an installed implementation for an expressly requested mechanism.
-A shared workspace supplies the files at their requested relative paths. Do not build paths from unrelated outputs.
+Honor declared continuity requirements. Do not construct operands from unrelated outputs.
 A status flag or exit code is distinct from the returned content. Use named arguments. fill requires a full source template, words joins supplied words, using sets declared public
 system inputs, context reads supplied context, and term translates an original word for a declared semantic state.
 For truly missing information use question("..."). For unsupported work use limitation("...").
@@ -136,7 +142,7 @@ def interpreted_roles(draft, description):
     """Use recognizable signatures as prompt hints. The reader always checks the full installed catalog."""
     roles = {}
     for line in description.splitlines():
-        match = re.match(r"^\s*(?:[-*]|\d+\.)?\s*`?([A-Za-z][\w./@-]*)\s*\(([^()]*)\)", line)
+        match = re.match(r"^\s*(?:[-*]|\d+\.)?\s*`?([^\s`()]+)\s*\(([^()]*)\)", line)
         if match and match[1] in draft.source_calls:
             route = draft.source_calls[match[1]]
             if route.binding in draft.choices:
@@ -174,28 +180,11 @@ class RequestedOperations:
         self.confirmed_operations = set()
         self.failure_call = None
         self.labels = {name: name for name in self.catalog}
-        # A system description can identify available implementations, but
-        # cannot declare an action, supply a route or create a source clause.
-        # The map keys are local aliases. Other context fields are data.
-        systems = dialogue.inputs["request"].get("context", {}).get("knownSystems", {})
-        descriptions = (v for v in systems.values() if isinstance(v, str)) if isinstance(systems, dict) else ()
-        words, actions = set(), set()
-        for text in [*clauses.values(), *(answer["answer"] for answer in dialogue.inputs["userAnswers"]),
-                     *descriptions]:
-            for word in tokens(text):
-                if not word.opaque:
-                    words.add(word.key)
-                elif (selector := word.text.partition("(")[0]) in dialogue.actions:
-                    actions.add(selector)
-        semantic_names = {name.casefold() for name in self.catalog}
         named = {route.binding for route in self.routes.values()} | {call.label for call in self.declared.values()}
         named.update(result_candidates(dialogue))
+        named.update(installed_mentions(dialogue))
         for name, choice in dialogue.choices.items():
-            uses = choice.selector.get("uses")
-            if not uses:
-                continue
-            terms = {uses.partition(".")[0].casefold(), choice.selector["systemType"].casefold()} - semantic_names
-            if name in named or uses in actions or not terms.isdisjoint(words):
+            if name in named:
                 self.labels[name] = choice.selector["capability"]
         self.labels.update({name: route.capability for name, route in self.routes.items()})
         self.bindings = set()
@@ -223,10 +212,10 @@ class RequestedOperations:
             'Return {"operations":[...]} listing ONLY the capability names actually requested, in execution order. '
             "Include each name once, even if an operation repeats. The answer is usually a small subset of the "
             "catalog. Include required prerequisites and work explicitly requested on failure. "
-            "A prohibition, a nearby resource, the name of a CI system, background and a reference to work "
-            "already done do not request an operation. Checking a resource is not a request to check out code. "
-            "Stopping on failure does not request rollback or cleanup. Manual launch is not a human approval gate. "
-            "A retry repeats existing work. Do not select extra preparation, notification or recovery. "
+            "A prohibition, resource name, available implementation, background or reference to completed work "
+            "does not request an operation. Match each requested effect to its definition, even when two "
+            "names share a word. Stopping on failure adds no handler. A manual launch requires no implicit "
+            "approval. A retry repeats existing work. Do not infer extra operations from a familiar procedure. "
             "Interpret the original language using these installed definitions.\n" + definitions)
 
     def read(self, answer):
@@ -457,7 +446,11 @@ class ControlSelection:
             if ("failure-only work" not in packet["controls"] or not isinstance(action, str)
                     or not action.strip() or action not in draft.dialogue.inputs["request"]["userText"]):
                 raise ValueError("Invalid source action evidence.")
-        narrowed = catalog_draft(draft.dialogue)
+        # A narrower grammar can suppress an option, never reinterpret a route or policy.
+        narrowed = WorkflowDraft(draft.dialogue, selected_bindings=draft.dialogue.choices,
+                                 composed=True, source_review=True)
+        narrowed.source_calls = draft.source_calls.copy()
+        narrowed.source_retries = draft.source_retries.copy()
         narrowed.choices = dict(draft.choices)
         if roles:
             roles = {name: set(fields) for name, fields in roles.items()}
@@ -589,9 +582,7 @@ class SourceReview:
 
     def __init__(self, dialogue):
         self.dialogue = dialogue
-        self.clauses = dict(ClauseSelection(dialogue).clauses)
-        for index, row in enumerate(dialogue.inputs["userAnswers"], 1):
-            self.clauses[f"answer{index}"] = row["answer"]
+        self.clauses = source_clauses(dialogue)
         if not 1 <= len(self.clauses) <= 64:
             raise ValueError("Source review requires one to sixty-four clauses.")
 
@@ -633,7 +624,6 @@ def catalog_completion(llm, payload, output_tokens, *, observe=None):
     inference = CatalogInference(llm, output_tokens, observe=observe)
     structured = inference.structured
     dialogue = StagedDialogue(payload)
-    draft = catalog_draft(dialogue)
     description = ""
     decoding = {}
     try:
@@ -649,6 +639,7 @@ def catalog_completion(llm, payload, output_tokens, *, observe=None):
                 "The compiler must check the complete proposal. Confidence is unmeasured."]
             return inference.finish(response)
         selection = RequestedOperations(dialogue)
+        draft = catalog_draft(dialogue, routes=selection.routes)
         review = SourceReview(dialogue)
         reply = structured(selection.messages(), selection.schema(), 32 + 14 * len(selection.catalog),
                            "operation selection")

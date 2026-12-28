@@ -41,7 +41,7 @@ object DeploymentScenarioPack : BaseScenarioPack() {
         val wantsApproval = explicitApprovalRequested(request)
         val requiresApprovalPolicy = prod && !wantsApproval
         val wantsRollback = rollbackRequested(request)
-        val wantsNotify = notificationRequested(request)
+        val notices = request.sourceDirectives().notifications
         val name = app ?: "deployment"
         val questions = mutableListOf<ClarificationQuestion>()
         if (destination.conflicting) questions += requiredQuestion("conflicting-deployment-environment", "safety.environment", "Which of the conflicting deployment environments is intended?")
@@ -62,7 +62,7 @@ object DeploymentScenarioPack : BaseScenarioPack() {
             )
         }
         if (prod && wantsApproval) risks += mediumRisk("production-deployment", "Production deployment detected.", "Explicit approval policy was requested.", mitigated = true)
-        val systems = commonSystems(request, includeSource = true, notify = wantsNotify).toMutableList()
+        val systems = commonSystems(request, includeSource = true, notify = notices.ordinary).toMutableList()
         val modules = StandardIntentCatalog.byCapability.getValue(StandardCapability.DEPLOY).typicalModules
         val hints = source.operands(setOf("using", "use", "via", "through"), modules)
         if (hints.isNotEmpty()) {
@@ -92,9 +92,7 @@ object DeploymentScenarioPack : BaseScenarioPack() {
                 params = mapOf("message" to IntentString("Approve deployment of ${app ?: name}"))))
             add(IntentStep("deploy", StandardCapability.DEPLOY, params = deployParams))
             add(IntentStep("verify", StandardCapability.VERIFY, params = mapOfNotNullValue("resource" to app?.let(::IntentString))))
-            if (wantsRollback) add(IntentStep("rollback", StandardCapability.ROLLBACK,
-                params = mapOf("reason" to IntentString("onFailure"))))
-            if (wantsNotify) add(IntentStep("notify", StandardCapability.NOTIFY,
+            if (notices.ordinary) add(IntentStep("notify", StandardCapability.NOTIFY,
                 params = mapOf("subject" to IntentString("Deployment status: ${app ?: name}"))))
         })
         val policies = buildList {
@@ -110,7 +108,7 @@ object DeploymentScenarioPack : BaseScenarioPack() {
             systems,
             steps,
             policies,
-            IntentFailurePolicy(notify = wantsNotify, rollback = wantsRollback),
+            IntentFailurePolicy(notify = notices.onFailure, rollback = wantsRollback),
             mapOfNotNull("application" to app, "environment" to environment,
                 "implementation" to hints.singleOrNull(), "scenario" to "deployment"),
             assumptionsForMissingRepo(request),
@@ -199,8 +197,8 @@ object RollbackScenarioPack : BaseScenarioPack() {
         val source = Evidence(request)
         val app = applicationEntity(source, request.context)
         val rollbackTarget = rollbackTargetEntity(source)
-        val wantsNotify = notificationRequested(request)
-        val systems = commonSystems(request, notify = wantsNotify) + IntentSystem("standard", "standard", "semantic rollback operations")
+        val notices = request.sourceDirectives().notifications
+        val systems = commonSystems(request, notify = notices.ordinary) + IntentSystem("standard", "standard", "semantic rollback operations")
         val target = rollbackTarget ?: "previous-version"
         val displayName = app ?: target
         val steps = mutableListOf<IntentStep>()
@@ -219,7 +217,7 @@ object RollbackScenarioPack : BaseScenarioPack() {
             requires = listOf("rollback"),
             params = mapOf("resource" to IntentString(displayName))
         )
-        if (wantsNotify) steps += IntentStep("notify", StandardCapability.NOTIFY, requires = listOf("verify"), params = mapOf("subject" to IntentString("Rollback status: $displayName")))
+        if (notices.ordinary) steps += IntentStep("notify", StandardCapability.NOTIFY, requires = listOf("verify"), params = mapOf("subject" to IntentString("Rollback status: $displayName")))
         val questions = if (app == null) {
             listOf(recommendedQuestion("rollback-application-review", "entities.application.name", "Which application should be associated with this rollback before production execution?"))
         } else {
@@ -233,7 +231,7 @@ object RollbackScenarioPack : BaseScenarioPack() {
             emptyList(),
             systems,
             steps,
-            failure = IntentFailurePolicy(notify = wantsNotify),
+            failure = IntentFailurePolicy(notify = notices.onFailure),
             entities = mapOfNotNull("application" to app, "target" to target, "scenario" to "rollback"),
             questions = questions,
             risks = listOf(mediumRisk("rollback-impact", "Rollback may affect currently running traffic.", "Verify health after rollback.", mitigated = true)),

@@ -5,30 +5,30 @@
 package org.flowlang.frontend.ai
 
 import org.flowlang.compiler.CompilationUnit
+import org.flowlang.intent.IntentStep
 import org.flowlang.modules.SchemaType
 import org.flowlang.planner.CanonicalPlanNode
 import org.flowlang.planner.PlanDependencyEvidence
 import org.flowlang.planner.PlanDependencyKind
 import org.flowlang.planner.PlanDependencyRelation
-import org.flowlang.planner.PlanDependencyResolution
 
 /**
- * A reviewer names two occurrences and fields. Discover the corresponding local bindings from
- * the authorized consumer and compiler merge, without reproducing the generator's name allocator
- * or its ordering of independent pairs. All local statements and their edges must be accounted for.
+ * Direct and joined reads share the same signature and dependency checks. For an explicit
+ * pair, discover local bindings from the authorized consumer and compiler merge, independent
+ * of generated names and of the ordering of independent pairs.
  */
 internal class OperationJoins(private val unit: CompilationUnit) {
     private data class Assignment(
         val id: String, val expression: String, val path: List<OperationRegion>, val preceding: Int
     )
-    private data class Link(val from: String, val to: String, val kind: PlanDependencyKind)
-    private data class Evidence(val channel: String?, val reference: String?)
 
     private val merges = unit.graph.valueMerges.groupBy { it.resultBinding }
     private val locals = mutableMapOf<String, Assignment>()
     private val projections = mutableSetOf<String>()
     private val bindings = mutableMapOf<OutputPair, String>()
-    private val expected = mutableMapOf<Link, Evidence>()
+    // A reference to two fields of one producer shares one pair of graph edges.
+    // An explicit ordering constraint on that producer is independent of the read.
+    private val expected = mutableSetOf<PlanDependencyRelation>()
 
     fun binding(pair: OutputPair): String? = bindings[pair]
 
@@ -47,8 +47,10 @@ internal class OperationJoins(private val unit: CompilationUnit) {
                      consumer: CanonicalPlanNode? = null) {
         val origin = merge?.let { "flow.merge:$it:$channel" }
         val value = consumer?.let { "${it.module}.${it.action}.params.$channel" } ?: origin
-        expected[Link(source, target, PlanDependencyKind.ORDERING)] = Evidence(null, origin)
-        expected[Link(source, target, PlanDependencyKind.VALUE)] = Evidence(channel, value)
+        val order = PlanDependencyRelation(source, target, PlanDependencyKind.ORDERING,
+            evidence = PlanDependencyEvidence.DATA_REFERENCE, path = listOf(source, target), evidenceReference = origin)
+        expected += order
+        expected += order.copy(kind = PlanDependencyKind.VALUE, channel = channel, evidenceReference = value)
     }
 
     private fun verifyPair(pair: OutputPair, name: String, ops: List<OperationOccurrence>,
@@ -100,51 +102,65 @@ internal class OperationJoins(private val unit: CompilationUnit) {
         return input.type == SchemaType.ANY || input.type == type
     }
 
-    fun matches(ops: List<OperationOccurrence>, tasks: List<CanonicalPlanNode>,
-                relations: List<PlanDependencyRelation>): Boolean {
-        val positions = tasks.mapIndexed { i, task -> task.id to ops[i] }.toMap()
+    private fun registerPair(pair: OutputPair, name: String, ops: List<OperationOccurrence>,
+                             tasks: List<CanonicalPlanNode>): String? {
+        val prior = bindings.putIfAbsent(pair, name)
+        if (prior == null) {
+            if (!verifyPair(pair, name, ops, tasks)) return null
+        } else if (prior != name) return null
+        return locals[name]?.id
+    }
+
+    /** Return the receivers whose evidence is missing or inconsistent. Unowned edges and
+     * malformed local inventories invalidate the entire graph, even without a named receiver. */
+    fun invalidReceivers(ops: List<OperationOccurrence>, tasks: List<CanonicalPlanNode>,
+                         relations: List<PlanDependencyRelation>, authored: Map<String, IntentStep>): Set<String> {
+        val positions = tasks.mapIndexed { i, task -> task.sourceId to i }.toMap()
+        val taskIds = tasks.map { it.id }.toSet()
+        val invalid = mutableSetOf<String>()
         val localIds = locals.values.map { it.id }.toSet()
-        if (localIds.size != locals.size || tasks.any { it.resultName in locals }) return false
+        if (localIds.size != locals.size || tasks.any { it.resultName in locals }) return taskIds
         for ((i, op) in ops.withIndex()) {
             val task = tasks[i]
             val prerequisites = mutableSetOf<String>()
-            for ((field, ref) in op.valueFrom) {
-                if (!compatible(tasks, task, field, ref)) return false
-                if (ref !is JoinedOutput) continue
-                val name = task.inputs[field] ?: return false
-                val prior = bindings.putIfAbsent(ref.join, name)
-                if (prior == null) {
-                    if (!verifyPair(ref.join, name, ops, tasks)) return false
-                } else if (prior != name) return false
-                val source = locals.getValue(name).id
+            val step = authored[task.sourceId] ?: return taskIds
+            for (id in step.requires) {
+                val index = positions[id] ?: return taskIds
+                if (!OperationRegions.covers(ops[index], op)) invalid += task.id
+                val source = tasks[index].id
                 prerequisites += source
-                link(source, task.id, name, consumer = task)
+                expected += PlanDependencyRelation(source, task.id, PlanDependencyKind.ORDERING,
+                    evidence = PlanDependencyEvidence.DECLARED_ORDERING, path = listOf(source, task.id))
             }
-            if (task.dependencies.toSet() - positions.keys != prerequisites) return false
+            for ((field, ref) in op.valueFrom) {
+                if (!compatible(tasks, task, field, ref)) invalid += task.id
+                val (source, channel) = when (ref) {
+                    is OccurrenceOutput -> {
+                        if (!OperationRegions.covers(ops[ref.step - 1], op)) invalid += task.id
+                        val producer = tasks[ref.step - 1]
+                        producer.id to (producer.resultName ?: return taskIds)
+                    }
+                    is JoinedOutput -> {
+                        val name = task.inputs[field] ?: return taskIds
+                        val merge = registerPair(ref.join, name, ops, tasks) ?: return taskIds
+                        merge to name
+                    }
+                }
+                prerequisites += source
+                link(source, task.id, channel, consumer = task)
+            }
+            if (task.dependencies.size != prerequisites.size || task.dependencies.toSet() != prerequisites) invalid += task.id
         }
         if (bindings.values.toSet() != merges.keys || bindings.size != merges.size ||
-            locals.keys != projections + merges.keys) return false
+            locals.keys != projections + merges.keys) return taskIds
 
         for (edge in relations) {
-            val source = edge.sourceNodeId
-            val target = edge.targetNodeId
-            if (source !in localIds && target !in localIds) {
-                if (edge.kind == PlanDependencyKind.VALUE || edge.kind == PlanDependencyKind.ORDERING) {
-                    val producer = positions[source] ?: return false
-                    val consumer = positions[target] ?: return false
-                    if (!OperationRegions.covers(producer, consumer)) return false
-                    if (edge.kind == PlanDependencyKind.VALUE && consumer.valueFrom.values.none {
-                            it is OccurrenceOutput && it.step == producer.position
-                        }) return false
-                }
-                continue
-            }
-            val key = Link(source ?: return false, target, edge.kind)
-            if (expected.remove(key) != Evidence(edge.channel, edge.evidenceReference) ||
-                edge.resolution != PlanDependencyResolution.RESOLVED ||
-                edge.evidence != PlanDependencyEvidence.DATA_REFERENCE ||
-                edge.path != listOf(source, target) || edge.candidates.isNotEmpty()) return false
+            // Workspace and state continuity belong to the module contract, never to a local SET.
+            if (edge.kind != PlanDependencyKind.VALUE && edge.kind != PlanDependencyKind.ORDERING &&
+                edge.sourceNodeId !in localIds && edge.targetNodeId !in localIds) continue
+            if (!expected.remove(edge)) invalid += edge.targetNodeId
         }
-        return expected.isEmpty()
+        expected.mapTo(invalid) { it.targetNodeId }
+        return if (taskIds.containsAll(invalid)) invalid else taskIds
     }
 }

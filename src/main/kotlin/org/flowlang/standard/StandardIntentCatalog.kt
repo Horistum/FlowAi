@@ -5,6 +5,9 @@
 package org.flowlang.standard
 
 import org.flowlang.intent.CanonicalIntentMeaningAuthority
+import org.flowlang.intent.IntentBoolean
+import org.flowlang.intent.IntentString
+import org.flowlang.intent.IntentValue
 import org.flowlang.intent.StandardCapability
 
 /**
@@ -37,11 +40,31 @@ data class StandardCapabilityDefinition(
         get() = (requiredParams + optionalParams).filter { it in CanonicalIntentMeaningAuthority.BINDING_METADATA_PARAMS }
 }
 
+/** Additional operand constraints for portable source declarations. An equivalent
+ * value may be supplied by a proposal but is never injected into the request. */
+enum class OperandForm { TEXT, HTTPS_REPOSITORY, REVISION, TAGGED_IMAGE, WORKSPACE_DIRECTORY, BOOLEAN, SECRET }
+
+data class PortableOperand(
+    val form: OperandForm,
+    val required: Boolean = false,
+    val equivalentWhenOmitted: IntentValue? = null
+)
+
 object StandardIntentCatalog {
-    val definitions: List<StandardCapabilityDefinition> = listOf(
+    // Keep source constraints next to their owner without extending the published catalog format.
+    private data class Entry(
+        val definition: StandardCapabilityDefinition,
+        val operands: Map<String, PortableOperand>
+    )
+
+    private val entries = listOf(
         def(
             StandardCapability.CHECKOUT, "source", "stable", "Fetch or prepare source input.", catalogModules("git"), listOf("Where is the source located?"),
             optionalParams = listOf("url", "branch", "system", "target"),
+            operands = mapOf(
+                "url" to PortableOperand(OperandForm.HTTPS_REPOSITORY, required = true),
+                "branch" to PortableOperand(OperandForm.REVISION, required = true)
+            ),
             requiredSystems = listOf("git"),
             loweringStrategy = "module-action"
         ),
@@ -62,7 +85,12 @@ object StandardIntentCatalog {
         ),
         def(
             StandardCapability.BUILD_IMAGE, "delivery", "stable", "Build a container image.", requiredDesignQuestions = listOf("Which image name and tag should be produced?"),
-            optionalParams = listOf("image", "path", "push", "system", "target")
+            optionalParams = listOf("image", "path", "push", "system", "target"),
+            operands = mapOf(
+                "image" to PortableOperand(OperandForm.TAGGED_IMAGE, required = true),
+                "path" to PortableOperand(OperandForm.WORKSPACE_DIRECTORY, equivalentWhenOmitted = IntentString(".")),
+                "push" to PortableOperand(OperandForm.BOOLEAN, equivalentWhenOmitted = IntentBoolean(false))
+            )
         ),
         def(
             StandardCapability.PUSH_IMAGE, "delivery", "stable", "Publish a container image to a registry.", requiredDesignQuestions = listOf("Which registry should receive the image?"),
@@ -145,12 +173,14 @@ object StandardIntentCatalog {
         def(
             StandardCapability.DATABASE_MIGRATE, "data", "draft", "Apply database schema or data migrations with backup, validation and rollback planning.", catalogModules("database", "standard"), listOf("Which database is targeted?", "Which migration source/version should be applied?", "What backup and rollback plan is required?"),
             requiredParams = listOf("database"),
-            optionalParams = listOf("migration", "version", "backup", "rollbackPlan", "dryRun", "system", "target")
+            optionalParams = listOf("migration", "version", "backup", "rollbackPlan", "dryRun", "system", "target"),
+            operands = mapOf("dryRun" to PortableOperand(OperandForm.BOOLEAN))
         ),
         def(
             StandardCapability.CERTIFICATE_RENEW, "security", "draft", "Renew, deploy and verify a certificate without fabricating provider or expiry details.", catalogModules("standard", "kubernetes", "rest"), listOf("Which certificate should be renewed?", "Which provider or secret store owns it?", "Which service must be verified after renewal?"),
             requiredParams = listOf("certificate"),
-            optionalParams = listOf("provider", "secret", "service", "namespace", "window", "system", "target")
+            optionalParams = listOf("provider", "secret", "service", "namespace", "window", "system", "target"),
+            operands = mapOf("secret" to PortableOperand(OperandForm.SECRET))
         ),
         def(
             StandardCapability.CLUSTER_MAINTENANCE,
@@ -160,7 +190,8 @@ object StandardIntentCatalog {
             catalogModules("standard", "kubernetes"),
             listOf("Which cluster, namespace or resource scope is affected?", "Is the operation destructive or production-impacting?", "What verification confirms recovery?"),
             requiredParams = listOf("scope"),
-            optionalParams = listOf("operation", "namespace", "dryRun", "approval", "window", "system", "target")
+            optionalParams = listOf("operation", "namespace", "dryRun", "approval", "window", "system", "target"),
+            operands = mapOf("dryRun" to PortableOperand(OperandForm.BOOLEAN))
         ),
         def(
             StandardCapability.RUNBOOK, "operations", "draft", "Execute a guided operational runbook.", catalogModules("standard", "rest"),
@@ -198,6 +229,11 @@ object StandardIntentCatalog {
             optionalParams = listOf("description", "system", "target")
         )
     )
+
+    val definitions: List<StandardCapabilityDefinition> = entries.map { it.definition }
+    private val byOwner = entries.associateBy { it.definition.capability }
+    fun portableOperands(capability: StandardCapability): Map<String, PortableOperand> =
+        byOwner[capability]?.operands.orEmpty()
 
     val byCapability: Map<StandardCapability, StandardCapabilityDefinition> = definitions.associateBy { it.capability }
 
@@ -244,21 +280,25 @@ object StandardIntentCatalog {
         loweringStrategy: String = "semantic-action",
         targetImplications: List<String> = emptyList(),
         authoringAliases: Map<String, List<String>> = emptyMap(),
-        localizableParams: List<String> = emptyList()
-    ) = StandardCapabilityDefinition(
-        capability = capability,
-        category = category,
-        maturity = maturity,
-        description = description,
-        typicalModules = typicalModules,
-        requiredDesignQuestions = requiredDesignQuestions,
-        requiredParams = requiredParams,
-        optionalParams = optionalParams,
-        requiredSystems = requiredSystems,
-        loweringStrategy = loweringStrategy,
-        targetImplications = targetImplications,
-        notes = notes,
-        authoringAliases = authoringAliases,
-        localizableParams = localizableParams
-    )
+        localizableParams: List<String> = emptyList(),
+        operands: Map<String, PortableOperand> = emptyMap()
+    ): Entry {
+        require(operands.keys.all { it in requiredParams || it in optionalParams })
+        return Entry(StandardCapabilityDefinition(
+            capability = capability,
+            category = category,
+            maturity = maturity,
+            description = description,
+            typicalModules = typicalModules,
+            requiredDesignQuestions = requiredDesignQuestions,
+            requiredParams = requiredParams,
+            optionalParams = optionalParams,
+            requiredSystems = requiredSystems,
+            loweringStrategy = loweringStrategy,
+            targetImplications = targetImplications,
+            notes = notes,
+            authoringAliases = authoringAliases,
+            localizableParams = localizableParams
+        ), java.util.Map.copyOf(operands))
+    }
 }

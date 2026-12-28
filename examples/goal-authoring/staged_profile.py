@@ -10,13 +10,12 @@ import re
 
 from source_quantities import local_retry_policy
 from operations_profile import (GroundedArguments, JoinedOutput, OperationDialogue, StepChoice,
-                                bound_choices, literal_value, quoted_spans, record)
+                                bound_choices, literal_value, public_outputs, quoted_spans, record, reference_input)
 
 
 # Bounds enforced by the structured Intent frontend as well as the provider.
 MAX_STATEMENTS = 2000
 MAX_DEPTH = 64
-CONCRETE_OUTPUTS = frozenset(("text", "number", "boolean", "list", "map", "duration", "artifact", "json", "yaml"))
 
 TEXT = {"type": "string", "minLength": 1}
 QUESTION = record({"question": TEXT})
@@ -49,6 +48,7 @@ class SourceLiteral:
 class StagedDialogue(OperationDialogue):
     def __init__(self, payload):
         super().__init__(payload)
+        self._sentences = None
         self.localized_terms = {}
         self.choices = {choice.selector["capability"]: choice for choice in self.catalog.values()}
         self.actions = {action["uses"]: action for action in self.inputs["moduleBindings"]}
@@ -62,7 +62,7 @@ class StagedDialogue(OperationDialogue):
                 label += "@" + sel["systemType"]
             self.choices[label] = choice
         self.predicates = {
-            label: [field for field in action.get("requiredOutputs", []) if action["outputs"].get(field) == "boolean"]
+            label: [field for field, kind in public_outputs(action, required=True).items() if kind == "boolean"]
             for label, choice in self.choices.items() if (action := self.actions.get(choice.selector.get("uses")))
         }
         if any("outputs" not in a or "literalKinds" not in a for a in self.actions.values()):
@@ -80,6 +80,13 @@ class StagedDialogue(OperationDialogue):
                 raise ValueError("The semantic term has no independent source interpretation.")
             return self.validate_value(choice, key, self.localized_terms[source])
         return super().argument_value(choice, key, ref)
+
+    def source_sentences(self):
+        """One immutable split per input. Repairs and review get their own clause maps."""
+        text = self.inputs["request"]["userText"]
+        if self._sentences is None or self._sentences[0] != text:
+            self._sentences = text, ClauseSelection.split(text)
+        return self._sentences[1]
 
     def schema(self):
         operation = record({"do": {"enum": list(self.choices)}, "for": TEXT})
@@ -170,6 +177,7 @@ class OperationFields:
                 raise ValueError("Invalid or duplicate Boolean input.")
             self.predicates.add(name)
         self.slots = {}
+        self.optional_outputs = set()
         self.joins = {}
         self.controls = 0
         self.control_names = set(self.predicates)
@@ -201,13 +209,11 @@ class OperationFields:
                     raise ValueError("A joined output must come directly from its declared branch arm.")
                 selector = self.slots[key].choice.selector
                 action = self.dialogue.actions.get(selector.get("uses"), {})
-                produced = action.get("outputs", {}).get(output)
-                if (not isinstance(produced, str) or produced not in CONCRETE_OUTPUTS
-                        or output in action.get("sensitiveOutputs", ()) or kind is not None and kind != produced):
+                produced = public_outputs(action).get(output)
+                if produced is None or kind is not None and kind != produced:
                     raise ValueError("Both join sources must declare the same public concrete output type.")
                 kind = produced
-                required = action.get("requiredOutputs", [])
-                guaranteed &= isinstance(required, list) and output in required
+                guaranteed &= output in public_outputs(action, required=True)
                 alias = reserve_name(self.control_names, f"alias-{index}-{arm}")
                 # Resolve the projection after allocation of collision-free operation IDs.
                 control[arm].append(dict(kind="value", id=alias, value=(key, output)))
@@ -242,8 +248,12 @@ class OperationFields:
                 self.slots[key] = Slot(choice, evidence, previous, available.copy(), anchor)
                 body.append({"kind": "operation", "id": key, "capability": choice.selector["capability"]})
                 if action := choice.selector.get("uses"):
-                    for name, kind in self.dialogue.actions[action]["outputs"].items():
+                    contract = self.dialogue.actions[action]
+                    guaranteed = public_outputs(contract, required=True)
+                    for name, kind in public_outputs(contract).items():
                         available[f"{key}.{name}"] = kind
+                        if name not in guaranteed:
+                            self.optional_outputs.add(f"{key}.{name}")
                 elif self.dialogue.capabilities[choice.selector["capability"]].get("loweringStrategy") != "approval-gate":
                     available[key] = "any"
                 previous = key
@@ -267,9 +277,7 @@ class OperationFields:
                 else:
                     if not isinstance(ref, str) or available.get(ref) != "boolean":
                         raise ValueError("The condition requires a visible earlier Boolean output.")
-                    producer, _, field = ref.partition(".")
-                    action = self.dialogue.actions[self.slots[producer].choice.selector["uses"]]
-                    if field not in action.get("requiredOutputs", []):
+                    if ref in self.optional_outputs:
                         raise ValueError("An optional output cannot determine a Boolean branch.")
                 control.update(kind="branch", when="ref:" + ref,
                                then=self._walk(item["then"], available, previous, retrying=retrying, depth=depth + 1),
@@ -290,10 +298,14 @@ class OperationFields:
             # are not guaranteed to be available outside that region.
         return body
 
-    @staticmethod
-    def sources(slot, field):
+    def sources(self, slot, field):
         kind = slot.choice.fields[field]
-        return [name for name, produced in slot.sources.items() if kind in (produced, "any")]
+        if uses := slot.choice.selector.get("uses"):
+            target = self.dialogue.actions[uses]
+            if reference_input(target, field) is None:
+                return []
+        return [name for name, produced in slot.sources.items()
+                if kind in (produced, "any") and (field not in slot.choice.required or name not in self.optional_outputs)]
 
     def schema(self, key):
         slot = self.slots[key]
@@ -398,9 +410,7 @@ class OperationFields:
                     if binding is None or binding.symbol not in slot.sources:
                         raise ValueError("A joined argument must follow its branch in the same scope or a descendant.")
                     action = self.dialogue.actions.get(choice.selector.get("uses"), {})
-                    if (field in ("system", "executionEnvironment", "workloadEnvironment")
-                            or field in action.get("sensitiveInputs", ())
-                            or action.get("inputs", {}).get(field) not in (binding.kind, "any")):
+                    if reference_input(action, field) not in (binding.kind, "any"):
                         raise ValueError("A joined argument requires a declared compatible public input.")
                     if field in choice.required and not binding.guaranteed:
                         raise ValueError("A required joined argument needs required outputs from both arms.")
@@ -570,7 +580,12 @@ class ClauseSelection:
         self.markers = ("@manual", "@retry", "@order")
         if any(outline.predicates.values()):
             self.markers += ("@branch",)
-        text = outline.inputs["request"]["userText"]
+        clauses = (outline.source_sentences() if isinstance(outline, StagedDialogue)
+                   else self.split(outline.inputs["request"]["userText"]))
+        self.clauses = {f"c{i}": s for i, s in enumerate(clauses, 1)}
+
+    @staticmethod
+    def split(text):
         # Split at sentence/paragraph boundaries, retaining punctuation and URLs.
         # A quoted label can itself contain a sentence. Keep it intact as evidence.
         spans = quoted_spans(text)
@@ -587,7 +602,7 @@ class ClauseSelection:
             start = boundary.end()
         if clause := text[start:].strip():
             clauses.append(clause)
-        self.clauses = {f"c{i}": s for i, s in enumerate(clauses, 1)}
+        return tuple(clauses)
 
     @staticmethod
     def anchors(sentence):

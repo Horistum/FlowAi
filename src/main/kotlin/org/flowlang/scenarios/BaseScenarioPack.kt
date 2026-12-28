@@ -12,18 +12,6 @@ import org.flowlang.safety.EnvironmentSensitivity
 import org.flowlang.safety.EnvironmentValueKind
 import org.flowlang.standard.FlowStandardVersions
 
-/** Conflict checks follow the retained request, independent of how the steps were composed. */
-internal fun AiIntentRequest.directiveQuestions(): List<ClarificationQuestion> =
-    IntentSourceDirectiveConcept.entries.mapNotNull { concept ->
-        if (!sourceDirectives()[concept].conflicting) return@mapNotNull null
-        val name = concept.name.lowercase()
-        val subject = if (concept == IntentSourceDirectiveConcept.REPOSITORY) "repository access" else name
-        ClarificationQuestion(
-            "conflicting-$name-directive", "source.$name", ClarificationSeverity.REQUIRED,
-            "The request both requires and denies $subject. Which instruction is authoritative?"
-        )
-    }
-
 abstract class BaseScenarioPack : ScenarioPack {
     override fun match(text: String, context: AiIntentContext): ScenarioPackMatch = match(AiIntentRequest(text, context))
 
@@ -111,8 +99,10 @@ abstract class BaseScenarioPack : ScenarioPack {
         if (sourceAllowed && (includeSource || context.repositoryUrl != null || repository.requested)) {
             add(IntentSystem("source", "git", "source repository", mapOfNotNullValue("url" to context.repositoryUrl?.let { IntentString(it) })))
         }
-        if (notificationAllowed && (notify || notification.requested)) {
-            add(IntentSystem("notifier", "notify", "notification channel", mapOf("channel" to IntentString(context.notificationChannel ?: inferredChannel(request)))))
+        if (notificationAllowed && notify) {
+            val channel = context.notificationChannel?.takeIf { it.isNotBlank() }
+            add(IntentSystem("notifier", "notify", "notification channel",
+                mapOfNotNullValue("channel" to channel?.let(::IntentString))))
         }
     }
 
@@ -151,9 +141,6 @@ abstract class BaseScenarioPack : ScenarioPack {
 
     protected fun rollbackRequested(request: AiIntentRequest): Boolean =
         request.sourceDirectives()[IntentSourceDirectiveConcept.ROLLBACK].requested
-
-    protected fun notificationRequested(request: AiIntentRequest): Boolean =
-        request.sourceDirectives()[IntentSourceDirectiveConcept.NOTIFICATION].requested
 
     protected val articles = setOf("a", "an", "the")
 
@@ -381,7 +368,25 @@ abstract class BaseScenarioPack : ScenarioPack {
         explanation: List<String> = emptyList(),
         triggers: List<IntentTrigger> = emptyList()
     ): ScenarioNormalizationResult {
-        val resolvedQuestions = (questions + request.directiveQuestions()).distinctBy { it.id }
+        val source = request.sourceDirectives()
+        val timing = buildList {
+            val notices = source.notifications
+            if (notices.unresolved || (notices.ordinary && steps.none { it.capability == StandardCapability.NOTIFY }) ||
+                (notices.onFailure && !failure.notify)) {
+                add(requiredQuestion("notification-path", "source.notification",
+                    "Which notifications belong to the normal path and which belong to the workflow failure handler?"))
+            }
+            if (failure.notify && !request.context.notificationChannel.isNullOrBlank()) {
+                add(requiredQuestion("failure-notification-channel", "failure.notify",
+                    "Which explicit handler should deliver to the requested channel? The workflow flag has no channel input."))
+            }
+            if (source.rollback.unresolved || (failure.rollback && source.rollback.ordinary) ||
+                source.rollback.onFailure && steps.any { it.capability == StandardCapability.ROLLBACK }) {
+                add(requiredQuestion("rollback-path", "source.rollback",
+                    "Should rollback be a separate operation or run on any workflow failure?"))
+            }
+        }
+        val resolvedQuestions = (questions + request.directiveQuestions() + timing).distinctBy { it.id }
         val blockingPolicies = buildList {
             if (resolvedQuestions.any { it.severity == ClarificationSeverity.REQUIRED }) {
                 add(IntentPolicy("normalization-required-clarification", IntentPolicyType.SAFETY, "requiresClarification", "Required clarification must be resolved before lowering."))
@@ -399,8 +404,8 @@ abstract class BaseScenarioPack : ScenarioPack {
             triggers = triggers.distinctBy { it.id },
             workflows = listOf(IntentWorkflow("main", workflowKind(definition.id), steps)),
             policies = policies + blockingPolicies,
-            failure = failure
-        ).also { it.sourceDirectives(request.sourceDirectives()) }
+            failure = failure.copy(rollback = failure.rollback && source.rollback.onFailure)
+        ).also { it.sourceDirectives(source) }
         return ScenarioNormalizationResult(intent, classification(definition.id, match.score), entities, assumptions, resolvedQuestions, risks, explanation, match)
     }
 
@@ -436,15 +441,6 @@ abstract class BaseScenarioPack : ScenarioPack {
 
     protected fun mapOfNotNullValue(vararg pairs: Pair<String, IntentValue?>): Map<String, IntentValue> =
         pairs.mapNotNull { (k, v) -> v?.let { k to it } }.toMap()
-
-    private fun inferredChannel(request: AiIntentRequest): String {
-        val source = Evidence(request)
-        return when {
-            source.has("slack") -> "slack"
-            source.has("teams") -> "teams"
-            else -> "email"
-        }
-    }
 
     protected fun cleanEntityCandidate(raw: String?): String? {
         val cleaned = raw

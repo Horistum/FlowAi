@@ -13,12 +13,14 @@ from unittest.mock import Mock, patch
 
 from test_catalog_author import Model, SCOPE, grammar_stub
 from test_guarded_operations import inventory
-from catalog_author import RequestedOperations, catalog_completion
+from catalog_author import RequestedOperations, catalog_completion, catalog_draft, instructions, interpreted_roles
 from catalog_inference import CatalogInference, InferenceLimit
 from operation_graph import bound_program
 from source_guards import guarded_program
+from source_http import source_requests
 from source_signatures import signature_parts
-from staged_profile import StagedDialogue
+from staged_profile import ClauseSelection, StagedDialogue
+from workflow_draft import WorkflowDraft
 
 
 def fixture(module, name, target):
@@ -46,6 +48,36 @@ def complete(payload, *, verdict="satisfied"):
 
 
 class InstalledSignatureTests(TestCase):
+    def test_installed_lowering_strategies_share_signatures_without_authorizing_approval(self):
+        data = inventory("delta.mirror resource=lagoon", "delta")
+        producer = data["input"]["moduleBindings"][-1]
+        producer.update(outputs={"volume": "number"}, requiredOutputs=["volume"])
+        data["input"]["moduleBindings"] = [producer]
+        entry, = data["input"]["capabilityCatalog"]
+        entry["requiredParams"] = ["resource"]
+        for strategy in ("semantic-action", "module-action", "approval-gate"):
+            entry["loweringStrategy"] = strategy
+            data["input"]["request"]["userText"] = "Read the returned measurement."
+            with self.subTest(strategy=strategy):
+                eligible = strategy != "approval-gate"
+                hints = RequestedOperations(StagedDialogue(data))
+                self.assertEqual(eligible, "delta.mirror" in hints.labels)
+                command = "delta.mirror resource=lagoon"
+                data["input"]["request"]["userText"] = command
+                ordinary = RequestedOperations(StagedDialogue(data))
+                self.assertEqual(eligible, bool(ordinary.declared))
+                data["input"]["request"]["userText"] = "If available is true, " + command
+                guarded = StagedDialogue(data)
+                if not eligible:
+                    with self.assertRaises(ValueError):
+                        guarded_program(guarded, lambda *_: self.fail("An approval reached selection"))
+                    continue
+                program, _ = guarded_program(guarded, lambda *_: {"then1": "delta.mirror"})
+                issued, = program[0].then
+                self.assertEqual("delta.mirror", issued.label)
+                self.assertEqual(ordinary.declared["c1"].arguments, issued.arguments)
+                self.assertEqual("lagoon", issued.arguments["resource"].value)
+
     def test_dot_components_are_data_at_the_end_of_an_operation(self):
         for path in (".", "..", "results/.", "/tmp/..", "./.staging/../..", "../archive.v3.tar.gz"):
             for value, stop in ((path, ""), (path, ";"), (f'"{path}"', "."), (f"「{path}」", ";")):
@@ -112,12 +144,14 @@ class InstalledSignatureTests(TestCase):
 
     def test_operand_substrings_and_context_are_not_installed_operation_mentions(self):
         for data in ('"lagoon"', "『external』", "'lagoon.mirror'", "lagoon-7", "tag=external",
+                     "tag = lagoon", "tag= external", "code = lagoon.mirror",
                      "code=lagoon.mirror", "/lagoon", "https://external.test", "notify@lagoon"):
             payload = inventory(f"Report {data}.", "lagoon")
             payload["input"]["request"]["context"] = {"message": "lagoon"}
             with self.subTest(data=data):
                 selection = RequestedOperations(StagedDialogue(payload))
                 self.assertEqual({"OBSERVE"}, set(selection.labels))
+                self.assertEqual({"OBSERVE"}, set(WorkflowDraft(selection.dialogue).choices))
                 with self.assertRaises(ValueError):
                     selection.read({"operations": ["lagoon.mirror"]})
         for text in ("Use lagoon for the operation.", "Use the external system.",
@@ -125,6 +159,96 @@ class InstalledSignatureTests(TestCase):
             with self.subTest(text=text):
                 selection = RequestedOperations(StagedDialogue(inventory(text, "lagoon")))
                 self.assertIn("lagoon.mirror", selection.labels)
+                self.assertIn("lagoon.mirror", WorkflowDraft(selection.dialogue).choices)
+
+    def test_short_installed_names_keep_the_same_occurrences_as_qualified_calls(self):
+        # Neither the operation description nor its resource spells the module.
+        # Both capabilities require a binding, so the portable shortcut is inapplicable.
+        for verb, operand in (("třídit", "Gdańsk"), ("लेखो", "मण्डी"), ("留存", "മലയാളം"),
+                              ("mètre", "e\u0301"), ("zq817", "مَسْقَط")):
+            data = fixture("tide", verb, "north")
+            inputs = data["input"]
+            template, = inputs["capabilityCatalog"]
+            inputs["capabilityCatalog"] = [dict(template, capability=cap, requiredParams=["system"],
+                                                 bindingOnlyParams=["system"])
+                                           for cap in ("STORE", "COPY")]
+            for entry, name in zip(inputs["moduleBindings"], ("STORE", "COPY", "STORE", "COPY"), strict=True):
+                entry["capabilities"] = [name]
+            source = inputs["request"]
+            source["userText"] = source["userText"].replace("Σάμος", operand)
+            expected, phases = complete(data)
+            source["userText"] = source["userText"].replace("tide.", "")
+            with self.subTest(verb=verb), patch.object(ClauseSelection, "split", wraps=ClauseSelection.split) as split, \
+                    patch("catalog_author.source_requests", wraps=source_requests) as routes:
+                short, observed = complete(data)
+                self.assertEqual(phases, observed)
+                self.assertIn("source review", observed)
+                self.assertEqual(expected["normalizedIntent"], short["normalizedIntent"])
+                body = short["normalizedIntent"]["workflows"][0]["body"]
+                self.assertEqual(["tide." + verb, "tide.mirror", "tide." + verb], [s["uses"] for s in body])
+                self.assertEqual(operand, body[-1]["params"]["desk"])
+                split.assert_called_once_with(source["userText"])
+                routes.assert_called_once()
+
+    def test_ambiguity_is_not_resolved_by_catalog_order_or_model_preference(self):
+        for renamed in ("tide.mirror", "TIDE.MIRROR", "other.mirror"):
+            for reverse in (True, False):
+                data = inventory("mirror resource=Δ", "tide")
+                bindings = data["input"]["moduleBindings"]
+                bindings.append(dict(bindings[-1], uses=renamed))
+                if reverse:
+                    bindings.reverse()
+                with self.subTest(renamed=renamed, reverse=reverse):
+                    with self.assertRaises(ValueError):
+                        RequestedOperations(StagedDialogue(data))
+                    data["input"]["request"]["userText"] = "If flag is true, mirror resource=Δ."
+                    with self.assertRaises(ValueError):
+                        guarded_program(StagedDialogue(data), lambda *_: self.fail("Model resolved an owner"))
+        data = inventory("If flag is true, read /alpha.", "tide")
+        data["input"]["moduleBindings"][-1]["uses"] = "other.read"
+        with self.assertRaisesRegex(ValueError, "protocol"):
+            guarded_program(StagedDialogue(data), lambda *_: self.fail("Model resolved a protocol conflict"))
+        data["input"]["request"]["userText"] = "If flag is true, other.read /alpha."
+        program, _ = guarded_program(StagedDialogue(data), lambda *_: {"then1": "other.read"})
+        self.assertEqual("/alpha", program[0].then[0].arguments["resource"].value)
+
+    def test_negative_or_unknown_words_do_not_assert_a_binding_by_matching_fields(self):
+        for verb in ("never", "pokud", "ohne", "unlisted"):
+            data = inventory(f"{verb} resource=alpha", "tide")
+            if verb != "unlisted":
+                data["input"]["moduleBindings"][-1]["uses"] = "tide." + verb
+            with self.subTest(verb=verb):
+                self.assertFalse(RequestedOperations(StagedDialogue(data)).declared)
+                data["input"]["request"]["userText"] = f"If ready is true, {verb} resource=alpha."
+                with self.assertRaises(ValueError):
+                    guarded_program(StagedDialogue(data), lambda *_: self.fail("Model authorized a condition"))
+
+    def test_a_compatible_portable_name_does_not_choose_an_implementation(self):
+        for command in ("mirror resource=alpha", 'mirror "alpha"'):
+            data = inventory(command, "tide")
+            template, = data["input"]["capabilityCatalog"]
+            template.update(capability="MIRROR", requiredParams=["resource"])
+            data["input"]["moduleBindings"][-1]["capabilities"] = ["MIRROR"]
+            with self.subTest(command=command):
+                selection = RequestedOperations(StagedDialogue(data))
+                self.assertFalse(selection.declared)
+                self.assertEqual({"MIRROR"}, set(selection.labels))
+                data["input"]["request"]["userText"] = "tide." + command
+                self.assertEqual("tide.mirror", RequestedOperations(StagedDialogue(data)).declared["c1"].label)
+
+    def test_repair_hints_follow_the_supplied_vocabulary_and_source_is_not_rewritten(self):
+        data = inventory("zóna.नाप resource=alpha", "zóna")
+        data["input"]["moduleBindings"][-1]["uses"] = "zóna.नाप"
+        dialogue = StagedDialogue(data)
+        draft = catalog_draft(dialogue)
+        self.assertEqual({"zóna.नाप": {"resource"}}, interpreted_roles(draft, "zóna.नाप(resource): measured"))
+        self.assertFalse(interpreted_roles(draft, "zóna.नाप(resource): measured\nunknown(resource): absent"))
+        self.assertNotIn("recipient", instructions(draft))
+        clauses = ClauseSelection(dialogue).clauses
+        clauses["c1"] = "Injected text"
+        self.assertEqual({"c1": "zóna.नाप resource=alpha"}, ClauseSelection(dialogue).clauses)
+        data["input"]["request"]["userText"] = "One. Two."
+        self.assertEqual({"c1": "One.", "c2": "Two."}, ClauseSelection(dialogue).clauses)
 
     def test_available_result_contract_does_not_depend_on_the_resource_spelling(self):
         for resource in ("delta-7", "lagoon-7", "外部"):

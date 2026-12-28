@@ -920,6 +920,7 @@ recoveryBoundedAuthoring:
     sourceLanguageReview: .flow-agent/reports/source-language-boundaries.md
     adapterAuthoringReview: .flow-agent/reports/adapter-authoring-boundary.md
     previousReport: .flow-agent/reports/explicit-operation-joins.md
+    followupAudit: .flow-agent/reports/operation-generality.md
     nextSlice: Measure the revised authoring path against matched cohorts before extending inference. Keep unconfirmed language, broader joins and native transport outside this candidate.
     previousMeasurement: https://github.com/Horistum/FlowAi/actions/runs/51908751127
     promotionBlocked: true

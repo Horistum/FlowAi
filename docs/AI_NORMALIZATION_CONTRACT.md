@@ -36,26 +36,50 @@ CompilationUnit
 reproducible without network access or vendor-specific model behavior. A model-backed provider is
 another implementation of the same interface; Flow core does not call a particular LLM service.
 
-## Declared operations in the optional normalizer
+## Declared operations and optional compatibility templates
 
-The offline `normalize --scenario-pack` command first checks for a complete
-[source declaration](GOAL_AUTHORING.md). For example, try the installed CLI
-with a resource whose name also occurs in the template vocabulary.
+The installed `normalize` command accepts a complete [source declaration](GOAL_AUTHORING.md)
+without enabling a scenario provider. Try these two requests.
 
 ```bash
-flow-core normalize --scenario-pack --lower \
+flow-core normalize --lower \
   'Verify resource cleanup, then back up Basin-8 to Vault-9, then verify resource Basin-8. Never deploy.'
+flow-core normalize --lower \
+  'VERIFY resource=Delta, then validate operation=North, then verify resource=Quay. Never notify.'
 ```
 
-The draft contains three operations in source order. The first inspects the
-resource named `cleanup`. The report has no scenario selection. The CLI
-checks the compiled graph against the captured declaration before target
-projection. Replace the final inspection with an unrecognized clause and the
-normalizer asks for clarification, with no executable prefix. This also applies
-when an unsupported qualifier follows a recognized operand in the same
-clause. A runner, destination or managed environment cannot be dropped to
-select a template. A standalone provisioning hint without such a placement
-can still use the legacy template.
+The first draft inspects a resource named `cleanup`. The second preserves
+`North` as a value of `operation` on a `VALIDATE` step. Its required feature
+is `standard.validate`. Neither request selects a scenario. The CLI checks
+the compiled graph against the captured declaration before target projection.
+The source is evidence for review and grants no permission to run a task.
+
+Use canonical capability names with underscores or spaces. Names are
+case-insensitive, while parameter keys and values preserve their spelling.
+A portable clause accepts 1–16 distinct named text fields from the standard
+catalog and must include its required fields. Text can include letters and
+combining marks. Omit binding metadata. Numeric and Boolean values, secrets,
+references and switches such as `dryRun` require a different contract.
+The existing repository and image operand checks still apply. An unsupported
+qualifier, overlapping portable selectors or an unknown argument stops
+the declaration. A final `Never <capability>` or `Do not <capability>` clause
+is a prohibition. The reviewed compiler also applies complete prohibitions
+from the retained request to externally proposed steps and failure actions.
+
+The opt-in `normalize --scenario-pack` provider uses the same composition
+path for complete declarations. A partial declaration yields a clarification
+and no executable prefix. The legacy provisioning pack can claim a standalone
+hint only for its own resource and implementation. An unrecognized tool,
+runner, destination or managed environment cannot be discarded to select it.
+
+An ordinary notification and a notification on failure have different
+owners. A workflow failure flag runs on any workflow error. The compatibility
+provider keeps failure-only work out of ordinary steps. It asks for a decision
+if it cannot place a shared qualifier. An ordinary notification can use
+`--channel`. An absent channel stays unspecified. To address a failure
+message to a particular channel or limit recovery to one operation, declare
+an explicit handler with an installed action. Standalone rollback remains
+an ordinary operation.
 
 A fragment in a later sentence can rule out a template without establishing
 the meaning of the whole request. For example, an inspection qualified by
@@ -72,8 +96,8 @@ result. A required input needs a guaranteed output. Unsupported bindings,
 sensitive values, undeclared defaults and ambiguous ownership require review.
 Existing safety and compilation checks still apply.
 
-Library callers can supply their module and source target catalogs to
-`ScenarioPackIntentNormalizer`. Use `draft(request)` to retain
+Library callers can pass an environment policy, module catalog and source target catalog to
+`OperationIntentNormalizer`. The optional `ScenarioPackIntentNormalizer` retains legacy selection. Use `draft(request)` to retain
 `sourceRequirements` alongside the proposal and run
 `RequestFidelityEvaluator.evaluate` on the accepted compilation unit.
 Only the grammar supplies these criteria. Confirmation by a reviewer is a

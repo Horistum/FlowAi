@@ -24,6 +24,12 @@ contradiction checker would duplicate the authority over polarity. Reusing the
 operator's generation layout as the independent oracle would let the same
 field selection error pass both checks.
 
+## Follow-up review
+
+The [production path audit](operation-generality.md) records the further
+counterexamples, fixes and compatibility boundaries found after `5eb7c496`.
+The original verification below describes the earlier revision.
+
 ## Verification
 
 The public [proposal](../../conformance/operation-regions/joined.proposal.json)

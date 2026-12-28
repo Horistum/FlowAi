@@ -163,7 +163,7 @@ class OperationsProfileTests(unittest.TestCase):
             PROFILE.OperationDialogue(self.payload)
 
     def test_scoped_repeated_action_keeps_each_steps_values_and_output_reference(self):
-        self.module_dialogue()
+        self.module_dialogue(outputs={"name": "text"}, requiredOutputs=["name"])
         literal = dict(requiredCapability="EXAMINE", selectedBinding="sensor.inspect", parameters={"object": "Café-42"})
         reference = dict(requiredCapability="EXAMINE", selectedBinding="sensor.inspect", parameters={},
                          valueFrom={"object": {"step": 1, "output": "name"}})
@@ -174,6 +174,17 @@ class OperationsProfileTests(unittest.TestCase):
         self.assertEqual(result[0]["params"]["object"], "Café-42")
         self.assertEqual(result[1]["params"]["object"], "ref:step_1.name")
         self.assertEqual(result[1]["requires"], [result[0]["id"]])
+        binding = self.payload["input"]["moduleBindings"][0]
+        for changes in ({"requiredOutputs": []}, {"requiredOutputs": "name"}, {"sensitiveOutputs": ["name"]},
+                        *({"outputs": {"name": kind}} for kind in ("any", "secret", "unknown", "number"))):
+            with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, "public output"):
+                self.payload["input"]["moduleBindings"] = [dict(binding, **changes)]
+                PROFILE.SourceOperationDialogue(self.payload).reply({"step1": choice, "step2": choice})
+        self.payload["input"]["moduleBindings"] = [binding]
+        del binding["requiredOutputs"]
+        with self.assertRaisesRegex(ValueError, "guaranteed"):
+            PROFILE.SourceOperationDialogue(self.payload).reply({"step1": choice, "step2": choice})
+        binding["requiredOutputs"] = ["name"]
         reference["regionPath"] = ["otherwise"]
         dialogue = PROFILE.SourceOperationDialogue(self.payload)
         self.assertEqual(dialogue.reply({"unavailable": True})["kind"], "cannot-plan")

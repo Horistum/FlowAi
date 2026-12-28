@@ -18,26 +18,42 @@ import org.flowlang.controls.AuthoredControlEvidenceTextStatus
  */
 object IntentSourceContradictionAuthority {
     fun validationIssues(intent: IntentDocument): List<IntentValidationIssue> =
-        validationIssues(intent.workflows.flatMap(IntentWorkflow::operations), intent.sourceDirectives(), null)
+        validationIssues(intent.workflows.flatMap(IntentWorkflow::operations), intent.sourceDirectives(), null, intent.failure)
 
     /** The submitted description cannot erase a denial in the independently captured request. */
     internal fun validationIssues(
         steps: List<IntentStep>,
         description: IntentSourceDirectiveAuthority.Snapshot,
-        request: IntentSourceDirectiveAuthority.Snapshot?
+        request: IntentSourceDirectiveAuthority.Snapshot?,
+        failure: IntentFailurePolicy,
+        bindings: List<IntentBindingEvidence> = emptyList()
     ): List<IntentValidationIssue> {
-        if (!declaresPositiveBackupEvidence(steps)) return emptyList()
+        // A provider can omit a denial from its description. Both independent
+        // snapshots retain authority, and neither can authorize an extra step.
+        val denied = description.deniedCapabilities + request?.deniedCapabilities.orEmpty()
         val concept = IntentSourceDirectiveConcept.BACKUP
-        if (!description[concept].hasNegatedMention && request?.get(concept)?.hasNegatedMention != true) {
-            return emptyList()
-        }
-        return listOf(
-            IntentValidationIssue(
-                level = "error",
-                code = "CONTRADICTORY_BACKUP_EVIDENCE",
-                message = "The retained source explicitly denies an available backup, but the normalized intent declares positive backup evidence. The contradiction must be clarified; a BACKUP step or backup=required value cannot be synthesized from the word 'backup' alone."
+        val backupDenied = description[concept].hasNegatedMention || request?.get(concept)?.hasNegatedMention == true
+        val backupConflict = backupDenied && declaresPositiveBackupEvidence(steps)
+        return buildList {
+            if (backupConflict) add(
+                IntentValidationIssue(
+                    level = "error",
+                    code = "CONTRADICTORY_BACKUP_EVIDENCE",
+                    message = "The source denies a backup but the intent declares positive backup evidence. Clarify the contradiction before lowering."
+                )
             )
-        )
+            val implemented = bindings.flatMapTo(mutableSetOf()) { it.implementedCapabilities }
+            failure.capabilities().mapTo(implemented) { it.name }
+            for (capability in denied) {
+                if (capability.name !in implemented && steps.none { it.capability == capability }) continue
+                if (backupConflict && capability == StandardCapability.BACKUP) continue
+                add(IntentValidationIssue(
+                    level = "error",
+                    code = "CONTRADICTORY_SOURCE_OPERATION",
+                    message = "The source explicitly forbids $capability. Clarify the contradiction before lowering."
+                ))
+            }
+        }
     }
 
     private fun declaresPositiveBackupEvidence(steps: List<IntentStep>): Boolean {

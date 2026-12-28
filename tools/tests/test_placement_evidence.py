@@ -225,6 +225,7 @@ class ScopedContractTests(unittest.TestCase):
 
     def test_earlier_output_must_exist_and_match_the_installed_consumer_type(self):
         self.action["outputs"] = {"ok": "boolean", "address": "text"}
+        self.action["requiredOutputs"] = ["address"]
         second = self.rules[1]["check"]
         del second["inputs"]["topic"]
         for index, field, expected in ((1, "address", infrastructure.READY), (1, "ok", infrastructure.BLOCKED),

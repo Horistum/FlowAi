@@ -145,20 +145,16 @@ def verify(root, cli, work, config, sequence, counter):
             and "planFile" not in extra_known, "A classified namespace was added outside the approved scope")
     del step["params"]["namespace"]
     verify_source_export(work, cfg, sequence, command, proposal, cli, counter)
-    verify_scoped_sequence(work, cfg, sequence, command, proposal)
+    verify_scoped_sequence(cli, work, cfg, sequence, command, proposal)
     verify_scoped_branches(root, cli, work, cfg, sequence, command)
     verify_joined_outputs(work, cfg, sequence, command)
     verify_external_scope(cli, work, config, sequence, command, proposal)
     counter.unlink(missing_ok=True)
 
 
-def verify_external_scope(cli, work, config, sequence, command, template):
-    """Load a fresh module declaration through the native external contract root, then remove its capability."""
-    import copy
-    import uuid
+def extract_contracts(cli, contracts):
     import zipfile
 
-    contracts = work / "external"
     contracts.mkdir()
     prefix = "flow/reference-contracts/"
     for jar in (cli.parent.parent / "lib").glob("*.jar"):
@@ -171,6 +167,14 @@ def verify_external_scope(cli, work, config, sequence, command, template):
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 dest.write_bytes(archive.read(prefix + path))
             break
+
+
+def verify_external_scope(cli, work, config, sequence, command, template):
+    """Load a fresh module declaration through the native external contract root, then remove its capability."""
+    import copy
+    import uuid
+    contracts = work / "external"
+    extract_contracts(cli, contracts)
     # The distribution allows replacing the contents of the indexed module slots in an external root.
     descriptor = contracts / "modules/notify.yaml"
     require(descriptor.is_file(), "Missing installed reference contract index")
@@ -178,7 +182,8 @@ def verify_external_scope(cli, work, config, sequence, command, template):
     action = {"kind": "action", "implements": ["NOTIFY"], "targetTypes": ["notify"],
               "input": {"channel": {"type": "text", "required": True}, "receipt": {"type": "boolean", "required": True},
                         "executionEnvironment": {"type": "text", "required": True}},
-              "output": {"ok": {"type": "boolean"}, "delivered": {"type": "boolean"}}, "effects": {"writes": ["notification.record"]}, "safety": {"destructive": False}}
+              "output": {"ok": {"type": "boolean", "required": True}, "delivered": {"type": "boolean", "required": True}},
+              "effects": {"writes": ["notification.record"]}, "safety": {"destructive": False}}
     declaration = {"kind": "FlowModule", "name": module, "version": "1.0", "description": "Receipt service",
                    "systemTypes": {"notify": {"input": {}}}, "actions": {"deliver": action}}
     declaration["actions"]["inspect"] = dict(kind="action", implements=["VERIFY"], targetTypes=["notify"],
@@ -272,7 +277,7 @@ def verify_external_scope(cli, work, config, sequence, command, template):
     verify_unscoped_occurrences(work, cfg_path, sequence, command, public["name"])
 
 
-def verify_scoped_sequence(work, config, sequence, command, template):
+def verify_scoped_sequence(cli, work, config, sequence, command, template):
     import copy
 
     url = "https://github.com/field-ops/report-pack.git"
@@ -338,27 +343,45 @@ def verify_scoped_sequence(work, config, sequence, command, template):
     second = dict(uses="helm.upgrade", capability="DEPLOY", inputs=dict(release="ledger", namespace="qa"),
                   valueFrom={"chart": {"step": 1, "output": "path"}})
     answer(folder, "scope-step-1", json.dumps(first))
-    answer(folder, "scope-step-2", json.dumps(second))
+    # The installed checkout action exposes a path but does not guarantee
+    # one. Do not spend a provider call on that path as a required chart.
+    answer(folder, "scope-step-2", json.dumps(second), 2)
+    answer(folder, "scope-step-2", json.dumps(dict(uses=second["uses"], capability=second["capability"],
+                                                   inputs=dict(second["inputs"], chart="chart"))))
     ready = answer(folder, "scope-step-3", "done")
     require(ready["status"] == "scope-ready" and len(ready["infrastructureScope"]["operations"]) == 2, "Lost a declared operation")
     declared = work / "ordered-steps.json"
     declared.write_text(json.dumps([first, second]))
-    from_file = command(3, "plan", "Run git on the existing Praha to checkout url " + url,
-                        "--target", "jenkins", "--scope-file", declared, "--out", work / "file-scope")
-    require(from_file["status"] == "scope-ready" and
-            [step["parameters"] for step in from_file["infrastructureScope"]["operations"]] ==
-            [dict(step["inputs"], executionEnvironment="Praha") for step in (first, second)] and
-            from_file["infrastructureScope"]["operations"][1]["valueFrom"] == second["valueFrom"],
-            "Structured scope lost an optional operand or producer output")
+    args = ["plan", "Run git on the existing Praha to checkout url " + url, "--target", "jenkins", "--scope-file", declared]
+    command(2, *args, "--out", work / "unguaranteed-path")
+
+    # Supply a different installation explicitly guaranteeing that output.
+    # Preserve the built-in descriptor and the literal and wrong-field mutants.
+    root = work / "guaranteed-output"
+    extract_contracts(cli, root)
+    producer = root / "modules/git.yaml"
+    contents = producer.read_text()
+    field = "      path:\n        type: text\n"
+    require(contents.count(field) == 1, "The installed checkout output contract changed")
+    producer.write_text(contents.replace(field, field + "        required: true\n"))
+    cfg = loads(read(config))
+    cfg["compiler"]["contracts"] = str(root)
+    configured = work / "transfer-provider.json"
+    configured.write_bytes(canonical(cfg))
+    args.extend(["--config", configured])
     intent["systems"].append({"name": "installer", "type": "helm", "config": {}})
     intent["workflows"][0]["steps"].append(deploy)
     sequence([proposal])
-    good = command(3, "plan", "--from-scope", folder, "--config", config, "--out", work / "resolved-transfer")
+    good = command(3, *args, "--out", work / "resolved-transfer")
     require(good["status"] == "plan-ready-for-review" and not good["renderAuthorized"], "Native producer output did not reach the consumer")
+    require([step["parameters"] for step in good["infrastructureScope"]["operations"]] ==
+            [dict(step["inputs"], executionEnvironment="Praha") for step in (first, second)] and
+            good["infrastructureScope"]["operations"][1]["valueFrom"] == second["valueFrom"],
+            "Structured scope lost an optional operand or producer output")
     for name, substitute in (("literal", "source.path"), ("wrong-field", "ref:source.ok")):
         deploy["params"]["chart"] = substitute
         sequence([proposal])
-        bad = command(4, "plan", "--from-scope", folder, "--config", config, "--out", work / ("transfer-" + name))
+        bad = command(4, *args, "--out", work / ("transfer-" + name))
         require(bad["status"] != "plan-ready-for-review" and not bad.get("renderAuthorized"), "An incorrect value source was accepted")
 
 

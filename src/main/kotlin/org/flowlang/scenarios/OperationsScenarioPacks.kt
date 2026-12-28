@@ -34,13 +34,13 @@ object BackupRestoreScenarioPack : BaseScenarioPack() {
         val database = if (source.has("database", "db")) subject else null
         val wantsRestore = restoreDirective.requested
         val wantsBackup = backupDirective.requested
-        val wantsNotify = notificationRequested(request)
+        val notices = request.sourceDirectives().notifications
         val questions = mutableListOf<ClarificationQuestion>()
         if (subject == null) questions += requiredQuestion("missing-backup-subject", "entities.backup.subject", "What backup or restore subject is affected?")
         if (!wantsBackup && !wantsRestore) {
             questions += requiredQuestion("missing-backup-operation", "source.backup", "The selected backup scenario contains no affirmed backup or restore operation. What operation should be performed?")
         }
-        val systems = commonSystems(request, notify = wantsNotify).toMutableList()
+        val systems = commonSystems(request, notify = notices.ordinary).toMutableList()
         systems += IntentSystem("standard", "standard", "semantic backup operations")
         val triggers = recurringSchedule(source, questions, cronCandidates(source))?.let { schedule ->
             if (schedule.kind == IntentScheduleKind.CALENDAR) {
@@ -61,7 +61,7 @@ object BackupRestoreScenarioPack : BaseScenarioPack() {
                 params = mapOfNotNullValue("subject" to subject?.let { IntentString(it) })
             )
         }
-        if (wantsNotify) {
+        if (notices.ordinary) {
             val dependency = when {
                 wantsRestore -> "restore"
                 wantsBackup -> "verify-backup"
@@ -71,7 +71,7 @@ object BackupRestoreScenarioPack : BaseScenarioPack() {
         }
         val risks = if (wantsRestore) listOf(highRisk("restore-overwrite", "Restore operations may overwrite existing data.", "Require approval for restore actions.")) else emptyList()
         val policies = if (wantsRestore) listOf(IntentPolicy("restore-approval", IntentPolicyType.APPROVAL, "true", "Approval required before restore.")) else emptyList()
-        return packResult(request, match, "backup-${subject ?: "unknown"}", text, emptyList(), systems, steps, triggers = triggers, policies = policies, failure = IntentFailurePolicy(notify = wantsNotify), entities = mapOfNotNull("subject" to subject, "database" to database, "retention" to retention, "scenario" to "backup-restore"), questions = questions, risks = risks, explanation = listOf("Backup/restore scenario synthesized schedule, backup, verification and notification steps without fabricating exact cron values."))
+        return packResult(request, match, "backup-${subject ?: "unknown"}", text, emptyList(), systems, steps, triggers = triggers, policies = policies, failure = IntentFailurePolicy(notify = notices.onFailure), entities = mapOfNotNull("subject" to subject, "database" to database, "retention" to retention, "scenario" to "backup-restore"), questions = questions, risks = risks, explanation = listOf("Backup/restore scenario synthesized schedule, backup, verification and notification steps without fabricating exact cron values."))
     }
 
     private val cronLabel = Regex("""(?i)cron(?=\s|$)""")
@@ -114,20 +114,20 @@ object DataSyncScenarioPack : BaseScenarioPack() {
     )
     override fun normalize(request: AiIntentRequest, match: ScenarioPackMatch): ScenarioNormalizationResult {
         val text = request.userText
-        val notify = notificationRequested(request)
+        val notices = request.sourceDirectives().notifications
         val (source, destination) = extractFromTo(Evidence(request))
-        val systems = commonSystems(request, notify = notify) + IntentSystem("standard", "standard", "semantic data sync operations")
+        val systems = commonSystems(request, notify = notices.ordinary) + IntentSystem("standard", "standard", "semantic data sync operations")
         val steps = mutableListOf(
             IntentStep("data-sync", StandardCapability.DATA_SYNC, params = mapOfNotNullValue("source" to source?.let { IntentString(it) }, "destination" to destination?.let { IntentString(it) })),
             IntentStep("transform", StandardCapability.DATA_TRANSFORM, requires = listOf("data-sync")),
             IntentStep("validate", StandardCapability.VALIDATE, requires = listOf("transform"))
         )
-        if (notify) steps += IntentStep("notify", StandardCapability.NOTIFY, requires = listOf("validate"), params = mapOf("subject" to IntentString("Data sync status")))
+        if (notices.ordinary) steps += IntentStep("notify", StandardCapability.NOTIFY, requires = listOf("validate"), params = mapOf("subject" to IntentString("Data sync status")))
         val questions = buildList {
             if (source == null) add(requiredQuestion("missing-data-source", "entities.source", "Which source system should be synchronized?"))
             if (destination == null) add(requiredQuestion("missing-data-destination", "entities.destination", "Which destination system should receive the data?"))
         }
-        return packResult(request, match, "data-sync", text, emptyList(), systems, steps, failure = IntentFailurePolicy(notify = notify), entities = mapOfNotNull("source" to source, "destination" to destination, "scenario" to "data-sync"), questions = questions, risks = listOf(mediumRisk("schema-mismatch", "Data sync may require schema mapping or validation.")), explanation = listOf("Data sync scenario synthesized sync, transform and validate steps."))
+        return packResult(request, match, "data-sync", text, emptyList(), systems, steps, failure = IntentFailurePolicy(notify = notices.onFailure), entities = mapOfNotNull("source" to source, "destination" to destination, "scenario" to "data-sync"), questions = questions, risks = listOf(mediumRisk("schema-mismatch", "Data sync may require schema mapping or validation.")), explanation = listOf("Data sync scenario synthesized sync, transform and validate steps."))
     }
 }
 
@@ -151,16 +151,16 @@ object SecretRotationScenarioPack : BaseScenarioPack() {
         val secrets = setOf("secret", "credential", "token", "password")
         val secret = source.entity(secrets, -1) ?: source.entity(secrets)
         val service = source.entity(applicationLabels) ?: source.entity(applicationLabels, -1)
-        val notify = notificationRequested(request)
-        val systems = commonSystems(request, notify = notify) + IntentSystem("standard", "standard", "semantic secret rotation operations")
+        val notices = request.sourceDirectives().notifications
+        val systems = commonSystems(request, notify = notices.ordinary) + IntentSystem("standard", "standard", "semantic secret rotation operations")
         val steps = mutableListOf<IntentStep>()
         steps += IntentStep("approve-rotation", StandardCapability.APPROVE)
         steps += IntentStep("rotate-secret", StandardCapability.SECRET_ROTATE, requires = listOf("approve-rotation"), params = mapOfNotNullValue("subject" to secret?.let { IntentString(it) }))
         steps += IntentStep("verify", StandardCapability.VERIFY, requires = listOf("rotate-secret"), params = mapOfNotNullValue("resource" to IntentString("pods"), "selector" to service?.let { IntentString("app=$it") }))
-        if (notify) steps += IntentStep("notify", StandardCapability.NOTIFY, requires = listOf("verify"), params = mapOf("subject" to IntentString("Secret rotation status")))
+        if (notices.ordinary) steps += IntentStep("notify", StandardCapability.NOTIFY, requires = listOf("verify"), params = mapOf("subject" to IntentString("Secret rotation status")))
         val questions = if (secret == null) listOf(requiredQuestion("missing-secret-name", "entities.secret.name", "Which secret or credential should be rotated?")) else emptyList()
         val policies = listOf(IntentPolicy("secret-rotation-approval", IntentPolicyType.APPROVAL, "true", "Approval required before rotating credentials."))
-        return packResult(request, match, "secret-rotation-${secret ?: "unknown"}", text, emptyList(), systems, steps, policies, IntentFailurePolicy(notify = notify), mapOfNotNull("secret" to secret, "service" to service, "scenario" to "secret-rotation"), questions = questions, risks = listOf(highRisk("credential-impact", "Secret rotation can break dependent services if verification fails.", "Verify service health after rotation.", mitigated = true)), explanation = listOf("Secret rotation scenario synthesized rotation and rollout verification steps."))
+        return packResult(request, match, "secret-rotation-${secret ?: "unknown"}", text, emptyList(), systems, steps, policies, IntentFailurePolicy(notify = notices.onFailure), mapOfNotNull("secret" to secret, "service" to service, "scenario" to "secret-rotation"), questions = questions, risks = listOf(highRisk("credential-impact", "Secret rotation can break dependent services if verification fails.", "Verify service health after rotation.", mitigated = true)), explanation = listOf("Secret rotation scenario synthesized rotation and rollout verification steps."))
     }
 }
 
@@ -186,7 +186,7 @@ object DatabaseMigrationScenarioPack : BaseScenarioPack() {
         val database = databaseEntity(source)
         val version = source.operand(setOf("version", "to"))
         val wantsApproval = explicitApprovalRequested(request)
-        val wantsNotify = notificationRequested(request)
+        val notices = request.sourceDirectives().notifications
         val wantsRollback = rollbackRequested(request)
         val questions = mutableListOf<ClarificationQuestion>()
         if (database == null) questions += requiredQuestion("missing-database", "entities.database", "Which database should be migrated?")
@@ -197,7 +197,7 @@ object DatabaseMigrationScenarioPack : BaseScenarioPack() {
         val systems = commonSystems(
             request,
             includeSource = request.sourceDirectives()[IntentSourceDirectiveConcept.REPOSITORY].requested,
-            notify = wantsNotify
+            notify = notices.ordinary
         ) + IntentSystem("standard", "standard", "semantic database migration operations")
         val steps = mutableListOf<IntentStep>()
         if (backupDirective.requested) {
@@ -222,8 +222,7 @@ object DatabaseMigrationScenarioPack : BaseScenarioPack() {
             )
         )
         steps += IntentStep("validate-migration", StandardCapability.VALIDATE, requires = listOf("migrate-database"), params = mapOf("operation" to IntentString("verify-database-migration")))
-        if (wantsRollback) steps += IntentStep("rollback-migration", StandardCapability.ROLLBACK, requires = listOf("validate-migration"), params = mapOf("reason" to IntentString("migration-validation-failed")))
-        if (wantsNotify) steps += IntentStep("notify", StandardCapability.NOTIFY, requires = listOf(if (wantsRollback) "rollback-migration" else "validate-migration"), params = mapOf("subject" to IntentString("Database migration status")))
+        if (notices.ordinary) steps += IntentStep("notify", StandardCapability.NOTIFY, requires = listOf("validate-migration"), params = mapOf("subject" to IntentString("Database migration status")))
         val policies = buildList {
             if (wantsApproval) add(IntentPolicy("database-migration-approval", IntentPolicyType.APPROVAL, "true", "Approval required before applying database migration."))
             add(IntentPolicy("database-migration-backup", IntentPolicyType.SAFETY, "requiresBackup", "Database migration should have a confirmed backup before apply."))
@@ -233,7 +232,7 @@ object DatabaseMigrationScenarioPack : BaseScenarioPack() {
         } else {
             listOf(highRisk("database-migration-risk", "Database migration can cause data loss or application downtime.", "Require backup, validation and rollback plan.", mitigated = backupDirective.requested && wantsRollback))
         }
-        return packResult(request, match, "database-migration-${database ?: "unknown"}", text, emptyList(), systems, steps, policies, IntentFailurePolicy(notify = wantsNotify, rollback = wantsRollback), mapOfNotNull("database" to database, "scenario" to "database-migration"), questions = questions, risks = risks, explanation = listOf("Database migration scenario selected; critical database, backup and rollback decisions are explicit."))
+        return packResult(request, match, "database-migration-${database ?: "unknown"}", text, emptyList(), systems, steps, policies, IntentFailurePolicy(notify = notices.onFailure, rollback = wantsRollback), mapOfNotNull("database" to database, "scenario" to "database-migration"), questions = questions, risks = risks, explanation = listOf("Database migration scenario selected; critical database, backup and rollback decisions are explicit."))
     }
 }
 
@@ -259,7 +258,7 @@ object CertificateRenewalScenarioPack : BaseScenarioPack() {
         val namespace = source.operand(setOf("namespace", "ns"))
         val service = source.operand(setOf("service", "endpoint"))
         val window = maintenanceWindowEntity(source)
-        val wantsNotify = notificationRequested(request)
+        val notices = request.sourceDirectives().notifications
         val wantsApproval = explicitApprovalRequested(request)
         val questions = mutableListOf<ClarificationQuestion>()
         if (certificate == null) questions += requiredQuestion("missing-certificate", "entities.certificate", "Which certificate should be renewed?")
@@ -267,7 +266,7 @@ object CertificateRenewalScenarioPack : BaseScenarioPack() {
             questions += recommendedQuestion("certificate-provider", "entities.certificate.provider", "Which certificate provider or secret store owns this certificate?")
         }
         if (service == null) questions += recommendedQuestion("certificate-service", "entities.affectedService", "Which service or endpoint should be verified after renewal?")
-        val systems = commonSystems(request, notify = wantsNotify) + IntentSystem("standard", "standard", "semantic certificate renewal operations")
+        val systems = commonSystems(request, notify = notices.ordinary) + IntentSystem("standard", "standard", "semantic certificate renewal operations")
         val triggers = recurringSchedule(source, questions)?.let { schedule ->
             listOf(IntentTrigger("certificate-renewal-schedule", IntentTriggerType.SCHEDULE, listOf("main"), schedule))
         }.orEmpty()
@@ -288,8 +287,8 @@ object CertificateRenewalScenarioPack : BaseScenarioPack() {
             )
         )
         steps += IntentStep("verify-certificate", StandardCapability.VALIDATE, requires = listOf("renew-certificate"), params = mapOf("operation" to IntentString("verify-certificate")))
-        if (wantsNotify) steps += IntentStep("notify", StandardCapability.NOTIFY, requires = listOf("verify-certificate"), params = mapOf("subject" to IntentString("Certificate renewal status")))
-        return packResult(request, match, "certificate-renewal-${certificate ?: "unknown"}", text, emptyList(), systems, steps, failure = IntentFailurePolicy(notify = wantsNotify), entities = mapOfNotNull("certificate" to certificate, "namespace" to namespace, "service" to service, "window" to window, "scenario" to "certificate-renewal"), questions = questions, risks = listOf(mediumRisk("certificate-outage", "Certificate renewal can break TLS if provider, secret or service mapping is wrong.", "Verify the affected endpoint after renewal.")), explanation = listOf("Certificate renewal scenario selected; provider, affected-service, schedule and maintenance-window gaps remain explicit instead of being guessed."), triggers = triggers)
+        if (notices.ordinary) steps += IntentStep("notify", StandardCapability.NOTIFY, requires = listOf("verify-certificate"), params = mapOf("subject" to IntentString("Certificate renewal status")))
+        return packResult(request, match, "certificate-renewal-${certificate ?: "unknown"}", text, emptyList(), systems, steps, failure = IntentFailurePolicy(notify = notices.onFailure), entities = mapOfNotNull("certificate" to certificate, "namespace" to namespace, "service" to service, "window" to window, "scenario" to "certificate-renewal"), questions = questions, risks = listOf(mediumRisk("certificate-outage", "Certificate renewal can break TLS if provider, secret or service mapping is wrong.", "Verify the affected endpoint after renewal.")), explanation = listOf("Certificate renewal scenario selected; provider, affected-service, schedule and maintenance-window gaps remain explicit instead of being guessed."), triggers = triggers)
     }
 }
 

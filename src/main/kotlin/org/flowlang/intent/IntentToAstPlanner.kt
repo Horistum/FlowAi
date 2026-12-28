@@ -314,19 +314,12 @@ class IntentToAstPlanner(
         } else {
             standardAction(
                 step = step,
-                operation = semanticOperation(step.capability),
+                operation = step.capability.portableOperation,
                 intent = intent,
                 semanticEffects = semanticEffects,
                 identity = identity
             )
         }
-
-    private fun semanticOperation(capability: StandardCapability): String = when (capability) {
-        StandardCapability.RUN_COMMAND -> "manual-runtime-action"
-        StandardCapability.DATA_SYNC, StandardCapability.SYNC -> "data-sync"
-        StandardCapability.DATA_TRANSFORM, StandardCapability.TRANSFORM -> "data-transform"
-        else -> capability.name.lowercase().replace('_', '-')
-    }
 
     private fun boundAction(
         step: IntentStep,

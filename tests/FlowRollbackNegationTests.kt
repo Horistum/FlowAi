@@ -20,25 +20,35 @@ import org.flowlang.intent.StandardCapability
  */
 class FlowRollbackNegationTests {
 
-    private fun capabilities(text: String): List<StandardCapability> =
-        ScenarioPackIntentNormalizer().normalize(AiIntentRequest(text))
-            .normalizedIntent.workflows.flatMap { it.steps }.map { it.capability }
+    private fun normalize(text: String) = ScenarioPackIntentNormalizer().normalize(AiIntentRequest(text))
 
     @Test
     fun deployWithoutRollbackDoesNotSynthesizeRollback() {
-        val caps = capabilities("Deploy billing-api to production without rollback.")
-        assertFalse(
-            caps.contains(StandardCapability.ROLLBACK),
-            "An explicit 'without rollback' must not enable a rollback handler. Got: $caps"
-        )
+        val intent = normalize("Deploy billing-api to production without rollback.").normalizedIntent
+        assertFalse(intent.failure.rollback)
+        assertTrue(intent.workflows.flatMap { it.steps }.none { it.capability == StandardCapability.ROLLBACK })
     }
 
     @Test
     fun deployWithRollbackStillSynthesizesRollback() {
-        val caps = capabilities("Deploy billing-api to production and rollback on failure.")
-        assertTrue(
-            caps.contains(StandardCapability.ROLLBACK),
-            "A genuine 'rollback on failure' must still be honoured. Got: $caps"
-        )
+        val intent = normalize("Deploy billing-api to production and rollback on failure.").normalizedIntent
+        assertTrue(intent.failure.rollback)
+        assertTrue(intent.workflows.flatMap { it.steps }.none { it.capability == StandardCapability.ROLLBACK })
+    }
+
+    @Test
+    fun standaloneRollbackRetainsItsOwnExecutionPath() {
+        val intent = normalize("Rollback application checkout-api to the previous version and verify health afterwards.").normalizedIntent
+        assertFalse(intent.failure.rollback)
+        assertTrue(intent.workflows.flatMap { it.steps }.count { it.capability == StandardCapability.ROLLBACK } == 1)
+    }
+
+    @Test
+    fun unresolvedRollbackTimingRequiresAChoiceBeforePlanning() {
+        for (qualifier in listOf("", " on success")) {
+            val response = normalize("Deploy application Nova and rollback$qualifier.")
+            assertTrue(response.report.openQuestions.any { it.id == "rollback-path" })
+            assertFalse(response.normalizedIntent.failure.rollback)
+        }
     }
 }

@@ -4,17 +4,10 @@
 
 package org.flowlang.ai.normalization
 
-import org.flowlang.frontend.ai.CapturedRequestRequirements
 import org.flowlang.frontend.ai.SourceTargetCatalog
 import org.flowlang.modules.ModuleCatalog
 import org.flowlang.safety.EnvironmentSafetyPolicy
 import org.flowlang.scenarios.ScenarioPackRegistry
-
-/** A source contract travels next to the proposal for post-compilation fidelity checks. */
-class NormalizationDraft internal constructor(
-    val response: AiIntentResponse,
-    val sourceRequirements: CapturedRequestRequirements?
-)
 
 /**
  * Deterministic scenario-pack normalizer.

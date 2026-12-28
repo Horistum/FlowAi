@@ -9,13 +9,13 @@ import org.flowlang.compiler.*
 import org.flowlang.effects.EffectDomain
 import org.flowlang.effects.EffectOperation
 import org.flowlang.effects.SemanticEffect
-import org.flowlang.intent.IntentBoolean
 import org.flowlang.intent.IntentStep
 import org.flowlang.intent.IntentString
 import org.flowlang.intent.StandardCapability
 import org.flowlang.intent.operations
 import org.flowlang.parser.ExpressionParser
 import org.flowlang.planner.ExpressionRenderer
+import org.flowlang.standard.StandardIntentCatalog
 
 internal enum class TextParameterMatch { MATCH, MISMATCH, ABSENT, NON_TEXT, DYNAMIC }
 
@@ -139,16 +139,21 @@ object RequestFidelityEvaluator {
                 })
                 is ExactOperations -> {
                     val nodes = check.operations.mapNotNull { select(it).singleOrNull() }
-                    val authored = unit.requireReviewedAiProposalEvidence().intent.workflows.singleOrNull()?.operations()
+                    val authored = closedSourceOperations(unit)
                     boolean(authored != null && authored.size == check.operations.size &&
                         check.operations.all { selector -> authored.count { matchesAuthoredOperation(it, selector) } == 1 } &&
                         graph.workflows.size == 1 && graph.nodes.size == check.operations.size && nodes.toSet().size == graph.nodes.size &&
-                        nodes.all { it is CanonicalTaskNode } && flat(nodes) && graph.inputs.isEmpty() &&
+                        nodes.all { it is CanonicalTaskNode || it is CanonicalApprovalNode && it.mode == "manual" } &&
+                        flat(nodes) && graph.inputs.isEmpty() &&
                         graph.triggers.all { it.kind == CanonicalTriggerKind.MANUAL })
                 }
                 is SoleOperation -> {
                     val node = graph.nodes.singleOrNull()
-                    boolean(node != null && capability(node) == check.capability.name &&
+                    val step = closedSourceOperations(unit)?.singleOrNull()
+                    // The separate literal checks own missing or changed values. Scope owns additions.
+                    val fields = document.requirements.mapNotNull { (it.check as? LiteralParameter)?.parameter }.toSet()
+                    boolean(node is CanonicalTaskNode && capability(node) == check.capability.name &&
+                        step != null && step.capability == check.capability && fields.containsAll(step.params.keys - "system") &&
                         graph.workflows.size == 1 && node.workflow in flatWorkflows &&
                         graph.triggers.all { it.kind == CanonicalTriggerKind.MANUAL } &&
                         graph.inputs.none { it.required && it.defaultValue == null && it.defaultExpression == null })
@@ -251,15 +256,36 @@ object RequestFidelityEvaluator {
             requirementsSource = captured.source, compilationSource = unit.source, graphDigest = unit.graphDigest.value, requirements = results).withProvenance(document.formatVersion)
     }
 
-    /** Count authored arguments on the captured Intent. Portable lowering adds its own action parameters. */
+    /** Versions 6 and 7 have a closed operation inventory. A binding can add inputs through
+     * module defaults or system configuration, even when the authored arguments match exactly. */
+    private fun closedSourceOperations(unit: CompilationUnit): List<IntentStep>? {
+        val intent = unit.requireReviewedAiProposalEvidence().intent
+        val steps = intent.workflows.singleOrNull()?.operations() ?: return null
+        if (intent.systems.any { it.config.isNotEmpty() } || unit.graph.workflows.size != 1) return null
+        val tasks = unit.canonicalPlan.nodes
+        val authored = steps.associateBy { it.id }
+        if (tasks.size != steps.size || tasks.map { it.sourceId }.toSet() != authored.keys) return null
+        for (task in tasks) {
+            val step = authored[task.sourceId] ?: return null
+            // Only portable lowering owns these fields. A bound action must not inherit the exemption.
+            val expected = when {
+                !step.uses.isNullOrBlank() -> step.params.keys - "system"
+                step.capability == StandardCapability.APPROVE -> step.params.keys + "mode"
+                else -> step.params.keys + setOf("operation", "capability", "description", "flow")
+            }
+            if (task.inputs.keys != expected) return null
+        }
+        return steps
+    }
+
+    /** Count authored arguments on the captured Intent after checking the effective field inventory. */
     private fun matchesAuthoredOperation(step: IntentStep, selector: RequirementSelector): Boolean {
         if (step.capability != selector.capability || selector.parameters.any { (key, expected) ->
                 (step.params[key] as? IntentString)?.value != expected
             }) return false
+        val operands = StandardIntentCatalog.portableOperands(step.capability)
         return step.params.all { (key, value) ->
-            key in selector.parameters || key == "system" ||
-                step.capability == StandardCapability.BUILD_IMAGE &&
-                (key == "push" && value == IntentBoolean(false) || key == "path" && value == IntentString("."))
+            key in selector.parameters || key == "system" || operands[key]?.equivalentWhenOmitted == value
         }
     }
 

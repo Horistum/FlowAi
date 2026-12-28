@@ -1,4 +1,5 @@
 org/flowlang/adapters/yaml/IntentYamlLoader.kt
+org/flowlang/ai/normalization/DeclaredOperations.kt
 org/flowlang/ai/normalization/RuleBasedIntentNormalizer.kt
 org/flowlang/ai/normalization/TargetPortabilityDisposition.kt
 org/flowlang/cli/Json.kt
@@ -16,6 +17,7 @@ org/flowlang/frontend/ai/RequestFidelityEvaluator.kt
 org/flowlang/frontend/ai/RequestRequirements.kt
 org/flowlang/frontend/ai/RequestRequirementsReader.kt
 org/flowlang/frontend/ai/ReviewedAiProposalFrontend.kt
+org/flowlang/frontend/ai/SourceArguments.kt
 org/flowlang/frontend/ai/SourceGoalClauses.kt
 org/flowlang/frontend/ai/SourceGoalContract.kt
 org/flowlang/frontend/ai/SourceImageBuild.kt
@@ -57,7 +59,6 @@ org/flowlang/parser/Token.kt
 org/flowlang/parser/TokenStream.kt
 org/flowlang/safety/StandardEnvironmentSafetyPolicyNotes.kt
 org/flowlang/scenarios/BaseScenarioPack.kt
-org/flowlang/scenarios/DeclaredOperations.kt
 org/flowlang/scenarios/DeliveryScenarioPacks.kt
 org/flowlang/scenarios/MaintenanceScenarioPacks.kt
 org/flowlang/scenarios/OperationsScenarioPacks.kt

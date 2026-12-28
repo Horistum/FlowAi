@@ -296,12 +296,18 @@ sealed interface SourceGoalContract {
             return if (words.finished) checkoutSelector(url, branch) else null
         }
 
-        private fun checkoutSelector(url: String, branch: String): RequirementSelector? {
-            val uri = runCatching { URI(url) }.getOrNull() ?: return null
-            if (uri.host.isNullOrBlank() || uri.port > 65535 || uri.path.endsWith('/') || uri.path.endsWith('.') ||
-                branch == "HEAD" || branch.endsWith('.') || branch.contains("..") ||
-                branch.split('/').any { it.isEmpty() || it.startsWith('.') || it.endsWith(".lock") }) return null
+        internal fun validRepository(url: String): Boolean {
+            if (!urlSyntax.matches(url)) return false
+            val uri = runCatching { URI(url) }.getOrNull() ?: return false
+            return !uri.host.isNullOrBlank() && uri.port <= 65535 && !uri.path.endsWith('/') && !uri.path.endsWith('.')
+        }
 
+        internal fun validRevision(branch: String): Boolean =
+            branchSyntax.matches(branch) && branch != "HEAD" && !branch.endsWith('.') && !branch.contains("..") &&
+                branch.split('/').none { it.isEmpty() || it.startsWith('.') || it.endsWith(".lock") }
+
+        private fun checkoutSelector(url: String, branch: String): RequirementSelector? {
+            if (!validRepository(url) || !validRevision(branch)) return null
             return RequirementSelector(StandardCapability.CHECKOUT, parameters = mapOf("url" to url, "branch" to branch))
         }
     }

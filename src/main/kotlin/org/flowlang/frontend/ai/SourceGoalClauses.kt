@@ -5,11 +5,12 @@
 package org.flowlang.frontend.ai
 
 import org.flowlang.ai.normalization.AiIntentRequest
+import org.flowlang.intent.SourceCapabilityLabels
 import org.flowlang.intent.StandardCapability
 
 /** Linear instructions. Evidence uses slices of the original request, including the ordering marker. */
 internal object SourceGoalClauses {
-    private val name = Regex("""[A-Za-z0-9][A-Za-z0-9_-]{0,99}""")
+    private val name = Regex("""[\p{L}\p{N}][\p{L}\p{M}\p{N}_-]{0,99}""")
     private val whitespace = Regex("""\s+""")
     private val separator = Regex("""(?:(?:\s*[,.;]\s*|\s+)then\s+)|[.;]\s+""", RegexOption.IGNORE_CASE)
     private val listItem = Regex("""(?m)^[ \t]*(\d{1,4})[.)][ \t]+""")
@@ -17,6 +18,7 @@ internal object SourceGoalClauses {
 
     /** Recognize a complete operand even when a remaining qualifier prevents acceptance. */
     private fun operation(text: String, recognized: () -> Unit): RequirementSelector? {
+        if ('=' in text) return SourceArguments.read(SourceWords.tokenize(text), recognized)?.portable()
         SourceGoalContract.checkoutClause(text, recognized)?.let { return it }
         SourceImageBuild.operation(text, recognized)?.let { return it }
         val words = SourceWords(text)
@@ -96,18 +98,7 @@ internal object SourceGoalClauses {
     }
 
     private fun excludedCapability(action: String, operations: List<RequirementSelector>): StandardCapability? {
-        val words = SourceWords(action)
-        if (words.take("never") || words.take("do") && words.take("not")) {
-            val forbidden = when {
-                words.take("deploy") -> StandardCapability.DEPLOY
-                words.take("push") -> {
-                    if (words.take("the") && !words.take("image")) return null
-                    StandardCapability.PUSH_IMAGE
-                }
-                else -> return null
-            }
-            return forbidden.takeIf { words.finished }
-        }
+        SourceCapabilityLabels.denied(SourceWords.tokenize(action))?.let { return it }
         if (SourceImageBuild.localOnly(action) && operations.lastOrNull()?.capability == StandardCapability.BUILD_IMAGE &&
             operations.count { it.capability == StandardCapability.BUILD_IMAGE } == 1)
             return StandardCapability.PUSH_IMAGE
@@ -158,6 +149,9 @@ internal object SourceGoalClauses {
                 continue
             }
             if (InfrastructureGoalReader.hasScopeMarker(action)) recognized = true
+            // Unowned assignments can veto a lossy template. They do not
+            // establish an operation or pre-empt independent scope review.
+            if ('=' in action) embedded = true
             val source = SourceGoalContract.workspaceSource(action, onOperand)
             // "Use URL at REF" names a source, not an unconditional extra checkout.
             // A following build with a workspace path is its consumer.

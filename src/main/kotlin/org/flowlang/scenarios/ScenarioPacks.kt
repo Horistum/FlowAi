@@ -4,6 +4,8 @@
 
 package org.flowlang.scenarios
 
+import org.flowlang.frontend.ai.InfrastructureGoal
+import org.flowlang.frontend.ai.SourceGoalContract
 import org.flowlang.frontend.ai.SourceTargetCatalog
 import org.flowlang.modules.ModuleCatalog
 import org.flowlang.safety.EnvironmentSafetyPolicy
@@ -11,11 +13,7 @@ import org.flowlang.ai.normalization.*
 import org.flowlang.intent.*
 import org.flowlang.standard.FlowStandardVersions
 
-/**
- * Scenario Packs are the reusable normalization layer above raw AI/user text.
- * They prevent the normalizer from becoming one giant if/else landfill while
- * keeping outputs in the platform-neutral Standard Intent Model.
- */
+/** Legacy opt-in templates for heuristic drafts outside the declaration grammar. */
 data class ScenarioPackDefinition(
     val id: String,
     val title: String,
@@ -49,6 +47,7 @@ data class ScenarioNormalizationResult(
 
 interface ScenarioPack {
     val definition: ScenarioPackDefinition
+    fun accepts(request: AiIntentRequest, hint: InfrastructureGoal): Boolean = false
     fun match(text: String, context: AiIntentContext): ScenarioPackMatch
     fun match(request: AiIntentRequest): ScenarioPackMatch = match(request.userText, request.context)
     fun normalize(request: AiIntentRequest, match: ScenarioPackMatch): ScenarioNormalizationResult
@@ -92,9 +91,16 @@ object ScenarioPackRegistry {
         val text = request.userText.trim()
         require(text.isNotBlank()) { "Normalization input must not be blank." }
         val policy = environmentPolicy ?: org.flowlang.safety.StandardEnvironmentSafetyPolicyNotes.policy()
-        DeclaredOperations.read(request, targets, modules, policy)?.let { return it }
+        val coverage = SourceGoalContract.inspect(request, targets)
+        coverage.contract?.let { return DeclaredOperations.compose(request, it, targets, modules, policy) }
 
-        val match = bestMatch(request)
+        // A known standalone hint can only be handled by its explicit owner.
+        // Partial declarations must never be scored against unrelated templates.
+        val match = if (coverage.partial || coverage.embeddedOperand) {
+            val hint = coverage.infrastructure ?: return DeclaredOperations.incomplete(request)
+            val owner = packs.singleOrNull { it.accepts(request, hint) } ?: return DeclaredOperations.incomplete(request)
+            owner.match(request)
+        } else bestMatch(request)
         val pack = packs.firstOrNull { it.definition.id == match.packId } ?: CustomScenarioPack
         val candidate = pack.normalize(request, match, policy)
         val missing = IntentEnvironmentDecisions.assess(candidate.intent, policy).missing

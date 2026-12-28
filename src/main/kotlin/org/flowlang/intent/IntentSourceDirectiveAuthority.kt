@@ -6,6 +6,30 @@ package org.flowlang.intent
 
 import java.util.Collections
 
+/** Complete capability labels, shared by source declarations and independent vetoes. */
+object SourceCapabilityLabels {
+    private val canonical = StandardCapability.entries.associateBy { it.name.lowercase() }
+
+    fun match(words: List<String>): StandardCapability? {
+        if (words.isEmpty() || words.any { it.isEmpty() } || words.size > 1 && words.any { '_' in it }) return null
+        return canonical[words.joinToString("_").lowercase()]
+    }
+
+    /** Only an entire negative clause may veto a capability without its operands. */
+    fun denied(words: List<String>): StandardCapability? {
+        val n = when {
+            words.firstOrNull().equals("never", true) -> 1
+            words.firstOrNull().equals("do", true) && words.getOrNull(1).equals("not", true) -> 2
+            else -> return null
+        }
+        val label = words.drop(n)
+        if (label.firstOrNull().equals("push", true) && (label.size == 1 ||
+                label.size == 3 && label[1].equals("the", true) && label[2].equals("image", true)))
+            return StandardCapability.PUSH_IMAGE
+        return match(label)
+    }
+}
+
 /**
  * Source-text concepts whose polarity affects scenario normalization.
  *
@@ -104,6 +128,50 @@ object IntentSourceDirectiveAuthority {
         )
     )
 
+    /** One affirmative mention can justify only one execution path. */
+    data class Routes(val ordinary: Boolean, val onFailure: Boolean, val unresolved: Boolean)
+
+    private enum class Timing { ORDINARY, FAILURE, UNCERTAIN }
+
+    // Work on clause positions captured by the source reader. Quoted data
+    // cannot supply either half of a condition. A sibling command cannot
+    // inherit a trailing qualifier of the preceding command.
+    private fun routes(clauses: List<List<Token>>, evidence: IntentSourceDirectiveEvidence): Routes {
+        if (!evidence.requested) return Routes(false, false, false)
+        val starts = evidence.mentions.mapTo(mutableSetOf()) { it.tokenStart }
+        val paths = mutableSetOf<Timing>()
+        fun markers(words: List<Token>) = words.zipWithNext().mapNotNull { (link, event) ->
+            if (link.value !in setOf("on", "upon")) null else when (event.value) {
+                "failure", "error" -> Timing.FAILURE
+                "success" -> Timing.ORDINARY
+                else -> null
+            }
+        }
+        for ((index, clause) in clauses.withIndex()) {
+            if (clause.none { it.index in starts }) continue
+            val qualified = markers(clause).isNotEmpty()
+            val previous = clauses.getOrNull(index - 1).orEmpty()
+            val prefix = if (previous.size == 2) markers(previous) else emptyList()
+            var start = 0
+            for (end in 0..clause.size) {
+                if (end < clause.size && clause[end].value !in setOf("and", "then", "or")) continue
+                val part = clause.subList(start, end)
+                if (part.any { it.index in starts }) {
+                    val local = (markers(part) + prefix).distinct()
+                    paths += when {
+                        local.size > 1 -> Timing.UNCERTAIN
+                        local.isNotEmpty() -> local.single()
+                        // A shared qualifier on coordinated instructions needs confirmation.
+                        qualified -> Timing.UNCERTAIN
+                        else -> Timing.ORDINARY
+                    }
+                }
+                start = end + 1
+            }
+        }
+        return Routes(Timing.ORDINARY in paths, Timing.FAILURE in paths, Timing.UNCERTAIN in paths)
+    }
+
     /**
      * Per-input evidence. The only constructor argument is the original source. Neither a provider
      * nor a serialized document can supply a polarity, offset, or list of approved directives.
@@ -118,6 +186,14 @@ object IntentSourceDirectiveAuthority {
         }
         private val directives = IntentSourceDirectiveConcept.entries.associateWith { concept ->
             lazy { analyze(tokens.first, concept) }
+        }
+        val notifications by lazy { routes(tokens.first, this[IntentSourceDirectiveConcept.NOTIFICATION]) }
+        val rollback by lazy { routes(tokens.first, this[IntentSourceDirectiveConcept.ROLLBACK]) }
+
+        internal val deniedCapabilities: Set<StandardCapability> by lazy {
+            tokens.first.mapNotNullTo(mutableSetOf()) { clause ->
+                SourceCapabilityLabels.denied(clause.map { it.value })
+            }
         }
         val evidence: Evidence by lazy { IntentSourceDirectiveAuthority.evidence(tokens.first, tokens.second) }
 

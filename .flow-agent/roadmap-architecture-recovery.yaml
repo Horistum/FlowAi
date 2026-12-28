@@ -37,7 +37,7 @@ authoringDevelopment:
   selectedFollowupWorkPackage: .flow-agent/work-packages/independent-operation-evidence.yaml
   sourceLanguageReview: .flow-agent/work-packages/source-language-boundaries.yaml
   adapterAuthoringReview: .flow-agent/work-packages/adapter-authoring-boundary.yaml
-  selectedFollowupCorrection: Verify both output projections against independent criteria and preserve source operations through normalization and proposal review.
+  selectedFollowupCorrection: Compose declarations without a template and check effective inputs, data edges, operation identity and explicit target features against independent evidence.
   previousFollowupCorrection: S4.13 added explicit operation joins and provider-owned source targets in PR 301. PR 303 reduced duplicate CI work.
   nextFollowupSlice: Measure the revised authoring path against matched cohorts before extending inference. Keep unconfirmed language, broader joins and native transport outside this candidate.
   outcome: Whole environment changes across infrastructure, DevOps, identity, data, recovery and retirement; delivery is one use case.

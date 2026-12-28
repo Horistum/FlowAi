@@ -4,11 +4,10 @@
 
 """Recover a disputed declaration count from source clauses, independently of retry attempts."""
 import json
-import re
 
 from operations_profile import GroundedArguments, record
 from control_evidence import qualified
-from source_words import tokens
+from source_words import command_head, tokens
 from source_identity import literal_identity, object_roles
 from source_matching import MAX_SOURCES
 from source_operands import standalone
@@ -88,15 +87,15 @@ def _local_match(text, values):
     if not any(mentions.values()):
         # A second instruction can refer back without spelling out its inputs.
         return None if _repeated(text) else False
-    head = re.match(r"([^\W\d_]+)\s+", text)
-    if (not head or qualified(head[1]) or head[1].casefold() in _BACKGROUND
-            or _repeated(head[1]) or any(len(m) != 1 for m in mentions.values())):
+    head = command_head(text)
+    if (not head or qualified(head) or head.casefold() in _BACKGROUND
+            or _repeated(head) or any(len(m) != 1 for m in mentions.values())):
         return None
     # Consume the entire instruction as one head followed by the supplied
     # operands. Extra prose could introduce another verb or change the scope.
     # Multiple operands need explicit roles even if all the literals match.
     words = GroundedArguments({"request": {"userText": text, "context": {}}, "userAnswers": []})
-    cursor = head.end()
+    cursor = len(head)
     for (start, end), field in sorted((m[0].span(), key) for key, m in mentions.items()):
         if not words.independent_literal(values[field]):
             return None

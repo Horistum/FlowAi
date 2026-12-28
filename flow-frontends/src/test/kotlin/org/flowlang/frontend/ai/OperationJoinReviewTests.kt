@@ -9,8 +9,11 @@ import kotlin.test.*
 import org.flowlang.cli.Json
 import org.flowlang.compiler.CompilationResult
 import org.flowlang.frontend.FrontendCompilerComposition
+import org.flowlang.intent.*
 import org.flowlang.modules.ModuleRegistry
+import org.flowlang.planner.PlanDependencyEvidence
 import org.flowlang.planner.PlanDependencyKind
+import org.flowlang.planner.PlanDependencyRelation
 import org.flowlang.planner.PlanDependencyResolution
 
 class OperationJoinReviewTests {
@@ -110,6 +113,47 @@ class OperationJoinReviewTests {
         } finally { root.deleteRecursively() }
     }
 
+    @Test fun aDirectReadAfterAJoinNeedsItsOwnDataAndOrderingEvidenceEvenWithExplicitOrdering() {
+        val proposal = ExternalAiProposalReader.read(File(folder, "joined.proposal.json")).proposal
+        val intent = proposal.response.normalizedIntent
+        val workflow = intent.workflows.single()
+        val copy = IntentOperation(IntentStep("copyEntry", StandardCapability.CALL_API, uses = "rest.call",
+            requires = listOf("recordEntry"), params = mapOf("system" to IntentString("service"),
+                "method" to IntentString("POST"), "path" to IntentString("/copy"),
+                "body" to IntentRef(listOf("recordEntry", "json")))))
+        val extended = workflow.copy(body = requireNotNull(workflow.body) + copy)
+        val quote = " Then post the ledger response JSON to /copy."
+        val request = proposal.request.copy(userText = proposal.request.userText + quote)
+        val candidate = proposal.copy(request = request, response = proposal.response.copy(
+            normalizedIntent = intent.copy(workflows = listOf(extended))))
+        val unit = assertIs<CompilationResult.Accepted>(compiler.compile(candidate)).unit
+        val calls = ops + ops.last().copy(position = 4, inputs = mapOf("method" to "POST", "path" to "/copy"),
+            valueFrom = mapOf("body" to OccurrenceOutput(3, "json")))
+        val criteria = document.copy(request = request,
+            requirements = document.requirements + RequestRequirement("copy", quote, calls.last()))
+        val decoded = RequestRequirementsReader.decode(Json.mapper.writeValueAsBytes(criteria))
+        assertEquals(List(calls.size) { null }, OperationSequence.review(decoded, unit, candidate.response.normalizedIntent))
+        val plan = unit.canonicalPlan
+        val edges = plan.dependencyRelations
+        val direct = edges.filter { it.targetNodeId == plan.nodes.last().id }
+        assertEquals(3, direct.size)
+        assertEquals(1, direct.count { it.evidence == PlanDependencyEvidence.DECLARED_ORDERING })
+        fun accepts(relations: List<PlanDependencyRelation>): Boolean {
+            val joins = OperationJoins(unit)
+            val tasks = OperationRegions.match(calls, unit.graph.inputs, plan.nodes, joins) ?: return false
+            return joins.invalidReceivers(calls, tasks, relations, extended.operations().associateBy { it.id }).isEmpty()
+        }
+        assertTrue(accepts(edges.reversed()))
+        for (edge in direct) {
+            val rest = edges - edge
+            assertFalse(accepts(rest))
+            assertFalse(accepts(edges + edge))
+            assertFalse(accepts(rest + edge.copy(path = edge.path.reversed())))
+            assertFalse(accepts(rest + edge.copy(resolution = PlanDependencyResolution.AMBIGUOUS)))
+            assertFalse(accepts(rest + edge.copy(evidenceReference = "another.field")))
+        }
+    }
+
     @Test fun everyLocalRelationNeedsAnExactWitnessAndOrderingAloneNeverProvesARead() {
         val unit = compile()
         assertEquals(RequestFidelityState.REQUIREMENTS_SATISFIED, RequestFidelityEvaluator.evaluate(review, unit).state)
@@ -119,7 +163,8 @@ class OperationJoinReviewTests {
         fun accepts(candidate: org.flowlang.planner.CanonicalExecutionPlan): Boolean {
             val joins = OperationJoins(unit)
             val tasks = OperationRegions.match(ops, unit.graph.inputs, candidate.nodes, joins) ?: return false
-            return joins.matches(ops, tasks, candidate.dependencyRelations)
+            val authored = unit.requireReviewedAiProposalEvidence().intent.workflows.single().operations().associateBy { it.id }
+            return joins.invalidReceivers(ops, tasks, candidate.dependencyRelations, authored).isEmpty()
         }
         assertTrue(accepts(plan.copy(dependencyRelations = edges.reversed())))
         for (edge in edges) {
