@@ -317,6 +317,56 @@ def _missing_named(evidence, steps):
 
 
 
+def named_sequence(rules):
+    """Project only source-declared action facts. A placed sequence has a separate owner."""
+    items = [row["check"] for row in rules if row["check"]["kind"] not in ("forbid-capability", "disabled-option")]
+    if not any(item.get("action") is not None for item in items):
+        return None
+    require(len(items) <= MAX_COLLECTION_ITEMS, "Too many named operations")
+    sequence = []
+    for position, item in enumerate(items, 1):
+        inputs = item.get("inputs")
+        reads = item.get("valueFrom", {})
+        require(item["kind"] == "operation-at" and type(item.get("position")) is int and item["position"] == position
+                and all(isinstance(item.get(k), str) and item[k] for k in ("implementation", "action", "capability"))
+                and isinstance(inputs, dict) and isinstance(reads, dict) and not item.get("regionPath")
+                and not (inputs.keys() | reads.keys()).intersection(PLACEMENT_FIELDS.values()),
+                "Expected an ordered sequence of named operations without placement")
+        sequence.append(dict(uses=item["implementation"] + "." + item["action"], capability=item["capability"],
+                             parameters=inputs, valueFrom=reads))
+    return sequence
+
+
+def validate_named_sequence(operations, contracts):
+    """Check exact installed signatures and typed reads before reserving a provider call."""
+    inventory = _ConnectionInventory.from_contracts(contracts)
+    declarations = []
+    modules = {}
+    for action in contracts["moduleBindings"]:
+        owner = action["uses"].partition(".")[0]
+        modules.setdefault(owner.casefold(), set()).add(owner)
+    for operation in operations:
+        name = operation["uses"]
+        binding = inventory.bindings.get(name)
+        owner = name.partition(".")[0]
+        require(binding and modules.get(owner.casefold()) == {owner}
+                and sum(row["uses"] == name for row in contracts["moduleBindings"]) == 1,
+                "A named action must have one exact installed owner")
+        capability = inventory.catalog.get(operation["capability"])
+        require(capability and capability.get("loweringStrategy") != "approval-gate",
+                "An action cannot substitute for an approval gate")
+        item = dict(uses=name, capability=operation["capability"], inputs=operation["parameters"],
+                    valueFrom=operation["valueFrom"])
+        fields = item["inputs"].keys() | item["valueFrom"].keys()
+        required = set(binding["requiredInputs"]) | (set(capability.get("requiredParams", ())) - {"system"})
+        require(required <= fields <= binding["inputs"].keys() and "system" not in fields
+                and not fields.intersection(capability.get("bindingOnlyParams", ()))
+                and len(binding["requiredSystemConfig"]) == 1 and not any(binding["requiredSystemConfig"].values()),
+                "A named operation needs complete inputs and one unconfigured system type")
+        _check_declaration(item, declarations, len(declarations), inventory)
+        declarations.append(item)
+
+
 def occurrence_scope(rules, target):
     """Adapt compiler-owned occurrence records to the existing interactive binding protocol."""
     steps = []

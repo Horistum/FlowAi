@@ -14,7 +14,7 @@ from types import MappingProxyType
 from anchored_arguments import bind_anchored_arguments
 from operations_profile import JoinedOutput
 from record_integrity import occurrences
-from staged_profile import MAX_DEPTH, MAX_STATEMENTS, OperationFields
+from staged_profile import MAX_DEPTH, MAX_STATEMENTS, OperationFields, SourceOutput
 from source_actions import requested_actions
 from source_identity import literal_identity, source_bindings
 
@@ -308,6 +308,21 @@ def check_program(program, workflows, rows, dialogue, *, systems=()):
         rows = (None,)  # A non-iterated source outline is executed once.
     allocated = iter(systems)
     aligned = []
+    seen = []
+    projected = False
+
+    def expected_value(choice, field, value, node):
+        nonlocal projected
+        if not isinstance(value, SourceOutput):
+            return dialogue.argument_value(choice, field, value)
+        projected = True
+        if not 0 < value.position <= len(seen):
+            raise ValueError("The projection does not name a preceding producer.")
+        producer = seen[value.position - 1].get("id")
+        requires = node.get("requires")
+        if not isinstance(producer, str) or not isinstance(requires, list) or producer not in requires:
+            raise ValueError("A projected value needs its precise producer prerequisite.")
+        return "ref:" + producer.replace("-", "_") + "." + value.field
 
     def check_group(expected, actual, row):
         if isinstance(expected, SourceOrder):
@@ -342,7 +357,7 @@ def check_program(program, workflows, rows, dialogue, *, systems=()):
             if item.arguments is None:
                 aligned.append((item, node))
             elif item.system is None:
-                expected_inputs = {field: dialogue.argument_value(choice, field, substitute(value, row))
+                expected_inputs = {field: expected_value(choice, field, substitute(value, row), node)
                                    for field, value in item.arguments.items()}
                 if choice.selector.get("uses") and systems:
                     system = next(allocated, None)
@@ -351,6 +366,7 @@ def check_program(program, workflows, rows, dialogue, *, systems=()):
                     expected_inputs["system"] = system["name"]
                 if literal_identity(node["params"]) != literal_identity(expected_inputs):
                     raise ValueError("The operation must use its own record's input values.")
+            seen.append(node)
 
     if len(workflows) != 1 or len(workflows[0]["body"]) != len(rows) * len(program):
         raise ValueError("The workflow must preserve the complete source procedure.")
@@ -360,5 +376,8 @@ def check_program(program, workflows, rows, dialogue, *, systems=()):
         check_group(program, body[offset:offset + len(program)], row)
     if next(allocated, None) is not None:
         raise ValueError("Unclaimed system in a source program.")
+    if projected and (any(not isinstance(node.get("id"), str) or not node["id"] for node in seen)
+                      or len({node["id"].replace("-", "_") for node in seen}) != len(seen)):
+        raise ValueError("A projected value needs unambiguous producer identities.")
     paths = {call.node["id"]: call.path[:-1] for call in occurrences({"workflows": workflows})} if aligned else {}
     return source_bindings(dialogue, aligned, paths=paths)

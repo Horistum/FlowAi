@@ -169,7 +169,7 @@ class RequestedOperations:
         self.dialogue = dialogue
         clauses = ClauseSelection(dialogue).clauses
         self.routes = source_requests(dialogue, clauses.values())
-        declarations = declared_bindings(dialogue, clauses) if not self.routes else {}
+        declarations = declared_bindings(dialogue, clauses, routes=self.routes)
         self.declared = {key: Call(label, arguments=args, clause_id=key)
                          for key, (label, args) in declarations.items()}
         self.route_coverage = RouteCoverage(self.routes)

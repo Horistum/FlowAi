@@ -45,6 +45,18 @@ class FrontendBoundaryTests {
         """.trimIndent(), "internal")
     }
 
+    @Test fun reusableFrontendHasNoScenarioImplementationOnItsClasspath() {
+        val loader = javaClass.classLoader
+        for (symbol in listOf(
+            "org.flowlang.ai.normalization.ScenarioPackIntentNormalizer",
+            "org.flowlang.ai.normalization.RuleBasedIntentNormalizer",
+            "org.flowlang.scenarios.ScenarioPackRegistry",
+            "org.flowlang.scenarios.BaseScenarioPack"
+        )) {
+            kotlin.test.assertFailsWith<ClassNotFoundException>(symbol) { Class.forName(symbol, false, loader) }
+        }
+    }
+
     @Test fun frontendCannotLoadConcreteTargetsOrConformance() {
         ExternalCompilerProbe.rejects("val forbidden = org.flowlang.targets.builtin.BuiltInTargetProjections", "targets")
         ExternalCompilerProbe.rejects("val forbidden = org.flowlang.conformance.ConformanceRunner", "conformance")

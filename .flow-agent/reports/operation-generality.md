@@ -1,4 +1,4 @@
-# AI-A3-S4.14 · Production path review after 5eb7c496
+# AI-A3-S4.14 · Production path review for PR 304
 
 ## Scope and verdict
 
@@ -65,6 +65,63 @@ returned identical stdout in four working directories, two with misleading
 local files. This includes the expected unsupported result for one target.
 The comparison covers serialization and exit codes only.
 
+## Removing template authority after 52637fff
+
+A declaration could already bypass the packs, but the frontend still shipped
+their implementations. More importantly, `normalize --scenario-pack --lower`
+could compile a suggestion without a source contract. A request to build and
+test a service could acquire a checkout. The previous positive CLI regression
+used that path. The replacement [CLI tests](../../src/test/kotlin/ReviewedAiProposalCliConvergenceTests.kt)
+exercise an explicit two-operation plan and retain the original prose as a
+negative test for lowering, pipeline generation and rendering. A preview
+remains available. No plan or output directory may be created on rejection.
+
+The reference distribution owns the five scenario sources and the historical
+provider facade. [Frontend boundary tests](../../flow-frontends/src/test/kotlin/org/flowlang/frontend/FrontendBoundaryTests.kt)
+check their absence. Inspection of the installed product found all 27 classes
+in the scenario package and both provider classes in the reference JAR. The
+frontend JAR contains zero references to the scenario package. The CLI still
+depends on the distribution for compatibility previews and inventory.
+[Compatibility tests](../../flow-reference-distribution/src/test/kotlin/org/flowlang/scenarios/CompatibilitySuggestionTests.kt)
+check that neither a partial selection nor an unresolved placement becomes
+a fallback operation.
+
+Two compatible actions in one module previously left no way to name the
+intended action without a separate scope or review. The [named declaration](../../docs/AI_NORMALIZATION_CONTRACT.md#named-actions-without-placement)
+records an exact installed owner, action, standard capability, typed arguments
+and references in v9. It does not invent a location. The existing permission
+and independent compilation checks still apply. The model sees only the
+selected public bindings for this sequence. The [installed check](../../tools/verify_infrastructure_goals.py)
+uses two calls to the same renamed module, a Boolean operand, a direct
+reference and a nonexistent field. The latter must fail before dispatch.
+[Mutation tests](../../flow-frontends/src/test/kotlin/org/flowlang/frontend/ai/NamedOperationTests.kt)
+independently change the installed action, producer occurrence and field
+on an otherwise compilable proposal.
+
+The catalog author also used to treat an unquoted output reference as
+ordinary text. The [signature reader](../../examples/goal-authoring/source_signatures.py)
+retains its position and field until allocation. The source order of a
+negative condition can differ from compiled arm order. Each arm gets its
+own visible producer set. [Tests](../../tools/tests/test_installed_signatures.py)
+check swapped arms, quoted data, incompatible signatures and references
+that would escape a retry or the attempted body of a handler. These checks
+apply to complete catalog declarations. They do not infer missing data flow
+from natural-language proximity.
+
+### Local verification of the follow-up
+
+Two offline JDK 25 runs passed 505 and 353 tests, with 28 overlapping names.
+The first covered all 317 frontend, 35 reference distribution and 92 CLI
+tests plus 61 integration tests. The installed conformance command passed
+326 checks. These overlap with the JVM suite. The documented two-call
+example and a renamed installation also passed through the authoring host
+using deterministic provider replies. No live model or private inputs were
+used. The focused repository checks passed 168 tests. Local Python discovery
+ran 1,224 tests with three skips and twelve observer failures. The environment
+denied Unix-domain sockets. See the hosted tooling result on the current
+revision for the observer tests. These runs do not establish native execution
+or replace the independent merge gates.
+
 ## Evidence
 
 - [Portable and scoped source checks](../../flow-frontends/src/test/kotlin/org/flowlang/frontend/ai/SourceGoalContractTests.kt) cover permutations, Unicode, duplicate fields, partial declarations and typed references.
@@ -88,12 +145,17 @@ establish execution readiness for any new adapter.
 - The opt-in registry still has 12 templates and a fallback. It can rank
   unstructured legacy requests. The provision template still knows its
   supported resource and implementation. Legacy deployment can still add
-  preparatory tasks. Treat its output as a suggestion. No new template was added.
+  preparatory tasks in a preview. CLI planning requires a complete source
+  declaration. Direct Kotlin clients still have access to the compatibility
+  API through the reference distribution. No new template was added.
 - A workflow failure flag applies to the whole workflow. It cannot limit
   rollback to a particular failed step or carry a notification recipient.
   Use an explicit attempt and a bound action for that. The clause reader
   covers bounded timing expressions. It can ask for confirmation of a
   shared qualifier and cannot interpret arbitrary coordination.
+- Named declarations use one unconfigured system type per action and
+  accept at most twelve clauses. Mixed named, placed and portable forms
+  require separate review. An optional output cannot feed a required input.
 - Portable steps use the existing capability inventory. An extension
   needs a declared semantic contract or a reviewed explicit binding. The
   text-only v7 format cannot distinguish identical repeated selectors.

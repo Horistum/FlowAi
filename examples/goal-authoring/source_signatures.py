@@ -4,11 +4,16 @@
 
 """Match complete source operands against installed, public action signatures."""
 from collections import Counter
+import re
 
 from control_evidence import qualified
-from operations_profile import public_outputs, quoted_ranges
+from operations_profile import public_outputs, quoted_ranges, validate_direct_output
 from source_words import tokens, unassigned, word_form
-from staged_profile import SourceLiteral
+from staged_profile import SourceLiteral, SourceOutput
+
+
+_OUTPUT_PREFIX = re.compile(r"@[+-]?[0-9]+(?:\.|$)")
+_OUTPUT = re.compile(r"@([1-9][0-9]{0,2})\.([A-Za-z_][A-Za-z_0-9]{0,63})")
 
 
 def signature_parts(text):
@@ -72,7 +77,12 @@ def result_candidates(dialogue):
             yield label
 
 
-def _literal(raw):
+def _operand(raw):
+    if _OUTPUT_PREFIX.match(raw):
+        match = _OUTPUT.fullmatch(raw)
+        if not match:
+            raise ValueError("Invalid output projection. Use @position.field or quote the literal.")
+        return SourceOutput(int(match[1]), match[2])
     if word_form(raw, separators="_./:@~-", digits=True):
         if raw.endswith(".") and raw.rsplit("/", 1)[-1] not in (".", ".."):
             # A trailing punctuation run on an ordinary name is ambiguous.
@@ -98,9 +108,11 @@ def _arguments(operands):
     named = {}
     for operand in operands:
         key, sep, raw = operand.partition("=")
-        value = _literal(raw)
-        if not (sep and key.isidentifier() and value is not None):
-            return {}, _literal(operand) if len(operands) == 1 else None
+        if not sep or not key.isidentifier():
+            return {}, _operand(operand) if len(operands) == 1 else None
+        value = _operand(raw)
+        if value is None:
+            return {}, None
         if key in named:
             raise ValueError("Repeated input in one instruction.")
         named[key] = value
@@ -110,16 +122,20 @@ def _arguments(operands):
 def installed_instruction(dialogue, text, *, protocol=None):
     """Return one corroborated binding for a complete command, or defer to prose review.
 
-    Ordinary prose requires an explicit assignment or a quoted operand. A
+    An operand-free command requires its exact qualified name. Otherwise ordinary
+    declarations need assignments, a projection or a quoted operand. A
     delimited control arm may also contain a bare operand or protocol call.
     No model may resolve competing owners by catalog order or field type.
     """
     parts = signature_parts(text)
-    if len(parts) < 2:
+    if not parts:
         return None
     verb, *operands = parts
     names = _installed(dialogue, verb)
-    if protocol is None and (not names or not all("=" in v or quoted_ranges(v) for v in operands)):
+    if not operands and ("." not in verb or not names):
+        return None
+    if protocol is None and (not names or not all(
+            "=" in v or quoted_ranges(v) or _OUTPUT_PREFIX.match(v) for v in operands)):
         return None
     if len(names) > 1:
         raise ValueError("Qualify the action with its installed module.")
@@ -143,16 +159,19 @@ def installed_instruction(dialogue, text, *, protocol=None):
         if unary is not None:
             if uses in names and len(choice.required) == 1:
                 values = {choice.required[0]: unary}
-            alternate = protocol(verb, unary, choice.fields) if protocol else None
+            alternate = protocol(verb, unary, choice.fields) if protocol and isinstance(unary, str) else None
             if alternate and ((names and uses not in names) or (values and values != alternate)):
                 raise ValueError("The operation conflicts with a protocol command. Qualify its name.")
             values = values or alternate
-        if not values or not set(choice.required) <= values.keys() <= choice.fields.keys():
+        if values is None or (operands and not values):
             continue
-        args = {k: SourceLiteral(v) for k, v in values.items()}
+        if not set(choice.required) <= values.keys() <= choice.fields.keys():
+            continue
+        args = {k: v if isinstance(v, SourceOutput) else SourceLiteral(v) for k, v in values.items()}
         try:
             for field, argument in args.items():
-                dialogue.argument_value(choice, field, argument)
+                if isinstance(argument, SourceLiteral):
+                    dialogue.argument_value(choice, field, argument)
         except ValueError:
             continue
         options[label] = args
@@ -170,21 +189,61 @@ def installed_instruction(dialogue, text, *, protocol=None):
     return label, arguments
 
 
-def declared_bindings(dialogue, clauses):
-    """Corroborate an ordinary outline only when every clause declares all its inputs.
+def resolve_outputs(dialogue, binding, visible):
+    """Translate lexical producer numbers to operation slots before assigning generated IDs."""
+    label, arguments = binding
+    choice = dialogue.choices[label]
+    consumer = dialogue.actions[choice.selector["uses"]]
+    resolved = {}
+    for field, value in arguments.items():
+        if isinstance(value, SourceOutput):
+            if value.position not in visible:
+                raise ValueError("An output must come from an earlier operation visible on this path.")
+            slot, owner = visible[value.position]
+            producer = dialogue.actions[dialogue.choices[owner].selector["uses"]]
+            validate_direct_output(producer, consumer, field, value.field, required=field in choice.required)
+            value = SourceOutput(slot, value.field)
+        resolved[field] = value
+    return label, resolved
 
-    An unlabelled word could be a condition or another command. Outside a
-    delimited control arm require either explicit assignments or a quoted value.
-    """
+
+def _incomplete(dialogue, clauses):
+    """A missing owner or partial outline cannot establish the ordinal of a projected value."""
+    for clause in clauses.values():
+        if "@" not in clause:
+            continue
+        parts = signature_parts(clause)
+        if not parts:
+            continue
+        head = parts[0]
+        # A named declaration remains explicit when its module is removed.
+        named = "." in head and word_form(head, separators="_.-", digits=True)
+        command = named or bool(_installed(dialogue, head))
+        for part in parts[1:]:
+            # A condition or introductory phrase may precede the installed
+            # name. An explicit reference still cannot fall back to prose.
+            if not command:
+                command = part in dialogue.actions
+                continue
+            key, sep, raw = part.partition("=")
+            if _OUTPUT_PREFIX.match(raw if sep and key.isidentifier() else part):
+                raise ValueError("Output projections require a complete ordered declaration.")
+    return {}
+
+
+def declared_bindings(dialogue, clauses, *, routes=()):
+    """Corroborate an ordinary outline only when every clause declares all its inputs."""
     # Context can describe an installation. It cannot change inputs the
     # author supplied inline. Corrections in follow-up answers still require
     # the conversation-aware binding path.
-    if not dialogue.actions or dialogue.inputs["userAnswers"]:
-        return {}
+    if routes or not dialogue.actions or dialogue.inputs["userAnswers"]:
+        return _incomplete(dialogue, clauses)
     declarations = {}
-    for key, text in clauses.items():
+    visible = {}
+    for position, (key, text) in enumerate(clauses.items(), 1):
         instruction = installed_instruction(dialogue, text)
         if instruction is None:
-            return {}
-        declarations[key] = instruction
+            return _incomplete(dialogue, clauses)
+        declarations[key] = resolve_outputs(dialogue, instruction, visible)
+        visible[position] = position, instruction[0]
     return declarations

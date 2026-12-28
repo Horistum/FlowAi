@@ -45,8 +45,12 @@ internal class SourceArguments private constructor(
         private val integer = Regex("""0|-?[1-9][0-9]*""")
         private val reserved = (OperationSequence.placement + "system").map { it.lowercase() }.toSet()
 
-        fun read(tokens: List<String>, recognized: () -> Unit = {}): SourceArguments? {
+        fun read(tokens: List<String>, recognized: () -> Unit = {}, allowEmpty: Boolean = false): SourceArguments? {
             val first = tokens.indexOfFirst { '=' in it }
+            if (first < 0 && allowEmpty) {
+                val capability = SourceCapabilityLabels.match(tokens) ?: return null
+                return SourceArguments(capability, emptyMap(), emptyMap())
+            }
             if (first < 1) return null
             val capability = SourceCapabilityLabels.match(tokens.take(first)) ?: return null
             recognized()

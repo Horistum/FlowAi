@@ -143,8 +143,9 @@ internal object OperationSequence {
         return ops.mapIndexed { i, op ->
             val task = nodes[i]
             val step = authored.getValue(requireNotNull(task.sourceId))
+            val exactOwner = document.origin == RequirementOrigin.SOURCE_DECLARED && op.action != null
             if (task.semanticCapability != op.capability.name || step.capability != op.capability ||
-                !op.implementation.equals(task.module, ignoreCase = true) || task.action == null ||
+                !op.implementation.equals(task.module, ignoreCase = !exactOwner) || task.action == null ||
                 op.action != null && op.action != task.action || step.uses != "${task.module}.${task.action}")
                 return@mapIndexed "FIDELITY_OPERATION_BINDING"
             if (structured && step.requires.any { id -> bySource[id]?.let { OperationRegions.covers(it, op) } != true })

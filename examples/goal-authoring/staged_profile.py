@@ -45,6 +45,13 @@ class SourceLiteral:
     value: str
 
 
+@dataclass(frozen=True)
+class SourceOutput:
+    """A one-based operation occurrence and one of its public outputs."""
+    position: int
+    field: str
+
+
 class StagedDialogue(OperationDialogue):
     def __init__(self, payload):
         super().__init__(payload)
@@ -405,6 +412,9 @@ class OperationFields:
             for field, value in args.items():
                 if value is None and field not in choice.required:
                     continue
+                if isinstance(value, SourceOutput):
+                    # Preserve slot identity until the allocator knows the actual result name.
+                    value = {"from": f"s{value.position}.{value.field}"}
                 if isinstance(value, JoinedOutput):
                     binding = self.joins.get(value)
                     if binding is None or binding.symbol not in slot.sources:

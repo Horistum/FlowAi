@@ -11,6 +11,8 @@ import org.flowlang.intent.StandardCapability
 /** Linear instructions. Evidence uses slices of the original request, including the ordering marker. */
 internal object SourceGoalClauses {
     private val name = Regex("""[\p{L}\p{N}][\p{L}\p{M}\p{N}_-]{0,99}""")
+    // Broad enough to reserve malformed selectors. OperationSequence validates both names.
+    private val selectorToken = Regex("""[A-Za-z_-][A-Za-z0-9_-]*\.[A-Za-z0-9_.-]*""")
     private val whitespace = Regex("""\s+""")
     private val separator = Regex("""(?:(?:\s*[,.;]\s*|\s+)then\s+)|[.;]\s+""", RegexOption.IGNORE_CASE)
     private val listItem = Regex("""(?m)^[ \t]*(\d{1,4})[.)][ \t]+""")
@@ -41,9 +43,22 @@ internal object SourceGoalClauses {
         return selection.takeIf { words.finished }
     }
 
+    /** A selector identifies a binding, never a capability or a placement. */
+    private fun namedOperation(text: String, position: Int, recognized: () -> Unit): OperationOccurrence? {
+        val words = SourceWords(text)
+        if (!words.take("use")) return null
+        // A URL, path, dotted assignment or quoted name cannot select an action.
+        val selector = words.name(selectorToken) ?: return null
+        recognized()
+        val args = SourceArguments.read(words.remaining, allowEmpty = true) ?: return null
+        return OperationOccurrence(position, args.capability, selector.substringBefore('.'), selector.substringAfter('.'),
+            args.literals, args.references).takeIf(OperationSequence::valid)
+    }
+
     fun startsWithOperation(text: String): Boolean {
         val first = sentences(text).first().words
         var recognized = false
+        namedOperation(first, 1) { recognized = true }
         operation(first) { recognized = true }
         return recognized || InfrastructureGoalReader.hasScopeMarker(first)
     }
@@ -110,7 +125,8 @@ internal object SourceGoalClauses {
     ): SourceGoalCoverage {
         if (clauses.isEmpty() || clauses.size > MAX_CLAUSES) return SourceGoalCoverage(null, listOf(request.userText.trim()), partial = true)
         val operations = mutableListOf<RequirementSelector>()
-        var scopedCount = 0
+        var boundCount = 0
+        var namedCount = 0
         val checks = mutableListOf<RequestRequirement>()
         val uncovered = mutableListOf<String>()
         val forbidden = mutableSetOf<StandardCapability>()
@@ -138,13 +154,15 @@ internal object SourceGoalClauses {
                 recognized = true
                 continue
             }
-            val scoped = InfrastructureGoalReader.scopedOperation(action, scopedCount + 1) { operation(it, onOperand) }
-            if (scoped != null) {
+            val named = namedOperation(action, boundCount + 1, onOperand)
+            val bound = named ?: InfrastructureGoalReader.scopedOperation(action, boundCount + 1) { operation(it, onOperand) }
+            if (bound != null) {
                 recognized = true
                 if (!clause.ordered || forbidden.isNotEmpty()) uncovered += quote
                 else {
-                    scopedCount++
-                    checks += RequestRequirement("operation-$scopedCount", clause.marker + quote, scoped)
+                    boundCount++
+                    if (named != null) namedCount++
+                    checks += RequestRequirement("operation-$boundCount", clause.marker + quote, bound)
                 }
                 continue
             }
@@ -181,8 +199,8 @@ internal object SourceGoalClauses {
             operations += selector
         }
         // A scope cannot implicitly extend over a neighboring unscoped instruction.
-        if (scopedCount > 0) {
-            if (operations.isNotEmpty() || uncovered.isNotEmpty())
+        if (boundCount > 0) {
+            if (namedCount in 1 until boundCount || operations.isNotEmpty() || uncovered.isNotEmpty())
                 return SourceGoalCoverage(null, uncovered.ifEmpty { clauses.map { it.text } }, partial = true)
             val document = RequestRequirementsDocument(9, request, RequirementOrigin.SOURCE_DECLARED,
                 RequirementConfirmation.SOURCE_DEFINED, null, checks)

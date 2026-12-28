@@ -1,8 +1,14 @@
+org/flowlang/ai/normalization/RuleBasedIntentNormalizer.kt
 org/flowlang/distribution/reference/ContractResourceResolver.kt
 org/flowlang/distribution/reference/ProjectionComposition.kt
 org/flowlang/distribution/reference/ReferenceAdapterEvidence.kt
 org/flowlang/distribution/reference/ReferenceStandardArtifacts.kt
 org/flowlang/distribution/reference/ReferenceTargetProjections.kt
+org/flowlang/scenarios/BaseScenarioPack.kt
+org/flowlang/scenarios/DeliveryScenarioPacks.kt
+org/flowlang/scenarios/MaintenanceScenarioPacks.kt
+org/flowlang/scenarios/OperationsScenarioPacks.kt
+org/flowlang/scenarios/ScenarioPacks.kt
 org/flowlang/targets/StandardTargetRegistryHonestySnapshots.kt
 org/flowlang/targets/builtin/BuiltInNativeProjectionCatalogs.kt
 org/flowlang/targets/builtin/BuiltInTargetProjections.kt

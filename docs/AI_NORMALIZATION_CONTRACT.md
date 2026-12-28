@@ -66,11 +66,42 @@ the declaration. A final `Never <capability>` or `Do not <capability>` clause
 is a prohibition. The reviewed compiler also applies complete prohibitions
 from the retained request to externally proposed steps and failure actions.
 
-The opt-in `normalize --scenario-pack` provider uses the same composition
-path for complete declarations. A partial declaration yields a clarification
-and no executable prefix. The legacy provisioning pack can claim a standalone
-hint only for its own resource and implementation. An unrecognized tool,
-runner, destination or managed environment cannot be discarded to select it.
+### Named actions without placement
+
+An explicit call uses `Use MODULE.ACTION CAPABILITY` followed by zero to
+sixteen named arguments. Use the exact installed module and action spelling.
+The capability independently states what the implementation must do. This
+also distinguishes actions with the same signature in the same module.
+Arguments keep the spelling of text, signed integers and Boolean literals.
+For example, the following command plans two calls without contacting a service.
+
+```bash
+flow-core normalize --lower \
+  'Use rest.call CALL_API method=GET path=/healthz, then Use rest.call CALL_API method=POST path=/audit body=@1.json.'
+```
+
+Here the second argument `body` accepts a JSON value, and it is optional.
+The reader records `@1.json` as a reference to the first occurrence. A
+nonadjacent producer needs its own value edge even when a different step
+immediately precedes the consumer. These calls use the existing v9
+occurrence contract. Keep placed, portable and named calls in separate
+automatic declarations. The bounded reader accepts up to twelve clauses.
+Keep target selection explicit if a deliverable is requested. Use a reviewed
+proposal for more complex control or mixed forms.
+
+### Compatibility previews
+
+`normalize --scenario-pack` preserves the old suggestion surface. It uses
+declaration composition first. A partial declaration yields a clarification.
+An unrecognized owner, runner, destination or managed environment cannot
+silently become a supported provisioning hint.
+
+When `--lower`, `--pipeline` or `--render` is requested, the CLI always
+uses the declaration reader and checks source fidelity before publishing a
+plan. The compatibility flag cannot authorize an inferred sequence. Unstructured
+requests that used to lower solely from a trigger match now require an explicit
+declaration or a reviewed proposal through `flow-author plan`. This change
+leaves the external provider and independent proposal review routes available.
 
 An ordinary notification and a notification on failure have different
 owners. A workflow failure flag runs on any workflow error. The compatibility
@@ -97,7 +128,10 @@ sensitive values, undeclared defaults and ambiguous ownership require review.
 Existing safety and compilation checks still apply.
 
 Library callers can pass an environment policy, module catalog and source target catalog to
-`OperationIntentNormalizer`. The optional `ScenarioPackIntentNormalizer` retains legacy selection. Use `draft(request)` to retain
+`OperationIntentNormalizer` from `flow-frontends`. The optional `ScenarioPackIntentNormalizer`,
+the deprecated `RuleBasedIntentNormalizer` and the registry now ship in
+`flow-reference-distribution`. Existing Kotlin consumers using them need
+that artifact as well. Their package names are unchanged. Use `draft(request)` to retain
 `sourceRequirements` alongside the proposal and run
 `RequestFidelityEvaluator.evaluate` on the accepted compilation unit.
 Only the grammar supplies these criteria. Confirmation by a reviewer is a

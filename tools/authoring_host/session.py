@@ -102,8 +102,12 @@ def start(config, request_data, requirements_data, directory, *, target=None, re
     if original_requirements is None and not scope:
         require(target is None and not render and not requested_target,
                 "Target selection requires independently reviewed requirements")
-    if scope or config["provider"].get("includeModuleBindings"):
+    named = [op for op in contracts.get("sourceSequence", ()) if "uses" in op]
+    if scope or named or config["provider"].get("includeModuleBindings"):
         contracts["moduleBindings"] = module_bindings(config)
+        if named:
+            require(len(named) == len(contracts["sourceSequence"]), "Mixed action inventories are not supported")
+            infrastructure.validate_named_sequence(named, contracts)
         if scope:
             infrastructure.validate_declarations(scope, contracts)
             infrastructure.retain_named_fields(scope, contracts["moduleBindings"], request["userText"])
@@ -826,7 +830,10 @@ def _advance(root, state, config, environment, kind):
         for key in ("sourceOperation", "sourceSequence"):
             if key in contracts:
                 payload["input"][key] = contracts[key]
-        if "moduleBindings" in contracts and config["provider"].get("includeModuleBindings"):
+        selected = {op["uses"] for op in contracts.get("sourceSequence", ()) if "uses" in op}
+        if selected:
+            payload["input"]["moduleBindings"] = [row for row in contracts["moduleBindings"] if row["uses"] in selected]
+        elif "moduleBindings" in contracts and config["provider"].get("includeModuleBindings"):
             payload["input"]["moduleBindings"] = contracts["moduleBindings"]
         if "infrastructureGoal" in contracts:
             reconstructed = _scope_review(root, state)

@@ -35,3 +35,15 @@ continuation:
     - Separate ordinary and failure paths in legacy normalization and protect this distinction in canonical plan tests.
   evidence:
     - Record counterexamples and remaining boundaries in the report. Preserve old artifact versions and run installed, mutation and conformance checks.
+templateIndependence:
+  startingRevision: 52637fffe4c6e6401d77393b34619541d4979f10
+  invariant: A source operation can select an installed action and consume its declared output without a template, an invented placement, or an inferred task. Compatibility suggestions cannot establish source evidence.
+  scope:
+    - Remove legacy packs from the reusable frontend dependency graph. Retain the opt-in suggestion and catalog surfaces in the reference distribution.
+    - Bind qualified operations and direct output references to public signatures. Preserve exact owner and occurrence identity through the CLI, host and provider.
+    - Require source evidence before turning a normalization suggestion into a compiled plan. Keep external proposals on their independent review route.
+  exclusions:
+    - No deployment, private evaluation inputs, provider promotion, new domain scenarios or target syntax.
+    - No widening of compiler authorization, external proposal trust or scope defaults.
+  verification:
+    - Check frontend isolation, compatibility suggestions and compilation with new catalogs and mutations. Exercise the installed distribution and inspect both GitHub trees.

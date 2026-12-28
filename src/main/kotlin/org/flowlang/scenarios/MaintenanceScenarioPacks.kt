@@ -6,7 +6,6 @@ package org.flowlang.scenarios
 
 import org.flowlang.ai.normalization.*
 import org.flowlang.frontend.ai.InfrastructureGoal
-import org.flowlang.frontend.ai.InfrastructureGoalReader
 import org.flowlang.intent.*
 import org.flowlang.safety.EnvironmentSafetyPolicy
 import org.flowlang.safety.StandardEnvironmentSafetyPolicyNotes
@@ -107,9 +106,7 @@ object ProvisionScenarioPack : BaseScenarioPack() {
 
     override fun accepts(request: AiIntentRequest, hint: InfrastructureGoal): Boolean =
         hint.clusterRole == "provision" && hint.cluster.equals(RESOURCE, true) && hint.implementation.equals(ENGINE, true) &&
-            hint.following.isEmpty() && hint.orchestrationTarget == null && request.context.operationScope == null &&
-            !InfrastructureGoalReader.hasScopeMarker(request.userText)
-
+            hint.following.isEmpty() && hint.orchestrationTarget == null && request.context.operationScope == null
 
     override val definition = ScenarioPackDefinition(
         id = "provision",

@@ -424,6 +424,8 @@ def completion_result(choice, dialogue, output_schema=None):
 def authored_profile(profile, inputs):
     if profile == "full":
         return profile
+    if any("uses" in op for op in inputs.get("sourceSequence", ())):
+        return "source"
     scope = inputs.get("infrastructureScope")
     if scope:
         if scope.get("controlLayout"):

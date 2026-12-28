@@ -22,6 +22,14 @@ The compiler receives a decoded module catalog, environment policy and expressio
 
 AI proposals retain provider identity, the authored request and the complete typed response. Deterministic review and Intent validation remain compiler-owned. Scenario normalization is heuristic; its confidence fields are not calibrated probabilities. Existing review/provenance boundaries do not close the AI cleanup assigned to AR-07.
 
+The reusable frontend can compose and check operations without a scenario
+registry on its classpath. The reference distribution owns the legacy registry,
+its twelve templates, fallback and compatibility aliases. For a preview it can
+supply an optional suggestion function after declaration reading. Such a
+suggestion has no source contract. The CLI uses the declaration-only route for
+planning, regardless of the preview flag. The external proposal path retains
+its separate compiler review and evidence requirements.
+
 ## Source interpretation and repair
 
 The external [catalog author](../examples/goal-authoring/catalog_author.py) accepts
@@ -132,7 +140,7 @@ Product Kotlin callers use a compiled unit. Retained raw-plan APIs require an ex
 | [flow-semantic-kernel](../flow-semantic-kernel/build.gradle.kts) | Typed canonical graph, digest and semantic contracts | None |
 | [flow-module-contracts](../flow-module-contracts/build.gradle.kts) | Typed AST and decoded module-catalog contracts | semantic-kernel |
 | [flow-compiler](../flow-compiler/build.gradle.kts) | Validation, availability, planning and canonical authorization | semantic-kernel, module-contracts |
-| [flow-frontends](../flow-frontends/build.gradle.kts) | Parsing, source capture, strict readers, catalogs, normalization and JSON presentation | semantic-kernel, module-contracts, compiler |
+| [flow-frontends](../flow-frontends/build.gradle.kts) | Parsing, source capture, strict readers, catalogs, declared operation composition and JSON presentation | semantic-kernel, module-contracts, compiler |
 | [flow-adapter-contracts](../flow-adapter-contracts/build.gradle.kts) | Explicit immutable adapter catalog | None |
 | [flow-adapter-runtime](../flow-adapter-runtime/build.gradle.kts) | Compiler-side materialization, binding, continuity, control and topology gates | semantic-kernel, module-contracts, compiler, frontends, adapter-contracts |
 | [flow-adapter-evidence](../flow-adapter-evidence/build.gradle.kts) | Generic provider evidence, certification and registry validation | semantic-kernel, compiler, frontends, adapter-contracts, adapter-runtime; internal: module-contracts |
@@ -140,7 +148,7 @@ Product Kotlin callers use a compiled unit. Retained raw-plan APIs require an ex
 | [flow-adapter-github-actions](../flow-adapter-github-actions/build.gradle.kts) | GitHub Actions projection, conditions and transport policies | module-contracts, compiler, adapter-runtime; internal: semantic-kernel, frontends |
 | [flow-adapter-tekton](../flow-adapter-tekton/build.gradle.kts) | Tekton projection and native definitions | adapter-runtime; internal: module-contracts, compiler, frontends |
 | [flow-standard-artifacts](../flow-standard-artifacts/build.gradle.kts) | Artifact contracts, public views, provenance and bundle integrity | adapter-runtime; internal: module-contracts, frontends |
-| [flow-reference-distribution](../flow-reference-distribution/build.gradle.kts) | Provider composition, packaged contracts and reference facades | module-contracts, compiler, adapter-contracts, adapter-runtime, adapter-evidence, standard-artifacts; internal: frontends, adapter-jenkins, adapter-github-actions, adapter-tekton |
+| [flow-reference-distribution](../flow-reference-distribution/build.gradle.kts) | Provider composition, packaged contracts, optional scenario suggestions and reference facades | module-contracts, compiler, adapter-contracts, adapter-runtime, adapter-evidence, standard-artifacts; internal: frontends, adapter-jenkins, adapter-github-actions, adapter-tekton |
 | [flow-cli](../flow-cli/build.gradle.kts) | Product commands, bounded input, diagnostics and publication | compiler, frontends, adapter-runtime, adapter-evidence, standard-artifacts; internal: module-contracts, adapter-contracts, reference-distribution |
 | [flow-conformance-kit](../flow-conformance-kit/build.gradle.kts) | Conformance, certification experiments, governance and verification commands | internal: semantic-kernel, module-contracts, compiler, frontends, adapter-contracts, adapter-runtime, adapter-evidence, adapter-github-actions, standard-artifacts, reference-distribution, cli |
 

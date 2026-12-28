@@ -5,7 +5,6 @@
 package org.flowlang.scenarios
 
 import org.flowlang.frontend.ai.InfrastructureGoal
-import org.flowlang.frontend.ai.SourceGoalContract
 import org.flowlang.frontend.ai.SourceTargetCatalog
 import org.flowlang.modules.ModuleCatalog
 import org.flowlang.safety.EnvironmentSafetyPolicy
@@ -88,19 +87,19 @@ object ScenarioPackRegistry {
         request: AiIntentRequest, environmentPolicy: EnvironmentSafetyPolicy?,
         modules: ModuleCatalog?, targets: SourceTargetCatalog
     ): NormalizationDraft {
-        val text = request.userText.trim()
-        require(text.isNotBlank()) { "Normalization input must not be blank." }
         val policy = environmentPolicy ?: org.flowlang.safety.StandardEnvironmentSafetyPolicyNotes.policy()
-        val coverage = SourceGoalContract.inspect(request, targets)
-        coverage.contract?.let { return DeclaredOperations.compose(request, it, targets, modules, policy) }
+        return OperationIntentNormalizer.draftWithSuggestions(request, policy, modules, targets) { hint ->
+            val match = if (hint == null) bestMatch(request) else {
+                val owner = packs.singleOrNull { it.accepts(request, hint) } ?: return@draftWithSuggestions null
+                owner.match(request)
+            }
+            suggestion(request, match, policy)
+        }
+    }
 
-        // A known standalone hint can only be handled by its explicit owner.
-        // Partial declarations must never be scored against unrelated templates.
-        val match = if (coverage.partial || coverage.embeddedOperand) {
-            val hint = coverage.infrastructure ?: return DeclaredOperations.incomplete(request)
-            val owner = packs.singleOrNull { it.accepts(request, hint) } ?: return DeclaredOperations.incomplete(request)
-            owner.match(request)
-        } else bestMatch(request)
+    private fun suggestion(
+        request: AiIntentRequest, match: ScenarioPackMatch, policy: EnvironmentSafetyPolicy
+    ): AiIntentResponse {
         val pack = packs.firstOrNull { it.definition.id == match.packId } ?: CustomScenarioPack
         val candidate = pack.normalize(request, match, policy)
         val missing = IntentEnvironmentDecisions.assess(candidate.intent, policy).missing
@@ -118,9 +117,7 @@ object ScenarioPackRegistry {
             openQuestions = result.openQuestions,
             risks = result.risks,
             safetyGates = safetyGates(result),
-            targetPortability = TargetPortabilityDisposition(
-                requestedTarget = request.context.target ?: "not-specified"
-            ),
+            targetPortability = TargetPortabilityEvidence.deferred(request.context.target),
             scenarioSelection = ScenarioSelectionReport(
                 selectedPack = result.match.packId,
                 matchedTriggers = result.match.matchedTriggers,
@@ -136,7 +133,7 @@ object ScenarioPackRegistry {
                 "Target-specific syntax remains the responsibility of target manifest renderers."
             )
         )
-        return NormalizationDraft(AiIntentResponse(result.intent, report), null)
+        return AiIntentResponse(result.intent, report)
     }
 
     fun markdown(): String = buildString {

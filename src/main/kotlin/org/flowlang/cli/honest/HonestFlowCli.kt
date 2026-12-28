@@ -364,7 +364,9 @@ private fun runNormalizeCommand(
     val policy = StandardEnvironmentSafetyPolicyNotes.policy(contractRoot)
     val projections = org.flowlang.distribution.reference.ReferenceTargetProjections.fromContracts(contractRoot)
     val catalog = sourceTargetCatalog(targets.keys, projections)
-    val draft = if (args.has(CliFlagOption.SCENARIO_PACK)) {
+    // Suggestions have no source contract. Never invoke a heuristic provider on
+    // the lowering path, even if a caller also asks for a compatibility preview.
+    val draft = if (!lower && args.has(CliFlagOption.SCENARIO_PACK)) {
         ScenarioPackIntentNormalizer(policy, registry, catalog).draft(request)
     } else OperationIntentNormalizer(policy, registry, catalog).draft(request)
     val response = draft.response
@@ -405,11 +407,13 @@ private fun runNormalizeCommand(
         )
     }
 
+    val requirements = requireNotNull(draft.sourceRequirements) {
+        "Planning needs a complete source declaration. Resolve the outstanding operation decisions first."
+    }
     val compilation = ReviewedAiProposalFrontend(FrontendCompilerComposition.compiler(registry, policy))
         .compile(
             ReviewedAiProposal(
-                providerId = if (response.report.scenarioSelection == null) OperationIntentNormalizer.PROVIDER_ID
-                    else ScenarioPackIntentNormalizer.PROVIDER_ID,
+                providerId = OperationIntentNormalizer.PROVIDER_ID,
                 request = request,
                 response = response,
                 sourceIdentity = sourceFile?.absoluteFile?.toPath()?.normalize()?.toString() ?: "cli:normalize",
@@ -417,12 +421,10 @@ private fun runNormalizeCommand(
             )
         )
         .requireAccepted()
-    draft.sourceRequirements?.let { requirements ->
-        val review = RequestFidelityEvaluator.evaluate(requirements, compilation)
-        output.section("SOURCE OPERATION REVIEW", review)
-        require(review.state == RequestFidelityState.REQUIREMENTS_SATISFIED) {
-            "The compiled draft does not preserve the declared operations. Review the source operation report."
-        }
+    val review = RequestFidelityEvaluator.evaluate(requirements, compilation)
+    output.section("SOURCE OPERATION REVIEW", review)
+    require(review.state == RequestFidelityState.REQUIREMENTS_SATISFIED) {
+        "The compiled draft does not preserve the declared operations. Review the source operation report."
     }
     val proposalEvidence = compilation.requireReviewedAiProposalEvidence()
     val intent = proposalEvidence.intent
@@ -957,7 +959,7 @@ private fun printHelp(output: CliOutputCollector, additionalCommands: Set<String
     output.text("Target materialization requires --target. Rendering additionally requires --render.")
     output.text("flow-author plan <goal> --config <provider.json> --out <new-directory> requests a portable plan and reports pending decisions.")
     output.text("normalize accepts complete ordered operation declarations. Use flow-author plan for free text.")
-    output.text("normalize --scenario-pack explicitly enables the legacy heuristic normalizer.")
+    output.text("normalize --scenario-pack previews legacy suggestions. Planning and rendering require complete declarations.")
     output.text("proposal <request.json> [--requirements <reviewed-requirements.json>] [--out <new-directory>] [--target <target>] [--render] imports an external AI proposal; its request may also declare the explicit target.")
     output.text("outcomes <source> --source-kind intent|proposal --requirements <file> [--observations <file> --trust <file>] [--evaluated-at <instant>] [--out <new-directory>] assesses declared operation postconditions; it does not execute work.")
     output.text("preconditions <source> --source-kind intent|proposal --requirements <file> [--observations <file> --trust <file>] [--evaluated-at <instant>] [--out <new-directory>] reassesses existing-resource state, ownership and instance identity; it does not authorize execution.")

@@ -32,6 +32,13 @@ def reference_input(action, field):
     return action.get("inputs", {}).get(field)
 
 
+def validate_direct_output(producer, consumer, field, output, *, required):
+    """Named source and operator declarations share the same installed transfer contract."""
+    kind = public_outputs(producer, required=required).get(output)
+    if kind is None or reference_input(consumer, field) not in (kind, "any"):
+        raise ValueError("A direct input needs a compatible public output, guaranteed for a required field.")
+
+
 def record(fields, required=None):
     return {"type": "object", "properties": fields, "additionalProperties": False,
             "required": list(fields) if required is None else required}
@@ -631,17 +638,20 @@ class SourceOperationDialogue(OperationDialogue):
                            "uses": step["selectedBinding"], "valueFrom": step.get("valueFrom", {})} for step in scope.get("operations", [scope])]
         else:
             operations = self.inputs["sourceSequence"] if self.sequence else [self.inputs["sourceOperation"]]
+        self.pinned = any("uses" in operation for operation in operations)
+        if self.pinned and not all(operation.get("uses") for operation in operations):
+            raise ValueError("A named sequence must select every installed action.")
         self.steps = {}
         for index, operation in enumerate(operations, 1):
             params = operation["parameters"].keys() | operation.get("valueFrom", {}).keys()
             choices = {(c.selector["uses"], c.selector["systemType"]): c for c in self.catalog.values()
                        if c.selector["capability"] == operation["capability"] and
-                       (not scope or c.selector["uses"] == operation["uses"]) and set(c.required) <= params <= c.fields.keys()}
+                       (not self.pinned or c.selector["uses"] == operation["uses"]) and set(c.required) <= params <= c.fields.keys()}
             self.steps[f"step{index}"] = (operation, choices)
 
     def argument_value(self, choice, key, ref):
-        if "infrastructureScope" in self.inputs:
-            # reply() constructs these inputs solely from retained, checked operator decisions.
+        if self.pinned:
+            # These inputs came from a checked source occurrence or an operator decision.
             if "valueFrom" in ref:
                 # The legacy flat Intent 2.0 format has fixed step names and no workflow inputs.
                 edge = ref["valueFrom"]
@@ -656,9 +666,7 @@ class SourceOperationDialogue(OperationDialogue):
             raise ValueError("A direct input needs one earlier operation and a named output.")
         producer = self.actions[preceding[step - 1]["uses"]]
         consumer = self.actions[choice.selector["uses"]]
-        kind = public_outputs(producer, required=field in choice.required).get(output)
-        if kind is None or reference_input(consumer, field) not in (kind, "any"):
-            raise ValueError("A direct input needs a compatible public output, guaranteed for a required field.")
+        validate_direct_output(producer, consumer, field, output, required=field in choice.required)
 
     def schema(self):
         if self.needs_regions:

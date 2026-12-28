@@ -11,6 +11,7 @@ import org.flowlang.frontend.ai.*
 import org.flowlang.intent.*
 import org.flowlang.modules.*
 import org.flowlang.safety.EnvironmentSafetyPolicy
+import org.flowlang.standard.StandardCapabilityContracts
 
 /** A source contract travels next to the proposal for post-compilation fidelity checks. */
 class NormalizationDraft internal constructor(
@@ -26,23 +27,54 @@ class OperationIntentNormalizer(
 ) : AiIntentProvider {
     override fun normalize(request: AiIntentRequest): AiIntentResponse = draft(request).response
 
-    fun draft(request: AiIntentRequest): NormalizationDraft {
-        val coverage = SourceGoalContract.inspect(request, targets)
-        require(coverage.contract != null) {
-            "Provide a complete ordered operation declaration. For free text use flow-author plan " +
-                "with your goal, --config <provider.json> and --out <new-directory>. " +
-                "For the heuristic scenario normalizer, select normalize --scenario-pack."
-        }
-        return DeclaredOperations.compose(request, coverage.contract, targets, modules, policy)
-    }
+    fun draft(request: AiIntentRequest): NormalizationDraft =
+        dispatch(request, policy, modules, targets, null)
 
     companion object {
         const val PROVIDER_ID = "declared-operations"
+
+        /**
+         * A distribution may offer suggestions for unstructured text. The frontend
+         * decides eligibility before calling it. Only a captured declaration can
+         * supply source requirements, even if a suggestion looks complete.
+         */
+        fun draftWithSuggestions(
+            request: AiIntentRequest,
+            policy: EnvironmentSafetyPolicy,
+            modules: ModuleCatalog?,
+            targets: SourceTargetCatalog,
+            suggest: (InfrastructureGoal?) -> AiIntentResponse?
+        ): NormalizationDraft = dispatch(request, policy, modules, targets, suggest)
+
+        private fun dispatch(
+            request: AiIntentRequest,
+            policy: EnvironmentSafetyPolicy,
+            modules: ModuleCatalog?,
+            targets: SourceTargetCatalog,
+            suggest: ((InfrastructureGoal?) -> AiIntentResponse?)?
+        ): NormalizationDraft {
+            require(request.userText.isNotBlank()) { "Normalization input must not be blank." }
+            val coverage = SourceGoalContract.inspect(request, targets)
+            coverage.contract?.let { return DeclaredOperations.compose(request, it, targets, modules, policy) }
+            requireNotNull(suggest) {
+                "Provide a complete ordered operation declaration. For free text use flow-author plan " +
+                    "with your goal, --config <provider.json> and --out <new-directory>."
+            }
+            // Incomplete source evidence can only be offered as a standalone hint.
+            // Never strip a placement to make a suggestion eligible.
+            val hint = if (coverage.partial || coverage.embeddedOperand) {
+                coverage.infrastructure?.takeIf {
+                    request.context.operationScope == null && !InfrastructureGoalReader.hasScopeMarker(request.userText)
+                } ?: return DeclaredOperations.incomplete(request)
+            } else null
+            val response = suggest(hint) ?: return DeclaredOperations.incomplete(request)
+            return NormalizationDraft(response, null)
+        }
     }
 }
 
 /** Conflict checks follow the retained request, independent of how the steps were composed. */
-internal fun AiIntentRequest.directiveQuestions(): List<ClarificationQuestion> =
+fun AiIntentRequest.directiveQuestions(): List<ClarificationQuestion> =
     IntentSourceDirectiveConcept.entries.mapNotNull { concept ->
         if (!sourceDirectives()[concept].conflicting) return@mapNotNull null
         val name = concept.name.lowercase()
@@ -54,7 +86,7 @@ internal fun AiIntentRequest.directiveQuestions(): List<ClarificationQuestion> =
     }
 
 /** Order only. Data edges must already be present in the argument values. */
-internal fun orderedOperations(steps: List<IntentStep>): List<IntentStep> = steps.mapIndexed { index, step ->
+fun orderedOperations(steps: List<IntentStep>): List<IntentStep> = steps.mapIndexed { index, step ->
     val previous = steps.getOrNull(index - 1) ?: return@mapIndexed step
     step.copy(requires = (step.requires + previous.id).distinct())
 }
@@ -144,6 +176,10 @@ internal object DeclaredOperations {
     ): Binding? {
         val op = record.occurrence ?: return null
         val module = catalog.allModules().singleOrNull { it.name.equals(op.implementation, ignoreCase = true) } ?: return null
+        // An explicitly qualified call must use the exact installed spelling.
+        // The uniqueness check above also vetoes case-colliding catalog owners.
+        if (op.action != null && module.name != op.implementation) return null
+        if (StandardCapabilityContracts.requireContract(op.capability).loweringStrategy == "approval-gate") return null
         val fields = op.inputs.keys + op.valueFrom.keys
         if (fields.any { it in CanonicalIntentMeaningAuthority.BINDING_METADATA_PARAMS }) return null
         val params = record.literals.toMutableMap()
@@ -168,7 +204,8 @@ internal object DeclaredOperations {
             val input = action.input[key] ?: return null
             if (input.sensitive || input.type == SchemaType.SECRET) return null
             val output = outputs[key] ?: continue
-            if (input.type != output.type || input.required && !output.required) return null
+            if (input.required && !output.required) return null
+            if (input.type != SchemaType.ANY && input.type != output.type) return null
         }
         val effects = CanonicalIntentEffectAuthority.effectsFor(op.capability, params)
         if (effects.any { it.operation == EffectOperation.DELETE } ||

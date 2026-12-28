@@ -15,7 +15,7 @@ from test_catalog_author import Model, SCOPE, grammar_stub
 from test_guarded_operations import inventory
 from catalog_author import RequestedOperations, catalog_completion, catalog_draft, instructions, interpreted_roles
 from catalog_inference import CatalogInference, InferenceLimit
-from operation_graph import bound_program
+from operation_graph import bound_program, check_program
 from source_guards import guarded_program
 from source_http import source_requests
 from source_signatures import signature_parts
@@ -48,6 +48,131 @@ def complete(payload, *, verdict="satisfied"):
 
 
 class InstalledSignatureTests(TestCase):
+    def test_only_a_qualified_installed_command_can_omit_all_operands(self):
+        payload = fixture("lagoon", "derive", "alpha")
+        inputs = payload["input"]
+        create, copy = inputs["moduleBindings"][-2:]
+        create.update(inputs={}, requiredInputs=[], literalKinds={}, outputs={"data": "text"}, requiredOutputs=["data"])
+        request = inputs["request"]
+        request["userText"] = "lagoon.derive. lagoon.mirror resource=@1.data. lagoon.derive."
+        first, sink, last = complete(payload)[0]["normalizedIntent"]["workflows"][0]["body"]
+        self.assertEqual(["lagoon.derive"] * 2, [first["uses"], last["uses"]])
+        self.assertEqual({"system"}, first["params"].keys())
+        self.assertEqual("ref:s1.data", sink["params"]["resource"])
+        # An optional output is usable for an optional consumer only.
+        create["requiredOutputs"] = []
+        with self.assertRaises(ValueError):
+            RequestedOperations(StagedDialogue(payload))
+        copy["requiredInputs"] = []
+        optional = complete(payload)[0]["normalizedIntent"]["workflows"][0]["body"]
+        self.assertEqual("ref:s1.data", optional[1]["params"]["resource"])
+        for prose in ("derive", "『lagoon.derive』", "Describe lagoon.derive", "unknown.derive"):
+            request["userText"] = prose
+            self.assertFalse(RequestedOperations(StagedDialogue(payload)).declared, prose)
+        request["userText"] = "If ready is true, lagoon.derive then lagoon.mirror resource=@1.data."
+        dialogue = StagedDialogue(payload)
+        program, fields = guarded_program(dialogue, lambda *_: {"then1": "lagoon.derive", "then2": "lagoon.mirror"})
+        branch, = bound_program(dialogue, program, fields)["normalizedIntent"]["workflows"][0]["body"]
+        self.assertEqual("ref:step_1.data", branch["then"][1]["params"]["resource"])
+        request["userText"] = "If ready is true, derive."
+        with self.assertRaises(ValueError):
+            guarded_program(StagedDialogue(payload), lambda *_: self.fail("A bare noun reached action selection"))
+
+    def test_projected_arguments_retain_the_selected_producer_across_repairs(self):
+        payload = fixture("lagoon", "derive", "alpha")
+        inputs = payload["input"]
+        create, copy = inputs["moduleBindings"][-2:]
+        for action in (create, copy):
+            action.update(outputs={"total": "number", "other": "number"}, requiredOutputs=["total", "other"])
+        inputs["request"]["userText"] = inputs["request"]["userText"].replace("count=2", "count=@1.total")
+        result, phases = complete(payload)
+        self.assertIn("source review", phases)
+        intent = result["normalizedIntent"]
+        first, second, sink = intent["workflows"][0]["body"]
+        self.assertEqual("ref:s1.total", sink["params"]["count"])
+        self.assertCountEqual([first["id"], second["id"]], sink["requires"])
+
+        selection = RequestedOperations(StagedDialogue(payload))
+        selected = selection.read({"operations": [create["uses"], copy["uses"]]})
+        # A consistent new allocation preserves the exact producer occurrence.
+        first["id"] = "sample-west"
+        second["requires"] = ["sample-west"]
+        sink["requires"] = ["s2", "sample-west"]
+        sink["params"]["count"] = "ref:sample_west.total"
+        selection.check(intent, selected)
+        for reference in ("ref:s2.total", "ref:sample_west.other", "@1.total", 7):
+            changed = deepcopy(intent)
+            changed["workflows"][0]["body"][-1]["params"]["count"] = reference
+            with self.subTest(reference=reference), self.assertRaises(ValueError):
+                selection.check(changed, selected)
+        sink["requires"].remove(first["id"])
+        with self.assertRaises(ValueError):
+            selection.check(intent, selected)
+
+    def test_a_declared_projection_cannot_be_substituted_by_a_text_literal(self):
+        payload = fixture("tide", "retain", "alpha")
+        inputs = payload["input"]
+        template = inputs["request"]["userText"]
+        create = inputs["moduleBindings"][2]
+        create.update(outputs={"result": "text", "hidden": "text", "optional": "text", "total": "number"},
+                      requiredOutputs=["result", "hidden", "total"], sensitiveOutputs=["hidden"])
+        for value, expected in (("@1.result", "ref:s1.result"), ('"@1.result"', "@1.result"),
+                                ("「@1.result」", "@1.result"), ("@ops", "@ops"), ("news@1.result", "news@1.result")):
+            inputs["request"]["userText"] = template.replace('mirror "alpha"', f'mirror resource={value}')
+            with self.subTest(value=value):
+                intent = complete(payload)[0]["normalizedIntent"]
+                self.assertEqual(expected, intent["workflows"][0]["body"][1]["params"]["resource"])
+        for value in ("@1.optional", "@1.missing", "@1.hidden", "@1.total", "@2.result", "@3.result",
+                      "@0.result", "@01.result", "@1", "@1.result.more", "@1.result/child"):
+            inputs["request"]["userText"] = template.replace('mirror "alpha"', f'mirror resource={value}')
+            with self.subTest(value=value):
+                denied, phases = complete(payload)
+                self.assertEqual("cannot-plan", denied["kind"])
+                self.assertEqual([], phases)
+        for extra in ("Explain the record. ", "unknown.test flag=A. "):
+            inputs["request"]["userText"] = extra + template.replace('mirror "alpha"', 'mirror resource=@1.result')
+            with self.assertRaises(ValueError):
+                RequestedOperations(StagedDialogue(payload))
+        inputs["request"]["userText"] = "If flag is true, tide.mirror resource=West then tide.mirror resource=@1.result."
+        inputs["request"]["context"] = {"defaultEnvironment": "edge"}
+        with self.assertRaises(ValueError):
+            RequestedOperations(StagedDialogue(payload))
+        inputs["request"]["userText"] = template.replace('mirror "alpha"', 'mirror resource=@1.result')
+        inputs["moduleBindings"] = []
+        with self.assertRaises(ValueError):
+            RequestedOperations(StagedDialogue(payload))
+
+    def test_arm_reordering_and_allocated_ids_preserve_lexical_output_numbers(self):
+        for predicate, expected in (("true", ["North", "South"]), ("false", ["South", "North"])):
+            text = (f"If step_1 is {predicate}, lab.mirror resource=North then lab.mirror resource=@1.key. "
+                    "Otherwise lab.mirror resource=South then lab.mirror resource=@3.key.")
+            data = inventory(text, "lab")
+            data["input"]["moduleBindings"][-1].update(outputs={"key": "text"}, requiredOutputs=["key"])
+            dialogue = StagedDialogue(data)
+            vote = {k: "lab.mirror" for k in ("then1", "then2", "otherwise1", "otherwise2")}
+            program, inputs = guarded_program(dialogue, lambda *_: vote)
+            intent = bound_program(dialogue, program, inputs)["normalizedIntent"]
+            check_program(program, intent["workflows"], None, dialogue, systems=intent["systems"])
+            branch, = intent["workflows"][0]["body"]
+            for arm, source in zip(("then", "otherwise"), expected, strict=True):
+                first, second = branch[arm]
+                self.assertEqual(source, first["params"]["resource"])
+                self.assertEqual([first["id"]], second["requires"])
+                ref = first["id"].replace("-", "_")
+                self.assertNotEqual("step_1", ref)
+                self.assertEqual(f"ref:{ref}.key", second["params"]["resource"])
+            branch["otherwise"][1]["params"]["resource"] = branch["then"][1]["params"]["resource"]
+            with self.assertRaises(ValueError):
+                check_program(program, intent["workflows"], None, dialogue, systems=intent["systems"])
+
+    def test_private_results_of_control_regions_cannot_escape(self):
+        for tail in (". Else lab.mirror resource=@1.key", ". On failure lab.mirror resource=@1.key and continue",
+                     " up to 2 times, 3 seconds apart then lab.mirror resource=@1.key"):
+            data = inventory("If ready is true, lab.mirror resource=North" + tail, "lab")
+            data["input"]["moduleBindings"][-1].update(outputs={"key": "text"}, requiredOutputs=["key"])
+            with self.subTest(tail=tail), self.assertRaises(ValueError):
+                guarded_program(StagedDialogue(data), lambda *_: self.fail("An invisible result reached selection"))
+
     def test_installed_lowering_strategies_share_signatures_without_authorizing_approval(self):
         data = inventory("delta.mirror resource=lagoon", "delta")
         producer = data["input"]["moduleBindings"][-1]

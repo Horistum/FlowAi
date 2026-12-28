@@ -274,6 +274,7 @@ def verify_external_scope(cli, work, config, sequence, command, template):
     for operation in public["actions"].values():
         del operation["input"]["executionEnvironment"]
     descriptor.write_text(json.dumps(public))
+    verify_named_sequence(work, cfg_path, sequence, command, public["name"])
     verify_unscoped_occurrences(work, cfg_path, sequence, command, public["name"])
 
 
@@ -682,6 +683,30 @@ def verify_occurrences(cli, work, cfg, sequence, command, contracts, module, tem
     rejected = work / "truncated-sequence"
     command(2, "plan", request["userText"], "--config", cfg, "--requirements", path, "--out", rejected)
     require(not rejected.exists(), "A truncated review was sent to the provider")
+
+
+def verify_named_sequence(work, cfg, sequence, command, module):
+    """Use only the published action and its typed output. No placement or private layout."""
+    action = module + ".deliver"
+    goal = f"Use {action} NOTIFY channel=North receipt=false, then Use {action} NOTIFY channel=South receipt=@1.ok."
+    choice = dict(uses=action, systemType="notify")
+    sequence([{"response": {"sourceSelections": dict(step1=choice, step2=choice)}}])
+    invalid = work / "named-invalid"
+    command(2, "plan", goal.replace("@1.ok", "@1.undeclared"), "--config", cfg, "--out", invalid)
+    require(not invalid.exists(), "An unknown projected field reached the provider")
+    folder = work / "named-operations"
+    result = command(0, "plan", goal, "--config", cfg, "--out", folder)
+    public = loads(read(folder / "attempt-000/provider-request.json"))["input"]
+    require(result["sourceGoalReview"]["state"] == "REQUIREMENTS_SATISFIED"
+            and not {"placementReview", "infrastructureScope"}.intersection(result)
+            and not {"infrastructureScope", "requirements", "reviewerId"}.intersection(public)
+            and [binding["uses"] for binding in public["moduleBindings"]] == [action]
+            and public["sourceSequence"][1]["valueFrom"] == {"receipt": {"step": 1, "output": "ok"}},
+            "The named operation lost its field, selected a placement or exposed unrelated contracts")
+    steps = loads(read(result["proposalFile"]))["response"]["normalizedIntent"]["workflows"][0]["steps"]
+    require(steps[0]["params"]["receipt"] is False and steps[1]["params"]["receipt"] == "ref:step_1.ok"
+            and steps[1]["requires"] == [steps[0]["id"]],
+            "The named operation lost a typed input, producer or prerequisite")
 
 
 def verify_unscoped_occurrences(work, cfg, sequence, command, module):

@@ -422,7 +422,7 @@ flow-author plan 'If ready is true, read /north up to four times, seven seconds 
 
 For other installed actions, use their declared names and public input names, for example `inventory.observe resource=hall`. A single required field also accepts a single simple literal. The catalog determines eligible bindings. The model selects among those bindings and cannot insert an extra operation. Use `then` between actions in an arm. Give each retry its own total attempt count and interval. A failure instruction must specify whether to continue or propagate the failure. An explicit false condition needs both alternatives.
 
-This reader covers one named decision, optional local retries and one enclosing handler. More complex nesting, quoted argument groups and cross-operation output references can be declared with a scope file. A successful draft still needs separate review and does not authorize execution.
+This reader covers one named decision, optional local retries and one enclosing handler. Within a complete catalog declaration, `@N.output` reads an earlier visible output. The same spelling inside quotes is literal text. Count operations in textual order, including for a negative condition whose compiled arms are reversed. Values cannot cross sibling branches, escape a retry or pass from an attempted body into its failure handler. More complex nesting and explicit joins can be declared with a scope file. A successful draft still needs separate review and does not authorize execution.
 
 ### Keeping repeated operations separate
 
@@ -521,13 +521,16 @@ A free-prose hint or separate scope file may guide a draft. Neither can supply m
 
 ### Check which result a later operation consumes
 
-For example, the following goal selects the path of a particular checkout. The installed binding inventory must declare compatible output and input types.
+The following declaration uses an installed action twice. The second operation consumes the first response. The optional JSON output can supply this optional body. The compiler checks the producer identity, the field, its type and the resolved value dependency.
 
-```text
-Run Git on the existing Build-West to fetch branch main from https://github.com/example/charts.git, then run Helm on the existing Build-West to deploy release=Lake-4 chart=@1.path
+```sh
+flow-author plan 'Use rest.call CALL_API method=GET path=/healthz, then Use rest.call CALL_API method=POST path=/audit body=@1.json.' \
+  --config provider.json --out observation-review
 ```
 
-Here `@1.path` selects the named output from the first operation. The compiler checks the consumer expression, the producer identity, the field and the resolved value dependency. A string containing the path or an ordering dependency alone fails. The Helm action still lacks a native deployment projection. Checking this plan cannot establish workspace continuity or authorize deployment.
+Use the exact action identifier and name its declared capability. This form does not ask for a runner or a workload location. Every operation must use the named form, even when it needs no arguments. The provider receives only the selected binding choices and public arguments. A selected action cannot replace an approval gate.
+
+A required input needs a guaranteed output. For example, the bundled checkout's optional `path` cannot be the sole source of a mandatory chart. A literal chart path can be declared directly. Ordering alone cannot establish workspace continuity.
 
 For an independent review of an arbitrary-language request, use [ordered occurrences](REQUEST_FIDELITY_REVIEW.md#ordered-occurrences) with `--requirements`. The provider receives the original request. Keep the independent checks separate from the prompt. The source reader remains bounded to its documented English forms.
 
@@ -794,8 +797,8 @@ criteria, target support and rendering. Inspect `targetDisposition` and
 `renderAuthorized` for the resulting decision. These commands perform no
 deployment or resource removal.
 
-For a complete ordered declaration, [normalize without a provider](AI_NORMALIZATION_CONTRACT.md#declared-operations-in-the-optional-normalizer).
-The `--scenario-pack` flag opts into the legacy heuristic drafts. A user
+For a complete ordered declaration, [normalize without a provider](AI_NORMALIZATION_CONTRACT.md#declared-operations-and-optional-compatibility-templates).
+The `--scenario-pack` flag previews legacy drafts. Planning always requires a complete declaration. A user
 who needs open-ended interpretation can still use `flow-author plan`.
 
 The catalog author can match an installed action by its short name with
