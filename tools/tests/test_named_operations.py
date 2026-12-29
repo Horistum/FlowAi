@@ -113,16 +113,22 @@ class ModuleOperationTests(unittest.TestCase):
                                userAnswers=[], compilerFeedback=None, previousResponse=None),
                     output_schema={"oneOf": [{"properties": {"kind": {"const": "clarify"}}}]})
 
-    def test_resource_roles_follow_the_selected_signature_and_are_visible_to_the_author(self):
-        from authoring_host.session import _selected_bindings_match
+    def _resource_action(self):
         row = self.binding("rail", "run", "PROJECT", "origin", "ok")
         fields = {"origin": "map", "entry": "text", "zone": "text", "alternate": "text"}
         row.update(inputs=fields, requiredInputs=list(fields))
         row["operations"][0]["requiredParams"] = list(fields)
-        old = copy.deepcopy(row)
         row["resourceEffects"] = [
             dict(operation="READ", resource="measurement", resourceBinding=dict(parameter="origin")),
             dict(operation="CREATE", resource="measurement", resourceBinding=dict(parameter="entry", scopeParameter="zone"))]
+        row["literalKinds"] = {"text": ["text"], "map": ["map"]}
+        return row
+
+    def test_resource_roles_follow_the_selected_signature_and_are_visible_to_the_author(self):
+        from authoring_host.session import _selected_bindings_match
+        row = self._resource_action()
+        old = copy.deepcopy(row)
+        del old["resourceEffects"]
         catalog = {item["capability"]: item for item in infrastructure.installed_catalog([], [row])}
         choice, = bound_choices(catalog, [row])
         self.assertIn("READ measurement via origin", choice.guide)
@@ -137,6 +143,64 @@ class ModuleOperationTests(unittest.TestCase):
             changed["resourceEffects"][1]["resourceBinding"]["scopeParameter"] = parameter
             with self.assertRaises(HostError):
                 infrastructure.installed_catalog([], [changed])
+
+    def test_a_scope_needs_one_exact_current_and_captured_definition_per_selected_action(self):
+        from authoring_host.session import _selected_bindings_match
+        row = self._resource_action()
+        scope = {"operations": [{"selectedBinding": row["uses"]}] * 2}
+        changed = copy.deepcopy(row)
+        changed["resourceEffects"][1]["operation"] = "READ"
+        removed = copy.deepcopy(row)
+        del removed["resourceEffects"]
+        other = self.binding("rill", "run", "PROJECT", "opaque", "ok")
+        self.assertTrue(_selected_bindings_match(scope, [row], [other, row]))
+        for candidate in ([changed], [removed], [row, changed], [changed, row], [row, row], []):
+            self.assertFalse(_selected_bindings_match(scope, [row], candidate))
+            self.assertFalse(_selected_bindings_match(scope, candidate, [row]))
+        portable = dict(uses="sample.read", capabilities=["VERIFY"], inputs={"topic": "text"})
+        self.assertTrue(_selected_bindings_match({"selectedBinding": portable["uses"]}, [portable],
+                                                 [dict(portable, outputs={"index": "number"})]))
+
+    def test_resource_roles_are_checked_as_a_whole_before_authoring(self):
+        row = self._resource_action()
+        read, create = row["resourceEffects"]
+        extra = dict(create, operation="READ")
+        scope_is_key = dict(extra, resourceBinding=dict(parameter="zone", scopeParameter="alternate"))
+        switched = dict(extra, resourceBinding=dict(parameter="entry", scopeParameter="alternate"))
+        infrastructure.installed_catalog([], [dict(row, resourceEffects=[read, create, extra])])
+        for bad in (read, dict(extra, resource="other"), switched, scope_is_key,
+                    dict(extra, resource=" "), dict(extra, operation="UNKNOWN"), dict(extra, external=0)):
+            for position in (0, 2):
+                effects = [read, create]
+                effects.insert(position, bad)
+                with self.subTest(bad=bad, position=position), self.assertRaises(HostError):
+                    infrastructure.installed_catalog([], [dict(row, resourceEffects=effects)])
+        with self.assertRaises(HostError):
+            infrastructure.installed_catalog([], [dict(row, publicSystemInputs={"meter": {"zone": "text"}})])
+        with self.assertRaises(HostError):
+            infrastructure.installed_catalog([], [row, dict(row, capabilities=["VERIFY"], operations=[])])
+
+    def test_module_address_literals_and_metadata_like_fields_reach_the_exact_input(self):
+        row = self._resource_action()
+        fields = {"uses": "map", "capability": "text", "target": "text"}
+        row.update(inputs=fields, requiredInputs=list(fields))
+        row["operations"][0]["requiredParams"] = list(fields)
+        row["resourceEffects"][0]["resourceBinding"] = dict(parameter="uses")
+        row["resourceEffects"][1]["resourceBinding"] = dict(parameter="capability", scopeParameter="target")
+        address = dict(scope="south", type="measurement", key="item")
+        params = dict(uses=address, capability="external", target="north")
+        step = dict(uses=row["uses"], capability=row["capabilities"][0], parameters=params, valueFrom={})
+        payload = self.payload([row], [step])
+        result = SourceOperationDialogue(payload).reply({"step1": dict(uses=row["uses"], systemType="meter")})
+        call, = result["normalizedIntent"]["workflows"][0]["steps"]
+        self.assertEqual(call["uses"], row["uses"])
+        self.assertEqual(call["capability"], step["capability"])
+        self.assertEqual(call["params"], dict(params, system="binding-1"))
+        for changes in (dict(uses=dict(address, type="other")), dict(uses=dict(address, key=1)),
+                        dict(uses=dict(address, sibling="unbound")), dict(uses={"key": "item"}),
+                        dict(capability=" "), dict(target="t" * 1001)):
+            with self.subTest(changes=changes), self.assertRaises(HostError):
+                self.payload([row], [dict(step, parameters={**params, **changes})])
 
     def test_independent_modules_can_share_a_local_meaning_and_keep_the_exact_owner(self):
         random = Random(9348)

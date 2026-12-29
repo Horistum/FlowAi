@@ -12,16 +12,13 @@ import org.flowlang.effects.EffectDomain
 import org.flowlang.effects.EffectOperation
 import org.flowlang.effects.CanonicalIntentEffectAuthority.PlanOperands
 import org.flowlang.intent.StandardCapability
-import org.flowlang.frontend.outcomes.OperationOutcomeReviewer.Inspector
-import org.flowlang.frontend.outcomes.OperationOutcomeReviewer.ResourceOperand
-import org.flowlang.frontend.outcomes.OperationOutcomeReviewer.Violation
 
 /** Point-in-time review only. It neither performs work nor leases the observed resource. */
 object OperationPreconditionReviewer {
     private data class ResourceEffect(val parameter: String, val identity: ResourceIdentity, val operation: EffectOperation)
     private data class OperandKey(val node: CanonicalNodeId, val parameter: String)
 
-    private fun resourceEffects(node: CanonicalTaskNode, inspector: Inspector, review: ResourceEffectReview,
+    private fun resourceEffects(node: CanonicalTaskNode, inspector: ResourceInspector, review: ResourceEffectReview,
                                 operands: PlanOperands, sourceId: String?): List<ResourceEffect> {
         review.accesses(node) { operand ->
             (operand as? ResourceOperand.Literal)?.identity ?: throw UnresolvedOutcome("PRECONDITION_DYNAMIC_RESOURCE")
@@ -71,7 +68,7 @@ object OperationPreconditionReviewer {
             diagnostics += failure.code
             emptyList()
         }
-        val inspector = Inspector(unit.graph, emptyList(), evaluatedAt)
+        val inspector = ResourceInspector(unit.graph, emptyList(), evaluatedAt)
         val review = ResourceEffectReview(inspector)
         val resources = contract.resources.associateBy { it.id }
         val bindings = mutableSetOf<OperandKey>()
@@ -120,7 +117,7 @@ object OperationPreconditionReviewer {
                 }
                 for ((name, expected) in operation.facts) {
                     val actual = observed.facts[name] ?: throw UnresolvedOutcome("PRECONDITION_FACT_MISSING")
-                    if (!OperationOutcomeReviewer.equal(expected, actual)) throw Violation("PRECONDITION_STATE_CHANGED")
+                    if (!equalFact(expected, actual)) throw Violation("PRECONDITION_STATE_CHANGED")
                 }
                 result(OperationOutcomeState.SATISFIED, "PRECONDITION_SATISFIED", until)
             } catch (failure: Violation) {

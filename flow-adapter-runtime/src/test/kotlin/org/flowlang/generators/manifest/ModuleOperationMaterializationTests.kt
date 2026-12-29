@@ -9,8 +9,11 @@ import org.flowlang.ast.*
 import org.flowlang.capabilities.CompatibilityAnalyzer
 import org.flowlang.capabilities.SupportLevel
 import org.flowlang.capabilities.TargetCapability
+import org.flowlang.compiler.CanonicalExecutionGraphBuilder
+import org.flowlang.compiler.CanonicalExecutionGraphValidator
 import org.flowlang.effects.CanonicalIntentEffectAuthority
 import org.flowlang.effects.CanonicalIntentEffectAuthority.PlanOperands
+import org.flowlang.effects.EffectDomain
 import org.flowlang.effects.EffectOperation
 import org.flowlang.effects.ResourceOperandBinding
 import org.flowlang.frontend.FrontendCompilerComposition
@@ -107,6 +110,40 @@ class ModuleOperationMaterializationTests {
         rejected("planning.operation.feature.missing", features = listOf("task.execute"))
         rejected("planning.operation.feature.missing", installation = catalog(
             action.copy(requiredCapabilities = listOf("transport.independent"))))
+    }
+
+    @Test fun graphValidationRejectsForgedRolesWithoutConsultingAnInstallation() {
+        val role = ResourceOperandBinding("sample", "region")
+        val installed = catalog(action.copy(
+            input = action.input + ("region" to SchemaField(SchemaType.TEXT, required = true)),
+            effects = Effects.bound(listOf(ModuleResourceEffect(ModuleEffectBucket.READS, "sensor.samples", role)))
+        ))
+        val authored = step.copy(params = step.params + ("region" to IntentString("north")))
+        val source = intent.copy(workflows = listOf(intent.workflows.single().copy(steps = listOf(authored))))
+        val plan = FlowPlanner(installed).plan(FrontendCompilerComposition.intentPlanner(installed).plan(source))
+        val task = plan.tasks.single()
+        val effect = task.effectModel.single()
+        fun validate(candidate: TaskNode) = CanonicalExecutionGraphValidator.validate(
+            CanonicalExecutionGraphBuilder.build(plan.copy(nodes = listOf(candidate))))
+        assertTrue(validate(task).valid)
+        for (invalid in listOf(
+            task.copy(module = "other"),
+            task.copy(semanticCapability = "VERIFY"),
+            task.copy(requiredCapabilities = task.requiredCapabilities - operation.requiredFeature),
+            task.copy(effectModel = listOf(effect.copy(domain = EffectDomain.STATE_RECOVERY))),
+            task.copy(effectModel = listOf(effect.copy(external = false))),
+            task.copy(effectModel = listOf(org.flowlang.effects.SemanticEffect(EffectDomain.UNKNOWN,
+                EffectOperation.DELETE, effect.resource, resourceBinding = role))),
+            task.copy(effectModel = listOf(effect.copy(resourceBinding = role.copy(parameter = "missing")))),
+            task.copy(effectModel = listOf(effect.copy(resourceBinding = role.copy(scopeParameter = "missing")))),
+            task.copy(effectModel = listOf(effect, effect.copy(resourceBinding = null))),
+            task.copy(effectModel = listOf(effect, effect.copy(resource = "different"))),
+            task.copy(effectModel = listOf(effect, effect)),
+            task.copy(destructive = true)
+        )) {
+            val report = validate(invalid)
+            assertTrue(report.issues.any { it.code == "graph.resource.binding.invalid" }, invalid.toString())
+        }
     }
 
     @Test fun equalOperandsAndLegacyLabelsCannotHideAChangedResourceRole() {

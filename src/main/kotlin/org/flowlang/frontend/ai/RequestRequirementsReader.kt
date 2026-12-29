@@ -103,7 +103,7 @@ object RequestRequirementsReader {
         val parameterPattern = Regex("[A-Za-z][A-Za-z0-9_]{0,63}")
         fun selector(s: RequirementSelector) {
             // Earlier fidelity versions only describe portable operations.
-            require(s.capability is org.flowlang.intent.StandardCapability)
+            require(s.capability is org.flowlang.intent.StandardCapability && s.nodeId == null)
             require(s.workflow == null || s.workflow.isNotBlank())
             require(s.parameters.size <= 16)
             require(s.parameters.all { (key, value) -> parameterPattern.matches(key) && value.length <= 1000 })

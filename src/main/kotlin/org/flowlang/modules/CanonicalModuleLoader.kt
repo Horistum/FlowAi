@@ -94,18 +94,20 @@ object CanonicalModuleLoader {
             if (unknownTargets.isNotEmpty()) {
                 throw ContractException("$path targets unknown system types: ${unknownTargets.sorted().joinToString()}")
             }
-            validateSchema(action["input"], "$path.input", required = true)
-            validateSchema(action["output"], "$path.output", required = true)
-            actionEffects[id] = decodeEffects(action["effects"], "$path.effects", "operation" in action)
+            val moduleOperation = "operation" in action
+            if (moduleOperation) rejectNullFields(action, path)
+            validateSchema(action["input"], "$path.input", required = true, moduleOperation = moduleOperation)
+            validateSchema(action["output"], "$path.output", required = true, moduleOperation = moduleOperation)
+            actionEffects[id] = decodeEffects(action["effects"], "$path.effects", moduleOperation)
             validateContinuity(action["continuity"], "$path.continuity")
-            validateSafety(action["safety"], "$path.safety")
+            validateSafety(action["safety"], "$path.safety", moduleOperation)
             validateSupportBlock(action["retry"], "$path.retry")
             validateSupportBlock(action["timeout"], "$path.timeout")
             bool(action["additionalParams"], "$path.additionalParams")
             list(action["secrets"], "$path.secrets")
             list(action["requiredCapabilities"], "$path.requiredCapabilities")
             val implemented = list(action["implements"], "$path.implements")
-            if ("operation" in action) {
+            if (moduleOperation) {
                 val definition = map(action["operation"], "$path.operation", required = true)
                 rejectUnknownFields(definition, setOf("name", "description"), "$path.operation")
                 val local = text(definition, "name", "$path.operation")
@@ -132,12 +134,13 @@ object CanonicalModuleLoader {
         throw ContractException(error.message ?: "Invalid module catalog.", error)
     }
 
-    private fun validateSchema(value: Any?, path: String, required: Boolean) {
+    private fun validateSchema(value: Any?, path: String, required: Boolean, moduleOperation: Boolean = false) {
         map(value, path, required).forEach { (fieldName, rawField) ->
             if (fieldName.isBlank()) throw ContractException("$path contains a blank field name.")
             val fieldPath = "$path.$fieldName"
             val field = map(rawField, fieldPath, required = true)
             rejectUnknownFields(field, SCHEMA_FIELD_KEYS, fieldPath)
+            if (moduleOperation) rejectNullFields(field, fieldPath)
             val wireType = text(field, "type", fieldPath)
             val schemaType = SchemaType.fromWireName(wireType)
                 ?: throw ContractException(
@@ -159,6 +162,7 @@ object CanonicalModuleLoader {
     private fun decodeEffects(value: Any?, path: String, moduleOperation: Boolean): Effects {
         val effects = map(value, path, required = true)
         rejectUnknownFields(effects, EFFECT_KEYS, path)
+        if (moduleOperation) rejectNullFields(effects, path)
         val bound = effects.values.any { bucket -> bucket is List<*> && bucket.any { it is Map<*, *> } }
         if (!bound) return Effects.fromLabels(ModuleEffectBucket.entries.associateWith { bucket ->
             list(effects[bucket.wireName], "$path.${bucket.wireName}")
@@ -219,9 +223,10 @@ object CanonicalModuleLoader {
         }
     }
 
-    private fun validateSafety(value: Any?, path: String) {
+    private fun validateSafety(value: Any?, path: String, moduleOperation: Boolean) {
         val safety = map(value, path, required = true)
         rejectUnknownFields(safety, SAFETY_KEYS, path)
+        if (moduleOperation) rejectNullFields(safety, path)
         val destructive = bool(safety["destructive"], "$path.destructive", required = true)
         val requirements = list(safety["requires"], "$path.requires")
         val unknown = requirements.toSet() - SAFETY_REQUIREMENTS
@@ -260,7 +265,12 @@ object CanonicalModuleLoader {
     }
 
     private fun validateMemberId(id: String, path: String) {
-        if (!MEMBER_ID.matches(id)) throw ContractException("$path contains invalid id: $id")
+        if (!ModuleOperation.validMember(id)) throw ContractException("$path contains invalid id: $id")
+    }
+
+    private fun rejectNullFields(map: Map<String, Any?>, path: String) {
+        for ((key, value) in map) if (value == null)
+            throw ContractException("$path.$key must not be null. Omit optional fields instead.")
     }
 
     private fun rejectUnknownFields(map: Map<String, Any?>, allowed: Set<String>, path: String) {
@@ -309,7 +319,6 @@ object CanonicalModuleLoader {
     }
 
     private val MODULE_ID = Regex("[a-z][a-z0-9-]*")
-    private val MEMBER_ID = Regex("[a-z][A-Za-z0-9-]*")
     private val MODULE_KEYS = setOf("kind", "name", "version", "description", "systemTypes", "actions")
     private val SYSTEM_TYPE_KEYS = setOf("input")
     private val ACTION_KEYS = setOf(

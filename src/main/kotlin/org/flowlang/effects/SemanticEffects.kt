@@ -116,8 +116,27 @@ data class ResourceOperandBinding(val parameter: String, val scopeParameter: Str
         require(scopeParameter == null || scopeParameter != parameter && identifier.matches(scopeParameter))
     }
 
-    private companion object {
-        val identifier = Regex("[A-Za-z][A-Za-z0-9_.-]{0,127}")
+    companion object {
+        private val identifier = Regex("[A-Za-z][A-Za-z0-9_.-]{0,127}")
+
+        fun isValidResourceType(value: String): Boolean =
+            value.isNotBlank() && value.length <= 1000 && value == value.trim() && value.none(Char::isISOControl)
+
+        /** Shared by catalog capture and graph validation. One input has one address interpretation. */
+        fun conflict(entries: Iterable<Pair<ResourceOperandBinding, String>>): String? {
+            val addresses = mutableMapOf<String, Pair<String, String?>>()
+            val scopes = mutableSetOf<String>()
+            for ((role, type) in entries) {
+                if (!isValidResourceType(type)) return "has an invalid resource type"
+                val address = type to role.scopeParameter
+                val previous = addresses.putIfAbsent(role.parameter, address)
+                if (previous != null && previous != address)
+                    return "assigns conflicting types or scopes to operand '${role.parameter}'"
+                role.scopeParameter?.let(scopes::add)
+            }
+            val collision = scopes.firstOrNull { it in addresses }
+            return collision?.let { "uses address operand '$it' as a scope" }
+        }
     }
 }
 
@@ -138,7 +157,7 @@ data class SemanticEffect(
         }
         if (resourceBinding != null) {
             require(operation != EffectOperation.UNKNOWN && recovery == null)
-            require(resource.length <= 1000 && resource == resource.trim() && resource.none(Char::isISOControl))
+            require(ResourceOperandBinding.isValidResourceType(resource))
         }
         if (recovery != null) {
             require(domain == EffectDomain.STATE_RECOVERY) {

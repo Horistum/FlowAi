@@ -10,6 +10,7 @@ org/flowlang/frontend/ai/InfrastructureGoal.kt
 org/flowlang/frontend/ai/OperationEvidence.kt
 org/flowlang/frontend/ai/OperationJoins.kt
 org/flowlang/frontend/ai/OperationRegions.kt
+org/flowlang/frontend/ai/OperationSelection.kt
 org/flowlang/frontend/ai/OperationSequence.kt
 org/flowlang/frontend/ai/RecoveryFidelityEvaluator.kt
 org/flowlang/frontend/ai/RequestFidelityEvaluator.kt
@@ -34,6 +35,7 @@ org/flowlang/frontend/outcomes/OperationPreconditionContracts.kt
 org/flowlang/frontend/outcomes/OperationPreconditionReader.kt
 org/flowlang/frontend/outcomes/OperationPreconditionReviewer.kt
 org/flowlang/frontend/outcomes/ResourceEffectReview.kt
+org/flowlang/frontend/outcomes/ResourceInspector.kt
 org/flowlang/frontend/outcomes/RunEvidenceContracts.kt
 org/flowlang/frontend/outcomes/RunTraceReviewer.kt
 org/flowlang/frontend/outcomes/RuntimeResourceResolution.kt

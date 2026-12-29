@@ -41,6 +41,19 @@ internal class ModuleResourceFixture(private val tag: Int = 0) {
             systemTypes:
               station$tag: {input: {}}
             actions:
+              scan$tag:
+                kind: action
+                operation: {name: SCAN_$tag, description: Inspect a reading}
+                targetTypes: [station$tag]
+                input: {}
+                output:
+                  location: {type: map, required: true}
+                  privateLocation: {type: map, required: true, sensitive: true}
+                  optionalLocation: {type: map}
+                  area: {type: text, required: true}
+                  credential: {type: secret, required: true}
+                effects: {reads: [$category]}
+                safety: {destructive: false}
               relay$tag:
                 kind: action
                 operation: {name: RELAY_$tag, description: Archive a reading}
@@ -59,7 +72,14 @@ internal class ModuleResourceFixture(private val tag: Int = 0) {
         return FrontendCompilerComposition.compiler(ModuleRegistry.fromDescriptors(listOf(descriptor)))
     }
 
-    fun compileSource(address: String, scopeExpression: String = "\"south\""): CompilationResult {
+    val producer = "$owner.scan$tag site {} -> found"
+
+    fun compileSource(
+        address: String,
+        scopeExpression: String = "\"south\"",
+        inputs: String = "",
+        before: String = ""
+    ): CompilationResult {
         val frontend = FlowSourceFrontend(compiler(input, output, scope, anotherRead = false, labelsOnly = false))
         val source = createTempFile("resource-", ".flow").toFile()
         try {
@@ -67,8 +87,10 @@ internal class ModuleResourceFixture(private val tag: Int = 0) {
                 version "1.0"
                 use module "$owner" version "1.0"
                 flow "route" {
+                  input { $inputs }
                   systems { system "site" { type: station$tag } }
                   steps {
+                    $before
                     $owner.relay$tag site {
                       $input: $address
                       alternate: {}
@@ -97,7 +119,9 @@ internal class ModuleResourceFixture(private val tag: Int = 0) {
         labelsOnly: Boolean = false,
         addressType: String = category,
         fromInput: Boolean = false,
-        addressLiteral: String? = null
+        addressLiteral: String? = null,
+        runtimeType: String = "text",
+        repeatCall: Boolean = false
     ): CompilationResult {
         val frontend = IntentYamlFrontend(compiler(read, write, zone, anotherRead, labelsOnly))
         val runtime = if (fromInput) ", {name: incoming, type: map, required: true}" else ""
@@ -106,7 +130,7 @@ internal class ModuleResourceFixture(private val tag: Int = 0) {
             intentVersion: "3.0"
             kind: FlowIntentDocument
             name: transfer
-            inputs: [{name: runtimeValue, type: text, required: true}$runtime]
+            inputs: [{name: runtimeValue, type: $runtimeType, required: true}$runtime]
             systems: [{name: site, type: station$tag, config: {}}]
             workflows:
               - name: route
@@ -125,6 +149,8 @@ internal class ModuleResourceFixture(private val tag: Int = 0) {
                       $scope: "$scopeValue"
                       alternateArea: south
         """.trimIndent()
-        return frontend.compileText(intent)
+        if (!repeatCall) return frontend.compileText(intent)
+        val repeated = intent.substringAfter("body:\n").replace("id: turn", "id: again")
+        return frontend.compileText(intent + "\n" + repeated)
     }
 }

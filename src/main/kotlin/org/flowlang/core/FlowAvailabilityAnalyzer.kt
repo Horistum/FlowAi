@@ -65,6 +65,7 @@ class FlowAvailabilityAnalyzer {
         private val workflow: FlowWorkflowIdentity,
         private val budget: FlowAvailabilityBudget
     ) {
+        private val sources = linkedMapOf<FlowStatementPath, StatementNode>()
         private val entries = linkedMapOf<FlowStatementPath, FlowAvailabilityState>()
         private val exits = linkedMapOf<FlowStatementPath, FlowAvailabilityState>()
         private val produced = linkedMapOf<ProducerKey, FlowProducerIdentity>()
@@ -99,6 +100,7 @@ class FlowAvailabilityAnalyzer {
             }
 
             FlowAvailabilityAnalysis(
+                sources = sources,
                 entryStates = entries.toMap(),
                 exitStates = exits.toMap(),
                 producedBindings = produced.toMap(),
@@ -142,6 +144,7 @@ class FlowAvailabilityAnalyzer {
         ): FlowAvailabilityState = budget.visit(path, statementLocation(statement)) {
             budget.state(input)
             entries[path] = input
+            if (statement is ActionNode || statement is SetNode) sources[path] = statement
             val output = when (statement) {
                 is ActionNode -> analyzeAction(statement, input, path)
                 is IfNode -> analyzeIf(statement, input, path)

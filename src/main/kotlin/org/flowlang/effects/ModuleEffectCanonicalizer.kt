@@ -12,15 +12,20 @@ object ModuleEffectCanonicalizer {
     fun canonicalize(effects: Effects): List<SemanticEffect> {
         val entries = effects.resourceBindings
         if (entries.isNotEmpty()) {
-            require(Effects.bound(entries) == effects && entries.distinct().size == entries.size) {
-                "Module resource bindings must cover every effect exactly once."
-            }
+            effects.resourceBindingError()?.let { throw IllegalArgumentException("Invalid module effect. It $it.") }
             return entries.map { effect(it.bucket, it.resource, it.binding) }
         }
         return ModuleEffectBucket.entries.flatMap { bucket ->
             bucket.labels(effects).map { resource -> effect(bucket, resource) }
         }.distinct()
     }
+
+    /** Reuse the projection itself when checking claims arriving from an execution plan. */
+    fun isDeclaredProjection(candidate: SemanticEffect): Boolean =
+        ModuleEffectBucket.entries.any { bucket ->
+            bucket.operation == candidate.operation &&
+                effect(bucket, candidate.resource, candidate.resourceBinding) == candidate
+        }
 
     private fun effect(
         bucket: ModuleEffectBucket,

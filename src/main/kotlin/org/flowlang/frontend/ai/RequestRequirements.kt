@@ -28,11 +28,12 @@ data class RequestRequirementsDocument(
 )
 
 data class RequestRequirement(val id: String, val sourceQuote: String, val check: FidelityCheck)
-/** Semantic filters identify operations without depending on provider-chosen step IDs. */
+/** Only graph-pinned review contracts may additionally identify a canonical node. */
 data class RequirementSelector(
     val capability: OperationCapability,
     val workflow: String? = null,
-    val parameters: Map<String, String> = emptyMap()
+    val parameters: Map<String, String> = emptyMap(),
+    @get:JsonInclude(JsonInclude.Include.NON_NULL) val nodeId: String? = null
 )
 
 @JsonTypeInfo(use = JsonTypeInfo.Id.NAME, include = JsonTypeInfo.As.PROPERTY, property = "kind")

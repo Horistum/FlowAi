@@ -32,11 +32,47 @@
         "if": {"required": ["operation"]},
         "then": {
           "not": {"required": ["implements"]},
-          "required": ["effects", "targetTypes", "input", "output"],
+          "required": ["kind", "effects", "targetTypes", "input", "output", "safety"],
+          "if": {"properties": {"safety": {"properties": {"destructive": {"const": true}}}}},
+          "then": {
+            "properties": {
+              "safety": {
+                "required": ["requires"],
+                "properties": {
+                  "requires": {
+                    "description": "Destructive operations must explicitly require safety.",
+                    "not": {"items": {"not": {"const": "safety"}}}
+                  }
+                }
+              },
+              "effects": {
+                "description": "A destructive operation must have at least one effect other than a read.",
+                "not": {"properties": {"reads": true}, "additionalProperties": {"const": []}}
+              }
+            }
+          },
+          "else": {"properties": {"effects": {"properties": {"deletes": {"const": []}}}}},
           "properties": {
+            "kind": {"const": "action"},
+            "targetTypes": {"minItems": 1, "uniqueItems": true, "items": {"pattern": "^[a-z][A-Za-z0-9-]*$"}},
+            "secrets": {"uniqueItems": true, "items": {"pattern": "\\S"}},
+            "requiredCapabilities": {"uniqueItems": true, "items": {"pattern": "\\S"}},
+            "input": {
+              "$ref": "#/$defs/operationFields",
+              "propertyNames": {"not": {"pattern": "^[Ss][Yy][Ss][Tt][Ee][Mm]$"}}
+            },
+            "output": {"$ref": "#/$defs/operationFields"},
             "additionalParams": {"const": false},
+            "safety": {
+              "required": ["destructive"],
+              "additionalProperties": false,
+              "properties": {
+                "destructive": {"type": "boolean"},
+                "requires": {"type": "array", "uniqueItems": true, "items": {"enum": ["safety", "approval"]}}
+              }
+            },
             "effects": {
-              "minProperties": 1,
+              "not": {"additionalProperties": {"const": []}},
               "anyOf": [
                 {"$ref": "#/$defs/effectLabels"},
                 {"$ref": "#/$defs/resourceEffects"}
@@ -161,6 +197,21 @@
     }
   },
   "$defs": {
+    "operationFields": {
+      "type": "object",
+      "propertyNames": {"pattern": "\\S"},
+      "additionalProperties": {
+        "type": "object",
+        "required": ["type"],
+        "additionalProperties": false,
+        "properties": {
+          "type": {"type": "string", "pattern": "\\S"},
+          "required": {"type": "boolean"},
+          "sensitive": {"type": "boolean"},
+          "default": {"not": {"type": "null"}}
+        }
+      }
+    },
     "effectLabels": {
       "type": "object",
       "additionalProperties": {
@@ -185,9 +236,13 @@
       "properties": {
         "resource": {
           "type": "string",
-          "maxLength": 1000,
           "pattern": "^\\S(?:.*\\S)?$",
-          "not": {"pattern": "[\\u0000-\\u001f\\u007f-\\u009f]"}
+          "not": {
+            "anyOf": [
+              {"minLength": 1001},
+              {"pattern": "[\\u0000-\\u001f\\u007f-\\u009f]"}
+            ]
+          }
         },
         "parameter": {"$ref": "#/$defs/resourceParameter"},
         "scopeParameter": {"$ref": "#/$defs/resourceParameter"}
@@ -195,7 +250,8 @@
     },
     "resourceParameter": {
       "type": "string",
-      "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,127}$"
+      "pattern": "^[A-Za-z]",
+      "not": {"anyOf": [{"minLength": 129}, {"pattern": "[^A-Za-z0-9_.-]"}]}
     },
     "targetImplications": {
       "type": "object",

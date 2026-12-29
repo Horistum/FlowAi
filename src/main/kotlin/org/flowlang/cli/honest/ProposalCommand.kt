@@ -4,10 +4,13 @@
 
 package org.flowlang.cli.honest
 
+import com.fasterxml.jackson.annotation.JsonInclude
 import java.io.File
 import org.flowlang.adapters.rendering.AdapterRenderedArtifactKind
 import org.flowlang.ai.normalization.ClarificationSeverity
 import org.flowlang.ai.normalization.RiskSeverity
+import org.flowlang.compiler.CanonicalTaskNode
+import org.flowlang.compiler.CompilationUnit
 import org.flowlang.compiler.CompilationResult
 import org.flowlang.compiler.CompilationSource
 import org.flowlang.distribution.reference.ReferenceTargetProjections
@@ -29,6 +32,30 @@ import org.flowlang.standard.StandardDiagnosticCatalog
 data class ProposalDiagnostic(val code: String, val severity: String, val field: String, val message: String)
 data class ProposalReviewItem(val field: String, val severity: String)
 
+/** Translate a plan occurrence to its graph identity without disclosing any argument values. */
+data class ProposalResourceTarget(
+    val workflow: String,
+    val planNodeId: String,
+    val nodeId: String,
+    val capability: String,
+    val parameters: List<String>
+)
+
+private fun resourceTargets(unit: CompilationUnit): List<ProposalResourceTarget> {
+    val nodes = unit.graph.nodes.filterIsInstance<CanonicalTaskNode>()
+        .filter { node -> node.semantics.effects.any { it.resourceBinding != null } }
+    if (nodes.isEmpty()) return emptyList()
+    val workflows = unit.graph.workflows.associate { it.id to it.name }
+    val metadata = unit.authorization.inspectionView().bindings.nodeMetadata.associateBy { it.nodeId }
+    return nodes.map { node ->
+        ProposalResourceTarget(
+            workflows.getValue(node.workflow), metadata.getValue(node.id).planNodeId, node.id.value,
+            requireNotNull(node.semantics.capability).value,
+            node.semantics.effects.mapNotNull { it.resourceBinding?.parameter }.distinct().sorted()
+        )
+    }
+}
+
 /** Versioned host feedback. Authorship and fidelity are deliberately separate from compilation. */
 data class ProposalReviewReport(
     val formatVersion: Int = 1,
@@ -47,7 +74,8 @@ data class ProposalReviewReport(
     val targetDisposition: String = "not-requested",
     val renderRequested: Boolean = false,
     val renderAuthorized: Boolean = false,
-    val artifacts: List<String> = emptyList()
+    val artifacts: List<String> = emptyList(),
+    @get:JsonInclude(JsonInclude.Include.NON_EMPTY) val resourceTargets: List<ProposalResourceTarget> = emptyList()
 ) {
     val exitCode: Int get() = outcome.code
 }
@@ -164,6 +192,7 @@ internal object ProposalCommand {
         val accepted = base.copy(
             stage = "CANONICALIZATION", semanticAcceptance = "accepted", compilationSource = unit.source,
             graphDigest = unit.graphDigest.value,
+            resourceTargets = resourceTargets(unit),
             requestFidelity = fidelity?.state?.wire ?: "unassessed",
             diagnostics = unit.requireReviewedAiProposalEvidence().validation.issues.map {
                 diagnostic(it.code, "$.response.normalizedIntent", it.level.uppercase())

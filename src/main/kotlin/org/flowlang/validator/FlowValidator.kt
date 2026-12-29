@@ -138,6 +138,15 @@ class FlowValidator(
             eh.steps.forEach { validateStatement(it, imported, document.flow.systems, ehScope, handlerResults, issues) }
         }
 
+        val provenance = ResourceOperandValidation.Provenance(document.flow.input, registry, availability)
+        availability.forEachAction { path, action ->
+            val contract = registry.findAction(action.module, action.action) ?: return@forEachAction
+            for (name in provenance.invalidAction(path, contract.effects, action.params)) {
+                issues += err("RESOURCE_OPERAND_INVALID",
+                    "Parameter '$name' must supply its declared public address or a direct reference to a compatible public value.",
+                    action.sourceLocation)
+            }
+        }
         reconcileAvailabilityIssues(issues, availability)
         issues += SafetyBoundaryValidator(this.registry, environmentPolicy, requireApprovalOrdering).validate(document)
         return ValidationReport(valid = issues.none { it.level == "error" }, issues = issues)
@@ -280,10 +289,6 @@ class FlowValidator(
                 contract.input[paramName]?.let { field ->
                     validateValueType("Action '${action.module}.${action.action}' parameter '$paramName'", value, field, action.sourceLocation, issues)
                 }
-            }
-            for (name in ResourceOperandValidation.invalidAction(contract.effects, action.params)) {
-                issues += err("RESOURCE_OPERAND_INVALID",
-                    "Parameter '$name' must supply its declared public resource address or a direct reference.", action.sourceLocation)
             }
             if (!contract.additionalParams) {
                 action.params.keys.filter { it !in contract.input.keys }.forEach {

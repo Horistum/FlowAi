@@ -63,8 +63,10 @@ A control merge is bound at the actual merge output; the assessment does not inf
 which branch ran. A one-part interpolation of a direct public text input or a canonically typed text
 merge output is identity-preserving and
 is supported. Other interpolation, transformed addresses and partially dynamic maps
-remain unresolved. Selectors must identify one task; candidate-chosen step IDs are
-not the requirement oracle.
+remain unresolved. Selectors must identify one task. An independent reviewer can
+narrow repeated operations using [a canonical node ID](MODULE_OPERATIONS.md#reviewing-repeated-calls)
+under the pinned graph digest. This also applies to creator and recovery selectors.
+The selected capability and all other filters must still match.
 
 | Disposition | Obligation |
 | --- | --- |

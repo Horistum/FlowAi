@@ -12,6 +12,11 @@ import java.util.Base64
 import kotlin.io.path.createTempDirectory
 import kotlin.test.*
 import org.flowlang.cli.Json
+import org.flowlang.compiler.CanonicalDependencyEdge
+import org.flowlang.compiler.CanonicalDependencyEvidence
+import org.flowlang.compiler.CanonicalDependencyKind
+import org.flowlang.compiler.CanonicalDependencyResolution
+import org.flowlang.compiler.CanonicalNodeId
 import org.flowlang.compiler.CanonicalTaskNode
 import org.flowlang.compiler.CompilationResult
 import org.flowlang.compiler.CompilationUnit
@@ -93,6 +98,39 @@ class ModuleResourceOutcomeTests {
                 .also { assertFalse(it.executionAuthorized) }
         } finally {
             root.deleteRecursively()
+        }
+    }
+
+    @Test fun aNodePinNarrowsSelectionWithoutReplacingTheRequiredOperation() {
+        val fixture = ModuleResourceFixture()
+        val unit = fixture.compile().requireAccepted()
+        val nodeId = unit.graph.nodes.filterIsInstance<CanonicalTaskNode>().single().id.value
+        for (version in 1..2) {
+            val base = fixture.contract(unit, version)
+            fun select(id: String, workflow: String) = review(unit, base.copy(
+                operations = base.operations.map { it.copy(selector = it.selector.copy(nodeId = id, workflow = workflow)) }
+            ))
+            assertEquals(OperationOutcomeState.SATISFIED, select(nodeId, "route").state)
+            assertEquals(OperationOutcomeState.UNRESOLVED, select(nodeId + "other", "route").state)
+            assertEquals(OperationOutcomeState.UNRESOLVED, select(nodeId, "other").state)
+        }
+    }
+
+    @Test fun anUnresolvedLocalValueCannotFallBackToAnInputOfTheSameName() {
+        val fixture = ModuleResourceFixture()
+        val graph = fixture.compile(fromInput = true).requireAccepted().graph
+        val node = graph.nodes.filterIsInstance<CanonicalTaskNode>().single()
+        val local = CanonicalDependencyEdge(targetNodeId = node.id, kind = CanonicalDependencyKind.VALUE,
+            channel = "incoming", evidence = CanonicalDependencyEvidence.DATA_REFERENCE,
+            resolution = CanonicalDependencyResolution.UNRESOLVED)
+        val ambiguous = local.copy(resolution = CanonicalDependencyResolution.AMBIGUOUS,
+            candidates = listOf(CanonicalNodeId("first"), CanonicalNodeId("second")))
+        for (edge in listOf(local, ambiguous)) {
+            val inspector = ResourceInspector(graph.copy(dependencyEdges = listOf(edge)), emptyList(), now)
+            val failure = assertFailsWith<UnresolvedOutcome> {
+                inspector.operand(node, fixture.input, emptyList(), inputType = "map")
+            }
+            assertEquals("OUTCOME_RESOURCE_VALUE_EDGE", failure.code)
         }
     }
 

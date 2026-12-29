@@ -4,14 +4,9 @@
 
 package org.flowlang.frontend.outcomes
 
-import com.fasterxml.jackson.databind.JsonNode
 import java.time.Instant
-import java.time.Duration
-import org.flowlang.ast.*
 import org.flowlang.compiler.*
 import org.flowlang.effects.EffectOperation
-import org.flowlang.frontend.ai.RequirementSelector
-import org.flowlang.parser.ExpressionParser
 
 /** Assesses caller-owned postconditions. Does not execute or authorize a workflow or modify its graph. */
 object OperationOutcomeReviewer {
@@ -35,7 +30,7 @@ object OperationOutcomeReviewer {
             diagnostics += failure.code
             emptyList()
         }
-        val inspector = Inspector(graph, ledger, evaluatedAt)
+        val inspector = ResourceInspector(graph, ledger, evaluatedAt)
         val review = ResourceEffectReview(inspector)
         val results = contract.operations.map { operation ->
             val resource = resources.getValue(operation.resource)
@@ -92,7 +87,7 @@ object OperationOutcomeReviewer {
                 if (Instant.parse(state.observedAt) < Instant.parse(result.observedAt)) throw UnresolvedOutcome("OUTCOME_STATE_BEFORE_RESULT")
                 for ((fact, expected) in operation.postconditions) {
                     val observed = state.facts[fact] ?: throw UnresolvedOutcome("OUTCOME_FACT_MISSING")
-                    if (!equal(expected, observed)) throw Violation("OUTCOME_POSTCONDITION_FAILED")
+                    if (!equalFact(expected, observed)) throw Violation("OUTCOME_POSTCONDITION_FAILED")
                 }
                 OperationOutcomeResult(operation.id, node.id.value, expectedIdentity, OperationOutcomeState.SATISFIED, "OUTCOME_SATISFIED", used.toList())
             } catch (failure: Violation) {
@@ -115,140 +110,5 @@ object OperationOutcomeReviewer {
         return OperationOutcomeReview(state = state, graphDigest = unit.graphDigest.value, compilationSource = unit.source,
             runId = contract.runId, evaluatedAt = evaluatedAt.toString(), requirementsSource = requirements.source,
             observationsSource = observations?.source, trustSource = trust?.source, results = results, diagnostics = diagnostics)
-    }
-
-    internal class Violation(val code: String) : RuntimeException()
-    internal fun equal(a: JsonNode, b: JsonNode): Boolean = when {
-        a.isNumber && b.isNumber -> a.decimalValue().compareTo(b.decimalValue()) == 0
-        else -> a == b
-    }
-    internal sealed interface ResourceOperand {
-        data class Literal(val identity: ResourceIdentity) : ResourceOperand
-        data class Output(val producerNodeId: String?, val binding: String, val path: List<String>) : ResourceOperand
-    }
-    internal class Inspector(private val graph: CanonicalExecutionGraph, private val ledger: List<OperationObservation>, private val now: Instant) {
-        private val workflows = graph.workflows.associateBy { it.id }
-        private val selections = mutableMapOf<RequirementSelector, CanonicalTaskNode>()
-        private var work = 0L
-        private fun charge(amount: Int) {
-            work += amount
-            if (graph.nodes.size > 2000 || graph.dependencyEdges.size > 10000 || work > 1_000_000) throw UnresolvedOutcome("OUTCOME_REVIEW_LIMIT")
-        }
-        private fun expression(value: String): ExpressionNode = runCatching { ExpressionParser.parseSource(value) }.getOrNull()
-            ?: throw UnresolvedOutcome("OUTCOME_UNCHECKABLE_EXPRESSION")
-        fun select(selector: RequirementSelector): CanonicalTaskNode = selections.getOrPut(selector) {
-            charge(graph.nodes.size)
-            var uncertain = false
-            val candidates = graph.nodes.filterIsInstance<CanonicalTaskNode>().filter { node ->
-                if (node.semantics.capability?.value != selector.capability.name ||
-                    selector.workflow != null && workflows[node.workflow]?.name != selector.workflow) return@filter false
-                var dynamic = false
-                for ((key, value) in selector.parameters) {
-                    val actual = node.semantics.parameters[key] ?: return@filter false
-                    when (val parsed = expression(actual)) {
-                        is StringLiteralNode -> if (parsed.value != value) return@filter false
-                        is NumberLiteralNode, is BooleanLiteralNode, is NullLiteralNode, is MapLiteralNode, is ListLiteralNode -> return@filter false
-                        else -> dynamic = true
-                    }
-                }
-                if (dynamic) uncertain = true
-                !dynamic
-            }
-            if (uncertain) throw UnresolvedOutcome("OUTCOME_DYNAMIC_SELECTION")
-            if (candidates.size != 1) throw UnresolvedOutcome("OUTCOME_NONUNIQUE_OPERATION")
-            candidates.single()
-        }
-        fun observation(kind: ObservationKind, node: String?, resource: ResourceIdentity, age: Int,
-                        used: MutableSet<String>, invocationId: String? = null, resourceId: String? = null): OperationObservation {
-            charge(ledger.size)
-            val match = ledger.singleOrNull { it.kind == kind && it.nodeId == node && it.resource == resource && it.invocationId == invocationId && (resourceId == null || it.resourceId == resourceId) }
-                ?: throw UnresolvedOutcome("OUTCOME_OBSERVATION_MISSING")
-            fresh(match, age); used += match.id
-            return match
-        }
-        private fun fresh(observation: OperationObservation, age: Int) {
-            if (Duration.between(Instant.parse(observation.observedAt), now) > Duration.ofSeconds(age.toLong())) throw UnresolvedOutcome("OUTCOME_OBSERVATION_STALE")
-        }
-        private fun knownType(node: CanonicalTaskNode, binding: String, type: String): Boolean {
-            charge(graph.dependencyEdges.size)
-            val edges = graph.dependencyEdges.filter { it.targetNodeId == node.id && it.channel == binding &&
-                it.kind == CanonicalDependencyKind.VALUE && it.resolution == CanonicalDependencyResolution.RESOLVED }
-            return when {
-                edges.isEmpty() -> graph.inputs.any { it.name == binding && it.type.value == type }
-                edges.size == 1 -> graph.valueMerges.any { it.targetNodeId == edges.single().sourceNodeId &&
-                    it.resultBinding == binding && it.valueType?.value == type }
-                else -> false
-            }
-        }
-        fun allocationScope(node: CanonicalTaskNode, operation: OperationOutcomeRequirement, allocation: ResourceAllocation) {
-            var value = expression(node.semantics.parameters[operation.parameter] ?: throw Violation("OUTCOME_RESOURCE_PARAMETER_MISSING"))
-            for (part in operation.path) value = (value as? MapLiteralNode)?.entries?.get(part)
-                ?: throw UnresolvedOutcome("OUTCOME_ALLOCATION_REQUEST_SHAPE")
-            val fields = (value as? MapLiteralNode)?.entries ?: throw UnresolvedOutcome("OUTCOME_ALLOCATION_REQUEST_SHAPE")
-            fun field(name: String) = (fields[name] as? StringLiteralNode)?.value
-                ?: throw UnresolvedOutcome("OUTCOME_ALLOCATION_REQUEST_SCOPE_UNKNOWN")
-            if (field("scope") != allocation.scope || field("type") != allocation.type)
-                throw Violation("OUTCOME_ALLOCATION_REQUEST_SCOPE")
-        }
-        fun literalText(node: CanonicalTaskNode, parameter: String): String {
-            val rendered = node.semantics.parameters[parameter] ?: throw Violation("OUTCOME_RESOURCE_PARAMETER_MISSING")
-            return (expression(rendered) as? StringLiteralNode)?.value
-                ?: throw UnresolvedOutcome("OUTCOME_DYNAMIC_RESOURCE")
-        }
-        fun operand(node: CanonicalTaskNode, operation: OperationOutcomeRequirement): ResourceOperand {
-            return operand(node, operation.parameter, operation.path)
-        }
-        fun operand(node: CanonicalTaskNode, parameter: String, path: List<String>, inputType: String = "text"): ResourceOperand {
-            val source = node.semantics.parameters[parameter] ?: throw Violation("OUTCOME_RESOURCE_PARAMETER_MISSING")
-            var value = expression(source)
-            var pending = path
-            while (pending.isNotEmpty() && value is MapLiteralNode) {
-                value = value.entries[pending.first()] ?: throw Violation("OUTCOME_RESOURCE_PATH_MISSING")
-                pending = pending.drop(1)
-            }
-            if (value is MapLiteralNode && pending.isEmpty()) {
-                val address = value
-                if (address.entries.keys != setOf("scope", "type", "key")) throw UnresolvedOutcome("OUTCOME_RESOURCE_SHAPE")
-                fun field(name: String) = (address.entries[name] as? StringLiteralNode)?.value
-                    ?: throw UnresolvedOutcome("OUTCOME_DYNAMIC_RESOURCE_FIELD")
-                return ResourceOperand.Literal(ResourceIdentity(field("scope"), field("type"), field("key")))
-            }
-            // A direct input reference renders as a one-part string template. Its
-            // actual owner must establish the type; never infer it from a shadowed name.
-            if (value is TemplateStringNode && pending.isEmpty()) {
-                val reference = value.parts.singleOrNull() as? ReferenceNode
-                if (reference != null && reference.path.size == 1 && knownType(node, reference.path.single(), inputType)) value = reference
-            }
-            if (value !is ReferenceNode || value.safe || value.scope != "auto" || value.path.isEmpty())
-                throw UnresolvedOutcome("OUTCOME_RESOURCE_NOT_ADDRESSABLE")
-            val binding = value.path.first()
-            val path = value.path.drop(1) + pending
-            charge(graph.dependencyEdges.size)
-            val edges = graph.dependencyEdges.filter { it.targetNodeId == node.id && it.channel == binding &&
-                it.kind == CanonicalDependencyKind.VALUE && it.resolution == CanonicalDependencyResolution.RESOLVED }
-            val producer = when {
-                edges.size == 1 -> requireNotNull(edges.single().sourceNodeId).value
-                edges.isEmpty() && graph.inputs.any { it.name == binding } -> null
-                else -> throw UnresolvedOutcome("OUTCOME_RESOURCE_VALUE_EDGE")
-            }
-            return ResourceOperand.Output(producer, binding, path)
-        }
-        fun resource(operand: ResourceOperand, operation: OperationOutcomeRequirement, used: MutableSet<String>): ResourceIdentity =
-            when (operand) {
-                is ResourceOperand.Literal -> operand.identity
-                is ResourceOperand.Output -> binding(operand, operation.maxAgeSeconds, used).resource
-            }
-
-        fun binding(operand: ResourceOperand.Output, age: Int, used: MutableSet<String>, invocationId: String? = null): OperationObservation {
-            charge(ledger.size)
-            // Do not select the convenient expected identity out of multiple possible bindings.
-            val matches = ledger.filter { it.kind == ObservationKind.BINDING && it.nodeId == operand.producerNodeId &&
-                it.binding == operand.binding && it.path == operand.path && it.invocationId == invocationId }
-            if (matches.size != 1) throw UnresolvedOutcome("OUTCOME_RESOURCE_BINDING_MISSING_OR_AMBIGUOUS")
-            val observed = matches.single()
-            if (observed.status != ObservationStatus.SUCCEEDED) throw UnresolvedOutcome("OUTCOME_RESOURCE_BINDING_UNKNOWN")
-            fresh(observed, age); used += observed.id
-            return observed
-        }
     }
 }

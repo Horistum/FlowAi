@@ -259,19 +259,30 @@ def _scope_review(root, state, extra=(), *, refresh_operands=False):
 def _selected_bindings_match(scope, previous, current):
     operations = scope.get("operations", [scope])
     selected = {operation["selectedBinding"] for operation in operations}
-    current = {row["uses"]: row for row in current}
-    for row in previous:
-        if row["uses"] not in selected:
-            continue
-        fresh = current.get(row["uses"])
-        # Older captures only reviewed input declarations. Compare all recorded fields.
-        # A newly bound resource is material even if the old signature was identical.
-        if fresh is None or fresh.get("resourceEffects") != row.get("resourceEffects"):
+
+    def index(rows):
+        result = {}
+        for row in rows:
+            name = row["uses"]
+            if name in selected:
+                if name in result:
+                    return None
+                result[name] = row
+        return result if result.keys() == selected else None
+
+    captured, installed = index(previous), index(current)
+    if captured is None or installed is None:
+        return False
+    for name, row in captured.items():
+        fresh = installed[name]
+        # Only portable, historical captures may omit newer inventory fields.
+        # Compare JSON types too, since Python would equate false with 0.
+        if not (row.get("operations") or fresh.get("operations") or
+                "resourceEffects" in row or "resourceEffects" in fresh):
+            fresh = {key: fresh[key] for key in row if key in fresh}
+        if canonical(row) != canonical(fresh):
             return False
-        if any(key not in fresh or fresh[key] != value for key, value in row.items()):
-            return False
-        selected.remove(row["uses"])
-    return not selected
+    return True
 
 
 def _restore_scope(root, request_data, source, contracts):

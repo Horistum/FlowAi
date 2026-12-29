@@ -53,12 +53,7 @@
         "$ref": "#/$defs/assumption"
       }
     },
-    "nodes": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/node"
-      }
-    },
+    "nodes": {"type": "array"},
     "triggers": {
       "type": "array",
       "items": {
@@ -113,6 +108,23 @@
       ]
     }
   },
+  "if": {"required": ["tasks"]},
+  "then": {
+    "description": "ExecutionPlan includes a flattened task projection. Check both copies, including nested nodes.",
+    "properties": {
+      "nodes": {"$ref": "#/$defs/implementationNodes"},
+      "tasks": {
+        "type": "array",
+        "items": {
+          "allOf": [
+            {"$ref": "#/$defs/implementationNode"},
+            {"properties": {"kind": {"const": "Task"}}}
+          ]
+        }
+      }
+    }
+  },
+  "else": {"properties": {"nodes": {"$ref": "#/$defs/canonicalNodes"}}},
   "$defs": {
     "input": {
       "type": "object",
@@ -192,41 +204,11 @@
       },
       "additionalProperties": false
     },
-    "node": {
+    "nodeFields": {
       "type": "object",
-      "required": [
-        "id",
-        "kind"
-      ],
+      "required": ["id", "kind"],
       "properties": {
-        "id": {
-          "type": "string"
-        },
-        "kind": {
-          "type": "string",
-          "enum": [
-            "task",
-            "approval",
-            "condition",
-            "parallel",
-            "retry",
-            "rollback",
-            "notification",
-            "artifact",
-            "secret",
-            "loop",
-            "match",
-            "try",
-            "transform",
-            "validate",
-            "aggregate",
-            "fail",
-            "rethrow-caught-failure",
-            "skip",
-            "set",
-            "expect"
-          ]
-        },
+        "id": {"type": "string"},
         "module": {
           "type": "string"
         },
@@ -319,36 +301,84 @@
           "additionalProperties": {
             "type": "string"
           }
-        },
-        "then": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/node"
-          }
-        },
-        "otherwise": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/node"
-          }
-        },
-        "branches": {
-          "type": "array"
-        },
-        "body": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/node"
-          }
-        },
-        "errorHandler": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/node"
-          }
         }
-      },
-      "additionalProperties": true
+      }
+    },
+    "canonicalGroups": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["steps"],
+        "properties": {"steps": {"$ref": "#/$defs/canonicalNodes"}}
+      }
+    },
+    "canonicalNodes": {"type": "array", "items": {"$ref": "#/$defs/node"}},
+    "node": {
+      "allOf": [{"$ref": "#/$defs/nodeFields"}],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "task",
+            "approval",
+            "condition",
+            "parallel",
+            "retry",
+            "rollback",
+            "notification",
+            "artifact",
+            "secret",
+            "loop",
+            "match",
+            "try",
+            "transform",
+            "validate",
+            "aggregate",
+            "fail",
+            "rethrow-caught-failure",
+            "skip",
+            "set",
+            "expect"
+          ]
+        },
+        "then": {"$ref": "#/$defs/canonicalNodes"},
+        "otherwise": {"$ref": "#/$defs/canonicalNodes"},
+        "branches": {"$ref": "#/$defs/canonicalGroups"},
+        "cases": {"$ref": "#/$defs/canonicalGroups"},
+        "body": {"$ref": "#/$defs/canonicalNodes"},
+        "errorHandler": {"$ref": "#/$defs/canonicalNodes"},
+        "errorCase": {"$ref": "#/$defs/canonicalNodes"},
+        "defaultSteps": {"$ref": "#/$defs/canonicalNodes"}
+      }
+    },
+    "implementationGroups": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["steps"],
+        "properties": {"steps": {"$ref": "#/$defs/implementationNodes"}}
+      }
+    },
+    "implementationNodes": {"type": "array", "items": {"$ref": "#/$defs/implementationNode"}},
+    "implementationNode": {
+      "allOf": [{"$ref": "#/$defs/nodeFields"}],
+      "properties": {
+        "kind": {
+          "enum": [
+            "Task", "Approval", "Condition", "ParallelGroup", "Retry", "Loop",
+            "Match", "Try", "Transform", "Validate", "Aggregate", "Fail",
+            "RethrowCaughtFailure", "Skip", "Set", "Expect"
+          ]
+        },
+        "then": {"$ref": "#/$defs/implementationNodes"},
+        "otherwise": {"$ref": "#/$defs/implementationNodes"},
+        "branches": {"$ref": "#/$defs/implementationGroups"},
+        "cases": {"$ref": "#/$defs/implementationGroups"},
+        "body": {"$ref": "#/$defs/implementationNodes"},
+        "errorHandler": {"$ref": "#/$defs/implementationNodes"},
+        "errorCase": {"$ref": "#/$defs/implementationNodes"},
+        "defaultSteps": {"$ref": "#/$defs/implementationNodes"}
+      }
     },
     "trigger": {
       "type": "object",

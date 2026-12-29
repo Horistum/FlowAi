@@ -163,6 +163,14 @@
                     }
                   }
                 ]
+              },
+              "nodeId": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "\\S",
+                "not": {
+                  "minLength": 1001
+                }
               }
             }
           },
@@ -291,6 +299,14 @@
                     }
                   }
                 ]
+              },
+              "nodeId": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "\\S",
+                "not": {
+                  "minLength": 1001
+                }
               }
             }
           },
@@ -486,6 +502,14 @@
                           }
                         }
                       ]
+                    },
+                    "nodeId": {
+                      "type": "string",
+                      "minLength": 1,
+                      "pattern": "\\S",
+                      "not": {
+                        "minLength": 1001
+                      }
                     }
                   }
                 },
@@ -541,6 +565,14 @@
                           }
                         }
                       ]
+                    },
+                    "nodeId": {
+                      "type": "string",
+                      "minLength": 1,
+                      "pattern": "\\S",
+                      "not": {
+                        "minLength": 1001
+                      }
                     }
                   }
                 },

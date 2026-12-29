@@ -54,7 +54,8 @@ object OperationOutcomeReader {
     private fun text(value: String) = require(value.isNotBlank() && value.length <= 1000)
     private fun identity(value: ResourceIdentity) { text(value.scope); text(value.type); text(value.key) }
     private fun path(value: List<String>) = require(value.size <= 8 && value.all { it.isNotBlank() && it.length <= 128 })
-    private fun selector(value: RequirementSelector) {
+    internal fun selector(value: RequirementSelector) {
+        value.nodeId?.let(::text)
         value.workflow?.let(::text)
         require(value.parameters.size <= 16)
         value.parameters.forEach { (k, v) -> require(id.matches(k)); text(v) }

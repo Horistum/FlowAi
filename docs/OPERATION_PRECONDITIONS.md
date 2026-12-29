@@ -71,7 +71,10 @@ An operation contains `id`, the existing capability/workflow/parameter `selector
 strings, booleans and exact decimal numbers are compared without coercion. An
 empty fact map still requires the identity and applicable ownership checks.
 Missing facts remain unresolved. The selector must identify exactly one canonical
-task and its operand must be the declared literal resource address. Dynamic
+task and its operand must be the declared literal resource address.
+For repeated calls, pin [the exact canonical node](MODULE_OPERATIONS.md#reviewing-repeated-calls)
+with `selector.nodeId` alongside the capability. The reviewer checks the fixed graph
+digest, every selector filter and the signed snapshot's node ID. Dynamic
 inputs and output references remain unresolved in this version.
 
 The canonical effect definitions own each effect's resource operand. Every effect

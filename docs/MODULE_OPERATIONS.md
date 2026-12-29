@@ -95,6 +95,7 @@ The first form requires a map with exactly three fields. Its type must match the
 
 - Apply one representation per input. Multiple effects may share an input when the resource type and scope binding agree. Distinct keys can share a scope input. A scope input cannot double as an address key.
 - Use required, public, explicitly supplied inputs. Defaults, optional fields, system configuration fields and sensitive or secret parameters cannot serve as address components. Use the same identifier grammar as a resource requirement parameter.
+- When an address comes from another step, its projected field must be public, required and of the appropriate type. The compiler traces assignments and checks every incoming branch of a merge. A map input must provide the whole address. A secret, an optional output or an arbitrary expression cannot supply the missing guarantee.
 - Give every effect a binding or keep the entire action in the legacy label format. Only an action declaring `operation` can use bindings. Duplicate roles within one bucket are invalid. Destructive operations need safety controls and cannot claim only reads.
 - The eight buckets retain their meanings. `reads` is read-only. `writes` and `filesystem` map to upsert. `creates`, `updates`, `deletes`, `executes` and `network` map to create, update, delete, execute and emit. All except read block a shared-resource claim. No resource name establishes a domain or grants retry safety.
 - The installed inventory exposes `resourceEffects`. Each plan effect carries `resourceBinding`. The graph digest covers the input roles even when the argument values coincide. A changed role requires new review. Legacy effects omit the binding.
@@ -114,6 +115,11 @@ root, demo = map(Path, sys.argv[1:])
 plan = json.loads((root / "plan/proposal-review.json").read_text())
 criteria = json.loads((demo / "preconditions.json").read_text())
 criteria["graphDigest"] = plan["graphDigest"]
+target, = plan["resourceTargets"]
+for operation in criteria["operations"]:
+    assert operation["selector"]["capability"] == target["capability"]
+    assert operation["parameter"] in target["parameters"]
+    operation["selector"]["nodeId"] = target["nodeId"]
 (root / "review.json").write_text(json.dumps(criteria))
 PY
 flow-core preconditions "$demo/transfer.proposal.json" --source-kind proposal \
@@ -124,6 +130,16 @@ flow-core preconditions "$demo/transfer.proposal.json" --source-kind proposal \
 Expect exit 3 and two `PRECONDITION_OBSERVATION_MISSING` results in `preflight/operation-precondition-review.json`. Both operations select the same task and resolve different addresses. Removing the destination requirement leaves an uncovered effect. Changing the destination to the same address as the source would require a single consistent ownership policy. A shared read cannot authorize a write through an alias.
 
 [Preconditions](OPERATION_PRECONDITIONS.md) require literal addresses. [Outcomes](OPERATION_OUTCOMES.md) can also follow a reference to a complete address with a unique signed binding and appropriate source evidence. A dynamic key or scope alone cannot establish that address. An input binding cannot prove a new output allocation. An installed declaration is a statement about intended effects. Independent evidence is still required to establish actual behavior.
+
+### Reviewing repeated calls
+
+If two calls share their operation, scope and literal arguments, a semantic selector alone is ambiguous. Open the independently reviewed canonical plan, pin that graph digest and use the exact canonical node ID in each resource selector. For example, the following selector identifies the operation in the example plan.
+
+```json
+{"capability": "relay:FORWARD", "workflow": "route", "nodeId": "source:4:move"}
+```
+
+Find the task in `canonical-execution-plan.json`. Match its `id` and workflow to `resourceTargets[].planNodeId` and `workflow` in `proposal-review.json`. Use the corresponding `nodeId` for the selector. The compatibility plan ID and the graph ID can differ. Supply a separate requirement for every relevant pair of node and operand. The node ID narrows the existing filters. A mismatching workflow, capability or literal still fails. A signed observation for a different occurrence cannot satisfy the requirement. Source fidelity checks remain independent of generated node IDs.
 
 ## Compatibility and limits
 

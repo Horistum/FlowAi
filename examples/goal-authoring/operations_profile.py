@@ -327,7 +327,8 @@ def bound_choices(catalog, bindings):
             for effect in binding.get("resourceEffects", []):
                 role = effect["resourceBinding"]
                 scope = role.get("scopeParameter")
-                address = role["parameter"] if scope is None else f"{role['parameter']} in {scope}"
+                address = (role["parameter"] + " {scope, type, key}" if scope is None
+                           else f"{role['parameter']} in {scope}")
                 details.append(f"{effect['operation']} {effect['resource']} via {address}")
             for relation in ("requires", "provides"):
                 channels = binding["continuity"][relation]

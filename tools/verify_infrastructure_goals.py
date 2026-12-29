@@ -731,6 +731,11 @@ def verify_module_operations(work, cfg, sequence, command, contracts, tag):
     canonical_plan = loads(read(folder / "attempt-000/review/canonical-execution-plan.json"))
     require([node["effectModel"] for node in canonical_plan["nodes"]] == [task["effectModel"] for task in plan["tasks"]],
             "The canonical projection changed a resource role")
+    targets = loads(read(folder / "attempt-000/review/proposal-review.json"))["resourceTargets"]
+    require(len(targets) == 3 and len({row["nodeId"] for row in targets}) == 3
+            and {row["planNodeId"]: (row["capability"], row["parameters"]) for row in targets}
+            == {node["id"]: (node["semanticCapability"], [key]) for node in canonical_plan["nodes"]},
+            "Repeated actions did not retain separate review targets")
     offered = {row["uses"]: row["resourceEffects"] for row in public["moduleBindings"]}
     for index, task in zip((0, 0, 1), plan["tasks"]):
         effect, = task["effectModel"]

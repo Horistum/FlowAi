@@ -186,15 +186,32 @@ Local checks passed 326 conformance cases. The installed probe added two
 fresh modules after packaging. The provider input and both plan views agreed.
 The public example returned two missing-observation results without execution.
 The original data-copy proposal produced byte-identical plan views and a
-byte-identical proposal review on the base and candidate builds. Validating
-the canonical view against the published execution-plan schema succeeded.
-The pre-existing implementation view uses class-style node kinds such as
-`Task`, while the schema pins canonical kinds such as `task`. This change
-preserves the closed canonical vocabulary.
-
-The review checks contracts and evidence. It does not establish that an
+byte-identical proposal review on the base and candidate builds. The review checks contracts and evidence. It does not establish that an
 external implementation disclosed every side effect. No live automation,
 private evaluation input, model promotion or release decision is involved.
+
+## Second review of PR 305 at 4ff4155
+
+The first revision checked the syntax of a deferred address before it knew
+the producer. A reference with a valid name could survive with a sensitive,
+untyped or optional value. A second weakness was using one operation selector
+for two indistinguishable calls. The fixes follow the lifecycle of the claim.
+
+| Priority | Counterexample | Change and regression |
+| --- | --- | --- |
+| P0 | A local alias hides a secret default, one arm of a merge carries the wrong address type, or a producer field is optional. | Validate references against the existing availability analysis at the consumer, visit each reachable producer and inspect its declared output. Exercise valid and invalid arms, shadowing and direct Flow source. |
+| P0 | A plan binds an effect to an absent parameter or owner. An unresolved local edge shares the name of a workflow input. | Graph validation checks ownership, feature, effect projection, safety and complete role coverage. Resource review uses the unique resolved value edge. A local candidate prevents external fallback. |
+| P1 | Two calls have identical meanings and input values. A snapshot of one might be submitted for the other. | The graph-bound selector can include the exact node ID. A signed four-operand review covers two calls. Omitting one role, redirecting a proof, removing the pin or changing its workflow prevents satisfaction. |
+| P1 | A replay silently collapses a duplicate action or treats a boolean and a number as equal. | Check unique selected owners in each installation and compare typed canonical declarations. Preserve the historic field subset only for portable captures. |
+| P1 | A valid implementation plan has class-style kinds, while the canonical plan has semantic kinds. | The presence of the flattened task view selects the implementation grammar. Both formats validate nested branches, handlers and effect bindings. Negative controls mutate the kind and delete a parameter in each projection. |
+
+Matching by strings at the destination would lose shadowing, merge arms and
+the real producer occurrence. Using a global union of both node vocabularies
+would also admit a mixed plan. Keep source validation at compilation, compare
+the role structure again at graph admission and match observations only to a
+graph that has passed integrity checks. The public schema checks shape. The
+compiler and materialization validator check relationships across fields,
+including agreement between the two copies of a task.
 
 ## What remains specialized
 

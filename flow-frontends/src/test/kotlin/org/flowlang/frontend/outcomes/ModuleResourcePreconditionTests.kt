@@ -47,13 +47,13 @@ class ModuleResourcePreconditionTests {
         fun file(name: String, data: Any) = File(root, name).apply { writeBytes(Json.mapper.writeValueAsBytes(data)) }
         try {
             val requests = OperationPreconditionReader.requirements(file("review.json", contract))
-            val node = unit.graph.nodes.filterIsInstance<CanonicalTaskNode>().single()
+            val nodes = unit.graph.nodes.filterIsInstance<CanonicalTaskNode>()
             val signed = contract.operations.reversed().map { op ->
                 val expected = contract.resources.single { it.id == op.resource }
                 val source = Json.mapper.writeValueAsBytes(expected)
                 val claim = PreconditionObservation(
                     1, "proof-" + op.id, requests.source.sha256, contract.graphDigest, contract.assessmentId,
-                    contract.challenge, op.id, node.id.value, expected.identity, ObservationStatus.SUCCEEDED,
+                    contract.challenge, op.id, op.selector.nodeId ?: nodes.first().id.value, expected.identity, ObservationStatus.SUCCEEDED,
                     now.minusSeconds(5).toString(), OperationOutcomeReader.sha256(source), source.size,
                     expected.instanceId, expected.owner, op.facts
                 )
@@ -127,6 +127,63 @@ class ModuleResourcePreconditionTests {
         }
     }
 
+    @Test fun aReferenceMustBeBackedByTheRightPublicInputIncludingNestedComponents() {
+        val fixture = ModuleResourceFixture()
+        val code = "RESOURCE_OPERAND_INVALID"
+        val address = "{scope: north, type: ${fixture.category}, key: 'ref:runtimeValue'}"
+        fixture.compile(addressLiteral = address).requireAccepted()
+        fixture.compile(addressLiteral = "ref:runtimeValue", runtimeType = "map").requireAccepted()
+        for (type in listOf("number", "secret", "any")) {
+            assertInvalidOperand(fixture.compile(addressLiteral = address, runtimeType = type), fixture.input, code)
+            assertInvalidOperand(fixture.compile(scopeValue = "ref:runtimeValue", runtimeType = type), fixture.scope, code)
+        }
+        for (ref in listOf("ref:runtimeValue", "ref:site", "ref:site.key")) {
+            assertInvalidOperand(fixture.compile(addressLiteral = ref), fixture.input, code)
+        }
+        for (root in listOf("true", "null", "not")) {
+            assertInvalidOperand(fixture.compile(addressLiteral = "ref:$root"), fixture.input)
+        }
+    }
+
+    @Test fun dynamicAddressesCannotHideSecretDefaultsAliasesOrStringInterpolation() {
+        val fixture = ModuleResourceFixture()
+        val code = "RESOURCE_OPERAND_INVALID"
+        val address = """{scope: "north", type: "${fixture.category}", key: "item"}"""
+        val hidden = address.replace("\"item\"", "secret(\"TOKEN\")")
+        fixture.compileSource("pointer", inputs = "pointer: map default $address").requireAccepted()
+        fixture.compileSource("pointer", before = "set pointer = $address").requireAccepted()
+        assertInvalidOperand(fixture.compileSource("pointer", inputs = "pointer: map default $hidden"), fixture.input, code)
+        assertInvalidOperand(fixture.compileSource("pointer", before = "set pointer = $hidden"), fixture.input, code)
+        assertInvalidOperand(fixture.compileSource("pointer", inputs = "pointer: map", before = "set pointer = $address"),
+            fixture.input, code)
+        assertInvalidOperand(fixture.compileSource("\"\${pointer}\"", inputs = "pointer: map"), fixture.input, code)
+        assertInvalidOperand(fixture.compileSource(address, "alias", inputs = "token: secret required",
+            before = "set alias = token"), fixture.scope, code)
+    }
+
+    @Test fun aMergedAddressRequiresValidPublicValuesOnEveryIncomingArm() {
+        val fixture = ModuleResourceFixture()
+        val address = """{scope: "north", type: "${fixture.category}", key: "item"}"""
+        fun merged(other: String) = fixture.compileSource("joined", inputs = "choose: boolean required",
+            before = "if choose { set left = $address } else { set right = $other } set joined = merge(left, right)")
+        merged(address.replace("north", "south")).requireAccepted()
+        assertInvalidOperand(merged(address.replace(fixture.category, "another")), fixture.input, "RESOURCE_OPERAND_INVALID")
+    }
+
+    @Test fun onlyGuaranteedPublicProducerFieldsCanSupplyTheDeclaredRole() {
+        val fixture = ModuleResourceFixture(3)
+        val code = "RESOURCE_OPERAND_INVALID"
+        fun from(address: String, area: String = "found.area") =
+            fixture.compileSource(address, area, before = fixture.producer)
+        from("found.location").requireAccepted()
+        for (address in listOf("found", "found.area", "found.privateLocation", "found.optionalLocation",
+                "found.undeclared", "found.location.key")) {
+            assertInvalidOperand(from(address), fixture.input, code)
+        }
+        assertInvalidOperand(from("found.location", "found.credential"), fixture.scope, code)
+        assertInvalidOperand(from("found.location", "found.location"), fixture.scope, code)
+    }
+
     @Test fun signedSnapshotsResolveTheTwoAddressesDespiteEqualKeysAndRenamedFields() {
         repeat(4) { tag ->
             val fixture = ModuleResourceFixture(tag)
@@ -137,6 +194,28 @@ class ModuleResourcePreconditionTests {
             assertEquals(listOf("proof-capture", "proof-store"), result.results.map { it.observationIds.single() })
             assertEquals(now.plusSeconds(10).toString(), result.validUntil)
         }
+    }
+
+    @Test fun repeatedCallsNeedIndependentClaimsForEachCanonicalNodeAndOperand() {
+        val fixture = ModuleResourceFixture()
+        val unit = fixture.compile(repeatCall = true).requireAccepted()
+        val base = fixture.contract(unit)
+        val ids = unit.graph.nodes.filterIsInstance<CanonicalTaskNode>().map { it.id.value }
+        assertEquals(2, ids.distinct().size)
+        assertEquals(OperationOutcomeState.UNRESOLVED, review(unit, base).state)
+        val pinned = base.copy(operations = ids.flatMapIndexed { index, id ->
+            base.operations.map { it.copy(id = it.id + index, selector = it.selector.copy(nodeId = id)) }
+        })
+        val verified = review(unit, pinned)
+        assertEquals(OperationOutcomeState.SATISFIED, verified.state, verified.toString())
+        assertEquals(ids.flatMap { listOf(it, it) }, verified.results.map { it.nodeId })
+        val redirected = review(unit, pinned) { it.copy(nodeId = ids.first()) }
+        assertEquals(OperationOutcomeState.UNRESOLVED, redirected.state)
+        assertTrue(redirected.results.any { it.code == "PRECONDITION_OPERATION_MISMATCH" })
+        val partial = review(unit, pinned.copy(operations = pinned.operations.dropLast(1)))
+        assertContains(partial.diagnostics, "PRECONDITION_UNCOVERED_EFFECT_RESOURCE")
+        val changed = pinned.operations.map { it.copy(selector = it.selector.copy(workflow = "other")) }
+        assertEquals(OperationOutcomeState.UNRESOLVED, review(unit, pinned.copy(operations = changed)).state)
     }
 
     @Test fun graphIdentityCommitsToReadKeyAndScopeRolesEvenForIdenticalValues() {

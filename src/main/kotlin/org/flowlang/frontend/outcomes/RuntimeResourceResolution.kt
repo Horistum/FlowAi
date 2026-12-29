@@ -8,7 +8,6 @@ import java.time.Duration
 import java.time.Instant
 import org.flowlang.compiler.CanonicalTaskNode
 import org.flowlang.effects.EffectOperation
-import org.flowlang.frontend.outcomes.OperationOutcomeReviewer.Violation
 
 /** Resolves evidence against the original contract. Never creates an amended requirements document. */
 internal object RuntimeResourceResolution {
@@ -16,7 +15,7 @@ internal object RuntimeResourceResolution {
         val invocation: ObservedInvocation)
 
     fun resolve(resource: OutcomeResource, contract: OperationOutcomeRequirements, run: OperationRunObservation,
-                ledger: List<OperationObservation>, inspector: OperationOutcomeReviewer.Inspector,
+                ledger: List<OperationObservation>, inspector: ResourceInspector,
                 age: Int, now: Instant, used: MutableSet<String>): Resolved {
         val slot = requireNotNull(resource.allocation)
         val creator = inspector.select(requireNotNull(resource.creator))

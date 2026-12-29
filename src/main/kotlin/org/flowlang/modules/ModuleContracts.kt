@@ -58,11 +58,18 @@ data class ModuleActionContract(
 
 /** The module supplies the namespace. Only the local part is authored in its descriptor. */
 data class ModuleOperation(val name: String, val description: String) {
-    val requiredFeature: String get() = "operation.$name"
+    val requiredFeature: String get() = featureFor(name)
 
     companion object {
+        private val member = Regex("[a-z][A-Za-z0-9-]*")
+        fun validMember(value: String): Boolean = member.matches(value)
+
         private val qualified = Regex("[a-z][a-z0-9-]*:[A-Z][A-Z0-9_]{0,63}")
         fun validName(name: String): Boolean = qualified.matches(name)
+        fun featureFor(name: String): String {
+            require(validName(name))
+            return "operation.$name"
+        }
     }
 }
 
@@ -233,11 +240,34 @@ data class Effects(
     val filesystem: List<String> = emptyList(),
     val resourceBindings: List<ModuleResourceEffect> = emptyList()
 ) {
+    /** Check the typed rows and their compatibility projection in one ordered pass.
+     * Each bucket may affect several addresses of the same type. The same address
+     * parameter may be used by more than one bucket, but only once within it.
+     */
+    fun resourceBindingError(): String? {
+        if (resourceBindings.isEmpty()) return null
+        val rows = resourceBindings.iterator()
+        val incomplete = "requires complete resource bindings matching every effect"
+        for (bucket in ModuleEffectBucket.entries) {
+            val seen = mutableSetOf<String>()
+            for (resource in bucket.labels(this)) {
+                if (!rows.hasNext()) return incomplete
+                val row = rows.next()
+                if (row.bucket != bucket || row.resource != resource) return incomplete
+                if (!seen.add(row.binding.parameter)) return "declares a duplicate effect and resource operand"
+            }
+        }
+        if (rows.hasNext()) return incomplete
+        return ResourceOperandBinding.conflict(resourceBindings.map { it.binding to it.resource })
+    }
+
     companion object {
         /** Derive the legacy lists from the same declarations, including deletion evidence. */
         fun bound(declarations: List<ModuleResourceEffect>): Effects {
-            val ordered = declarations.sortedBy { it.bucket.ordinal }
-            return fromLabels(ordered.groupBy({ it.bucket }, { it.resource })).copy(resourceBindings = ordered)
+            val groups = declarations.groupBy { it.bucket }
+            val labels = groups.mapValues { (_, rows) -> rows.map { it.resource } }
+            val ordered = ModuleEffectBucket.entries.flatMap { groups[it].orEmpty() }
+            return fromLabels(labels).copy(resourceBindings = ordered)
         }
 
         fun fromLabels(labels: Map<ModuleEffectBucket, List<String>>): Effects = Effects(

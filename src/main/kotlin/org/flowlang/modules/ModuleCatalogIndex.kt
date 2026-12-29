@@ -52,14 +52,29 @@ class ModuleCatalogIndex private constructor(
                     reject("requires a module operation for bound resources")
                 val op = action.operation ?: continue
                 if (!ModuleOperation.validName(op.name) || op.name.substringBefore(':') != module.name ||
-                    key != action.name || key.isBlank() || op.description.isBlank() || !definitions.add(op.name))
+                    key != action.name || !ModuleOperation.validMember(key) || op.description.isBlank() || !definitions.add(op.name))
                     reject("requires a unique operation owned and described by this module")
                 if (action.implementedCapabilities.isNotEmpty() || action.additionalParams ||
                     action.targetTypes.isEmpty() || !module.systemTypes.keys.containsAll(action.targetTypes) ||
-                    action.input.keys.any { it.equals("system", ignoreCase = true) })
+                    action.targetTypes.any { !ModuleOperation.validMember(it) } ||
+                    action.input.keys.any { it.isBlank() || it.equals("system", ignoreCase = true) } ||
+                    action.output.keys.any(String::isBlank))
                     reject("requires a closed input signature and declared system types")
+                fun validateLabels(labels: List<String>) {
+                    if (labels.any(String::isBlank) || labels.toSet().size != labels.size)
+                        reject("requires distinct, nonblank declarations")
+                }
+                validateLabels(action.secrets)
+                validateLabels(action.requiredCapabilities)
                 if (action.effects == Effects()) reject("requires explicit effects")
-                if (action.effects.resourceBindings.isNotEmpty()) validateResources(module, action, ::reject)
+                if (action.effects.resourceBindings.isEmpty()) {
+                    ModuleEffectBucket.entries.forEach { validateLabels(it.labels(action.effects)) }
+                } else {
+                    validateResources(module, action, ::reject)
+                }
+                if (action.safety.destructive && ModuleEffectBucket.entries.none {
+                        it != ModuleEffectBucket.READS && it.labels(action.effects).isNotEmpty()
+                    }) reject("cannot describe a destructive operation using only reads")
                 if (action.effects.deletes.isNotEmpty() && !action.safety.destructive ||
                     action.safety.destructive && !action.safety.requiresSafety)
                     reject("requires destructive classification and safety controls for deletion")
@@ -67,37 +82,27 @@ class ModuleCatalogIndex private constructor(
         }
 
         private fun validateResources(module: FlowModule, action: ModuleActionContract, reject: (String) -> Nothing) {
-            val entries = action.effects.resourceBindings
-            if (action.effects != Effects.bound(entries))
-                reject("requires complete resource bindings matching every effect")
-            if (action.safety.destructive && entries.all { it.bucket == ModuleEffectBucket.READS })
-                reject("cannot describe a destructive operation using only reads")
-            if (entries.distinct().size != entries.size)
-                reject("declares a duplicate effect and resource operand")
-
-            val keys = entries.mapTo(mutableSetOf()) { it.binding.parameter }
-            val systemFields = action.targetTypes.flatMapTo(mutableSetOf()) { module.systemTypes.getValue(it).input.keys }
+            action.effects.resourceBindingError()?.let(reject)
+            val checked = mutableSetOf<String>()
             val secrets = action.secrets.toSet()
             fun checkInput(name: String, type: SchemaType) {
+                if (!checked.add(name)) return
                 val field = action.input[name]
                 if (field == null || field.type != type || !field.required ||
-                    field.defaultValue != null || field.sensitive || name in secrets || name in systemFields)
+                    field.defaultValue != null || field.sensitive || name in secrets)
                     reject("requires an explicit, public, required $type input for resource operand '$name'")
             }
-            val addresses = mutableMapOf<String, Pair<String, String?>>()
-            for ((_, resource, binding) in entries) {
-                if (resource.isBlank() || resource.length > 1000 || resource.trim() != resource || resource.any(Char::isISOControl))
-                    reject("has an invalid resource type")
+            for ((_, _, binding) in action.effects.resourceBindings) {
                 val (key, scope) = binding
-                val address = resource to scope
-                val previous = addresses.putIfAbsent(key, address)
-                if (previous != null && previous != address)
-                    reject("assigns conflicting resource types or scopes to operand '$key'")
                 checkInput(key, if (scope == null) SchemaType.MAP else SchemaType.TEXT)
-                if (scope != null) {
-                    if (scope in keys) reject("uses resource key '$scope' as a scope")
-                    checkInput(scope, SchemaType.TEXT)
-                }
+                if (scope != null) checkInput(scope, SchemaType.TEXT)
+            }
+            for (target in action.targetTypes) {
+                // Inspect the smaller key set without copying a large shared system schema per action.
+                val fields = module.systemTypes.getValue(target).input.keys
+                val conflict = if (fields.size < checked.size) fields.firstOrNull(checked::contains)
+                    else checked.firstOrNull(fields::contains)
+                if (conflict != null) reject("cannot source resource operand '$conflict' from system configuration")
             }
         }
 

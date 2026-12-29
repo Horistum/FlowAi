@@ -8,7 +8,6 @@ import org.flowlang.compiler.*
 import org.flowlang.core.FlowAvailabilityLimits
 import org.flowlang.effects.EffectOperation
 import org.flowlang.effects.EffectDomain
-import org.flowlang.intent.StandardCapability
 
 /** Structural obligations over the authorized graph; never a recovery executor or runtime-success claim. */
 internal class RecoveryFidelityEvaluator(private val graph: CanonicalExecutionGraph) {
@@ -26,19 +25,11 @@ internal class RecoveryFidelityEvaluator(private val graph: CanonicalExecutionGr
         var dynamic = false
         val matches = graph.nodes.filter { node ->
             charge()
-            val capability = if (node is CanonicalApprovalNode) StandardCapability.APPROVE.name else node.semantics.capability?.value
-            if (capability != selector.capability.name ||
-                selector.workflow != null && workflows.getValue(node.workflow).name != selector.workflow) return@filter false
-            var uncertain = false
-            for ((key, expected) in selector.parameters) {
-                when (node.matchTextParameter(key, expected)) {
-                    TextParameterMatch.MATCH -> Unit
-                    TextParameterMatch.DYNAMIC -> uncertain = true
-                    else -> return@filter false
-                }
+            when (selector.match(node, workflows[node.workflow]?.name)) {
+                TextParameterMatch.MATCH -> true
+                TextParameterMatch.DYNAMIC -> { dynamic = true; false }
+                else -> false
             }
-            if (uncertain) dynamic = true
-            !uncertain
         }
         if (dynamic) throw Uncheckable("FIDELITY_DYNAMIC_SELECTION")
         if (matches.size > 1) throw Uncheckable("FIDELITY_AMBIGUOUS_OPERATION")

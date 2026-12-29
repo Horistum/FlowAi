@@ -9,8 +9,6 @@ import org.flowlang.compiler.*
 import org.flowlang.effects.EffectDomain
 import org.flowlang.effects.EffectOperation
 import org.flowlang.frontend.ai.*
-import org.flowlang.frontend.outcomes.OperationOutcomeReviewer.Violation
-import org.flowlang.frontend.outcomes.OperationOutcomeReviewer.ResourceOperand
 
 /** Attempt-aware assessment for versions 2 and 3. Version 1 retains its operation-local historical semantics. */
 internal object AttemptOutcomeReviewer {
@@ -42,7 +40,7 @@ internal object AttemptOutcomeReviewer {
             }
             trace = verified
         } catch (failure: UnresolvedOutcome) { diagnostics += failure.code }
-        val inspector = OperationOutcomeReviewer.Inspector(graph, ledger, now)
+        val inspector = ResourceInspector(graph, ledger, now)
         val review = ResourceEffectReview(inspector)
         val resources = contract.resources.associateBy { it.id }
         val results = contract.operations.map { operation ->
@@ -135,7 +133,7 @@ internal object AttemptOutcomeReviewer {
                     if (Instant.parse(state.observedAt) < Instant.parse(active.completedAt)) throw UnresolvedOutcome("OUTCOME_STATE_BEFORE_RUN_COMPLETION")
                     operation.postconditions.forEach { (fact, expected) ->
                         val actual = state.facts[fact] ?: throw UnresolvedOutcome("OUTCOME_FACT_MISSING")
-                        if (!OperationOutcomeReviewer.equal(expected, actual)) throw Violation("OUTCOME_POSTCONDITION_FAILED")
+                        if (!equalFact(expected, actual)) throw Violation("OUTCOME_POSTCONDITION_FAILED")
                     }
                 }
                 OperationOutcomeResult(operation.id, node.id.value, identity, OperationOutcomeState.SATISFIED, "OUTCOME_EXPECTATION_SATISFIED",
@@ -185,7 +183,7 @@ internal object AttemptOutcomeReviewer {
     }
 
     private fun resource(operand: ResourceOperand, requirement: OperationOutcomeRequirement, consumer: ObservedInvocation,
-                         trace: RunTraceReviewer, inspector: OperationOutcomeReviewer.Inspector, used: MutableSet<String>,
+                         trace: RunTraceReviewer, inspector: ResourceInspector, used: MutableSet<String>,
                          lineage: MutableList<ResourceInvocationLineage>, allocated: Pair<String, String>? = null): ResourceIdentity = when (operand) {
         is ResourceOperand.Literal -> operand.identity
         is ResourceOperand.Output -> {
@@ -201,7 +199,7 @@ internal object AttemptOutcomeReviewer {
         }
     }
 
-    private fun recovery(graph: CanonicalExecutionGraph, inspector: OperationOutcomeReviewer.Inspector, fidelity: RecoveryFidelityEvaluator, trace: RunTraceReviewer?,
+    private fun recovery(graph: CanonicalExecutionGraph, inspector: ResourceInspector, fidelity: RecoveryFidelityEvaluator, trace: RunTraceReviewer?,
                          requirement: RecoveryEvidenceRequirement, contract: OperationOutcomeRequirements,
                          results: List<OperationOutcomeResult>): RecoveryEvidenceResult {
         var observed: ObservedRecovery? = null

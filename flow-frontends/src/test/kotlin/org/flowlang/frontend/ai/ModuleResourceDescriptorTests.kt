@@ -108,6 +108,44 @@ class ModuleResourceDescriptorTests {
         }
     }
 
+    @Test fun invalidShapesCannotBeDroppedOrDowngradedToUnboundLabels() {
+        for (text in listOf(
+            descriptor("reads: [$first], deletes: null"),
+            descriptor("reads: [item], updates: null"),
+            descriptor("reads: [item]").replace("destructive: false", "destructive: true, requires: [safety]"),
+            descriptor("reads: [], writes: []"),
+            descriptor("reads: [$first], deletes: [$key]").replace("destructive: false", "destructive: true"),
+            descriptor("reads: [item]").replace("safety: {destructive: false}", "safety: {destructive: false, requires: null}"),
+            descriptor().replace("required: true}", "required: true, sensitive: null}")
+        )) assertFailsWith<CanonicalModuleLoader.ContractException>(text) { CanonicalModuleLoader.loadText(text) }
+    }
+
+    @Test fun directProjectionAndCatalogRejectTheSameContradictoryRoles() {
+        val module = CanonicalModuleLoader.loadText(descriptor())
+        val action = module.actions.getValue("fold")
+        val write = action.effects.resourceBindings.single { it.bucket == ModuleEffectBucket.WRITES }
+        val read = write.copy(bucket = ModuleEffectBucket.READS)
+        fun reject(effects: Effects) {
+            assertFailsWith<IllegalArgumentException> { ModuleEffectCanonicalizer.canonicalize(effects) }
+            assertFailsWith<ModuleCatalogException> {
+                ModuleCatalogIndex.fromModules(listOf(module.copy(actions = mapOf("fold" to action.copy(effects = effects)))))
+            }
+        }
+        for (other in listOf(
+            read.copy(resource = "different"),
+            read.copy(binding = ResourceOperandBinding("target", "alternate")),
+            read.copy(binding = ResourceOperandBinding("zone", "alternate")),
+            read.copy(binding = ResourceOperandBinding("alternate", "target")),
+            write
+        )) reject(Effects.bound(listOf(write, other)))
+        for (resource in listOf(" item", "x\u0000y", "x".repeat(1001)))
+            reject(Effects.bound(listOf(write.copy(resource = resource))))
+        // One operand may legitimately be both read and updated.
+        val valid = Effects.bound(listOf(write, read))
+        assertEquals(listOf(EffectOperation.READ, EffectOperation.UPSERT),
+            ModuleEffectCanonicalizer.canonicalize(valid).map { it.operation })
+    }
+
     @Test fun directCatalogsCannotBypassCoverageOrMutateRetainedRoles() {
         val module = CanonicalModuleLoader.loadText(descriptor())
         val action = module.actions.getValue("fold")
@@ -117,6 +155,12 @@ class ModuleResourceDescriptorTests {
             listOf(module.copy(actions = mapOf("fold" to candidate))))
         for (candidate in listOf(
             action.copy(operation = null),
+            action.copy(effects = Effects(reads = listOf(" "))),
+            action.copy(effects = Effects(reads = listOf("unbound", "unbound"))),
+            action.copy(effects = Effects(reads = listOf("item")), safety = SafetyContract(
+                destructive = true, requiresSafety = true)),
+            action.copy(effects = Effects(reads = listOf("item")), requiredCapabilities = listOf("")),
+            action.copy(effects = Effects(reads = listOf("item")), secrets = listOf(" ")),
             action.copy(effects = effects.copy(resourceBindings = roles.drop(1))),
             action.copy(effects = effects.copy(deletes = listOf("unbound"))),
             action.copy(effects = Effects.bound(roles + roles.first())),
@@ -126,6 +170,9 @@ class ModuleResourceDescriptorTests {
             action.copy(input = action.input + ("zone" to SchemaField(SchemaType.TEXT, required = true, sensitive = true)))
         )) {
             assertFailsWith<ModuleCatalogException> { catalog(candidate) }
+        }
+        assertFailsWith<ModuleCatalogException> {
+            ModuleCatalogIndex.fromModules(listOf(module.copy(actions = mapOf("fold.other" to action.copy(name = "fold.other")))))
         }
         val mutableRoles = roles.toMutableList()
         val mutableReads = effects.reads.toMutableList()

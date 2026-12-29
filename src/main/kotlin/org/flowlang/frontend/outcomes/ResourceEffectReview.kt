@@ -9,13 +9,10 @@ import org.flowlang.compiler.CanonicalTaskNode
 import org.flowlang.effects.EffectDomain
 import org.flowlang.effects.EffectOperation
 import org.flowlang.effects.SemanticEffect
-import org.flowlang.frontend.outcomes.OperationOutcomeReviewer.Inspector
-import org.flowlang.frontend.outcomes.OperationOutcomeReviewer.ResourceOperand
-import org.flowlang.frontend.outcomes.OperationOutcomeReviewer.Violation
 import org.flowlang.intent.ModuleCapability
 
 /** Resolve the graph's captured roles, never the current installation or a caller-provided field alias. */
-internal class ResourceEffectReview(private val inspector: Inspector) {
+internal class ResourceEffectReview(private val inspector: ResourceInspector) {
     data class Access(val parameter: String, val identity: ResourceIdentity, val effects: List<SemanticEffect>)
 
     private data class Role(val operand: ResourceOperand, val effects: List<SemanticEffect>)
