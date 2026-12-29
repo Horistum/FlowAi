@@ -18,14 +18,13 @@ internal class CompensationReview(
     private val trace: RunTraceReviewer?,
     private val inspector: ResourceInspector,
     private val results: List<OperationOutcomeResult>,
-    private val recoveries: List<RecoveryEvidenceResult>
+    private val recoveries: List<RecoveryEvidenceResult>,
+    private val review: ResourceEffectReview
 ) {
     private val operations = contract.operations.associateBy { it.id }
     private val outcomes = results.associateBy { it.id }
     private val nodes = unit.graph.nodes.filterIsInstance<CanonicalTaskNode>().associateBy { it.id.value }
-    private val portable by lazy { PortableResourceRoles(unit) }
     private val events = trace?.observation?.invocations.orEmpty()
-    private val positions = events.mapIndexed { i, event -> event.id to i }.toMap()
     private val eventsByNode = events.groupBy { it.nodeId }
 
     private data class Step(
@@ -36,13 +35,7 @@ internal class CompensationReview(
     private fun effects(result: OperationOutcomeResult): Set<EffectOperation> {
         val op = operations.getValue(result.id)
         val node = nodes[result.nodeId] ?: throw UnresolvedOutcome("OUTCOME_COMPENSATION_NODE")
-        val effects = node.semantics.effects
-        if (op.path.isNotEmpty()) throw UnresolvedOutcome("OUTCOME_COMPENSATION_ROLE")
-        val selected = if (effects.any { it.resourceBinding != null })
-            effects.filter { it.resourceBinding?.parameter == op.parameter }
-        else portable.roles(node).filter { it.first == op.parameter }.map { it.second }
-        if (selected.isEmpty()) throw UnresolvedOutcome("OUTCOME_COMPENSATION_ROLE")
-        return selected.map { it.operation }.toSet()
+        return review.roleEffects(node, op).map { it.operation }.toSet()
     }
 
     private fun step(id: String): Step {
@@ -88,13 +81,12 @@ internal class CompensationReview(
             } else if (undo.invocation.causedBy != null || change.invocation.status == ObservationStatus.FAILED)
                 throw UnresolvedOutcome("OUTCOME_COMPENSATION_RECOVERY_REQUIRED")
 
-            // No other change to the same address may be hidden in the window,
-            // including another parameter on a purportedly read-only task.
-            val start = positions.getValue(ordered.first().invocation.id)
-            val active = events.drop(start).map { it.nodeId }.toSet()
+            // The final sample is taken after closure. Only mutations that
+            // causally precede the baseline can be excluded from this interval.
+            val start = ordered.first().invocation.id
             for (other in results) {
-                if (other.nodeId !in active || other.resource != address ||
-                    other.id == pair.change || other.id == pair.undo) continue
+                if (other.resource != address || other.id == pair.change || other.id == pair.undo) continue
+                if (eventsByNode[other.nodeId].orEmpty().all { trace.precedes(it.id, start) }) continue
                 if (effects(other).any { it != EffectOperation.READ })
                     throw Violation("OUTCOME_COMPENSATION_INTERFERENCE")
             }

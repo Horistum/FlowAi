@@ -11,25 +11,7 @@ import org.flowlang.effects.EffectOperation
 
 /** Point-in-time review only. It neither performs work nor leases the observed resource. */
 object OperationPreconditionReviewer {
-    private data class ResourceEffect(val parameter: String, val identity: ResourceIdentity, val operation: EffectOperation)
     private data class OperandKey(val node: CanonicalNodeId, val parameter: String)
-
-    private fun resourceEffects(node: CanonicalTaskNode, inspector: ResourceInspector, review: ResourceEffectReview,
-                                portable: PortableResourceRoles): List<ResourceEffect> {
-        review.accesses(node) { operand ->
-            (operand as? ResourceOperand.Literal)?.identity ?: throw UnresolvedOutcome("PRECONDITION_DYNAMIC_RESOURCE")
-        }?.let { accesses ->
-            return accesses.flatMap { access ->
-                access.effects.map { ResourceEffect(access.parameter, access.identity, it.operation) }
-            }
-        }
-        return portable.roles(node).map { (parameter, effect) ->
-            val operand = try { inspector.operand(node, parameter, emptyList()) }
-                catch (failure: Violation) { throw UnresolvedOutcome("PRECONDITION_EFFECT_BINDING_UNRESOLVED") }
-            if (operand !is ResourceOperand.Literal) throw UnresolvedOutcome("PRECONDITION_DYNAMIC_RESOURCE")
-            ResourceEffect(parameter, operand.identity, effect.operation)
-        }
-    }
 
     fun evaluate(unit: CompilationUnit, requirements: CapturedOutcomeInput<OperationPreconditionRequirements>,
                  observations: CapturedOutcomeInput<PreconditionObservationBundle>? = null,
@@ -52,12 +34,16 @@ object OperationPreconditionReviewer {
             emptyList()
         }
         val inspector = ResourceInspector(unit.graph, emptyList(), evaluatedAt)
-        val review = ResourceEffectReview(inspector)
+        val review = ResourceEffectReview(inspector, portable)
         val resources = contract.resources.associateBy { it.id }
         val bindings = mutableSetOf<OperandKey>()
-        val effectsByNode = mutableMapOf<CanonicalNodeId, Result<List<ResourceEffect>>>()
+        val effectsByNode = mutableMapOf<CanonicalNodeId, Result<List<ResourceEffectReview.Access>>>()
         fun effects(node: CanonicalTaskNode) = effectsByNode.getOrPut(node.id) {
-            runCatching { resourceEffects(node, inspector, review, portable) }
+            runCatching {
+                requireNotNull(review.accesses(node) { operand ->
+                    (operand as? ResourceOperand.Literal)?.identity ?: throw UnresolvedOutcome("PRECONDITION_DYNAMIC_RESOURCE")
+                })
+            }
         }.getOrThrow()
         val covered = mutableSetOf<OperandKey>()
         val results = contract.operations.map { operation ->
@@ -79,7 +65,7 @@ object OperationPreconditionReviewer {
                 covered += OperandKey(node.id, operation.parameter)
                 // Aliased input/output addresses still denote the same resource.
                 if (resource.disposition == PreconditionResourceDisposition.SHARED && affected.any {
-                        it.identity == resource.identity && it.operation != EffectOperation.READ })
+                        it.identity == resource.identity && it.effects.any { effect -> effect.operation != EffectOperation.READ } })
                     throw Violation("PRECONDITION_SHARED_RESOURCE_CHANGE")
                 if (diagnostics.isNotEmpty()) throw UnresolvedOutcome(diagnostics.first())
                 val observed = ledger.singleOrNull { it.requirementId == operation.id }

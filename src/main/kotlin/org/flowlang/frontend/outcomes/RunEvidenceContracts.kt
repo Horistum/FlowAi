@@ -59,7 +59,9 @@ data class ObservedInvocation(
     val completedAt: String,
     val status: ObservationStatus,
     val errorId: String? = null,
-    val causedBy: String? = null
+    val causedBy: String? = null,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL) val branchIndex: Int? = null,
+    @get:JsonInclude(JsonInclude.Include.NON_EMPTY) val cancelledNodeIds: List<String> = emptyList()
 )
 data class OperationRunObservation(
     val formatVersion: Int,
@@ -99,7 +101,10 @@ data class InvocationTarget(val nodeId: String, val capability: String,
     @get:JsonInclude(JsonInclude.Include.NON_EMPTY)
     val componentInputs: List<String> = emptyList(),
     @get:JsonInclude(JsonInclude.Include.NON_EMPTY)
-    val parallelPath: Map<String, Int> = emptyMap())
+    val parallelPath: Map<String, Int> = emptyMap(),
+    @get:JsonInclude(JsonInclude.Include.NON_NULL) val branchCount: Int? = null,
+    @get:JsonInclude(JsonInclude.Include.NON_EMPTY) val failFastForks: List<String> = emptyList()
+)
 data class RunEvidenceReview(
     val state: OperationOutcomeState,
     val code: String,

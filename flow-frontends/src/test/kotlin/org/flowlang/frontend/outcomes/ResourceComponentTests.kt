@@ -17,6 +17,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import org.flowlang.cli.Json
+import org.flowlang.compiler.CanonicalConditionNode
 import org.flowlang.compiler.CanonicalTaskNode
 import org.flowlang.compiler.requireAccepted
 import org.flowlang.effects.ResourceState
@@ -75,10 +76,12 @@ class ResourceComponentTests {
     private val frontend = FlowSourceFrontend(FrontendCompilerComposition.compiler(ModuleRegistry.fromDescriptors(listOf(descriptor))))
 
     private enum class KeySource { DIRECT, LITERAL, RELAY }
+    private enum class Alias { NONE, SCALARS, PACKED, ISSUED, MERGED_KEY, MERGED_MAP }
 
     private fun review(
         version: Int, embedded: Boolean = false, external: Boolean = false, literalScope: Boolean = false,
         sourceOfKey: KeySource = KeySource.DIRECT, age: Int = 300,
+        alias: Alias = Alias.NONE, branchIndex: Int = 0,
         mutate: (List<OperationObservation>) -> List<OperationObservation> = { it }
     ): OperationOutcomeReview {
         val root = createTempDirectory("components-").toFile()
@@ -97,7 +100,20 @@ class ResourceComponentTests {
         }
         try {
             val allocating = version == 3
-            val inputs = if (external) "input { alpha: text required\n zulu: text required }" else ""
+            val branching = alias == Alias.MERGED_KEY || alias == Alias.MERGED_MAP
+            val inputs = when {
+                external && branching -> """
+                    input {
+                      alpha: text required
+                      beta: text required
+                      zulu: text required
+                      primary: boolean required
+                    }
+                """
+                external -> "input { alpha: text required\n zulu: text required }"
+                branching -> "input { primary: boolean required }"
+                else -> ""
+            }
             val origin = when {
                 external -> ""
                 allocating -> """orbits.register station { locator: {scope: "sector", type: "sample"} } -> first"""
@@ -112,15 +128,36 @@ class ResourceComponentTests {
                 KeySource.RELAY -> "second.serial"
                 KeySource.DIRECT -> if (external) "zulu" else "first.serial"
             }
+            val alternative = if (external) "beta" else "second.serial"
             val scope = when {
                 literalScope -> "\"sector\""
                 external -> "alpha"
                 allocating -> "first.zone"
                 else -> "second.zone"
             }
-            val use = if (embedded)
-                """orbits.locate station { locator: {scope: $scope, type: "sample", key: $key} }"""
-            else "orbits.inspect station { locator: $key\n region: $scope }"
+            fun packed(value: String) = """{scope: $scope, type: "sample", key: $value}"""
+            fun split(serial: String, region: String) = "orbits.inspect station { locator: $serial\n region: $region }"
+            fun viaMap(value: String) = "set packet = $value set forwarded = packet orbits.locate station { locator: forwarded }"
+            val use = when (alias) {
+                Alias.NONE -> if (embedded) "orbits.locate station { locator: ${packed(key)} }" else split(key, scope)
+                Alias.ISSUED -> viaMap("first.issued")
+                Alias.SCALARS, Alias.PACKED -> {
+                    val chain = "set localKey = $key set echoKey = localKey set regionName = $scope"
+                    val consume = if (alias == Alias.PACKED)
+                        viaMap("""{scope: regionName, type: "sample", key: echoKey}""")
+                    else split("echoKey", "regionName")
+                    "$chain $consume"
+                }
+                Alias.MERGED_KEY, Alias.MERGED_MAP -> {
+                    fun branch(value: String) = if (alias == Alias.MERGED_MAP) packed(value) else value
+                    val consume = if (alias == Alias.MERGED_MAP) viaMap("chosen") else split("chosen", scope)
+                    """
+                        if primary { set left = ${branch(key)} } else { set right = ${branch(alternative)} }
+                        set chosen = merge(left, right)
+                        $consume
+                    """
+                }
+            }
             val source = File(root, "scanner.flow").apply {
                 writeText("""
                     version "1.0"
@@ -156,9 +193,16 @@ class ResourceComponentTests {
             val requests = OperationOutcomeReader.requirements(save("requirements.json", contract))
             val events = tasks.mapIndexed { index, task -> ObservedInvocation("task-$index", task.id.value, 1,
                 at(3 + 2 * index), at(4 + 2 * index), ObservationStatus.SUCCEEDED) }
+            val invocations = if (branching) {
+                val condition = unit.graph.nodes.filterIsInstance<CanonicalConditionNode>().single()
+                val decisionTime = events.last().startedAt
+                val choice = ObservedInvocation("choose", condition.id.value, 1, decisionTime, decisionTime,
+                    ObservationStatus.SUCCEEDED, branchIndex = branchIndex)
+                events.dropLast(1) + choice + events.last()
+            } else events
             val run = if (version == 1) null else sign(OperationRunObservation(version, "trace", requests.source.sha256,
                 contract.graphDigest, contract.runId, contract.challenge, workflow.name, contract.startedAt, at(50), true,
-                ObservationStatus.SUCCEEDED, sourceSha256 = sha, sourceSizeBytes = capture.size, invocations = events))
+                ObservationStatus.SUCCEEDED, sourceSha256 = sha, sourceSizeBytes = capture.size, invocations = invocations))
             val claims = events.mapIndexed { index, event ->
                 OperationObservation(version, "result-$index", requests.source.sha256, contract.graphDigest, contract.runId,
                     contract.challenge, ObservationKind.RESULT, event.status, event.nodeId, address, event.completedAt, sha,
@@ -177,15 +221,19 @@ class ResourceComponentTests {
                 result.copy(id = component.name, kind = ObservationKind.BINDING, component = component,
                     binding = ref.substringBefore('.'), path = ref.split('.').drop(1),
                     nodeId = if (external) null else result.nodeId, observedAt = if (external) at(2) else result.observedAt)
-            when (sourceOfKey) {
-                KeySource.DIRECT -> claims += binding(first, key, ResourceComponent.KEY)
+            if (alias == Alias.ISSUED)
+                claims += first.copy(id = "issued", kind = ObservationKind.BINDING, binding = "first", path = listOf("issued"))
+            else when (sourceOfKey) {
+                KeySource.DIRECT -> claims += if (branching && branchIndex == 1)
+                    binding(second, alternative, ResourceComponent.KEY)
+                else binding(first, key, ResourceComponent.KEY)
                 KeySource.RELAY -> {
                     claims += first.copy(id = "original", kind = ObservationKind.BINDING, binding = "first", path = listOf("issued"))
                     claims += binding(claims[1], key, ResourceComponent.KEY)
                 }
                 KeySource.LITERAL -> Unit
             }
-            if (!literalScope) claims += binding(second, scope, ResourceComponent.SCOPE)
+            if (!literalScope && alias != Alias.ISSUED) claims += binding(second, scope, ResourceComponent.SCOPE)
             val bundle = OperationObservationBundle(version, mutate(claims).reversed().map(::sign), run)
             val grant = ObservationGrant("reader", encode(keys.public.encoded), listOf(address.scope), listOf(address.type),
                 ObservationKind.entries.filter { allocating || it != ObservationKind.ALLOCATION },
@@ -195,6 +243,64 @@ class ResourceComponentTests {
                 .also { assertFalse(it.executionAuthorized) }
         } finally {
             root.deleteRecursively()
+        }
+    }
+
+    @Test fun pureAssignmentChainsKeepTheOriginalTaskOrInputEvidenceSlots() {
+        for (alias in listOf(Alias.SCALARS, Alias.PACKED)) {
+            for (version in 2..3) {
+                val observed = review(version, alias = alias)
+                assertEquals(OperationOutcomeState.SATISFIED, observed.state, observed.toString())
+                val expected = mapOf("serial" to "task-0", "zone" to if (version == 2) "task-1" else "task-0")
+                assertEquals(expected, observed.results.last().resourceLineage.associate { it.path.single() to it.producerInvocationId })
+            }
+            val external = review(2, external = true, alias = alias)
+            assertEquals(OperationOutcomeState.SATISFIED, external.state, external.toString())
+            assertEquals(listOf("alpha", "zulu"), external.execution?.invocationTargets?.single()?.componentInputs)
+            assertTrue(external.results.single().resourceLineage.isEmpty())
+            val lost = review(2, alias = alias) { claims -> claims.filter { it.component != ResourceComponent.KEY } }
+            assertEquals(OperationOutcomeState.UNRESOLVED, lost.state, lost.toString())
+            val unverified = review(1, alias = alias)
+            assertEquals(OperationOutcomeState.UNRESOLVED, unverified.state, unverified.toString())
+        }
+        val issued = review(3, alias = Alias.ISSUED)
+        assertEquals(OperationOutcomeState.SATISFIED, issued.state, issued.toString())
+        val origin = issued.results.last().resourceLineage.single()
+        assertEquals("first", origin.binding)
+        assertEquals(listOf("issued"), origin.path)
+        assertEquals("instance-one", origin.instanceId)
+        val substituted = review(3, alias = Alias.ISSUED) { claims ->
+            claims.map { if (it.id == "issued") it.copy(binding = "forwarded") else it }
+        }
+        assertTrue(substituted.state != OperationOutcomeState.SATISFIED)
+    }
+
+    @Test fun mergedComponentsAndMapsUseTheObservedBranchEvenWhenBothProducersRan() {
+        for (alias in listOf(Alias.MERGED_KEY, Alias.MERGED_MAP)) for (branch in 0..1) {
+            val observed = review(2, alias = alias, branchIndex = branch)
+            assertEquals(OperationOutcomeState.SATISFIED, observed.state, observed.toString())
+            val key = observed.results.last().resourceLineage.single { it.path == listOf("serial") }
+            assertEquals("task-$branch", key.producerInvocationId)
+            val substituted = review(2, alias = alias, branchIndex = branch) { claims ->
+                val decoy = claims.single { it.id == "result-${1 - branch}" }
+                claims.map { if (it.component != ResourceComponent.KEY) it else it.copy(
+                    binding = if (branch == 0) "second" else "first", invocationId = decoy.invocationId,
+                    nodeId = decoy.nodeId, observedAt = decoy.observedAt) }
+            }
+            assertEquals(OperationOutcomeState.UNRESOLVED, substituted.state, substituted.toString())
+        }
+    }
+
+    @Test fun workflowInputInventoryIncludesBothArmsButOnlyTheActualArmCanSupplyItsKey() {
+        for (alias in listOf(Alias.MERGED_KEY, Alias.MERGED_MAP)) {
+            val observed = review(2, external = true, alias = alias, branchIndex = 1)
+            assertEquals(OperationOutcomeState.SATISFIED, observed.state, observed.toString())
+            val task = observed.execution?.invocationTargets?.single { it.nodeId == observed.results.single().nodeId }
+            assertEquals(listOf("alpha", "beta", "zulu"), task?.componentInputs)
+            val substituted = review(2, external = true, alias = alias, branchIndex = 1) { claims ->
+                claims.map { if (it.component == ResourceComponent.KEY) it.copy(binding = "zulu") else it }
+            }
+            assertEquals(OperationOutcomeState.UNRESOLVED, substituted.state, substituted.toString())
         }
     }
 

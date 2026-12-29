@@ -257,11 +257,40 @@ the following checks independently of provider and operation names.
 | A failed handler appears to rethrow the original error. | Preserve the first actual terminal failure of the handler. | Stop before the trailing rethrow and substitute the original error ID. |
 
 Static and runtime checks answer different questions. The compiler follows
-known assignments and merges. The signed reviewer needs direct canonical
-invocations for transfers. It cannot certify cancellation, arbitrary local
-expressions, an unobserved state change or a second lifetime in v2. Recovery
-checks establish only the requested facts and instance presence at observation
-time. A provider can still misdeclare its effects or emit false evidence.
+known assignments and merges. The signed reviewer needs the actual source
+for each transfer. It cannot certify an unobserved state change or a second
+lifetime in v2. Recovery checks establish only the requested facts and
+instance presence at observation time. A provider can still misdeclare
+its effects or emit false evidence.
+
+## Review against main after 2ccebd4
+
+The comparison starts at a381a11, the merge of #304. The changes preserve
+the module catalog as the owner of action signatures, the compiler as the
+owner of value edges and the independent reviewer as the consumer of
+observations. The graph digest changes when an `if` gains a resolved local
+dependency. Refresh evidence against the new graph. The signed payloads
+extend v2 and v3 with optional fields. Use matching observer and CLI builds
+for graphs with decisions or fail-fast forks.
+
+| Drift found during review | Correction | Falsification |
+| --- | --- | --- |
+| Reviewers independently mapped a parameter to the effects of the whole call. | Use the captured module role or the portable catalog's operand contract in preconditions, outcomes, compensation and lifecycle review. | Give a read parameter credit for a sibling's creation. Repeat with a partially bound portable declaration. |
+| A second decoder could assign a different meaning to a planner SET. | Share the canonical assignment projection. Validate references and the compiler merge separately. Follow the selected producer per invocation. | Rename the module, role and both coordinates, reverse declaration and arm order, remove a local from the executed path and exchange equal-valued witnesses. |
+| Replay lost the producer of a local Boolean. Requiring every guard operand unconditionally then broke legal existence tests. | Record definite condition reads using the existing availability analysis. Preserve short-circuit refinement and the implicit result scope of match predicates. | Compare an aliased false literal with a contradictory choice. Compile and replay both a partial existence test and its conjunction with the guarded value. |
+| A fixed branch length hid early termination. A failure handled within one arm could be mistaken for the cause of sibling cancellation. | Partition invocation streams by canonical ancestry. Evaluate the disposition of each retry and try before confirming terminal failure. Use the actual join time. | Move a start past the failure, overlap a completion, cancel a reached or unrelated target, recover the alleged cause, or omit part of a suffix. |
+| The replay and fidelity evaluators disagreed on which reads and recovery regions were admissible. | Share the retry bounds and declared-read predicate. Return the region matched by structural verification. Require a verified visit for run evidence. | Present a sibling as handler or a mutation as a read. Static fidelity still withholds an unconditional verdict for a conditional visit. |
+
+The [trace contract](../../docs/RUN_EVIDENCE.md#admission-limits) records
+the supported subset. The observer attests dynamic predicate results
+and never-started calls. A missing event cannot replace that attestation.
+A signed failure does not establish that a remote write left no effects.
+Lifecycle rules are generic over declared roles and existing effect
+transitions. A new transition family still requires a semantic definition.
+Portable placement syntax still needs an exact action for a module-owned
+operation. The source-only version 6 checkout contract retains its original
+scope. No new scenario templates, provider dispatch or language aliases were
+introduced.
 
 ## What remains specialized
 

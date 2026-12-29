@@ -105,3 +105,14 @@ resourceContinuity:
     - No live automation, automatic rollback, provider-specific dispatch, evaluation data, model access or release changes.
   verification:
     - Verify positive and adversarial histories on unrelated modules, altered edges and identities. Exercise public schemas, installed tools, isolation and conformance.
+controlAndValueContinuity:
+  startingRevision: 2ccebd418e591c832ef0b2e003362030d9640339
+  requestedIn: 305
+  invariant: The authorized graph owns operation roles, value producers and control regions. A signed history can identify the selected path or prove that work never started. It cannot grant an undeclared edge, successful mutation or rollback.
+  scope:
+    - Extend replay to local values, conditional paths, bounded retries within forks and correlated failure or cancellation. Keep capture and published metadata aligned.
+    - Remove duplicate effect interpretation from independent reviews. Check for module, vocabulary or provider assumptions in the complete candidate against main.
+  exclusions:
+    - No live execution, hidden evaluation inputs, new scenarios, automatic compensation, policy relaxation or changes to released identities.
+  verification:
+    - Compile and replay new module combinations. Mutate paths, value edges, timestamps, roles and failure evidence. Check public schemas, installed tools, isolation and conformance. Review the final change against main again.

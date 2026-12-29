@@ -34,7 +34,7 @@ object OperationOutcomeReviewer {
             emptyList()
         }
         val inspector = ResourceInspector(graph, ledger, evaluatedAt)
-        val review = ResourceEffectReview(inspector)
+        val review = ResourceEffectReview.forHistorical(unit, inspector)
         val results = contract.operations.map { operation ->
             val resource = resources.getValue(operation.resource)
             val expectedIdentity = requireNotNull(resource.identity)

@@ -20,6 +20,8 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import org.flowlang.cli.Json
 import org.flowlang.compiler.CanonicalCapabilityId
+import org.flowlang.compiler.CanonicalConditionNode
+import org.flowlang.compiler.CanonicalMatchNode
 import org.flowlang.compiler.CanonicalDependencyEdge
 import org.flowlang.compiler.CanonicalDependencyEvidence
 import org.flowlang.compiler.CanonicalDependencyKind
@@ -30,6 +32,10 @@ import org.flowlang.compiler.CompilationResult
 import org.flowlang.compiler.requireAccepted
 import org.flowlang.effects.CanonicalIntentEffectAuthority
 import org.flowlang.frontend.FrontendCompilerComposition
+import org.flowlang.frontend.ai.FailureRegion
+import org.flowlang.frontend.ai.FidelityRequirementState
+import org.flowlang.frontend.ai.RecoveryFidelityEvaluator
+import org.flowlang.frontend.ai.RequiredFailureDisposition
 import org.flowlang.frontend.ai.RequirementSelector
 import org.flowlang.frontend.source.FlowSourceFrontend
 import org.flowlang.intent.ModuleCapability
@@ -124,6 +130,8 @@ class ModuleResourceParallelTests {
     private fun review(
         version: Int = 2,
         alias: Boolean = false,
+        failFast: Boolean = true,
+        failed: Boolean = false,
         mutate: (List<ObservedInvocation>) -> List<ObservedInvocation> = { it }
     ): OperationOutcomeReview {
         val root = createTempDirectory("census-run-").toFile()
@@ -134,7 +142,7 @@ class ModuleResourceParallelTests {
             val unit = compile("""
                 $lookup -> alpha
                 ${lookup.replace(key("a"), key("b"))} -> beta
-                parallel {
+                parallel failFast $failFast {
                   branch "update" {
                     census.amend site { locator: alpha.address } -> edit
                     census.inspect site { locator: alpha.address } -> check
@@ -164,8 +172,13 @@ class ModuleResourceParallelTests {
             val contract = OperationOutcomeRequirements(version, unit.graphDigest.value, "visit", "a".repeat(32), at(0), "curator",
                 resources, target.map { (id, resource) ->
                     OperationOutcomeRequirement(id, selector(id), resource, "locator", postconditions = emptyMap(),
-                        evidence = AttemptOutcomePolicy(ExpectedOperationStatus.SUCCEEDED))
-                }, RunEvidenceRequirement(workflow, ExpectedOperationStatus.SUCCEEDED))
+                        evidence = when {
+                            failed && id == "consult" -> AttemptOutcomePolicy(ExpectedOperationStatus.FAILED)
+                            failed && id in setOf("edit", "check", "joined") ->
+                                AttemptOutcomePolicy(ExpectedOperationStatus.SUCCEEDED, OperationPresence.WHEN_REACHED)
+                            else -> AttemptOutcomePolicy(ExpectedOperationStatus.SUCCEEDED)
+                        })
+                }, RunEvidenceRequirement(workflow, if (failed) ExpectedOperationStatus.FAILED else ExpectedOperationStatus.SUCCEEDED))
             val requests = OperationOutcomeReader.requirements(save("requirements.json", contract))
             fun event(id: String, start: Int, end: Int) = ObservedInvocation(id, tasks.getValue(id).id.value, 1,
                 at(start), at(end), ObservationStatus.SUCCEEDED)
@@ -174,7 +187,8 @@ class ModuleResourceParallelTests {
                 event("edit", 3, 5), event("check", 6, 7), event("joined", 10, 12)))
             val digest = OperationOutcomeReader.sha256(capture)
             val run = OperationRunObservation(version, "history", requests.source.sha256, contract.graphDigest, contract.runId,
-                contract.challenge, workflow, contract.startedAt, at(50), true, ObservationStatus.SUCCEEDED,
+                contract.challenge, workflow, contract.startedAt, at(50), true,
+                if (failed) ObservationStatus.FAILED else ObservationStatus.SUCCEEDED, if (failed) "lost" else null,
                 sourceSha256 = digest, sourceSizeBytes = capture.size, invocations = events)
             val claims = events.flatMap { event ->
                 val id = event.id
@@ -240,10 +254,43 @@ class ModuleResourceParallelTests {
         for ((id, time) in listOf("edit" to 2, "check" to 4, "joined" to 9))
             review { events -> events.map { if (it.id == id) it.copy(startedAt = at(time)) else it } }
                 .reject("OUTCOME_INVOCATION_TIME")
-        review { events -> events.filterNot { it.id == "consult" } }.reject("OUTCOME_INVOCATION_PATH")
+        review { events -> events.filterNot { it.id == "consult" } }.reject("OUTCOME_INVOCATION_MISSING")
         review { events -> events.map {
             if (it.id == "consult") it.copy(status = ObservationStatus.FAILED, errorId = "aborted") else it
-        } }.reject("OUTCOME_PARALLEL_INCOMPLETE")
+        } }.reject("OUTCOME_EXTRA_INVOCATION")
+    }
+
+    @Test fun anInterruptedArmRequiresSignedEvidenceForAllUnstartedWork() {
+        fun attempt(version: Int, fast: Boolean, retained: Set<String>, cancelled: Set<String>, end: Int = 4) =
+            review(version, failFast = fast, failed = true) { events ->
+                val ids = events.associate { it.id to it.nodeId }
+                events.filter { it.id in setOf("alpha", "beta", "consult") + retained }.map {
+                    if (it.id == "consult") it.copy(status = ObservationStatus.FAILED, errorId = "lost",
+                        completedAt = at(end), cancelledNodeIds = cancelled.map(ids::getValue)) else it
+                }
+            }
+        for (version in 2..3) {
+            val suffix = setOf("edit", "check")
+            val full = attempt(version, true, emptySet(), suffix)
+            assertEquals(OperationOutcomeState.SATISFIED, full.state, full.toString())
+            val execution = requireNotNull(full.execution)
+            assertEquals(ObservationStatus.FAILED, execution.status)
+            assertTrue(full.results.filter { it.id in suffix + "joined" }.all { it.code == "OUTCOME_NOT_REACHED" })
+            assertEquals(listOf("alpha", "beta"), full.lifecycle.map { it.invocationId })
+            val targets = execution.invocationTargets.filter { it.parallelPath.isNotEmpty() }
+            assertEquals(3, targets.size)
+            assertTrue(targets.all { it.failFastForks == it.parallelPath.keys.toList() })
+            // An in-flight operation may complete after the failure, but a new one cannot start.
+            val partial = attempt(version, true, setOf("edit"), setOf("check"))
+            assertEquals(OperationOutcomeState.SATISFIED, partial.state, partial.toString())
+            assertEquals("edit", partial.lifecycle.last().invocationId)
+            attempt(version, true, suffix, emptySet()).reject("OUTCOME_CANCELLATION_UNCONFIRMED")
+            attempt(version, true, emptySet(), setOf("edit")).reject("OUTCOME_CANCELLATION_UNCONFIRMED")
+            attempt(version, true, emptySet(), suffix + "joined").reject("OUTCOME_CANCELLATION_UNCONFIRMED")
+            attempt(version, false, emptySet(), suffix).reject("OUTCOME_CANCELLATION_UNCONFIRMED")
+            val waited = attempt(version, false, suffix, emptySet())
+            assertEquals(OperationOutcomeState.SATISFIED, waited.state, waited.toString())
+        }
     }
 
     private fun trace(graph: CanonicalExecutionGraph, events: List<ObservedInvocation>) = RunTraceReviewer(graph,
@@ -291,6 +338,105 @@ class ModuleResourceParallelTests {
         assertFalse(review.unorderedInvocations("sibling", "joined"))
         val early = events.map { if (it.id == "local") it.copy(startedAt = at(5)) else it }
         assertEquals("OUTCOME_INVOCATION_TIME", assertFailsWith<UnresolvedOutcome> { trace(portable, early) }.code)
+    }
+
+    @Test fun retriesKeepTheirOwnClockInsideTheForkAndCannotCancelAfterRecovery() {
+        val retry = """retry { max: 2 delay: "1s" backoff: fixed } { $read -> lookup }"""
+        val graph = compile(fork(retry, "$read -> sibling", true)).requireAccepted().graph
+        val tasks = graph.nodes.filterIsInstance<CanonicalTaskNode>().associateBy { it.resultName }
+        val lookup = tasks.getValue("lookup").id.value
+        val sibling = tasks.getValue("sibling").id.value
+        val first = ObservedInvocation("lost", lookup, 1, at(1), at(2), ObservationStatus.FAILED, "missing")
+        val last = ObservedInvocation("found", lookup, 2, at(3), at(4), ObservationStatus.SUCCEEDED)
+        val parallel = ObservedInvocation("other", sibling, 1, at(1), at(15), ObservationStatus.SUCCEEDED)
+        val result = trace(graph, listOf(first, parallel, last))
+        assertTrue(result.unorderedInvocations("other", "found"))
+        assertFalse(result.unorderedInvocations("lost", "found"))
+        assertEquals("OUTCOME_RETRY_DELAY", assertFailsWith<UnresolvedOutcome> {
+            trace(graph, listOf(first, parallel, last.copy(startedAt = at(2))))
+        }.code)
+        assertEquals("OUTCOME_CANCELLATION_UNCONFIRMED", assertFailsWith<UnresolvedOutcome> {
+            trace(graph, listOf(first.copy(cancelledNodeIds = listOf(sibling)), last))
+        }.code)
+    }
+
+    @Test fun catchingAnErrorInAnArmDoesNotTerminateOrCancelItsSibling() {
+        val retried = """retry { max: 1 delay: "1s" backoff: fixed } { $read -> body }"""
+        val region = "try { set flag = true $retried } on error { $read -> handler }"
+        val graph = compile(fork(region, "$read -> sibling", true)).requireAccepted().graph
+        val tasks = graph.nodes.filterIsInstance<CanonicalTaskNode>().associateBy { it.resultName }
+        fun event(name: String, start: Int, end: Int) = ObservedInvocation(name, tasks.getValue(name).id.value, 1,
+            at(start), at(end), ObservationStatus.SUCCEEDED)
+        val failed = event("body", 1, 2).copy(status = ObservationStatus.FAILED, errorId = "absent")
+        val handled = event("handler", 3, 5).copy(causedBy = failed.id)
+        val sibling = event("sibling", 6, 8)
+        val result = trace(graph, listOf(failed, handled, sibling))
+        assertEquals(RecoveryPath.RECOVERED, result.recoveries.values.single().path)
+        fun select(id: String) = tasks.getValue(id).let {
+            RequirementSelector(ModuleCapability(requireNotNull(it.semantics.capability).value), nodeId = it.id.value)
+        }
+        val check = FailureRegion(listOf(select("body")), listOf(select("handler")), RequiredFailureDisposition.RECOVER)
+        val fidelity = RecoveryFidelityEvaluator(graph)
+        assertEquals(FidelityRequirementState.REVIEW_REQUIRED, fidelity.evaluate(check).first)
+        val (state, matched) = fidelity.runRegion(check)
+        assertEquals(FidelityRequirementState.SATISFIED, state)
+        assertEquals(result.recoveries.keys.single(), matched?.id?.value)
+        assertEquals(FidelityRequirementState.VIOLATED,
+            fidelity.runRegion(check.copy(handler = listOf(select("sibling")))).first)
+        assertTrue(result.unorderedInvocations(handled.id, sibling.id))
+        assertEquals("OUTCOME_CANCELLATION_UNCONFIRMED", assertFailsWith<UnresolvedOutcome> {
+            trace(graph, listOf(failed.copy(cancelledNodeIds = listOf(sibling.nodeId)), handled))
+        }.code)
+        assertEquals("OUTCOME_INVOCATION_PATH", assertFailsWith<UnresolvedOutcome> {
+            trace(graph, listOf(failed, handled.copy(causedBy = null), sibling))
+        }.code)
+    }
+
+    @Test fun existenceGuardsDoNotImposeAnUnconditionalReadOfAPartialLocal() {
+        for (predicate in listOf("marker exists", "marker exists and marker")) {
+            val graph = compile("if false { set marker = true } if $predicate { $read }").requireAccepted().graph
+            val guards = graph.nodes.filterIsInstance<CanonicalConditionNode>()
+            val events = guards.mapIndexed { index, node ->
+                ObservedInvocation("choice$index", node.id.value, 1, at(index), at(index + 1),
+                    ObservationStatus.SUCCEEDED, branchIndex = 1)
+            }
+            assertEquals(2, guards.size)
+            assertFalse(graph.dependencyEdges.any { it.targetNodeId == guards.last().id &&
+                it.kind == CanonicalDependencyKind.VALUE && it.channel == "marker" })
+            trace(graph, events)
+        }
+    }
+
+    @Test fun signedChoiceDoesNotAuthorizeAnImpossibleOrUnobservedArm() {
+        val yes = "$read -> yes"
+        val no = "$read -> no"
+        val cases = listOf(
+            "if true { $yes } else { $no }" to 0,
+            "set flag = false set alias = flag if alias { $no } else { $yes }" to 1,
+            """match "sample" { when false { $no } when true { $yes } default { $read -> other } }""" to 1,
+            """match "sample" { when enabled { $yes } when false { $no } default { $read -> other } }""" to 0
+        )
+        for ((source, index) in cases) {
+            val graph = compile(source).requireAccepted().graph
+            val choice = graph.nodes.single { it is CanonicalConditionNode || it is CanonicalMatchNode }
+            val tasks = graph.nodes.filterIsInstance<CanonicalTaskNode>().associateBy { it.resultName }
+            val decision = ObservedInvocation("choose", choice.id.value, 1, at(1), at(2),
+                ObservationStatus.SUCCEEDED, branchIndex = index)
+            fun run(name: String) = ObservedInvocation("selected", tasks.getValue(name).id.value, 1,
+                at(2), at(3), ObservationStatus.SUCCEEDED)
+            trace(graph, listOf(decision, run("yes")))
+            for (bad in listOf(
+                listOf(run("yes")), listOf(decision, run("no")),
+                listOf(decision.copy(branchIndex = null), run("yes")),
+                listOf(decision.copy(branchIndex = 1 - index), run("no")),
+                listOf(decision.copy(branchIndex = 255), run("yes")),
+                listOf(decision, run("yes").copy(branchIndex = 0))
+            )) assertFailsWith<UnresolvedOutcome> { trace(graph, bad) }
+            if (choice is CanonicalMatchNode && index == 0) trace(graph, listOf(decision.copy(branchIndex = 2), run("other")))
+            if (choice is CanonicalMatchNode && index == 1) assertFailsWith<UnresolvedOutcome> {
+                trace(graph, listOf(decision.copy(branchIndex = 2), run("other")))
+            }
+        }
     }
 
     @Test fun retryAcceptsModuleDeclaredReadsButNeverReplaysMutationAsARead() {

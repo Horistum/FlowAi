@@ -212,8 +212,11 @@ transitions in trace order, independent of evidence or requirement order. Each
 entry contains the node, invocation, parameter names, address, operations, before
 and after states, and a local generation number. Version 3 also includes the
 provider instance ID. A mixed run needs exact roles for portable effects as well.
-Existing sequential portable reviews retain their whole-task contract.
-Parallel reviews and explicit compensation checks need exact portable roles too.
+Historical sequential contracts can still check an entire portable task when
+it has no declared roles. A known read role cannot claim the task's creation
+effect. Parallel calls, decisions, local values and explicit compensation
+checks need exact portable roles too. A skipped role still has to exist.
+Only a reached allocation needs an observed instance.
 
 A contradictory transition blocks the implicated requirements. A failed
 modification leaves its effect uncertain, even if the contract expected failure.

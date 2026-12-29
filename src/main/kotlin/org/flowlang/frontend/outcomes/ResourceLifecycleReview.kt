@@ -5,7 +5,6 @@
 package org.flowlang.frontend.outcomes
 
 import java.time.Instant
-import org.flowlang.compiler.CanonicalParallelNode
 import org.flowlang.compiler.CompilationUnit
 import org.flowlang.compiler.CanonicalTaskNode
 import org.flowlang.effects.EffectOperation
@@ -35,16 +34,13 @@ internal object ResourceLifecycleReview {
         trace: RunTraceReviewer,
         results: List<OperationOutcomeResult>,
         restoredFailures: Set<Pair<String, ResourceIdentity>>,
-        ledger: List<OperationObservation>
+        ledger: List<OperationObservation>,
+        review: ResourceEffectReview
     ): Assessment {
         if (results.any { it.state != OperationOutcomeState.SATISFIED }) return Assessment(results)
         val byNode = results.indices.groupBy { results[it].nodeId }
         val nodes = unit.graph.nodes.filterIsInstance<CanonicalTaskNode>().associateBy { it.id.value }
-        // Existing sequential portable runs retain their historical whole-task semantics.
-        if (contract.execution?.compensations.isNullOrEmpty() && unit.graph.nodes.none { it is CanonicalParallelNode } &&
-            nodes.values.none { node -> node.semantics.effects.any { it.resourceBinding != null } })
-            return Assessment(results)
-        val portable by lazy { PortableResourceRoles(unit) }
+        if (!review.exact) return Assessment(results)
         val generations = mutableMapOf<ResourceIdentity, Generation>()
         val history = mutableListOf<ResourceLifecycleEvent>()
 
@@ -61,15 +57,12 @@ internal object ResourceLifecycleReview {
         for (event in trace.observation.invocations) {
             val node = nodes[event.nodeId] ?: continue
             val indices = byNode[event.nodeId].orEmpty()
-            val effects = node.semantics.effects
-            val bound = if (effects.any { it.resourceBinding != null })
-                effects.map { requireNotNull(it.resourceBinding).parameter to it }
-            else try {
-                portable.roles(node)
+            val groups = try {
+                review.roles(node)
             } catch (unknown: UnresolvedOutcome) {
                 return reject(indices, unknown.code, OperationOutcomeState.UNRESOLVED)
             }
-            val roles = bound.groupBy({ it.first }, { it.second }).map { (parameter, group) ->
+            val roles = groups.map { (parameter, group) ->
                 val matching = indices.filter {
                     contract.operations[it].parameter == parameter && contract.operations[it].path.isEmpty()
                 }

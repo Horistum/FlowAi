@@ -2,6 +2,7 @@ org/flowlang/adapters/yaml/IntentYamlLoader.kt
 org/flowlang/ai/normalization/DeclaredOperations.kt
 org/flowlang/ai/normalization/TargetPortabilityDisposition.kt
 org/flowlang/cli/Json.kt
+org/flowlang/frontend/CanonicalAssignment.kt
 org/flowlang/frontend/CompilationSourceCapture.kt
 org/flowlang/frontend/FrontendCompilerComposition.kt
 org/flowlang/frontend/ai/ConditionalFidelityEvaluator.kt
@@ -40,9 +41,12 @@ org/flowlang/frontend/outcomes/ResourceEffectReview.kt
 org/flowlang/frontend/outcomes/ResourceInspector.kt
 org/flowlang/frontend/outcomes/ResourceLifecycleReview.kt
 org/flowlang/frontend/outcomes/ResourceTransferReview.kt
+org/flowlang/frontend/outcomes/ResourceValueOrigins.kt
+org/flowlang/frontend/outcomes/RunCancellations.kt
 org/flowlang/frontend/outcomes/RunEvidenceContracts.kt
 org/flowlang/frontend/outcomes/RunTraceReviewer.kt
 org/flowlang/frontend/outcomes/RunTraceShape.kt
+org/flowlang/frontend/outcomes/RunValueLineage.kt
 org/flowlang/frontend/outcomes/RuntimeResourceResolution.kt
 org/flowlang/frontend/source/FlowSourceFrontend.kt
 org/flowlang/intent/DefaultIntentDecisionAnalyzer.kt

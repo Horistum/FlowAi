@@ -200,7 +200,7 @@ class FlowPlanner(registry: ModuleCatalog) {
     ): PlanNode = when (statement) {
         is ActionNode -> planAction(statement, ctx, availability, path)
         is IfNode -> ConditionNode(
-            id = ctx.id("if"),
+            id = ctx.id("if").also { recordValueReads(statement.condition, it, ctx, availability, path, guard = true) },
             condition = ExpressionRenderer.render(statement.condition),
             then = planStatements(statement.then, ctx, availability) { index -> path.child("then", index) },
             otherwise = planStatements(statement.otherwise, ctx, availability) { index -> path.child("otherwise", index) }
@@ -296,18 +296,7 @@ class FlowPlanner(registry: ModuleCatalog) {
             planMerge(statement, merge, ctx, path)
         } ?: run {
             val id = ctx.id("set")
-            // Preserve local value provenance in the same graph used for task parameters.
-            val roots = linkedSetOf<String>()
-            collectRoots(statement.value, roots)
-            roots.sorted().forEach { binding ->
-                ctx.resolveProducer(availability, path, binding)?.let { source ->
-                    for (kind in listOf(PlanDependencyKind.ORDERING, PlanDependencyKind.VALUE)) {
-                        ctx.dependencyRelations += PlanDependencyRelation(sourceNodeId = source, targetNodeId = id,
-                            kind = kind, channel = binding.takeIf { kind == PlanDependencyKind.VALUE },
-                            evidence = PlanDependencyEvidence.DATA_REFERENCE, path = listOf(source, id))
-                    }
-                }
-            }
+            recordValueReads(statement.value, id, ctx, availability, path)
             ctx.registerProducer(availability.producerAt(path, statement.name), id)
             ControlNode(id, "Set", "${statement.name} = ${ExpressionRenderer.render(statement.value)}")
         }
@@ -588,6 +577,28 @@ class FlowPlanner(registry: ModuleCatalog) {
             else -> emptyList()
         }
     }.distinct()
+
+    /** Non-task expressions rely on the same availability proof as task inputs.
+     * Retain the producer edge even when a local and an input share a name. */
+    private fun recordValueReads(
+        expression: ExpressionNode, id: String, ctx: Ctx, availability: FlowAvailabilityAnalysis,
+        path: FlowStatementPath, guard: Boolean = false
+    ) {
+        val roots = linkedSetOf<String>()
+        collectRoots(expression, roots)
+        for (binding in roots.sorted()) {
+            // Existence checks may refine a partial binding within a short-circuit
+            // expression. They must not impose an unconditional prerequisite.
+            if (guard && !availability.bindingBefore(path, binding).safeToRead) continue
+            ctx.resolveProducer(availability, path, binding)?.let { source ->
+                for (kind in listOf(PlanDependencyKind.ORDERING, PlanDependencyKind.VALUE)) {
+                    ctx.dependencyRelations += PlanDependencyRelation(sourceNodeId = source, targetNodeId = id,
+                        kind = kind, channel = binding.takeIf { kind == PlanDependencyKind.VALUE },
+                        evidence = PlanDependencyEvidence.DATA_REFERENCE, path = listOf(source, id))
+                }
+            }
+        }
+    }
 
     private fun collectRoots(expression: ExpressionNode, into: MutableSet<String>) {
         when (expression) {

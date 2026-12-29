@@ -206,7 +206,7 @@ This also exposes native parallel branches to outcome review.
 
 - **Compilation** follows known literal addresses, local assignments and equal components from explicit merges. Alternative paths retain common facts. Unknown keys invalidate only overlapping facts for a known scope. Parallel arms inherit entry facts. Sharing an identifiable address needs all arms to read it. Independent changes survive the join. Possible aliases invalidate overlapping facts. Loops can execute zero times. It can reject a contradiction without knowing the initial contents of an external system.
 - **Preconditions** concern existing instances. A future allocation requires run evidence.
-- **Outcome review** follows the authenticated invocation trace. See [runtime identities](RUNTIME_RESOURCE_IDENTITIES.md#module-declared-allocations-and-generations) for instance and slot checks. A successful declaration alone cannot establish that an operation happened.
+- **Outcome review** follows the authenticated invocation trace. [Local assignments and decisions](RUN_EVIDENCE.md#local-values-and-decisions) preserve the actual producer selected for each call. Module and portable operands share the same role check across preconditions, outcomes, recovery and lifecycle review. See [runtime identities](RUNTIME_RESOURCE_IDENTITIES.md#module-declared-allocations-and-generations) for instance and slot checks. A successful declaration alone cannot establish that an operation happened.
 
 [Signed regression examples](../flow-frontends/src/test/kotlin/org/flowlang/frontend/outcomes/ModuleResourceLifecycleTests.kt) cover creation, access, mutation, removal and reuse across two independent modules. Run them with the planning and transition checks from the repository root.
 

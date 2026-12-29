@@ -33,7 +33,7 @@ def target(name, **path):
     return row
 
 
-class ObservationHostParallelTests(unittest.TestCase):
+class ObserverJournalFixture:
     def open(self, version=2, targets=None):
         root = tempfile.TemporaryDirectory()
         self.addCleanup(root.cleanup)
@@ -79,6 +79,8 @@ class ObservationHostParallelTests(unittest.TestCase):
     def snapshot(self):
         return journal.public_snapshot(journal.snapshot(self.directory, self.tip))
 
+
+class ObservationHostParallelTests(ObserverJournalFixture, unittest.TestCase):
     def test_native_flow_bytes_and_source_kind_survive_cli_init_replay_and_export(self):
         self.open(targets=[target("left", fork=0), target("right", fork=1)])
         metadata = journal.snapshot(self.directory, self.tip)["_metadata"]

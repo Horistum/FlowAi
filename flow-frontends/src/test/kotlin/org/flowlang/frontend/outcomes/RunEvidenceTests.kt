@@ -184,11 +184,11 @@ class RunEvidenceTests {
         contract=contract.copy(execution=contract.execution!!.copy(recoveries=contract.execution!!.recoveries.map {it.copy(handler=it.handler.reversed())}))
         assertCode(review(),"OUTCOME_RECOVERY_STRUCTURE",OperationOutcomeState.VIOLATED)
     }
-    @Test fun boundedTraceDoesNotPromoteConditionalControlFlow() = case {
+    @Test fun conditionalControlFlowRequiresItsOwnSignedInvocation() = case {
         unit=compile(source.replace("\"body\":[\n          {\"kind\":\"operation\",\"id\":\"approval\"",
             "\"body\":[{\"kind\":\"branch\",\"id\":\"branch\",\"when\":true,\"then\":[{\"kind\":\"value\",\"id\":\"x\",\"value\":true}]},\n          {\"kind\":\"operation\",\"id\":\"approval\""))
         contract=contract.copy(graphDigest=unit.graphDigest.value)
-        assertCode(review(),"OUTCOME_UNSUPPORTED_RUN_SHAPE")
+        assertCode(review(),"OUTCOME_INVOCATION_PATH")
     }
     @Test fun runCompletionStatusCannotReplaceCanonicalPropagation() = case {
         unit=compile(source.replace("\"disposition\":\"recover\"","\"disposition\":\"propagate\"")); contract=contract.copy(graphDigest=unit.graphDigest.value)

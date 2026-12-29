@@ -110,7 +110,9 @@ A run payload records:
   optional terminal `errorId`.
 - Ordered `invocations`: unique ID, canonical node ID, retry `attempt` (including the
   initial attempt), start/end times, status, failed invocation `errorId`, and handler
-  `causedBy` pointing to the actual final triggering invocation.
+  `causedBy` pointing to the actual final triggering invocation. A successful
+  choice also records `branchIndex`. A terminal failure may record
+  `cancelledNodeIds` under the [fork rules](#parallel-calls).
 
 Error IDs are opaque observer correlations. They do not prove native exception object
 identity, stack preservation or exact error-text equivalence. Failed invocation IDs
@@ -158,7 +160,7 @@ claims for that slot. Each distinct address using the slot needs evidence.
 A whole-map binding has no component. The two forms are not interchangeable.
 
 A producer claim identifies its successful invocation at completion. Version
-2 can also use a direct scalar workflow input. Omit `nodeId`, use the consuming
+2 can also use a public scalar workflow input through a local alias or directly. Omit `nodeId`, use the consuming
 `invocationId`, an empty path and a sampled time at or before the call starts.
 The compiler lists eligible slots in `invocationTargets[].componentInputs`.
 An input cannot shadow a local producer. Version 3 additionally requires
@@ -171,22 +173,58 @@ creator and instance still identify the original generation. A fresh
 allocation, another output path and an equal address from another producer
 cannot stand in for that proof.
 
+### Local values and decisions
+
+A pure `SET` is part of the graph. It produces no invocation or signed result.
+Replay follows resolved value edges through scalar aliases, exact address
+maps, task handles and explicit merges. Each merge selects the one input
+published on the verified path. Two equal keys do not make the other arm's
+producer interchangeable. A failed attempt, a sibling arm and a failed
+protected region cannot supply values to the next attempt, the join or the
+handler. The pending list includes all eligible public component inputs.
+Only the input actually read supplies evidence for the consuming call.
+
+For an `if` or `match` target the compiler publishes `branchCount`. Record a
+decision invocation even for an empty arm. A successful decision must carry
+a zero-based `branchIndex`. The two `if` indices mean then and otherwise.
+Match cases follow declaration order with the default last. No task,
+approval or failed decision may carry this field. Replay rejects an
+out-of-range selection, an impossible Boolean literal, a contradiction
+with a known local Boolean in an `if`, and calls from an unselected arm.
+Match fields belong to the matched value. Dynamic predicate results remain
+assertions of the authorized observer. Replay does not execute expressions.
+
 ### Parallel calls
 
 For a supported fork the pending review includes a `parallelPath` object on
 each enclosed invocation target. Each key is a canonical fork ID and the
 value is its zero-based branch index. The reviewer reconstructs membership
-from the authorized graph. A complete run must include each reached branch
-leaf exactly once, in local order. A nested fork inherits the enclosing
-path. The join waits for the latest branch completion. An output produced
+from the authorized graph. Include every reached invocation in local
+order with its actual attempt. A nested fork inherits the enclosing path. The join waits for the latest branch completion. An output produced
 inside one arm stays local to that arm.
 
 Two calls on different branches of a common fork are unordered, even if a
 particular schedule happened to serialize them. The reviewer resolves
 aliases and checks all such pairs before committing any transition.
 Multiple reads may share an address. Any other effect needs exclusive access.
-A collision yields `OUTCOME_RESOURCE_PARALLEL_CONFLICT`. A partial or failed
-fork remains unresolved because cancellation and incomplete writes are unknown.
+A collision yields `OUTCOME_RESOURCE_PARALLEL_CONFLICT`.
+
+A target's `failFastForks` lists the enclosing forks that stop sibling
+work on failure. A terminal failed invocation can attest a nonempty
+`cancelledNodeIds` array of up to 256 distinct targets. List every
+never-started call or decision on the interrupted path. If a decision never
+started, omit its children. The cause must be terminal after retries and
+handling and must belong to a different arm of a common fail-fast fork.
+A handled failure or successful retry cannot justify missing work.
+Already running siblings must finish. No sibling may start new work after
+the failure becomes terminal. A waiting fork still needs every branch.
+An interrupted suffix cannot resume at the next call.
+
+Operations absent from the trace still need valid declared roles and an
+explicit `WHEN_REACHED` policy. A failed write still needs independent
+restoration evidence. An absent event alone, cancellation of a started
+call, multiple terminal failures without unique propagation, or an
+incomplete run leaves the review unresolved.
 
 ### Compensation
 
@@ -238,19 +276,24 @@ facts. This check neither runs a rollback nor proves transactional isolation.
 
 ## Admission limits
 
-The reviewer checks one workflow with tasks, approvals, complete parallel
-arms, root try regions and bounded read-only retries at root or inside a try
-body or handler. A parallel arm may contain another fork but no retry or try.
-Conditional branches, loops, nested tries or retries, local assignments,
-workflow failure handlers and multiple workflows remain unresolved in signed
-replay. The compiler can statically analyze more cases than a trace can prove.
+The reviewer checks one workflow with tasks, approvals, supported local
+values and decisions, parallel arms, a single level of try and bounded
+read-only retries. A fork may contain another fork, retry or try.
+An explicit recovery obligation still describes a sequential body and
+handler, optionally with local values and read retries. A try inside a
+decision or fork requires a verified visit to that region. An unselected
+region provides no proof of recovery.
+
+Loops, nested tries, nested retries, forks or tries inside retries, match
+error arms, arbitrary local transformations, workflow failure handlers and
+multiple workflows remain unresolved in signed replay. Structural depth
+is limited to eight. The compiler can analyze more cases than a trace can prove.
 
 Version 2 admits literal exact resource addresses and canonical task-output handles
 with [producer-invocation lineage](RESOURCE_INVOCATION_LINEAGE.md). Each reached
 consumer is bound to the actual available successful producer and its exact output path;
 node-only version 1 evidence cannot be reused across attempts. Identities must still
-be independently declared before capture. Whole-address workflow inputs and local aliases remain
-unresolved in version 2. The public limit remains 64
+be independently declared before capture. Whole-address workflow inputs remain unresolved in version 2. The public limit remains 64
 resources, 64 outcome operations, 256 resource claims and 64 KiB per signed payload
 and source. A run contains at most 256 invocations; at most 32 recovery obligations
 are admitted. Graph, selector, structure and fidelity work have bounded budgets.

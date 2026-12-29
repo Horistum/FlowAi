@@ -5,6 +5,7 @@
 package org.flowlang.frontend.ai
 
 import org.flowlang.compiler.CompilationUnit
+import org.flowlang.frontend.CanonicalAssignment
 import org.flowlang.intent.IntentStep
 import org.flowlang.modules.SchemaType
 import org.flowlang.planner.CanonicalPlanNode
@@ -35,10 +36,8 @@ internal class OperationJoins(private val unit: CompilationUnit) {
     enum class Local { MERGE, PROJECTION }
 
     fun record(node: CanonicalPlanNode, path: List<OperationRegion>, preceding: Int): Local? {
-        val detail = node.detail ?: return null
-        val name = detail.substringBefore(" = ")
-        val expression = detail.substringAfter(" = ", "")
-        if (expression.isEmpty() || name in locals || node.dependencies.isNotEmpty()) return null
+        val (name, expression) = CanonicalAssignment.read(node.detail) ?: return null
+        if (name in locals || node.dependencies.isNotEmpty()) return null
         locals[name] = Assignment(node.id, expression, path, preceding)
         return if (name in merges) Local.MERGE else Local.PROJECTION
     }

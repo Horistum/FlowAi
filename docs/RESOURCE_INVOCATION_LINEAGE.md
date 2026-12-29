@@ -106,7 +106,10 @@ admit unknown-at-planning-time resource addresses, arbitrary resource discovery 
 in native provider responses without an authorized observer. The original sequential subset excluded workflow-input bindings, aliases,
 branches, parallelism and nested failure/retry regions. The
 [current contract](RUN_EVIDENCE.md#resource-continuity) also checks scalar input
-components, identity-preserving outputs and complete parallel branches. Existing expression/type and run-shape boundaries remain enforced.
+components, identity-preserving outputs, local references and the selected arm
+of a canonical merge. A choice records the selected index. A terminal failure
+can attest never-started siblings in a fail-fast fork. See the [limits on
+replay](RUN_EVIDENCE.md#admission-limits).
 Signatures attribute assertions; they do not establish observation truth or atomic external
 state. A new generation under an unchanged address requires version 3 evidence.
 

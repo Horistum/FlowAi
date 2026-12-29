@@ -14,6 +14,7 @@ import java.time.Instant
 import java.util.Base64
 import org.flowlang.compiler.*
 import org.flowlang.effects.EffectOperation
+import org.flowlang.frontend.CanonicalAssignment
 
 internal class UnresolvedOutcome(val code: String) : RuntimeException()
 
@@ -145,5 +146,5 @@ object OperationObservationAuthentication {
     internal fun outputBindings(graph: CanonicalExecutionGraph, node: CanonicalExecutionNode): Set<String> =
         node.semantics.outputs.toSet() + graph.valueMerges.filter { it.targetNodeId == node.id }.map { it.resultBinding } +
             if (node is CanonicalControlOperationNode && node.operation == CanonicalControlOperationKind.SET)
-                setOfNotNull(node.detail?.takeIf { " = " in it }?.substringBefore(" = ")) else emptySet()
+                setOfNotNull(CanonicalAssignment.read(node.detail)?.binding) else emptySet()
 }

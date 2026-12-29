@@ -7,6 +7,7 @@ package org.flowlang.frontend.ai
 import org.flowlang.ast.*
 import org.flowlang.compiler.*
 import org.flowlang.core.FlowAvailabilityLimits
+import org.flowlang.frontend.CanonicalAssignment
 import org.flowlang.intent.StandardCapability
 import org.flowlang.intent.StructuredBooleanPredicate
 import org.flowlang.parser.ExpressionParser
@@ -219,8 +220,8 @@ internal class ConditionalFidelityEvaluator(private val graph: CanonicalExecutio
             val node = nodes.getValue(id)
             if (node is CanonicalTaskNode || node is CanonicalApprovalNode) return listOf(Leaf(contexts.getValue(id), producer = id))
             if (node !is CanonicalControlOperationNode || node.operation != CanonicalControlOperationKind.SET) review()
-            val detail = node.detail ?: review()
-            val ref = reference(detail.substringAfter(" = ", "")) ?: return listOf(Leaf(contexts.getValue(id)))
+            val assignment = CanonicalAssignment.read(node.detail) ?: review()
+            val ref = reference(assignment.expression) ?: return listOf(Leaf(contexts.getValue(id)))
             val binding = ref.path.single()
             val edges = graph.dependencyEdges.filter { it.targetNodeId == id && it.channel == binding &&
                 it.kind == CanonicalDependencyKind.VALUE && it.resolution == CanonicalDependencyResolution.RESOLVED }

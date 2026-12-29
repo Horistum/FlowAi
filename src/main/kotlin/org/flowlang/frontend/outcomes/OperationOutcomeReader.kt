@@ -249,13 +249,28 @@ object OperationOutcomeReader {
             require((o.status == ObservationStatus.FAILED) == (o.errorId != null))
             o.errorId?.let { require(id.matches(it)) }
             require(o.invocations.size <= MAX_RECORDS && o.invocations.map { it.id }.distinct().size == o.invocations.size)
-            o.invocations.forEach { invocation ->
+            val events = mapper.readTree(BoundedIo.decodeUtf8(bytes)).path("invocations")
+            val cancelled = mutableSetOf<String>()
+            o.invocations.forEachIndexed { index, invocation ->
+                val fields = events[index]
+                if (fields.has("branchIndex")) {
+                    require(fields["branchIndex"].isIntegralNumber && invocation.status == ObservationStatus.SUCCEEDED)
+                    require(requireNotNull(invocation.branchIndex) in 0 until MAX_RECORDS)
+                }
+                if (fields.has("cancelledNodeIds")) {
+                    require(invocation.status == ObservationStatus.FAILED && invocation.cancelledNodeIds.isNotEmpty())
+                    invocation.cancelledNodeIds.forEach { node ->
+                        text(node)
+                        require(cancelled.add(node) && cancelled.size <= MAX_RECORDS)
+                    }
+                }
                 require(id.matches(invocation.id) && invocation.attempt in 1..100); text(invocation.nodeId)
                 Instant.parse(invocation.startedAt); Instant.parse(invocation.completedAt)
                 require((invocation.status == ObservationStatus.FAILED) == (invocation.errorId != null))
                 invocation.errorId?.let { require(id.matches(it)) }
                 invocation.causedBy?.let { require(id.matches(it)) }
             }
+            require(o.invocations.none { it.nodeId in cancelled })
         }
     }
     private fun <T : Any> decode(bytes: ByteArray, type: Class<T>): T {

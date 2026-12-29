@@ -82,7 +82,7 @@ and events. A checkpoint is `{sessionId, sequence, digest}`. Each event contains
 | Type | Required data | Meaning |
 | --- | --- | --- |
 | `START` | `invocationId`, `nodeId`, `attempt`, `startedAt`; optional `causedBy` | An outstanding invocation may overlap only with members of a different arm of a common reviewed fork |
-| `FINISH` | `invocationId`, `completedAt`, `status`; `errorId` for failure | Complete that invocation from an actual captured result |
+| `FINISH` | `invocationId`, `completedAt`, `status`; `errorId` for failure, `branchIndex` for a successful decision, optional `cancelledNodeIds` for a failure | Complete that invocation from an actual captured result |
 | `OBSERVATION` | `id`, `kind`, `status`, `nodeId`, `invocationId`, `resource`, `observedAt`; kind-specific facts/owner/creation or binding/path | Add an immutable resource claim |
 | `CLOSE` | `completedAt`, `status`; `errorId` for failure | Explicit observer assertion that the run terminated |
 
@@ -105,6 +105,16 @@ The compiler describes supported forks in [parallel paths](RUN_EVIDENCE.md#paral
 Serial histories keep the existing single-outstanding-call rule. A fork may have
 several pending calls. Closing the run requires every one to have finished. The
 history still needs complete graph replay and a resource conflict check.
+
+For targets with `branchCount`, record the decision with START and FINISH
+even when the selected arm contains no tasks. Only its zero-based index
+is part of FINISH. A control decision cannot supply a resource observation.
+A failure can name never-started sibling targets under a common
+`failFastForks` entry. The journal rejects duplicate, started and unrelated
+targets and refuses to start any cancelled target after a restart. The
+reviewer independently verifies the [selected path and terminal failure](RUN_EVIDENCE.md#local-values-and-decisions).
+Do not generate cancellation evidence by subtracting completed tasks from
+the inventory.
 
 [S2.6 output bindings](RESOURCE_INVOCATION_LINEAGE.md) use `kind: BINDING`, a declared
 `binding` and optional structured `path`. They must identify a completed successful

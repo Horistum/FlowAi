@@ -9,6 +9,12 @@ import org.flowlang.core.FlowAvailabilityLimits
 import org.flowlang.effects.EffectOperation
 import org.flowlang.effects.EffectDomain
 
+/** An exact module operand identifies the resource even without a portable domain. */
+internal fun CanonicalExecutionNode.hasOnlyDeclaredReads(): Boolean =
+    semantics.effects.isNotEmpty() && semantics.effects.all {
+        it.operation == EffectOperation.READ && (it.domain != EffectDomain.UNKNOWN || it.resourceBinding != null)
+    }
+
 /** Structural obligations over the authorized graph; never a recovery executor or runtime-success claim. */
 internal class RecoveryFidelityEvaluator(private val graph: CanonicalExecutionGraph) {
     private class Uncheckable(val code: String) : RuntimeException()
@@ -52,19 +58,20 @@ internal class RecoveryFidelityEvaluator(private val graph: CanonicalExecutionGr
         }
         return result
     }
-    private fun readOnly(node: CanonicalExecutionNode): Boolean = node.semantics.effects.isNotEmpty() &&
-        node.semantics.effects.all { it.operation == EffectOperation.READ && it.domain != EffectDomain.UNKNOWN }
 
-    /** Bounded, sequential operation regions. Branches, merges and nested attempts need a later proof. */
-    private fun operations(ids: List<CanonicalNodeId>, allowRetry: Boolean): List<CanonicalNodeId> = ids.flatMap { id ->
+    /** A replayed SET has already passed trace admission. It is not a call. */
+    private fun operations(
+        ids: List<CanonicalNodeId>, allowRetry: Boolean, replay: Boolean = false
+    ): List<CanonicalNodeId> = ids.flatMap { id ->
         charge()
         when (val node = nodes.getValue(id)) {
             is CanonicalTaskNode, is CanonicalApprovalNode -> listOf(id)
+            is CanonicalControlOperationNode ->
+                if (replay && node.operation == CanonicalControlOperationKind.SET) emptyList() else review()
             is CanonicalRetryNode -> {
-                if (!allowRetry || node.max !in 1..100 || node.backoff != "fixed" ||
-                    !Regex("(0|[1-9][0-9]{0,3})s").matches(node.delay) || node.delay.dropLast(1).toInt() > 3600) review()
-                operations(node.bodyNodeIds, false).also { children ->
-                    if (children.isEmpty() || children.any { !readOnly(nodes.getValue(it)) }) review()
+                if (!allowRetry || !OperationRegions.boundedRetry(node.max, node.delay, node.backoff)) review()
+                operations(node.bodyNodeIds, false, replay).also { children ->
+                    if (children.isEmpty() || children.any { !nodes.getValue(it).hasOnlyDeclaredReads() }) review()
                 }
             }
             else -> review()
@@ -73,7 +80,7 @@ internal class RecoveryFidelityEvaluator(private val graph: CanonicalExecutionGr
     fun evaluate(check: FidelityCheck): Pair<FidelityRequirementState, String> = try {
         val valid = when (check) {
             is RetryRegion -> retry(check)
-            is FailureRegion -> failure(check)
+            is FailureRegion -> failure(check, replay = false) != null
             else -> review()
         }
         if (valid) FidelityRequirementState.SATISFIED to "FIDELITY_SATISFIED"
@@ -90,28 +97,42 @@ internal class RecoveryFidelityEvaluator(private val graph: CanonicalExecutionGr
         val workflow = workflows.getValue(region.workflow)
         if (ancestry.last().id !in workflow.rootNodeIds || workflow.failurePolicy.handler != null) review()
         val actual = operations(region.bodyNodeIds, false)
-        if (actual.any { !readOnly(nodes.getValue(it)) }) review()
+        if (actual.any { !nodes.getValue(it).hasOnlyDeclaredReads() }) review()
         return actual == expected && region.max == check.maxAttempts && region.delay == "${check.delaySeconds}s" && region.backoff == "fixed"
     }
-    private fun failure(check: FailureRegion): Boolean {
-        val protected = selected(check.protected) ?: return false
-        val handler = selected(check.handler) ?: return false
+
+    /** Return the exact region matched by the structural check. The caller must
+     * also find this region in the independently verified invocation trace. */
+    fun runRegion(check: FailureRegion): Pair<FidelityRequirementState, CanonicalTryNode?> = try {
+        val region = failure(check, replay = true)
+        if (region == null) FidelityRequirementState.VIOLATED to null
+        else FidelityRequirementState.SATISFIED to region
+    } catch (_: Uncheckable) {
+        FidelityRequirementState.REVIEW_REQUIRED to null
+    }
+
+    private fun failure(check: FailureRegion, replay: Boolean): CanonicalTryNode? {
+        val protected = selected(check.protected) ?: return null
+        val handler = selected(check.handler) ?: return null
         val ancestors = ancestry(protected.first())
-        val region = ancestors.firstOrNull { it is CanonicalTryNode } as? CanonicalTryNode ?: return false
-        // Certify root operation regions only; no inference about conditional/nested failure paths.
+        val region = ancestors.filterIsInstance<CanonicalTryNode>().firstOrNull() ?: return null
+        val enclosing = ancestors.dropWhile { it.id != region.id }.drop(1)
         val workflow = workflows.getValue(region.workflow)
-        if (parents[region.id] != null || region.id !in workflow.rootNodeIds || workflow.failurePolicy.handler != null) review()
-        val actualProtected = operations(region.bodyNodeIds, true)
+        if (ancestors.last().id !in workflow.rootNodeIds || workflow.failurePolicy.handler != null) review()
+        // Static fidelity cannot claim that a conditional or parallel path ran.
+        if (enclosing.any { !replay || it !is CanonicalConditionNode && it !is CanonicalMatchNode &&
+                it !is CanonicalParallelNode }) review()
+        val actualProtected = operations(region.bodyNodeIds, true, replay)
         val last = region.errorHandlerNodeIds.lastOrNull()?.let(nodes::getValue)
         val propagates = last is CanonicalControlOperationNode &&
             last.operation == CanonicalControlOperationKind.RETHROW_CAUGHT_FAILURE
         val hasFail = propagates || last is CanonicalControlOperationNode && last.operation == CanonicalControlOperationKind.FAIL
-        val actualHandler = operations(if (hasFail) region.errorHandlerNodeIds.dropLast(1) else region.errorHandlerNodeIds, true)
+        val actualHandler = operations(if (hasFail) region.errorHandlerNodeIds.dropLast(1) else region.errorHandlerNodeIds, true, replay)
         if (actualHandler.any { "error" in nodes.getValue(it).semantics.outputs }) review()
         val dispositionMatches = when (check.disposition) {
             RequiredFailureDisposition.PROPAGATE -> propagates
             RequiredFailureDisposition.RECOVER -> !hasFail
         }
-        return actualProtected == protected && actualHandler == handler && dispositionMatches
+        return region.takeIf { actualProtected == protected && actualHandler == handler && dispositionMatches }
     }
 }
