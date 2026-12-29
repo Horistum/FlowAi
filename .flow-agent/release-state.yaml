@@ -1,5 +1,5 @@
 project: Flow
-stateVersion: 170
+stateVersion: 171
 
 currentVersion: "0.9.5"
 currentPackage: "flow-core-prod-v0_9_5_universal_model_completion.zip"
@@ -912,15 +912,16 @@ recoveryBoundedAuthoring:
   workPackage: .flow-agent/work-packages/bounded-authoring-host.yaml
   report: .flow-agent/reports/bounded-authoring-host.md
   sourceGoalFidelity:
-    selectedSlice: AI-A3-S4.13
-    baselineMain: a39ab851737c7232dc9c7568d87b6b03593d9cac
-    predecessorPullRequest: 300
-    workPackage: .flow-agent/work-packages/explicit-operation-joins.yaml
-    report: .flow-agent/reports/explicit-operation-joins.md
+    selectedSlice: AI-A3-S4.14
+    baselineMain: 6128671b7e87317ba3549fcc9cf3ac8421669d25
+    predecessorPullRequest: 303
+    workPackage: .flow-agent/work-packages/independent-operation-evidence.yaml
+    report: .flow-agent/reports/independent-operation-evidence.md
     sourceLanguageReview: .flow-agent/reports/source-language-boundaries.md
     adapterAuthoringReview: .flow-agent/reports/adapter-authoring-boundary.md
-    previousReport: .flow-agent/reports/operation-interpretation-stability.md
-    nextSlice: Add independent reviewer criteria for explicit joined field projections in a new requirements version. Preserve direct-only criteria and rerun matched measurement before extending inference.
+    previousReport: .flow-agent/reports/explicit-operation-joins.md
+    followupAudit: .flow-agent/reports/operation-generality.md
+    nextSlice: Measure the revised authoring path against matched cohorts before extending inference. Keep unconfirmed language, broader joins and native transport outside this candidate.
     previousMeasurement: https://github.com/Horistum/FlowAi/actions/runs/51908751127
     promotionBlocked: true
     recoveryClosure: false

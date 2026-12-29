@@ -15,7 +15,8 @@ from source_http import relative_request
 from source_quantities import quantities
 from source_retry import retry_policies
 from source_words import tokens
-from source_signatures import signature_options, signature_parts
+from source_signatures import installed_instruction, resolve_outputs
+from staged_profile import SourceOutput
 
 
 _CONDITION = {"if", "pokud", "jestliže", "wenn", "falls"}
@@ -72,9 +73,10 @@ def _instructions(text, words, start):
 class Instruction:
     text: str
     retry: tuple | None
+    position: int
 
 
-def _instruction(text):
+def _instruction(text, position=1):
     """Remove only complete local policies. Never attach a bound from an adjacent operation."""
     policy = None
     amounts = quantities(text)
@@ -93,7 +95,7 @@ def _instruction(text):
         text = text[:words[-1].start].rstrip()
     if not text:
         raise ValueError("Missing action in a control arm.")
-    return Instruction(text, policy)
+    return Instruction(text, policy, position)
 
 
 def guarded_program(dialogue, ask):
@@ -138,7 +140,7 @@ def guarded_program(dialogue, ask):
                 clause = clause[:cut].strip()
                 if not clause and arms[arm]:
                     continue
-        arms[arm].append(_instruction(clause.strip()))
+        arms[arm].append(_instruction(clause.strip(), index + 1))
     if "handler" in arms and not disposition:
         raise ValueError("Specify whether to continue or propagate the failure after handling it.")
     if not positive:
@@ -146,20 +148,25 @@ def guarded_program(dialogue, ask):
             raise ValueError("A negative predicate requires both alternatives.")
         arms["then"], arms["otherwise"] = arms["otherwise"], arms["then"]
 
-    # A single constrained inference selects operations. It cannot change controls, arguments or counts.
+    # The model can reject an instruction. Only the installed inventory can identify its owner.
     choices, evidence = {}, {}
     for role, instructions in arms.items():
+        # Neither the other arm nor the failed attempt guarantees a value.
+        # A negative predicate swaps the arm order, not the source ordinals.
+        visible = {}
         for i, item in enumerate(instructions):
             key = f"{role}{i + 1}"
-            verb, *operands = signature_parts(item.text)
-            candidates = signature_options(dialogue, verb, operands, protocol=relative_request)
-            if not candidates:
+            binding = installed_instruction(dialogue, item.text, protocol=relative_request)
+            if binding is None:
                 raise ValueError("No complete installed signature for a guarded operation.")
-            choices[key] = candidates
+            label, arguments = choices[key] = resolve_outputs(dialogue, binding, visible)
+            if not item.retry:
+                visible[item.position] = len(choices), label
             evidence[key] = {"instruction": item.text, "alternatives": {
-                label: {k: v.value for k, v in args.items()} for label, args in candidates.items()}}
-    schema = record({k: {"enum": [*options, "unsupported"]} for k, options in choices.items()})
-    guide = {label: dialogue.choices[label].row() for options in choices.values() for label in options}
+                label: {k: {"step": v.position, "output": v.field} if isinstance(v, SourceOutput) else v.value
+                        for k, v in binding[1].items()}}}
+    schema = record({k: {"enum": [label, "unsupported"]} for k, (label, _) in choices.items()})
+    guide = {label: dialogue.choices[label].row() for label, _ in choices.values()}
     prompt = ("Select the installed action matching each instruction and its supplied parameters. "
               "Use unsupported if the requested operation or a required detail is missing. "
               "No new arguments, schedules or controls are allowed.\n" +
@@ -172,10 +179,10 @@ def guarded_program(dialogue, ask):
         group = []
         for i, item in enumerate(arms.get(role, ())):
             key = f"{role}{i + 1}"
-            label = selection[key]
-            if not isinstance(label, str) or label not in choices[key]:
+            label, arguments = choices[key]
+            if selection[key] != label:
                 raise ValueError("The installed inventory cannot satisfy a guarded operation.")
-            call = Call(label, arguments=choices[key][label])
+            call = Call(label, arguments=arguments, clause_id=key)
             group.append(Region((call,), retry=item.retry) if item.retry else call)
         return tuple(group)
 

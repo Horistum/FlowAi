@@ -87,7 +87,8 @@ class ScenarioNegationTokenBoundaryHonestyTests {
         assertEquals("orders", response.report.entities["database"])
         assertTrue(steps.any { it.capability == StandardCapability.BACKUP })
         assertTrue(steps.any { it.capability == StandardCapability.DATABASE_MIGRATE })
-        assertTrue(steps.any { it.capability == StandardCapability.ROLLBACK })
+        assertTrue(response.normalizedIntent.failure.rollback)
+        assertTrue(steps.none { it.capability == StandardCapability.ROLLBACK })
         assertTrue(
             IntentSourceDirectiveAuthority.affirmedPhrases(
                 source,
@@ -182,7 +183,7 @@ class ScenarioNegationTokenBoundaryHonestyTests {
 
         assertTrue(response.normalizedIntent.workflows.flatMap { it.steps }
             .any { it.capability == StandardCapability.NOTIFY })
-        assertTrue(response.normalizedIntent.failure.notify)
+        assertFalse(response.normalizedIntent.failure.notify)
     }
 
     @Test

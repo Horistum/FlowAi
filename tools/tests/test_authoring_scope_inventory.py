@@ -227,6 +227,7 @@ class ScopedSequenceTests(unittest.TestCase):
         self.assertEqual(scope.READY, self.review(scope.capture(source, None, None, ["jenkins"], self.declarations))["status"])
 
     def test_large_declared_and_interactive_sequences_keep_every_step_and_producer(self):
+        self.contracts["moduleBindings"][0]["requiredOutputs"] = ["path"]
         self.contracts["moduleBindings"][0]["outputs"] = {"path": "text"}
         steps = [{"uses": "git.checkout", "capability": "CHECKOUT", "inputs": {"url": self.repository, "branch": f"release/{i}"}}
                  for i in range(1, 24)]
@@ -248,6 +249,7 @@ class ScopedSequenceTests(unittest.TestCase):
             scope.validate_declarations(source, self.contracts)
 
     def test_typed_reference_needs_a_matching_native_expression_and_value_edge(self):
+        self.contracts["moduleBindings"][0]["requiredOutputs"] = ["path"]
         self.contracts["moduleBindings"][0]["outputs"] = {"path": "text", "ok": "boolean"}
         first, second = copy.deepcopy(self.declarations)
         second["inputs"].pop("chart")

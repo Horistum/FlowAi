@@ -74,19 +74,24 @@ Required open questions prevent strict usage.
 
 ## CLI
 
-```bash
-./gradlew run --args='normalize --scenario-pack "Deploy application billing-api to Kubernetes. Require approval in production. Verify health after deploy and rollback on failure." --target jenkins --strict --render --out generated/ai-deploy'
-```
-
-For file input:
+To compile a complete declaration from the repository checkout, run
 
 ```bash
-./gradlew run --args='normalize --scenario-pack --file examples/ai-normalization/deploy-request.txt --target github-actions --render'
+./gradlew run --args='normalize "Verify resource=Delta, then validate operation=North." --lower --out generated/check'
 ```
 
-## Why scenario packs first?
+To preview a legacy draft from a file, run
 
-The scenario-pack normalizer is intentionally deterministic and limited. It allows the standard pipeline to be tested without depending on any specific AI provider or network access. Actual AI providers can be added later as adapters.
+```bash
+./gradlew run --args='normalize --scenario-pack --file examples/ai-normalization/deploy-request.txt'
+```
+
+## Compatibility
+
+The reference distribution keeps the original suggestions for offline
+comparison and review. Planning requires a [complete declaration](AI_NORMALIZATION_CONTRACT.md#declared-operations-and-optional-compatibility-templates)
+or a separate reviewed proposal. Use [goal authoring](GOAL_AUTHORING.md)
+for a provider-backed plan.
 
 ## Work in progress
 

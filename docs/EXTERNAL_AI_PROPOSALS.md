@@ -28,6 +28,29 @@ The [existing-image example](../examples/proposals/existing-image-blocked.json) 
 
 Input is one UTF-8 JSON document. Duplicate keys, unknown envelope/request/report fields, unsupported versions/enums, scalar coercion, malformed Intent values, trailing documents and input-budget violations are rejected. Budgets are the shared product limits: 8 MiB source, nesting depth 64, 200,000 tokens and 10,000 entries per collection.
 
+## Source directives during review
+
+The compiler checks a proposed backup operation or positive backup assertion
+against both `request.userText` and the retained Intent `description`. A denial
+in either source blocks proposal review with `CONTRADICTORY_BACKUP_EVIDENCE`.
+For example, a provider cannot replace “Do not back up the measurements”
+with a positive description or omit the description and submit a `BACKUP`
+step. In a manual Intent without a separate request, the description remains
+the source for this check.
+
+The [directive reader](../src/main/kotlin/org/flowlang/intent/IntentSourceDirectiveAuthority.kt)
+captures an internal version 1 snapshot per spelling. It keeps each mention's
+concept, role, polarity, token positions and half-open UTF-16 offsets. A
+recovery source in “recover from the backup” has a different role from an
+instruction to create a backup. Quoted payloads stay opaque. Normalization
+and review can share the snapshot across detached copies with identical text.
+A fresh input or an edit derives evidence from its own text. The snapshot
+is absent from the wire format and cannot be supplied by a provider.
+
+The vocabulary and negation scope remain bounded. Conflicting mentions may
+require clarification even when a human could distinguish two resources.
+An affirmative mention alone grants no permission or proof of execution.
+
 ## Review and outcomes
 
 [The result schema](../schemas/proposal-review.schema.json) defines `proposal-review.json`. Its `semanticAcceptance` is independent of `requestFidelity`, which remains `unassessed` when no independent requirements are supplied. A successful compilation does not prove that the natural-language request was preserved.

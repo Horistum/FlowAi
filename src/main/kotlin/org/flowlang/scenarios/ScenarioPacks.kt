@@ -4,16 +4,15 @@
 
 package org.flowlang.scenarios
 
+import org.flowlang.frontend.ai.InfrastructureGoal
+import org.flowlang.frontend.ai.SourceTargetCatalog
+import org.flowlang.modules.ModuleCatalog
 import org.flowlang.safety.EnvironmentSafetyPolicy
 import org.flowlang.ai.normalization.*
 import org.flowlang.intent.*
 import org.flowlang.standard.FlowStandardVersions
 
-/**
- * Scenario Packs are the reusable normalization layer above raw AI/user text.
- * They prevent the normalizer from becoming one giant if/else landfill while
- * keeping outputs in the platform-neutral Standard Intent Model.
- */
+/** Legacy opt-in templates for heuristic drafts outside the declaration grammar. */
 data class ScenarioPackDefinition(
     val id: String,
     val title: String,
@@ -47,7 +46,9 @@ data class ScenarioNormalizationResult(
 
 interface ScenarioPack {
     val definition: ScenarioPackDefinition
+    fun accepts(request: AiIntentRequest, hint: InfrastructureGoal): Boolean = false
     fun match(text: String, context: AiIntentContext): ScenarioPackMatch
+    fun match(request: AiIntentRequest): ScenarioPackMatch = match(request.userText, request.context)
     fun normalize(request: AiIntentRequest, match: ScenarioPackMatch): ScenarioNormalizationResult
     fun normalize(request: AiIntentRequest, match: ScenarioPackMatch, environmentPolicy: EnvironmentSafetyPolicy): ScenarioNormalizationResult =
         normalize(request, match)
@@ -69,21 +70,37 @@ object ScenarioPackRegistry {
         IncidentRunbookScenarioPack
     )
 
-    fun bestMatch(text: String, context: AiIntentContext): ScenarioPackMatch {
-        val normalized = normalizeText(text)
-        val best = packs.map { it.match(normalized, context) }.maxByOrNull { it.score }
+    fun bestMatch(text: String, context: AiIntentContext): ScenarioPackMatch = bestMatch(AiIntentRequest(text, context))
+
+    private fun bestMatch(request: AiIntentRequest): ScenarioPackMatch {
+        val best = packs.map { it.match(request) }.maxByOrNull { it.score }
             ?: ScenarioPackMatch("custom", 0.0, emptyList())
         return if (best.score <= 0.05) ScenarioPackMatch("custom", 0.35, emptyList()) else best
     }
 
     fun normalize(request: AiIntentRequest): AiIntentResponse = normalize(request, null)
 
-    fun normalize(request: AiIntentRequest, environmentPolicy: EnvironmentSafetyPolicy?): AiIntentResponse {
-        val text = request.userText.trim()
-        require(text.isNotBlank()) { "Normalization input must not be blank." }
-        val match = bestMatch(text, request.context)
-        val pack = packs.firstOrNull { it.definition.id == match.packId } ?: CustomScenarioPack
+    fun normalize(request: AiIntentRequest, environmentPolicy: EnvironmentSafetyPolicy?): AiIntentResponse =
+        draft(request, environmentPolicy, null, SourceTargetCatalog.EMPTY).response
+
+    internal fun draft(
+        request: AiIntentRequest, environmentPolicy: EnvironmentSafetyPolicy?,
+        modules: ModuleCatalog?, targets: SourceTargetCatalog
+    ): NormalizationDraft {
         val policy = environmentPolicy ?: org.flowlang.safety.StandardEnvironmentSafetyPolicyNotes.policy()
+        return OperationIntentNormalizer.draftWithSuggestions(request, policy, modules, targets) { hint ->
+            val match = if (hint == null) bestMatch(request) else {
+                val owner = packs.singleOrNull { it.accepts(request, hint) } ?: return@draftWithSuggestions null
+                owner.match(request)
+            }
+            suggestion(request, match, policy)
+        }
+    }
+
+    private fun suggestion(
+        request: AiIntentRequest, match: ScenarioPackMatch, policy: EnvironmentSafetyPolicy
+    ): AiIntentResponse {
+        val pack = packs.firstOrNull { it.definition.id == match.packId } ?: CustomScenarioPack
         val candidate = pack.normalize(request, match, policy)
         val missing = IntentEnvironmentDecisions.assess(candidate.intent, policy).missing
         val questions = missing.map { ClarificationQuestion(it.id, it.field, ClarificationSeverity.REQUIRED, it.question) }
@@ -100,9 +117,7 @@ object ScenarioPackRegistry {
             openQuestions = result.openQuestions,
             risks = result.risks,
             safetyGates = safetyGates(result),
-            targetPortability = TargetPortabilityDisposition(
-                requestedTarget = request.context.target ?: "not-specified"
-            ),
+            targetPortability = TargetPortabilityEvidence.deferred(request.context.target),
             scenarioSelection = ScenarioSelectionReport(
                 selectedPack = result.match.packId,
                 matchedTriggers = result.match.matchedTriggers,

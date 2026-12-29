@@ -9,12 +9,13 @@ import json
 from pathlib import Path
 import tempfile
 
-from .contracts import HostError, canonical, digest, loads, read, require, requirements
+from .contracts import HostError, canonical, digest, loads, public_contracts, read, require, requirements
 from . import infrastructure, placement, release_reference
 from .operation_expectations import expected_checks
-from .presentation import describe_selector, display_value, load_session, proposed_arguments
+from .presentation import describe_selector, display_value, load_session, proposed_arguments, workflow_operations
 from .target_output import export_result
-from .transport import compiler_environment, invoke, read_capability_catalog, source_goal_coverage, verify_source_target
+from .transport import (compiler_environment, contract_options, invoke, read_capability_catalog, source_goal_coverage,
+                        verify_source_target)
 
 
 def add_command(commands):
@@ -22,7 +23,9 @@ def add_command(commands):
     parser.add_argument("--only", action="store_true", help="Require exactly the listed operation occurrences")
     parser.add_argument("--run", type=Path, required=True, help="Existing flow-author session directory")
     parser.add_argument("--json", action="store_true", help="Print the compiler assessment and individual findings as JSON")
-    parser.add_argument("--placement", action="store_true", help="Recompile and verify saved destination and runner evidence")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--placement", action="store_true", help="Recompile and verify saved destination and runner evidence")
+    mode.add_argument("--contracts", type=Path, help="Check with this explicit contract root and the installed compiler")
     _review_arguments(parser)
     export = commands.add_parser("export", help="Review a proposal and write its compiler-authorized target file")
     export.set_defaults(only=True)
@@ -116,8 +119,8 @@ def _independent(args, request):
     return criteria, "independent"
 
 
-def _criteria(args, compiler, request, folder=None):
-    source, unresolved, _ = source_goal_coverage([str(compiler)], request, 120)
+def _criteria(args, compiler, request, folder=None, *, contracts=None):
+    source, unresolved, _ = source_goal_coverage([str(compiler)], request, 120, contracts=contracts)
     supplied = args.expect or args.forbid or args.in_order
     if unresolved and (args.command == "export" or not (supplied or args.requirements)):
         detail = ", ".join(display_value(text) for text in unresolved)
@@ -208,8 +211,46 @@ def _check_placement(args, compiler):
     return 4 if mismatch or current["targetDisposition"] == "blocked" else 0 if current["state"] == "matched" else 3
 
 
-def _saved_inputs(args, compiler):
+def _verify_module_operations(compiler, folder, proposal, *, contracts=None):
+    """A saved name cannot be replayed against a different installed meaning."""
+    from .transport import module_bindings
+    intent = loads(proposal)["response"].get("normalizedIntent", {})
+    selected = {(step["capability"], step.get("uses")) for flow in intent.get("workflows", [])
+                for step in workflow_operations(flow) if ":" in step["capability"]}
+    if not selected:
+        return False
+    captured = loads(read(folder / "contracts.json"))
+    installed = module_bindings({"compiler": {"argv": [str(compiler)], "contracts": contracts},
+                                 "budget": {"timeoutSeconds": 120}})
+
+    def definitions(bindings):
+        infrastructure.installed_catalog([], bindings)
+        return {name: row for row in bindings for name in row["capabilities"] if (name, row["uses"]) in selected}
+
+    current = definitions(installed)
+    require(len(current) == len(selected), "The original module operation or its binding changed")
+    if "moduleBindings" in captured:
+        previous = definitions(captured["moduleBindings"])
+        require(canonical(previous) == canonical(current), "The original module operation or its binding changed")
+    else:
+        # Without provider hints, only an explicit, byte-identical installation
+        # can reproduce the original declarations. Never follow a saved path.
+        require(contracts is not None and public_contracts(contracts)["modules"] == captured.get("modules"),
+                "Use --contracts with the original module declarations")
+    return True
+
+
+def _saved_inputs(args, compiler, *, contracts=None):
     folder, state, attempt, graph, proposal, request = _saved_candidate(args)
+    if contracts is not None:
+        # Binding rows omit private fields and effects. Compare the complete captured
+        # descriptor set before asking the current compiler to reproduce the graph.
+        original = loads(read(folder / "contracts.json"))
+        require(public_contracts(contracts)["modules"] == original.get("modules"),
+                "The explicit contract root differs from the saved module declarations")
+    qualified = _verify_module_operations(compiler, folder, proposal, contracts=contracts)
+    require(not (qualified and args.command == "check" and args.only),
+            "A complete module operation check needs retained source criteria or a requirements file")
     require(state["status"] != "scope-mismatch", "The compiled operation differs from the retained infrastructure decisions")
     exporting = args.command == "export"
     supplied = bool(args.expect or args.forbid or args.in_order)
@@ -263,19 +304,25 @@ def _saved_inputs(args, compiler):
             return ReviewInputs(proposal, criteria, "source" if source else "retained", graph, state["status"])
         require(source, "This session already has independent criteria. Export it without replacing the saved requirements")
     require(not exporting or retained or not state["requirementsFile"], "Missing the criteria for this attempt")
-    criteria, mode = _criteria(args, compiler, request, folder)
+    criteria, mode = _criteria(args, compiler, request, folder, contracts=contracts)
     return ReviewInputs(proposal, criteria, mode, graph, state["status"])
 
 
 def run(args, compiler):
     require(compiler.is_file(), "Use the installed flow-author beside flow-core")
+    contracts = getattr(args, "contracts", None)
+    if contracts is not None:
+        require(args.command == "check" and args.run and not args.placement and contracts.is_dir(),
+                "Specify an existing contract root for an operation check")
+        # Resolve against the caller's working directory, never against a saved session.
+        contracts = str(contracts.absolute())
     if getattr(args, "placement", False):
         return _check_placement(args, compiler)
     exporting = args.command == "export"
     if args.run is not None:
         if loads(read(args.run / "state.json")).get("status") == release_reference.STATUS:
             raise HostError("This session has a release reference. Use the materialize command from flow-author status.")
-        inputs = _saved_inputs(args, compiler)
+        inputs = _saved_inputs(args, compiler, contracts=contracts)
     else:
         proposal = read(args.proposal)
         criteria, mode = _criteria(args, compiler, loads(proposal)["request"])
@@ -287,13 +334,17 @@ def run(args, compiler):
         source, criteria, out = root / "proposal.json", root / "requirements.json", root / "review"
         source.write_bytes(inputs.proposal)
         criteria.write_bytes(inputs.criteria)
-        command = [str(compiler), "proposal", str(source), "--requirements", str(criteria), "--out", str(out)]
+        command = [str(compiler), "proposal", str(source), "--requirements", str(criteria), "--out", str(out),
+                   *contract_options(contracts)]
         if exporting:
             command.append("--render")
             target = inputs.scoped_export[0]["orchestrationTarget"] if inputs.scoped_export else args.target
             if target:
                 command.extend(["--target", target])
         process = invoke(command, b"", 120, compiler_environment())
+        if contracts is not None:
+            require(public_contracts(contracts)["modules"] == loads(read(args.run / "contracts.json"))["modules"],
+                    "Module declarations changed while checking the saved plan")
         require(not process["failure"] and (out / "proposal-review.json").is_file(),
                 "The installed compiler did not complete the review")
         review = loads(read(out / "proposal-review.json"))

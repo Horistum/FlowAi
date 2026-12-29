@@ -9,6 +9,29 @@ import kotlin.io.path.createTempDirectory
 import kotlin.test.*
 
 class RequestFidelityConformanceTests {
+    @Test fun joinedFieldCriteriaArePrivateToVersionEleven() {
+        val json = org.flowlang.serialization.FlowJson
+        val validator = org.flowlang.artifacts.ArtifactSchemaValidator
+        val file = File("conformance/operation-regions/joined.requirements.json")
+        fun schema(version: Int) = json.readTree(File("schemas/request-requirements-v$version.schema.json"))
+        val doc = json.readTree(file) as com.fasterxml.jackson.databind.node.ObjectNode
+        validator.validate(doc, schema(11))
+        for (version in 9..10) {
+            doc.put("formatVersion", version)
+            assertFailsWith<IllegalArgumentException> { validator.validate(doc, schema(version)) }
+        }
+        doc.put("formatVersion", 11)
+        val ref = doc["requirements"][2]["check"]["valueFrom"]["body"] as com.fasterxml.jackson.databind.node.ObjectNode
+        ref.put("step", 1)
+        assertFailsWith<IllegalArgumentException> { validator.validate(doc, schema(11)) }
+        ref.remove("step")
+        val pair = ref["join"] as com.fasterxml.jackson.databind.node.ObjectNode
+        (pair["otherwise"] as com.fasterxml.jackson.databind.node.ObjectNode).put("output", "a.b")
+        assertFailsWith<IllegalArgumentException> { validator.validate(doc, schema(11)) }
+        pair.remove("otherwise")
+        assertFailsWith<IllegalArgumentException> { validator.validate(doc, schema(11)) }
+    }
+
     @Test fun regionRequirementsHaveASeparateVersionAndTypedControlFields() {
         val json = org.flowlang.serialization.FlowJson
         val doc = json.readTree(File("conformance/operation-regions/observations.requirements.json")) as com.fasterxml.jackson.databind.node.ObjectNode

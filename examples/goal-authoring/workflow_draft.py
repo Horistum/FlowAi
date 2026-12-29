@@ -10,8 +10,9 @@ import json
 import re
 from urllib.parse import urlsplit
 
-from operations_profile import clause_literal_schema, record
+from operations_profile import clause_literal_schema, public_outputs, record
 from source_http import grounded_request_path
+from source_signatures import installed_mentions
 from workflow_iteration import Substitution, records, source_cell, source_declarations
 from operation_graph import Branch, Call, Region, operation_plan
 from staged_profile import MAX_DEPTH, MAX_STATEMENTS, terminal
@@ -58,17 +59,11 @@ class WorkflowDraft:
         self.handler_template = None
         # An available implementation is not evidence that the requester uses its system.
         # Resolve bindings from declared system or module names in the original inputs.
-        evidence = "\n".join(dialogue.arguments.texts).casefold()
-        capabilities = {name.casefold() for name in dialogue.capabilities}
-        self.choices = {}
-        for name, choice in dialogue.choices.items():
-            uses = choice.selector.get("uses")
-            if uses:
-                names = {x.casefold() for x in (uses, choice.selector["systemType"], uses.partition(".")[0])} - capabilities
-                if name not in selected_bindings and not any(re.search(r"(?<![\w-])" + re.escape(hint) + r"(?![\w-])", evidence)
-                           for hint in names):
-                    continue
-            self.choices[name] = choice
+        selected = set(selected_bindings)
+        if not dialogue.choices.keys() <= selected:
+            selected.update(installed_mentions(dialogue))
+        self.choices = {name: choice for name, choice in dialogue.choices.items()
+                        if not choice.selector.get("uses") or name in selected}
 
         self.controls = {"failureHandler", "repeat", "manualLaunch", "dataBranch"}
         self.scoped = False
@@ -248,7 +243,7 @@ class WorkflowDraft:
             elif choice.selector.get("uses"):
                 label = f'action("{name}", ...)'
             if uses := choice.selector.get("uses"):
-                label += " returning " + ", ".join(self.dialogue.actions[uses]["outputs"])
+                label += " returning " + ", ".join(public_outputs(self.dialogue.actions[uses]))
             rows.append(f"{label} | {choice.guide.split(' | ')[0]} | required: {required} | optional: {optional}")
         controls = {
             "failureHandler": "Wrap protected work in try/except Failure:. End the handler with bare raise to propagate, or omit raise to recover.",
@@ -405,7 +400,7 @@ class WorkflowDraft:
             body = literal(launch) + " " + body
         rules.append('root ::= (' + body + ' | decision) "\\n"?')
         outputs = {key for choice in self.choices.values() if choice.selector.get("uses")
-                   for key in self.dialogue.actions[choice.selector["uses"]]["outputs"]}
+                   for key in public_outputs(self.dialogue.actions[choice.selector["uses"]])}
         reference = 'variable ("." identifier)?'
         if self.composed:
             reference = 'variable' + (' ("." (' + alternatives(sorted(outputs)) + '))?' if outputs else '')

@@ -28,7 +28,45 @@ KINDS = {str: "text", int: "number", float: "number", bool: "boolean", dict: "ma
 def capability(operation):
     if operation is None:
         return None
+    if ":" in operation:
+        return operation
     return "CLUSTER_MAINTENANCE" if operation == "maintain" else operation.upper().replace(" ", "_")
+
+
+def _operation_name(name):
+    return name if ":" in name else name.lower()
+
+
+def installed_catalog(portable, bindings):
+    """Derive bound meanings exclusively from the compiler's installed action inventory."""
+    catalog = list(portable)
+    names = {row["capability"] for row in portable}
+    require(not any(":" in name for name in names), "A module operation cannot be a portable capability")
+    for row in bindings:
+        declared = row.get("operations", [])
+        if not declared and not any(":" in name for name in row.get("capabilities", ())):
+            continue
+        require(isinstance(declared, list) and len(declared) == 1, "Expected exactly one installed module operation")
+        entry = declared[0]
+        keys(entry, ("capability", "description", "loweringStrategy", "requiredParams", "optionalParams", "bindingOnlyParams"))
+        name = entry["capability"]
+        owner, sep, action = row["uses"].partition(".")
+        require(isinstance(name, str) and re.fullmatch(r"[a-z][a-z0-9-]*:[A-Z][A-Z0-9_]{0,63}", name)
+                and sep and action and "." not in action and owner == name.partition(":")[0]
+                and row["capabilities"] == [name]
+                and name not in names and entry["loweringStrategy"] == "module-action"
+                and isinstance(entry["description"], str) and entry["description"].strip(),
+                "A module operation needs one exact installed owner and meaning")
+        required, optional = entry["requiredParams"], entry["optionalParams"]
+        require(isinstance(required, list) and isinstance(optional, list)
+                and all(isinstance(p, str) for p in required + optional)
+                and sorted(required) == sorted(row["requiredInputs"])
+                and sorted(required + optional) == sorted(row["inputs"])
+                and row["sensitiveInputs"] == [] and row["additionalParams"] is False and entry["bindingOnlyParams"] == []
+                and "system" not in row["inputs"], "The installed operation and public signature disagree")
+        names.add(name)
+        catalog.append(entry)
+    return catalog
 
 
 def read_work(answer, available):
@@ -317,6 +355,57 @@ def _missing_named(evidence, steps):
 
 
 
+def named_sequence(rules):
+    """Project only source-declared action facts. A placed sequence has a separate owner."""
+    items = [row["check"] for row in rules if row["check"]["kind"] not in ("forbid-capability", "disabled-option")]
+    if not any(item.get("action") is not None for item in items):
+        return None
+    require(len(items) <= MAX_COLLECTION_ITEMS, "Too many named operations")
+    sequence = []
+    for position, item in enumerate(items, 1):
+        inputs = item.get("inputs")
+        reads = item.get("valueFrom", {})
+        require(item["kind"] == "operation-at" and type(item.get("position")) is int and item["position"] == position
+                and all(isinstance(item.get(k), str) and item[k] for k in ("implementation", "action", "capability"))
+                and isinstance(inputs, dict) and isinstance(reads, dict) and not item.get("regionPath")
+                and not (inputs.keys() | reads.keys()).intersection(PLACEMENT_FIELDS.values()),
+                "Expected an ordered sequence of named operations without placement")
+        sequence.append(dict(uses=item["implementation"] + "." + item["action"], capability=item["capability"],
+                             parameters=inputs, valueFrom=reads))
+    return sequence
+
+
+def validate_named_sequence(operations, contracts):
+    """Check exact installed signatures and typed reads before reserving a provider call."""
+    inventory = _ConnectionInventory.from_contracts(contracts)
+    declarations = []
+    modules = {}
+    for action in contracts["moduleBindings"]:
+        owner = action["uses"].partition(".")[0]
+        modules.setdefault(owner.casefold(), set()).add(owner)
+    for operation in operations:
+        name = operation["uses"]
+        binding = inventory.bindings.get(name)
+        owner = name.partition(".")[0]
+        require(binding and modules.get(owner.casefold()) == {owner}
+                and sum(row["uses"] == name for row in contracts["moduleBindings"]) == 1,
+                "A named action must have one exact installed owner")
+        capability = inventory.catalog.get(operation["capability"])
+        require(capability, "The selected operation is not present in the installed catalog")
+        require(capability.get("loweringStrategy") != "approval-gate",
+                "An action cannot substitute for an approval gate")
+        item = dict(uses=name, capability=operation["capability"], inputs=operation["parameters"],
+                    valueFrom=operation["valueFrom"])
+        fields = item["inputs"].keys() | item["valueFrom"].keys()
+        required = set(binding["requiredInputs"]) | (set(capability.get("requiredParams", ())) - {"system"})
+        require(required <= fields <= binding["inputs"].keys() and "system" not in fields
+                and not fields.intersection(capability.get("bindingOnlyParams", ()))
+                and len(binding["requiredSystemConfig"]) == 1 and not any(binding["requiredSystemConfig"].values()),
+                "A named operation needs complete inputs and one unconfigured system type")
+        _check_declaration(item, declarations, len(declarations), inventory)
+        declarations.append(item)
+
+
 def occurrence_scope(rules, target):
     """Adapt compiler-owned occurrence records to the existing interactive binding protocol."""
     steps = []
@@ -331,7 +420,7 @@ def occurrence_scope(rules, target):
         role, = roles
         cluster = values[PLACEMENT_FIELDS[role]]
         require(isinstance(cluster, str) and cluster.strip(), "Invalid source environment")
-        step = dict(implementation=item["implementation"], operation=item["capability"].lower(),
+        step = dict(implementation=item["implementation"], operation=_operation_name(item["capability"]),
                     cluster=cluster, clusterRole=role, clusterState="existing", managedResource=None,
                     sourceInputs=values, orchestrationTarget=target)
         if item.get("valueFrom"):
@@ -463,7 +552,11 @@ def provider_bindings(bindings, scope):
         hidden = fields - allowed.get(row["uses"], set())
         if hidden.intersection(row["requiredInputs"]):
             continue
-        result.append({**row, "inputs": {k: v for k, v in row["inputs"].items() if k not in hidden}})
+        public = {**row, "inputs": {k: v for k, v in row["inputs"].items() if k not in hidden}}
+        if row.get("operations") and hidden.intersection(row["inputs"]):
+            public["operations"] = [dict(op, optionalParams=[k for k in op["optionalParams"] if k not in hidden])
+                                    for op in row["operations"]]
+        result.append(public)
     return result
 
 
@@ -502,7 +595,7 @@ def _decision(scope, inventory):
     if not module:
         return BLOCKED, None, f"The installed module inventory contains no {tool} implementation."
     if scope["operation"] is None:
-        available = sorted({cap for row in module for cap in row["capabilities"]})
+        available = sorted({cap for row in module for cap in row["capabilities"] if ":" not in cap})
         if not available:
             return BLOCKED, None, f"{tool} declares no semantic capability."
         choices = ", ".join(available)
@@ -510,6 +603,8 @@ def _decision(scope, inventory):
             return ask("scope-work", f"Which operation should {tool} perform on {cluster}? Choose {choices}.")
         return ask("scope-work", f"Which operation and resource should {tool} work on? Enter one of {choices}, followed by the resource.")
     required = scope["requiredCapability"] = capability(scope["operation"])
+    if ":" in required and not scope["selectedBinding"]:
+        return BLOCKED, None, "A module operation requires an explicitly selected action."
     scope["candidateBindings"] = sorted(row["uses"] for row in module if required in row["capabilities"])
     if not scope["candidateBindings"]:
         return BLOCKED, None, f"No installed {tool} action implements {required} for the requested resource."
@@ -592,7 +687,7 @@ def _assess_one(source, contracts, answers, declaration=None):
             return dict(scope=scope, status=BLOCKED, questions=[], reason="Installed action does not implement the requested capability.")
         require(source.get("operation") is None or capability(source["operation"]) == declaration["capability"],
                 "Declared operation conflicts with the original request")
-        scope.update(selectedBinding=selected["uses"], operation=declaration["capability"].lower(), _inputs=declaration["inputs"])
+        scope.update(selectedBinding=selected["uses"], operation=_operation_name(declaration["capability"]), _inputs=declaration["inputs"])
         if declaration.get("valueFrom"):
             scope["valueFrom"] = declaration["valueFrom"]
         if "regionPath" in declaration:
@@ -615,7 +710,7 @@ def _from_declaration(item, source):
         scope_regions.validate_path(item["regionPath"])
     require(isinstance(item["uses"], str) and "." in item["uses"] and isinstance(item["capability"], str)
             and isinstance(item["inputs"], dict), "Supply {uses, capability, inputs} with named literal inputs")
-    return {**source, "implementation": item["uses"].partition(".")[0], "operation": item["capability"].lower(),
+    return {**source, "implementation": item["uses"].partition(".")[0], "operation": _operation_name(item["capability"]),
             "managedResource": None}
 
 
@@ -626,8 +721,9 @@ class _ConnectionInventory:
 
     @classmethod
     def from_contracts(cls, contracts):
+        catalog = installed_catalog(contracts.get("capabilityCatalog", ()), contracts["moduleBindings"])
         return cls({row["uses"]: row for row in contracts["moduleBindings"]},
-                   {row["capability"]: row for row in contracts.get("capabilityCatalog", ())})
+                   {row["capability"]: row for row in catalog})
 
     def validate(self, item, field, sources, declarations):
         consumer = self.bindings.get(item["uses"])
@@ -642,16 +738,15 @@ class _ConnectionInventory:
             output = source["output"]
             actual = producer.get("outputs", {}).get(output)
             require(isinstance(actual, str) and actual and expected in (actual, "any"), message)
-            if len(sources) == 2:
-                require(field != "system" and field not in capability_info.get("bindingOnlyParams", ())
-                        and output not in producer.get("sensitiveOutputs", ()) and actual in PUBLIC_OUTPUT_TYPES,
-                        "A join needs public fields with a concrete output type")
-                guaranteed = producer.get("requiredOutputs", [])
-                require(not required or isinstance(guaranteed, list) and output in guaranteed,
-                        "A required input needs guaranteed outputs in both condition arms")
-                # Even an unconstrained destination cannot make two different
-                # output types interchangeable.
-                expected = actual
+            require(field != "system" and field not in capability_info.get("bindingOnlyParams", ())
+                    and output not in producer.get("sensitiveOutputs", ()) and actual in PUBLIC_OUTPUT_TYPES,
+                    "References need public fields with a concrete output type")
+            guaranteed = producer.get("requiredOutputs", [])
+            require(not required or isinstance(guaranteed, list) and output in guaranteed,
+                    "A required input needs guaranteed outputs on every path")
+            # Even an unconstrained destination cannot make two different
+            # output types interchangeable.
+            expected = actual
 
 
 def _validate_connections(item, declarations, preceding_count, inventory):

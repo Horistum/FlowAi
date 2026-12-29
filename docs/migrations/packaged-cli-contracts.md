@@ -27,12 +27,13 @@ identity records the digest of the original selected bytes without text replacem
 `intent`, `normalize`, `flow`, `modules`, `targets` and the new `resources` command
 accept `--contracts <root>` (also `--contracts=<root>`). This explicitly replaces the
 entire inventoried resource set. The directory must contain every relative path in
-`gradle/reference-contract-resources.txt`; additional files are not selected. Missing
-files and symbolic links within that root are errors, with no packaged fallback.
-This bounded override changes existing inventoried contracts; adding resource paths
-requires an explicit distribution inventory change. Existing strict loaders still
-validate all consumed descriptors and evidence. The `resources` command inspects
-byte provenance; it does not certify semantic validity or adapter support.
+`gradle/reference-contract-resources.txt`. Missing files and symbolic links are
+errors. An explicit installation may also add direct `modules/*.yaml` and
+`modules/*.yml` files. They use the same path rules, byte budgets and provenance
+as the required files. Other new resource paths still require a distribution
+inventory change. See [module-defined operations](../MODULE_OPERATIONS.md).
+The `resources` command inspects byte provenance. Semantic checks and adapter
+support are separate.
 
 Each resource-consuming command publishes a `FLOW CONTRACT RESOURCE PROVENANCE`
 JSON section containing each logical path, `CLASSPATH` or `EXTERNAL` origin, stable

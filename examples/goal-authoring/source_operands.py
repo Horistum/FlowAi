@@ -6,7 +6,7 @@
 import json
 import re
 
-from operations_profile import GroundedArguments, clause_literal_schema, record
+from operations_profile import GroundedArguments, clause_literal_schema, public_outputs, record
 from control_evidence import qualified
 from source_control_review import walk
 from source_sequence import check_scoped_order
@@ -33,7 +33,10 @@ def check_temporal_edges(body, evidence):
 
 
 def review_result(dialogue, node, field, field_type, reference, producer, source, words, ask):
-    outputs = dialogue.actions[producer["uses"]].get("outputs", {})
+    consumer = dialogue.actions.get(node.get("uses"), {})
+    capability = dialogue.capabilities[node["capability"]]
+    required = field in consumer.get("requiredInputs", ()) or field in capability.get("requiredParams", ())
+    outputs = public_outputs(dialogue.actions[producer["uses"]], required=required)
     original = reference.split(".", 1)[-1]
     if original not in outputs:
         return

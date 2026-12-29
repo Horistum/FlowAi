@@ -8,7 +8,9 @@ import kotlin.test.*
 import org.flowlang.ai.normalization.AiIntentContext
 import org.flowlang.ai.normalization.AiIntentRequest
 import org.flowlang.ai.normalization.NormalizationMode
+import org.flowlang.ai.normalization.OperationScopeHint
 import org.flowlang.cli.Json
+import org.flowlang.intent.StandardCapability
 
 // These historical request fixtures name particular outputs. Supply their
 // dependencies locally, without installing them in the generic reader.
@@ -21,6 +23,75 @@ class SourceGoalContractTests {
     private val url = "https://example.org/Stone/Watershed.git"
     private val branch = "Release/Ridge-32"
     private val goal = "Write a Jenkinsfile to fetch branch $branch from $url."
+
+    @Test fun exactNamedFieldsComposeWithoutActionSpecificVerbRules() {
+        val operands = listOf(
+            "data_transform mapping=North-3" to StandardCapability.DATA_TRANSFORM,
+            "policy check policy=žluťoučký" to StandardCapability.POLICY_CHECK,
+            "NOTIFY subject=東京" to StandardCapability.NOTIFY,
+            "validate operation=Šaldova" to StandardCapability.VALIDATE,
+            "sync source=E3 destination=Åland" to StandardCapability.SYNC
+        )
+        for (rows in listOf(operands, operands.reversed(), operands.drop(2) + operands.take(2))) {
+            val text = rows.joinToString(", then ") { it.first } + ". Never certificate renew."
+            val contract = assertIs<SourceGoalContract.Sequence>(SourceGoalContract.parse(AiIntentRequest(text)))
+            assertEquals(rows.map { it.second }, contract.operations.map { it.capability })
+            assertEquals(StandardCapability.CERTIFICATE_RENEW, contract.requirements.requirements
+                .map { it.check }.filterIsInstance<ForbiddenCapability>().single().capability)
+            assertTrue(RequestRequirementsReader.fromSource(contract).isSourceDefined())
+        }
+    }
+
+    @Test fun namedAndConversationalOperandsHaveTheSameConstraints() {
+        fun operations(source: String) = assertIs<SourceGoalContract.Sequence>(
+            SourceGoalContract.parse(AiIntentRequest(source))).operations
+        assertEquals(
+            operations("Fetch branch East from $url, then build image river/reeds:v7 from directory chart."),
+            operations("CHECKOUT url=$url branch=East, then BUILD_IMAGE image=river/reeds:v7 path=chart."))
+        for (invalid in listOf("checkout url=$url", "checkout url=$url branch=HEAD", "build image path=chart",
+                "database migrate database=yard dryRun=yes", "certificate renew certificate=web secret=literal")) {
+            assertNull(SourceGoalContract.parse(AiIntentRequest(invalid)), invalid)
+        }
+    }
+
+    @Test fun malformedOrTypedPortableInputsRemainUnresolved() {
+        for (text in listOf(
+            "sync source=North", "notify subject=North channel=@1.value", "verify resource=expr:input",
+            "NOTIFY subject=secret:value", "notify subject=one Subject=two", "verify resource=North maybe",
+            "test suite=red tool=unavailable", "build image image=box:v3 push=yes", "verify resource=true",
+            "build image image=box:v3 path=../other", "checkout url=unknown branch=main",
+            "run command command=anything", "verify resource=North, then verify resource=North",
+            "notify system=abc", "verify resource=7", "verify resource=East. Never notify more"
+        )) {
+            val result = SourceGoalContract.inspect(AiIntentRequest(text))
+            assertNull(result.contract, text)
+            assertTrue(result.partial, text)
+        }
+    }
+
+    @Test fun unrelatedFieldEvidenceCannotClaimAnOperationBeforeScopeReview() {
+        val request = AiIntentRequest("Use method=POST path=/active. Otherwise use method=GET path=/deferred.")
+        val result = SourceGoalContract.inspect(request)
+        assertFalse(result.partial)
+        assertNull(result.contract)
+        assertTrue(result.embeddedOperand)
+        val context = AiIntentContext(operationScope = OperationScopeHint("Night", "channel"))
+        val hint = SourceGoalContract.inspect(request.copy(context = context))
+        assertEquals("channel", hint.infrastructure?.implementation)
+        assertNull(hint.contract)
+        assertNull(SourceGoalContract.inspect(AiIntentRequest("VERIFY resource=foo extra=x", context)).infrastructure)
+    }
+
+    @Test fun placementSelectsTypedInputsEvenWhenTheNameIsPortable() {
+        val request = AiIntentRequest("Run sensor on the existing Lab to verify resource=北, " +
+            "then run sensor on the existing Lab to data_transform mapping=@1.result count=2 keep=false.")
+        val contract = assertIs<SourceGoalContract.Scoped>(SourceGoalContract.parse(request))
+        val operations = contract.requirements.requirements.map { it.check }.filterIsInstance<OperationOccurrence>()
+        assertEquals("北", operations.first().inputs["resource"])
+        assertEquals(OccurrenceOutput(1, "result"), operations.last().valueFrom["mapping"])
+        assertEquals(2, operations.last().inputs["count"])
+        assertEquals(false, operations.last().inputs["keep"])
+    }
 
     @Test fun theWholeSentenceDeterminesTargetScopeAndCaseSensitiveLiterals() {
         for ((text, target) in listOf(

@@ -24,7 +24,12 @@ import org.flowlang.standard.StandardCapabilityContracts
 class IntentCapabilityValidator(registry: ModuleCatalog) {
     private val registry = ModuleCatalogIndex.capture(registry)
 
-    fun validate(intent: IntentDocument): IntentValidationReport {
+    fun validate(intent: IntentDocument): IntentValidationReport = validate(intent, null)
+
+    internal fun validate(
+        intent: IntentDocument,
+        request: IntentSourceDirectiveAuthority.Snapshot?
+    ): IntentValidationReport {
         val issues = (IntentStructure.issues(intent) + IntentIdentityIndex.issues(intent)).toMutableList()
         if (issues.isNotEmpty()) return IntentValidationReport(
             valid = false,
@@ -116,7 +121,7 @@ class IntentCapabilityValidator(registry: ModuleCatalog) {
             }
         }
 
-        issues += IntentSourceContradictionAuthority.validationIssues(intent)
+        issues += IntentSourceContradictionAuthority.validationIssues(steps, intent.sourceDirectives(request), request, intent.failure, resolution.bindings)
 
         intent.systems.forEach { system ->
             val bindingType = IntentSystemTypeAuthority.bindingType(system.type)
@@ -138,7 +143,7 @@ class IntentCapabilityValidator(registry: ModuleCatalog) {
 
         steps.forEach { step ->
             val binding = bindingsByStep.getValue(step.id)
-            val bindingHints = step.params.keys.intersect(CanonicalIntentMeaningAuthority.BINDING_METADATA_PARAMS)
+            val bindingHints = step.params.keys.intersect(CanonicalIntentMeaningAuthority.bindingMetadata(step.capability))
             if (step.uses.isNullOrBlank() && bindingHints.isNotEmpty()) {
                 issues += err(
                     "BINDING_HINT_REQUIRES_USES",
@@ -146,7 +151,13 @@ class IntentCapabilityValidator(registry: ModuleCatalog) {
                 )
             }
 
-            val contract = StandardCapabilityContracts.requireContract(step.capability)
+            if (step.capability is ModuleCapability) {
+                if (!binding.resolved) issues += err("MODULE_OPERATION_REQUIRES_BINDING",
+                    "Step '${step.id}' requires the exact installed action for '${step.capability}'.")
+                // The selected action owns the closed signature. Its validation issues are retained above.
+                return@forEach
+            }
+            val contract = StandardCapabilityContracts.requireContract(step.capability as StandardCapability)
             contract.requiredParams.forEach { required ->
                 if (step.params[required].isBlankIntent()) {
                     issues += err("MISSING_REQUIRED_STEP_PARAM", "Step '${step.id}' capability '${step.capability}' requires params '$required'.")
@@ -209,17 +220,6 @@ class IntentCapabilityValidator(registry: ModuleCatalog) {
     private fun matchesType(value: IntentValue, field: SchemaField): Boolean =
         SchemaTypeCompatibility.accepts(field.type, value.schemaValueKind())
 
-    private fun IntentValue.schemaValueKind(): SchemaValueKind = when (this) {
-        is IntentString -> SchemaValueKind.TEXT
-        is IntentNumber -> SchemaValueKind.NUMBER
-        is IntentBoolean -> SchemaValueKind.BOOLEAN
-        is IntentNull -> SchemaValueKind.NULL
-        is IntentList -> SchemaValueKind.LIST
-        is IntentObject -> SchemaValueKind.MAP
-        is IntentSecretRef -> SchemaValueKind.SECRET
-        is IntentRef, is IntentExpression -> SchemaValueKind.DYNAMIC
-    }
-
     private fun detectCycles(steps: List<IntentStep>, issues: MutableList<IntentValidationIssue>) {
         val byId = steps.associateBy { it.id }
         val state = mutableMapOf<String, VisitState>()
@@ -274,3 +274,14 @@ data class IntentValidationIssue(
     val code: String,
     val message: String
 )
+
+internal fun IntentValue.schemaValueKind(): SchemaValueKind = when (this) {
+    is IntentString -> SchemaValueKind.TEXT
+    is IntentNumber -> SchemaValueKind.NUMBER
+    is IntentBoolean -> SchemaValueKind.BOOLEAN
+    is IntentNull -> SchemaValueKind.NULL
+    is IntentList -> SchemaValueKind.LIST
+    is IntentObject -> SchemaValueKind.MAP
+    is IntentSecretRef -> SchemaValueKind.SECRET
+    is IntentRef, is IntentExpression -> SchemaValueKind.DYNAMIC
+}

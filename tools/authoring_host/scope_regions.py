@@ -218,17 +218,24 @@ def control_layout(operations, *, partial=False):
     return dict(body=body, inputs=list(predicates.values()))
 
 
-def validate_review(operations):
+def validate_review(operations, *, joined=False):
+    has_join = False
     require(control_layout(operations), "A structured review needs explicit, supported regions")
     for pos, op in enumerate(operations):
         nonblank(op.get("action"))
         refs = op.get("valueFrom", {})
         require(isinstance(refs, dict), "Invalid occurrence output references")
         for source in refs.values():
-            keys(source, ("step", "output"))
-            integer(source["step"], 1, pos)
-            nonblank(source["output"])
-            require(covers(operations[source["step"] - 1], op), "Unavailable producer on the reviewed path")
+            if joined:
+                projections = value_sources(operations, pos, op, source)
+                has_join |= len(projections) == 2
+                require(all(len(item["output"]) <= 64 for item in projections), "Invalid reviewed output name")
+            else:
+                keys(source, ("step", "output"))
+                integer(source["step"], 1, pos)
+                nonblank(source["output"])
+                require(covers(operations[source["step"] - 1], op), "Unavailable producer on the reviewed path")
+    require(has_join == joined, "Only version 11 requires and accepts joined operation inputs")
 
 
 def match_inputs(inputs, layout):

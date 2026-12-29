@@ -4,6 +4,7 @@
 
 package org.flowlang.lowering
 
+import org.flowlang.intent.CanonicalIntentMeaningAuthority
 import org.flowlang.intent.operations
 import org.flowlang.intent.IntentStructure
 import org.flowlang.intent.IntentOperation
@@ -38,8 +39,6 @@ import org.flowlang.standard.FlowStandardVersions
  * and reject stale, forged, missing or value-inconsistent evidence.
  */
 object IntentLoweringAuthority {
-    private val bindingMetadataParams = setOf("system", "tool", "engine")
-
     fun canonicalSystemType(type: String): String = IntentSystemTypeAuthority.bindingType(type)
 
     fun sourceMetadata(intent: IntentDocument, expressions: IntentExpressionParser): IntentSourceMetadata {
@@ -433,7 +432,7 @@ object IntentLoweringAuthority {
             ))
         }
         step.params.toSortedMap().forEach { (key, value) ->
-            val targetField = if (key in bindingMetadataParams) "binding-metadata" else "param"
+            val targetField = if (key in CanonicalIntentMeaningAuthority.bindingMetadata(step.capability)) "binding-metadata" else "param"
             val targetIdentity = "$targetRoot/$targetField/${segment(key)}"
             if (step.capability.name == "APPROVE" && key == "message") {
                 val sourceMessage = value.asTextOrNull().orEmpty()

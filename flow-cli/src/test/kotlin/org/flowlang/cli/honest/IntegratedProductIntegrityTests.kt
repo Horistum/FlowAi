@@ -59,6 +59,30 @@ class IntegratedProductIntegrityTests {
         assertFalse(destination.exists())
     }
 
+    @Test fun explicitOperationsReachTheReviewedCompilerWithoutATemplate() = workspace { root ->
+        val text = "VERIFY resource=Řeka, then validate operation=Sever, then verify resource=東京. Never notify."
+        val destination = File(root, "declared")
+        val normalized = assertIs<CliExecutionResult.TargetNeutral>(
+            executeCli(arrayOf("normalize", text, "--lower", "--out", destination.path)))
+        assertEquals(0, normalized.exitCode)
+        val sections = normalized.presentation.items.filterIsInstance<CliPresentationItem.Section>()
+        assertTrue(sections.single { it.title == "SOURCE OPERATION REVIEW" }.value.toString().contains("REQUIREMENTS_SATISFIED"))
+        ArtifactPublicationVerifier().verify(destination)
+        val intent = File(destination, "normalized-intent.json").readText()
+        for (literal in listOf("Řeka", "Sever", "東京")) assertContains(intent, literal)
+        val plan = File(destination, "canonical-execution-plan.json").readText()
+        assertContains(plan, "standard.validate")
+        assertContains(plan, "Sever")
+        assertFalse("standard.Sever" in plan)
+
+        for (bad in listOf("verify resource=East after approval", "notify subject=Test. Never notify.",
+            "verify resource=East, then process envelope=North", "verify resource=East resource=West")) {
+            val rejected = File(root, "rejected")
+            assertIs<CliExecutionResult.Rejected>(executeCli(arrayOf("normalize", bad, "--lower", "--out", rejected.path)))
+            assertFalse(rejected.exists(), bad)
+        }
+    }
+
     @Test fun normalizationOptionsPublishVerifiableBytesAndTamperingIsDetected() = workspace { root ->
         val source = File(root, "requirements.txt").apply { writeText("build and test") }
         val destination = File(root, "normalized")

@@ -26,13 +26,14 @@ internal object SourceImageBuild {
         return buildReference(words) && words.take("builds") && words.finished
     }
 
-    fun operation(text: String): RequirementSelector? {
+    fun operation(text: String, recognized: () -> Unit = {}): RequirementSelector? {
         val words = SourceWords(text)
         if (!words.take("build")) return null
         if (words.take("the")) {
             if (!words.take("image")) return null
         } else words.take("image")
         val image = words.read()?.takeIf(::validImage) ?: return null
+        recognized()
         val parameters = mutableMapOf("image" to image)
         if (!words.finished) {
             val directory = when {
@@ -49,14 +50,17 @@ internal object SourceImageBuild {
                 }
                 else -> null
             } ?: return null
-            if (!words.finished || directory.startsWith('/') || directory.removePrefix("./").startsWith('-') ||
-                directory.split('/').any { it == ".." }) return null
+            if (!words.finished || !validDirectory(directory)) return null
             parameters["path"] = directory
         }
         return RequirementSelector(StandardCapability.BUILD_IMAGE, parameters = parameters)
     }
 
-    private fun validImage(image: String): Boolean {
+    fun validDirectory(directory: String): Boolean =
+        path.matches(directory) && !directory.startsWith('/') && !directory.removePrefix("./").startsWith('-') &&
+            directory.split('/').none { it == ".." }
+
+    fun validImage(image: String): Boolean {
         val name = image.substringBeforeLast(':', "")
         if (name.length !in 1..255 || !tag.matches(image.substringAfterLast(':'))) return false
         val parts = name.split('/')

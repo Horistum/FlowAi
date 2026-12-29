@@ -19,6 +19,11 @@ import com.fasterxml.jackson.databind.cfg.CoercionInputShape
 import com.fasterxml.jackson.databind.type.LogicalType
 import com.fasterxml.jackson.module.kotlin.registerKotlinModule
 import java.io.File
+import com.fasterxml.jackson.databind.module.SimpleModule
+import com.fasterxml.jackson.databind.deser.std.StdDeserializer
+import com.fasterxml.jackson.databind.ser.std.ToStringSerializer
+import org.flowlang.intent.ModuleCapability
+import org.flowlang.intent.OperationCapability
 
 /** Compatibility names for parser budgets owned by the central product policy. */
 object ContractReadLimits {
@@ -40,8 +45,20 @@ internal object ContractReadPolicy {
         .maxNumberLength(ContractReadLimits.MAX_NUMBER_LENGTH)
         .build()
 
+    fun operationIdentities(): SimpleModule =
+        SimpleModule("module-operation-identities").apply {
+            addSerializer(ModuleCapability::class.java, ToStringSerializer.instance)
+            addDeserializer(OperationCapability::class.java, object : StdDeserializer<OperationCapability>(OperationCapability::class.java) {
+                override fun deserialize(parser: JsonParser, context: com.fasterxml.jackson.databind.DeserializationContext): OperationCapability {
+                    require(parser.hasToken(JsonToken.VALUE_STRING)) { "Operation identity must be a string." }
+                    return requireNotNull(OperationCapability.parseExact(parser.text)) { "Invalid operation identity." }
+                }
+            })
+        }
+
     fun configure(mapper: ObjectMapper): ObjectMapper = mapper
         .registerKotlinModule()
+        .registerModule(operationIdentities())
         .enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
         .enable(DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES)
         .enable(DeserializationFeature.FAIL_ON_NUMBERS_FOR_ENUMS)

@@ -249,7 +249,7 @@ internal object ExecutionPlanMaterializationValidator {
 
         val seenNodeIds = mutableSetOf<String>()
         validateNodes(plan.nodes, "nodes", seenNodeIds, issues)
-        validateEffectEvidence(plan.nodes, "nodes", modules, operands, issues)
+        validateEffectEvidence(plan.nodes, "nodes", modules, operands, plan.requiredCapabilities.toSet(), issues)
 
         val duplicateInputs = plan.inputs.groupingBy { it.name }.eachCount().filterValues { it > 1 }.keys
         duplicateInputs.forEach { name ->
@@ -684,12 +684,16 @@ internal object ExecutionPlanMaterializationValidator {
         path: String,
         modules: ModuleCatalog,
         operands: PlanOperands?,
+        planFeatures: Set<String>,
         issues: MutableList<PlanningEvidenceIssue>
     ) {
+        fun visit(children: List<PlanNode>, location: String) =
+            validateEffectEvidence(children, location, modules, operands, planFeatures, issues)
+
         nodes.forEachIndexed { index, node ->
             val location = "$path[$index]"
             when (node) {
-                is TaskNode -> validateTaskEffects(node, location, modules, operands, issues)
+                is TaskNode -> validateTaskEffects(node, location, modules, operands, planFeatures, issues)
                 is DataOpNode -> validateCanonicalEffects(
                     semanticCapability = node.semanticCapability,
                     effectModel = node.effectModel,
@@ -701,24 +705,24 @@ internal object ExecutionPlanMaterializationValidator {
                     issues = issues
                 )
                 is ConditionNode -> {
-                    validateEffectEvidence(node.then, "$location.then", modules, operands, issues)
-                    validateEffectEvidence(node.otherwise, "$location.otherwise", modules, operands, issues)
+                    visit(node.then, "$location.then")
+                    visit(node.otherwise, "$location.otherwise")
                 }
-                is LoopNode -> validateEffectEvidence(node.body, "$location.body", modules, operands, issues)
+                is LoopNode -> visit(node.body, "$location.body")
                 is ParallelGroupNode -> node.branches.forEachIndexed { branchIndex, branch ->
-                    validateEffectEvidence(branch.steps, "$location.branches[$branchIndex]", modules, operands, issues)
+                    visit(branch.steps, "$location.branches[$branchIndex]")
                 }
                 is MatchPlanNode -> {
                     node.cases.forEachIndexed { caseIndex, case ->
-                        validateEffectEvidence(case.steps, "$location.cases[$caseIndex]", modules, operands, issues)
+                        visit(case.steps, "$location.cases[$caseIndex]")
                     }
-                    validateEffectEvidence(node.errorCase, "$location.errorCase", modules, operands, issues)
-                    validateEffectEvidence(node.defaultSteps, "$location.default", modules, operands, issues)
+                    visit(node.errorCase, "$location.errorCase")
+                    visit(node.defaultSteps, "$location.default")
                 }
-                is RetryGroupNode -> validateEffectEvidence(node.body, "$location.body", modules, operands, issues)
+                is RetryGroupNode -> visit(node.body, "$location.body")
                 is TryPlanNode -> {
-                    validateEffectEvidence(node.body, "$location.body", modules, operands, issues)
-                    validateEffectEvidence(node.errorHandler, "$location.errorHandler", modules, operands, issues)
+                    visit(node.body, "$location.body")
+                    visit(node.errorHandler, "$location.errorHandler")
                 }
                 is ApprovalNode, is ControlNode -> Unit
             }
@@ -730,6 +734,7 @@ internal object ExecutionPlanMaterializationValidator {
         location: String,
         modules: ModuleCatalog,
         operands: PlanOperands?,
+        planFeatures: Set<String>,
         issues: MutableList<PlanningEvidenceIssue>
     ) {
         val contract = modules.findAction(task.module, task.action)
@@ -753,6 +758,40 @@ internal object ExecutionPlanMaterializationValidator {
             } else {
                 validateEffectProjection(task.effectModel, task.effects, location, issues)
             }
+            return
+        }
+
+        val operation = contract.operation
+        if (operation == null && operands?.moduleOperation(task.sourceId) != null) {
+            issues += issue("planning.operation.binding.invalid", "$location.semanticCapability",
+                "The installed action no longer declares the source operation.")
+            return
+        }
+        if (operation != null) {
+            val uses = "${task.module}.${task.action}"
+            val owner = modules.findModule(task.module)
+            // Raw Flow has no Intent capture. The closed signature and required
+            // fields must still fit a single system of the installed action.
+            val signatureMatches = owner != null && contract.targetTypes.any { type ->
+                val config = owner.systemTypes[type]?.input ?: return@any false
+                task.params.keys.all { it in contract.input || it in config } &&
+                    config.all { (key, field) -> !field.required || key in task.params }
+            } && contract.input.all { (key, field) ->
+                !field.required || field.defaultValue != null || key in task.params
+            }
+            if (task.semanticCapability != operation.name || task.params != task.inputs ||
+                task.destructive != contract.safety.destructive || !signatureMatches ||
+                owner == null || operands?.matchesOperation(task, owner) == false) {
+                issues += issue("planning.operation.binding.invalid", "$location.semanticCapability",
+                    "Task '$uses' must retain its installed operation, source binding and operands.")
+            }
+            val required = contract.requiredCapabilities + operation.requiredFeature + "task.execute"
+            if (!task.requiredCapabilities.toSet().containsAll(required) || !planFeatures.containsAll(required)) {
+                issues += issue("planning.operation.feature.missing", "$location.requiredCapabilities",
+                    "Task '$uses' and its plan must retain the required features for '${operation.name}'.")
+            }
+            validateEffectList(ModuleEffectCanonicalizer.canonicalize(contract.effects), task.effectModel,
+                task.effects, location, issues, "installed operation")
             return
         }
 

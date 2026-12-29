@@ -42,13 +42,49 @@ class ModuleCatalogIndex private constructor(
             return fromModules(entries.map { it.second })
         }
 
+        private fun validateOperations(module: FlowModule) {
+            val definitions = mutableSetOf<String>()
+            for ((key, action) in module.actions.toSortedMap()) {
+                fun reject(reason: String): Nothing =
+                    throw ModuleCatalogException("INVALID_MODULE_OPERATION", "Action '" + module.name + ".$key' $reason.")
+                if (action.implementedCapabilities.any { ':' in it }) reject("cannot claim another operation through implements")
+                val op = action.operation ?: continue
+                if (!ModuleOperation.validName(op.name) || op.name.substringBefore(':') != module.name ||
+                    key != action.name || key.isBlank() || op.description.isBlank() || !definitions.add(op.name))
+                    reject("requires a unique operation owned and described by this module")
+                if (action.implementedCapabilities.isNotEmpty() || action.additionalParams ||
+                    action.targetTypes.isEmpty() || !module.systemTypes.keys.containsAll(action.targetTypes) ||
+                    action.input.keys.any { it.equals("system", ignoreCase = true) })
+                    reject("requires a closed input signature and declared system types")
+                if (action.effects == Effects()) reject("requires explicit effects")
+                if (action.effects.deletes.isNotEmpty() && !action.safety.destructive ||
+                    action.safety.destructive && !action.safety.requiresSafety)
+                    reject("requires destructive classification and safety controls for deletion")
+            }
+        }
+
+        private fun snapshot(action: ModuleActionContract): ModuleActionContract {
+            if (action.operation == null) return action
+            fun frozen(items: List<String>) = Collections.unmodifiableList(items.toList())
+            return action.copy(
+                targetTypes = Collections.unmodifiableSet(action.targetTypes.toSet()),
+                implementedCapabilities = Collections.unmodifiableSet(action.implementedCapabilities.toSet()),
+                input = immutableMap(action.input), output = immutableMap(action.output),
+                secrets = frozen(action.secrets), requiredCapabilities = frozen(action.requiredCapabilities),
+                effects = with(action.effects) {
+                    Effects(frozen(reads), frozen(writes), frozen(creates), frozen(updates),
+                        frozen(deletes), frozen(executes), frozen(network), frozen(filesystem))
+                }
+            )
+        }
+
         fun fromModules(modules: Iterable<FlowModule>): ModuleCatalogIndex {
             val declarations = modules.map { module ->
                 module.copy(
                     systemTypes = immutableMap(module.systemTypes.mapValues { (_, type) ->
                         type.copy(input = immutableMap(type.input))
                     }),
-                    actions = immutableMap(module.actions)
+                    actions = immutableMap(module.actions.mapValues { (_, action) -> snapshot(action) })
                 )
             }
             val duplicateModules = declarations.groupBy { it.name }.filterValues { it.size > 1 }.keys.sorted()
@@ -59,6 +95,7 @@ class ModuleCatalogIndex private constructor(
                 if (module.name.isBlank() || module.version.isBlank()) {
                     throw ModuleCatalogException("MODULE_CATALOG_INVALID_IDENTITY", "Module name and version must not be blank.")
                 }
+                validateOperations(module)
                 module.systemTypes.toSortedMap().forEach { (key, type) ->
                     if (key.isBlank() || key != type.name) {
                         throw ModuleCatalogException("SYSTEM_TYPE_KEY_MISMATCH",

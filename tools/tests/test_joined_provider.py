@@ -98,6 +98,22 @@ class JoinedProviderTests(unittest.TestCase):
         self.assertEqual(following["params"]["label"], reference(check) + ".status")
         self.assertEqual(following["requires"], [check["id"]])
 
+    def test_guarded_direct_inputs_need_their_own_public_result_guarantee(self):
+        self.branch.pop("joins")
+        self.branch.update(then=[1, 2], otherwise=[])
+        self.layout["body"] = [self.branch]
+        self.operations = [self.operations[0], dict(self.operations[2], regionPath=[condition("window")],
+                                                   valueFrom={"actual": {"step": 1, "output": "name"}})]
+        producer, receiver = self.body()[0]["then"]
+        self.assertEqual(reference(producer) + ".name", receiver["params"]["actual"])
+        for mutation in ({"requiredOutputs": []}, {"sensitiveOutputs": ["name"]},
+                         *({"outputs": {"name": kind}} for kind in ("secret", "unknown", "any", "number"))):
+            with self.subTest(mutation=mutation), patch.dict(self.first, mutation), self.assertRaises(ValueError):
+                self.body()
+        # Optional consumption remains valid when the producer makes no guarantee.
+        with patch.dict(self.first, requiredOutputs=[]), patch.dict(self.consumer, requiredInputs=[]):
+            self.assertEqual(receiver["params"]["actual"], self.body()[0]["then"][1]["params"]["actual"])
+
     def test_uses_allocated_ids_even_when_predicates_shadow_all_name_families(self):
         names = ["step_1", "alias_1_then", "alias_1_otherwise", "merge_1", "system_s1", "region1"]
         for name in reversed(names):

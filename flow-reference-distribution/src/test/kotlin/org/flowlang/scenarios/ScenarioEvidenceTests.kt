@@ -27,6 +27,37 @@ class ScenarioEvidenceTests {
         openQuestions.any { it.id == id && it.severity == ClarificationSeverity.REQUIRED }
 
     @Test
+    fun aChannelComesFromContextAndCannotDisappearInAWorkflowFlag() {
+        val channel = "Ops_Město.397"
+        fun read(timing: String): ScenarioNormalizationResult {
+            val request = AiIntentRequest("Deploy app web. Notify operators$timing.",
+                AiIntentContext(notificationChannel = channel))
+            return DeploymentScenarioPack.normalize(request, DeploymentScenarioPack.match(request))
+        }
+        val normal = read("")
+        assertEquals(IntentString(channel), normal.intent.systems.single { it.type == "notify" }.config["channel"])
+        assertFalse(normal.intent.failure.notify)
+        val failed = read(" on failure")
+        assertTrue(failed.requires("failure-notification-channel"))
+        assertTrue(failed.intent.systems.none { it.type == "notify" })
+    }
+
+    @Test
+    fun separateOccurrencesOwnSeparatePaths() {
+        val base = "Deploy app web. "
+        for (qualifier in listOf("on failure", "upon error")) {
+            val draft = DeploymentScenarioPack.read(base + "Notify operators $qualifier.")
+            assertTrue(draft.intent.failure.notify)
+            assertTrue(draft.intent.workflows.single().steps.none { it.capability == StandardCapability.NOTIFY })
+            val data = DeploymentScenarioPack.read(base + "Notify operators about '$qualifier'.")
+            assertFalse(data.intent.failure.notify)
+            assertTrue(data.intent.workflows.single().steps.any { it.capability == StandardCapability.NOTIFY })
+        }
+        val unclear = DeploymentScenarioPack.read(base + "Notify and rollback on failure.")
+        assertTrue(unclear.requires("notification-path"))
+    }
+
+    @Test
     fun deploymentQuestionsFollowRolesInOneAffirmedClause() {
         fun deploy(detail: String) = DeploymentScenarioPack.read("Deploy app accounts $detail.")
         for (detail in listOf("with health verification", "and check health", "and verify the service health")) {
@@ -47,17 +78,17 @@ class ScenarioEvidenceTests {
     }
 
     @Test
-    fun controllerAndChannelAreTermsRatherThanPartsOfIdentifiers() {
+    fun controllerHintsAreBoundedAndNeverSupplyNotificationConfiguration() {
         fun result(detail: String) = DeploymentScenarioPack.read("Deploy app web. Notify operators. $detail")
         for (detail in listOf("argocd-stage teams-bot", "label=argocd 'slack'", "without argo cd or teams")) {
             val systems = result(detail).intent.systems
             assertFalse(systems.any { it.type == "argocd" }, detail)
-            assertEquals(IntentString("email"), systems.single { it.type == "notify" }.config["channel"], detail)
+            assertNull(systems.single { it.type == "notify" }.config["channel"], detail)
         }
         for (controller in listOf("argo CD", "ArgoCD")) {
             val systems = result("Use $controller and Teams").intent.systems
             assertTrue(systems.any { it.type == "argocd" })
-            assertEquals(IntentString("teams"), systems.single { it.type == "notify" }.config["channel"])
+            assertNull(systems.single { it.type == "notify" }.config["channel"])
         }
         assertEquals("build-test", ScenarioPackRegistry.bestMatch("Build without deployment", AiIntentContext()).packId)
     }

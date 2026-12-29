@@ -164,8 +164,12 @@ def source_goal_coverage(command, request, timeout, *, contracts=None):
     require(coverage.get("infrastructure") is None, "Conflicting source inventories")
     scope = None
     if doc["formatVersion"] == 9:
-        from .infrastructure import occurrence_scope
-        scope = occurrence_scope(doc["requirements"], source.get("target"))
+        from .infrastructure import named_sequence, occurrence_scope
+        operations = named_sequence(doc["requirements"])
+        if operations is None:
+            scope = occurrence_scope(doc["requirements"], source.get("target"))
+        else:
+            source = dict(source, operations=operations)
     # Keep omitted defaults identical to the caller's original request bytes.
     return {**source, "requirements": {**doc, "request": request}}, [], scope
 

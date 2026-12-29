@@ -5,19 +5,26 @@
 package org.flowlang.frontend.ai
 
 import org.flowlang.ai.normalization.AiIntentRequest
+import org.flowlang.intent.SourceCapabilityLabels
 import org.flowlang.intent.StandardCapability
+import org.flowlang.intent.OperationCapability
+import org.flowlang.intent.ModuleCapability
 
 /** Linear instructions. Evidence uses slices of the original request, including the ordering marker. */
 internal object SourceGoalClauses {
-    private val name = Regex("""[A-Za-z0-9][A-Za-z0-9_-]{0,99}""")
+    private val name = Regex("""[\p{L}\p{N}][\p{L}\p{M}\p{N}_-]{0,99}""")
+    // Broad enough to reserve malformed selectors. OperationSequence validates both names.
+    private val selectorToken = Regex("""[A-Za-z_-][A-Za-z0-9_-]*\.[A-Za-z0-9_.-]*""")
     private val whitespace = Regex("""\s+""")
     private val separator = Regex("""(?:(?:\s*[,.;]\s*|\s+)then\s+)|[.;]\s+""", RegexOption.IGNORE_CASE)
     private val listItem = Regex("""(?m)^[ \t]*(\d{1,4})[.)][ \t]+""")
     private const val MAX_CLAUSES = 12
 
-    private fun operation(text: String): RequirementSelector? {
-        SourceGoalContract.checkoutClause(text)?.let { return it }
-        SourceImageBuild.operation(text)?.let { return it }
+    /** Recognize a complete operand even when a remaining qualifier prevents acceptance. */
+    private fun operation(text: String, recognized: () -> Unit): RequirementSelector? {
+        if ('=' in text) return SourceArguments.read(SourceWords.tokenize(text), recognized)?.portable()
+        SourceGoalContract.checkoutClause(text, recognized)?.let { return it }
+        SourceImageBuild.operation(text, recognized)?.let { return it }
         val words = SourceWords(text)
         val selection = when {
             words.take("verify") -> {
@@ -34,12 +41,28 @@ internal object SourceGoalClauses {
             }
             else -> return null
         }
+        recognized()
         return selection.takeIf { words.finished }
+    }
+
+    /** A selector identifies a binding, never a capability or a placement. */
+    private fun namedOperation(text: String, position: Int, recognized: () -> Unit): OperationOccurrence? {
+        val words = SourceWords(text)
+        if (!words.take("use")) return null
+        // A URL, path, dotted assignment or quoted name cannot select an action.
+        val selector = words.name(selectorToken) ?: return null
+        recognized()
+        val args = SourceArguments.read(words.remaining, allowEmpty = true) ?: return null
+        return OperationOccurrence(position, args.capability, selector.substringBefore('.'), selector.substringAfter('.'),
+            args.literals, args.references).takeIf(OperationSequence::valid)
     }
 
     fun startsWithOperation(text: String): Boolean {
         val first = sentences(text).first().words
-        return operation(first) != null || InfrastructureGoalReader.hasScopeMarker(first)
+        var recognized = false
+        namedOperation(first, 1) { recognized = true }
+        operation(first) { recognized = true }
+        return recognized || InfrastructureGoalReader.hasScopeMarker(first)
     }
 
     private data class Clause(val text: String, val marker: String, val ordered: Boolean) {
@@ -91,19 +114,8 @@ internal object SourceGoalClauses {
         return clauses
     }
 
-    private fun excludedCapability(action: String, operations: List<RequirementSelector>): StandardCapability? {
-        val words = SourceWords(action)
-        if (words.take("never") || words.take("do") && words.take("not")) {
-            val forbidden = when {
-                words.take("deploy") -> StandardCapability.DEPLOY
-                words.take("push") -> {
-                    if (words.take("the") && !words.take("image")) return null
-                    StandardCapability.PUSH_IMAGE
-                }
-                else -> return null
-            }
-            return forbidden.takeIf { words.finished }
-        }
+    private fun excludedCapability(action: String, operations: List<RequirementSelector>): OperationCapability? {
+        SourceCapabilityLabels.denied(SourceWords.tokenize(action))?.let { return it }
         if (SourceImageBuild.localOnly(action) && operations.lastOrNull()?.capability == StandardCapability.BUILD_IMAGE &&
             operations.count { it.capability == StandardCapability.BUILD_IMAGE } == 1)
             return StandardCapability.PUSH_IMAGE
@@ -115,14 +127,19 @@ internal object SourceGoalClauses {
     ): SourceGoalCoverage {
         if (clauses.isEmpty() || clauses.size > MAX_CLAUSES) return SourceGoalCoverage(null, listOf(request.userText.trim()), partial = true)
         val operations = mutableListOf<RequirementSelector>()
-        var scopedCount = 0
+        var boundCount = 0
+        var namedCount = 0
         val checks = mutableListOf<RequestRequirement>()
         val uncovered = mutableListOf<String>()
-        val forbidden = mutableSetOf<StandardCapability>()
+        val forbidden = mutableSetOf<OperationCapability>()
         var target = headingTarget
         var recognized = false
+        var embedded = false
         var workspaceIndex: Int? = null
         for ((index, clause) in clauses.withIndex()) {
+            // A complete opening operand claims the start of the declaration. Later
+            // prose fragments alone cannot claim unrelated preceding sentences.
+            val onOperand = { if (index == 0) recognized = true else embedded = true }
             val quote = clause.text
             val words = clause.words
             val action = if (index == 0 && headingTarget == null) SourceGoalContract.stripDeliverable(words, targets).let {
@@ -131,32 +148,43 @@ internal object SourceGoalClauses {
             } else words
             val capability = excludedCapability(action, operations)
             if (capability != null) {
+                if (capability is ModuleCapability && namedCount == 0) {
+                    uncovered += quote
+                    recognized = true
+                    continue
+                }
                 if (forbidden.add(capability)) {
-                    checks += RequestRequirement("forbid-${capability.name.lowercase().replace('_', '-')}", quote, ForbiddenCapability(capability))
+                    val key = if (capability is ModuleCapability) "module-$index" else capability.name.lowercase().replace('_', '-')
+                    checks += RequestRequirement("forbid-$key", quote, ForbiddenCapability(capability))
                     if (capability == StandardCapability.PUSH_IMAGE)
                         checks += RequestRequirement("forbid-build-push", quote, DisabledOption(StandardCapability.BUILD_IMAGE, "push"))
                 }
                 recognized = true
                 continue
             }
-            val scoped = InfrastructureGoalReader.scopedOperation(action, scopedCount + 1, ::operation)
-            if (scoped != null) {
+            val named = namedOperation(action, boundCount + 1, onOperand)
+            val bound = named ?: InfrastructureGoalReader.scopedOperation(action, boundCount + 1) { operation(it, onOperand) }
+            if (bound != null) {
                 recognized = true
                 if (!clause.ordered || forbidden.isNotEmpty()) uncovered += quote
                 else {
-                    scopedCount++
-                    checks += RequestRequirement("operation-$scopedCount", clause.marker + quote, scoped)
+                    boundCount++
+                    if (named != null) namedCount++
+                    checks += RequestRequirement("operation-$boundCount", clause.marker + quote, bound)
                 }
                 continue
             }
             if (InfrastructureGoalReader.hasScopeMarker(action)) recognized = true
-            val source = SourceGoalContract.workspaceSource(action)
+            // Unowned assignments can veto a lossy template. They do not
+            // establish an operation or pre-empt independent scope review.
+            if ('=' in action) embedded = true
+            val source = SourceGoalContract.workspaceSource(action, onOperand)
             // "Use URL at REF" names a source, not an unconditional extra checkout.
             // A following build with a workspace path is its consumer.
             val suppliesWorkspace = source != null && clauses.getOrNull(index + 1)?.let {
                 SourceImageBuild.operation(it.words)?.parameters?.containsKey("path")
             } == true
-            val selector = if (suppliesWorkspace) source else operation(action)
+            val selector = if (suppliesWorkspace) source else operation(action, onOperand)
             if (selector != null || source != null) recognized = true
             val consumesWorkspace = workspaceIndex == index - 1
             val ordered = index == 0 || clause.ordered || consumesWorkspace
@@ -179,15 +207,16 @@ internal object SourceGoalClauses {
             operations += selector
         }
         // A scope cannot implicitly extend over a neighboring unscoped instruction.
-        if (scopedCount > 0) {
-            if (operations.isNotEmpty() || uncovered.isNotEmpty())
+        if (boundCount > 0) {
+            if (namedCount in 1 until boundCount || operations.isNotEmpty() || uncovered.isNotEmpty())
                 return SourceGoalCoverage(null, uncovered.ifEmpty { clauses.map { it.text } }, partial = true)
             val document = RequestRequirementsDocument(9, request, RequirementOrigin.SOURCE_DECLARED,
                 RequirementConfirmation.SOURCE_DEFINED, null, checks)
             return SourceGoalCoverage(SourceGoalContract.Scoped(document, target), emptyList())
         }
         if (uncovered.isNotEmpty() || operations.isEmpty())
-            return SourceGoalCoverage(null, uncovered.ifEmpty { clauses.map { it.text } }, recognized || target != null)
+            return SourceGoalCoverage(null, uncovered.ifEmpty { clauses.map { it.text } }, recognized || target != null,
+                embeddedOperand = embedded && !recognized && target == null)
         checks.add(0, RequestRequirement("operation-scope", request.userText.trim(), ExactOperations(operations)))
         val document = RequestRequirementsDocument(7, request, RequirementOrigin.SOURCE_DECLARED,
             RequirementConfirmation.SOURCE_DEFINED, null, checks)

@@ -65,7 +65,7 @@ data class SoleOperation(val capability: StandardCapability) : FidelityCheck
 data class ExactOperations(val operations: List<RequirementSelector>) : FidelityCheck
 data class DisabledOption(val capability: StandardCapability, val parameter: String) : FidelityCheck
 data class CapabilityCount(val selector: RequirementSelector, val minimum: Int = 1, val maximum: Int? = null) : FidelityCheck
-data class ForbiddenCapability(val capability: StandardCapability) : FidelityCheck
+data class ForbiddenCapability(val capability: org.flowlang.intent.OperationCapability) : FidelityCheck
 data class ForbiddenEffect(val domain: EffectDomain, val operation: EffectOperation, val resource: String? = null) : FidelityCheck
 data class RequiredEffect(val selector: RequirementSelector, val domain: EffectDomain, val operation: EffectOperation, val resource: String? = null) : FidelityCheck
 /** SELECTED_OPERATIONS constrains node parameters, not activation or execution counts. */

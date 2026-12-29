@@ -13,6 +13,9 @@ import org.flowlang.ast.FlowDocument
 import org.flowlang.core.FlowAvailabilityAnalysis
 import org.flowlang.intent.IntentDocument
 import org.flowlang.intent.IntentValidationReport
+import org.flowlang.modules.ModuleCatalogIndex
+import org.flowlang.modules.SchemaField
+import org.flowlang.modules.SchemaType
 import org.flowlang.planner.CanonicalExecutionPlan
 import org.flowlang.planner.ExecutionPlan
 import org.flowlang.planner.FlowPlanningResult
@@ -245,6 +248,9 @@ data class CompilationRejection(
     }
 }
 
+/** The field declaration as seen by this compilation. Defaults and provider objects stay private. */
+data class CompiledField(val type: SchemaType, val required: Boolean, val sensitive: Boolean)
+
 /**
  * Accepted compilation envelope after the graph-authority cutover.
  *
@@ -274,8 +280,27 @@ class CompilationUnit private constructor(
     val source: CompilationSource,
     val frontendEvidence: FrontendCompilationEvidence,
     val workflows: List<CompiledWorkflow>,
-    val authorization: CompilationAuthorization
+    val authorization: CompilationAuthorization,
+    registry: ModuleCatalogIndex
 ) {
+    // Copy only the signatures actually bound by this compilation. A later descriptor
+    // reload, or a mutation of a caller-owned map, cannot change a reviewed value edge.
+    private fun Map<String, SchemaField>.snapshot() = mapValues { (_, field) ->
+        CompiledField(field.type, field.required, field.sensitive)
+    }
+
+    private class Signature(val inputs: Map<String, CompiledField>, val outputs: Map<String, CompiledField>)
+    private val signatures = authorization.bindings.tasks.map { it.module to it.action }.distinct()
+        .associateWith { (module, action) ->
+            registry.findModule(module)?.actions?.get(action)?.let { Signature(it.input.snapshot(), it.output.snapshot()) }
+        }
+
+    fun inputField(module: String, action: String, name: String): CompiledField? =
+        signatures[module to action]?.inputs?.get(name)
+
+    fun outputField(module: String, action: String, name: String): CompiledField? =
+        signatures[module to action]?.outputs?.get(name)
+
     val graph: CanonicalExecutionGraph get() = authorization.graph
     val graphDigest: CanonicalExecutionGraphDigest get() = authorization.graphDigest
     val validationBinding: CompilationValidationBinding get() = authorization.validationBinding
@@ -350,6 +375,7 @@ class CompilationUnit private constructor(
     companion object {
         internal fun from(
             source: CompilationSource,
+            registry: ModuleCatalogIndex,
             frontendEvidence: FrontendCompilationEvidence,
             ast: FlowDocument,
             validation: ValidationReport,
@@ -369,6 +395,7 @@ class CompilationUnit private constructor(
             val workflowName = authorization.workflowPlanSet.workflows.single().workflowName
             return CompilationUnit(
                 source = source,
+                registry = registry,
                 frontendEvidence = frontendEvidence,
                 workflows = listOf(CompiledWorkflow(workflowName, ast, validation)),
                 authorization = authorization
@@ -377,6 +404,7 @@ class CompilationUnit private constructor(
 
         internal fun fromProgram(
             source: CompilationSource,
+            registry: ModuleCatalogIndex,
             frontendEvidence: FrontendCompilationEvidence,
             workflows: List<CompiledWorkflow>,
             planning: ExecutionProgramPlanningResult
@@ -392,7 +420,7 @@ class CompilationUnit private constructor(
                 proposalReview = proposalReview,
                 planning = planning
             )
-            return CompilationUnit(source, frontendEvidence, workflows, authorization)
+            return CompilationUnit(source, frontendEvidence, workflows, authorization, registry)
         }
     }
 }

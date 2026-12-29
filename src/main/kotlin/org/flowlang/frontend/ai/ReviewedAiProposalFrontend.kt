@@ -104,6 +104,7 @@ private abstract class LegacyWorkflowSnapshot {
 private object ReviewedAiProposalSourceViewEncoder {
     private val mapper: ObjectMapper = JsonMapper.builder()
         .addModule(KotlinModule.Builder().build())
+        .addModule(org.flowlang.serialization.ContractReadPolicy.operationIdentities())
         .addMixIn(IntentWorkflow::class.java, LegacyWorkflowSnapshot::class.java)
         .serializationInclusion(JsonInclude.Include.ALWAYS)
         .enable(MapperFeature.SORT_PROPERTIES_ALPHABETICALLY)
@@ -128,18 +129,20 @@ private object ReviewedAiProposalSourceViewEncoder {
 private fun ReviewedAiProposal.snapshot(): ReviewedAiProposal {
     // Validate recursive admission before copying a caller-owned typed tree.
     response.normalizedIntent.workflows.forEach { IntentStructure.visits(it) }
+    val requestCopy = request.snapshot()
     return copy(
-    request = request.snapshot(),
-    response = response.snapshot()
+        request = requestCopy,
+        response = response.snapshot(requestCopy.sourceDirectives())
     )
 }
 
 private fun AiIntentRequest.snapshot(): AiIntentRequest = copy(context = context.snapshot())
+    .also { it.sourceDirectives(sourceDirectives()) }
 
 private fun AiIntentContext.snapshot(): AiIntentContext = copy(knownSystems = knownSystems.toMap())
 
-private fun AiIntentResponse.snapshot(): AiIntentResponse = copy(
-    normalizedIntent = normalizedIntent.snapshot(),
+private fun AiIntentResponse.snapshot(source: IntentSourceDirectiveAuthority.Snapshot): AiIntentResponse = copy(
+    normalizedIntent = normalizedIntent.snapshot(source),
     report = report.snapshot()
 )
 
@@ -165,7 +168,7 @@ private fun NormalizationReport.snapshot(): NormalizationReport = copy(
     guardrails = guardrails.toList()
 )
 
-private fun IntentDocument.snapshot(): IntentDocument = copy(
+private fun IntentDocument.snapshot(source: IntentSourceDirectiveAuthority.Snapshot): IntentDocument = copy(
     inputs = inputs.map { input -> input.copy(default = input.default.snapshotOrNull()) },
     systems = systems.map { system ->
         system.copy(config = system.config.mapValues { (_, value) -> value.snapshot() })
@@ -185,7 +188,7 @@ private fun IntentDocument.snapshot(): IntentDocument = copy(
     },
     policies = policies.map { it.copy() },
     failure = failure.copy()
-)
+).also { it.sourceDirectives(sourceDirectives(source)) }
 
 private fun IntentStep.snapshot(): IntentStep = copy(requires = requires.toList(), produces = produces.toList(),
     params = params.mapValues { (_, value) -> value.snapshot() })

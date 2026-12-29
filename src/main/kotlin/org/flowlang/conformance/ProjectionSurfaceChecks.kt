@@ -151,7 +151,7 @@ internal class ProjectionSurfaceChecks(
         corpus.scenarios.forEach { scenario ->
             val response = ScenarioPackIntentNormalizer().normalize(AiIntentRequest(scenario.inputText))
             val intent = response.normalizedIntent
-            val capabilities = intent.workflows.flatMap { it.steps }.map { it.capability.name }.toSet()
+            val capabilities = intent.declaredCapabilityNames()
             val requiredClarifications = response.report.openQuestions
                 .filter { it.severity == ClarificationSeverity.REQUIRED }
                 .map { it.field }

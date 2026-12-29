@@ -17,34 +17,53 @@ import org.flowlang.controls.AuthoredControlEvidenceTextStatus
  * protection before AST lowering.
  */
 object IntentSourceContradictionAuthority {
-    fun validationIssues(intent: IntentDocument): List<IntentValidationIssue> {
-        val source = intent.description?.trim().orEmpty()
-        if (source.isBlank()) return emptyList()
+    fun validationIssues(intent: IntentDocument): List<IntentValidationIssue> =
+        validationIssues(intent.workflows.flatMap(IntentWorkflow::operations), intent.sourceDirectives(), null, intent.failure)
 
+    /** The submitted description cannot erase a denial in the independently captured request. */
+    internal fun validationIssues(
+        steps: List<IntentStep>,
+        description: IntentSourceDirectiveAuthority.Snapshot,
+        request: IntentSourceDirectiveAuthority.Snapshot?,
+        failure: IntentFailurePolicy,
+        bindings: List<IntentBindingEvidence> = emptyList()
+    ): List<IntentValidationIssue> {
+        // A provider can omit a denial from its description. Both independent
+        // snapshots retain authority, and neither can authorize an extra step.
+        val denied = description.deniedCapabilities + request?.deniedCapabilities.orEmpty()
+        val concept = IntentSourceDirectiveConcept.BACKUP
+        val backupDenied = description[concept].hasNegatedMention || request?.get(concept)?.hasNegatedMention == true
+        val backupConflict = backupDenied && declaresPositiveBackupEvidence(steps)
         return buildList {
-            if (explicitlyDeniesBackup(source) && declaresPositiveBackupEvidence(intent)) {
-                add(
-                    IntentValidationIssue(
-                        level = "error",
-                        code = "CONTRADICTORY_BACKUP_EVIDENCE",
-                        message = "The retained source explicitly denies an available backup, but the normalized intent declares positive backup evidence. The contradiction must be clarified; a BACKUP step or backup=required value cannot be synthesized from the word 'backup' alone."
-                    )
+            if (backupConflict) add(
+                IntentValidationIssue(
+                    level = "error",
+                    code = "CONTRADICTORY_BACKUP_EVIDENCE",
+                    message = "The source denies a backup but the intent declares positive backup evidence. Clarify the contradiction before lowering."
                 )
+            )
+            val implemented = bindings.flatMapTo(mutableSetOf()) { it.implementedCapabilities }
+            failure.capabilities().mapTo(implemented) { it.name }
+            for (capability in denied) {
+                if (capability.name !in implemented && steps.none { it.capability == capability }) continue
+                if (backupConflict && capability == StandardCapability.BACKUP) continue
+                add(IntentValidationIssue(
+                    level = "error",
+                    code = "CONTRADICTORY_SOURCE_OPERATION",
+                    message = "The source explicitly forbids $capability. Clarify the contradiction before lowering."
+                ))
             }
         }
     }
 
-    internal fun explicitlyDeniesBackup(source: String): Boolean =
-        IntentSourceDirectiveAuthority
-            .analyze(source, IntentSourceDirectiveConcept.BACKUP)
-            .hasNegatedMention
-
-    private fun declaresPositiveBackupEvidence(intent: IntentDocument): Boolean {
-        val steps = intent.workflows.flatMap(IntentWorkflow::operations)
+    private fun declaresPositiveBackupEvidence(steps: List<IntentStep>): Boolean {
         if (steps.any { it.capability == StandardCapability.BACKUP }) return true
 
         return steps.any { step ->
-            val backup = AuthoredControlEvidenceTextAuthority.assess("backup", step.params["backup"])
+            // A module field with the same spelling carries only its declared data.
+            if (step.capability is ModuleCapability) return@any false
+            val value = step.params["backup"] ?: return@any false
+            val backup = AuthoredControlEvidenceTextAuthority.assess("backup", value)
             backup.status == AuthoredControlEvidenceTextStatus.CONFIRMED ||
                 backup.normalizedValue in UNVERIFIED_BACKUP_ASSERTIONS
         }

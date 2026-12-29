@@ -74,6 +74,23 @@ The original production-deployment request requires failure-only notification. I
 
 AI-A3 will add a configured external model host, actual confirmation handling and captured bounded repair attempts. No model calls or model-quality measurements are part of this implementation.
 
+## Effective inputs and direct references
+
+For the closed source selectors in versions 6 and 7, review includes the
+compiled task input names. An installed action cannot silently add a default
+or inherit an extra system value. Generated metadata belongs only to the
+portable lowering that introduced it. The original source slots and their
+case-sensitive values remain authoritative.
+
+Versions 9 through 11 check direct projections against the compiler's
+captured public signatures. A required receiver needs a guaranteed output.
+Sensitive, secret or untyped outputs cannot prove a reference. A direct
+read and explicit ordering may connect the same pair of tasks. Each
+requires its own evidence. Two fields read from one result share a root
+dependency but must each name the correct field. Missing, duplicate,
+unresolved and unexpected edges fail the review. Only version 11 can
+establish a projection through a pair of local assignments and a merge.
+
 ## Ordered occurrences
 
 [Requirements v9](../schemas/request-requirements-v9.schema.json) identifies each occurrence by its one-based position in a closed linear workflow. Earlier versions retain their existing selectors and meanings. A sequence may contain identical operations. Each operation after the first needs its direct predecessor in the compiled ordering dependencies. A separate `valueFrom` entry names an earlier position and output for a particular input. The reviewer never needs a provider-generated node ID.
@@ -118,3 +135,63 @@ flow-core proposal conformance/operation-regions/observations.proposal.json \
 The example requires one retry inside a conditional arm and a handler that propagates the original failure. A recovered failure changes the result of the entire enclosing attempt. Merely moving the retry around both arms changes which work may be repeated. Either change violates the review, even when the action list and every literal stay identical.
 
 The evaluator walks the compiler's canonical plan and checks exact control membership, required Boolean input names, the absence of defaults, task identity, literal types, dependencies and resolved output fields. Review is structural and bounded by 256 requirements and the existing Intent limits. It does not enumerate runtime paths or establish that a target can execute them. Direct references across joins, computed predicates, parallel generation, unbound approvals and global failure handlers are outside v10. A successful assessment cannot override a partial automatic source reading or replace placement and target checks.
+
+## Independent review of joined fields
+
+Use [requirements v11](../schemas/request-requirements-v11.schema.json) when a
+structured workflow consumes a field selected by a completed Boolean decision.
+Keep the independent requirements out of the model input. The reviewer writes
+one ordered row per operation, including the exact action and literal arguments.
+The quotes together must reproduce every character of the request. The input
+below belongs to the third row of the [sample review](../conformance/operation-regions/joined.requirements.json).
+
+```json
+{
+  "valueFrom": {
+    "body": {
+      "join": {
+        "then": {"step": 1, "output": "json"},
+        "otherwise": {"step": 2, "output": "json"}
+      }
+    }
+  }
+}
+```
+
+Positions count calls from one in source order. The first call of this pair
+must be directly inside the true arm, the second directly inside the false arm
+of the same condition. Both need the same parent path. Consume the result after
+the condition, in the same parent or in a later sibling's descendant. A result
+cannot escape its enclosing attempt, handler or retry through this mechanism.
+
+Run the [proposal](../conformance/operation-regions/joined.proposal.json) in a
+fresh directory with the installed command.
+
+```sh
+flow-core proposal conformance/operation-regions/joined.proposal.json \
+  --requirements conformance/operation-regions/joined.requirements.json --out ledger-review
+```
+
+The example requires two local projections, one sibling merge and five
+resolved data links with corresponding ordering evidence. The compiler's merge
+records identify the aliases. Their assignments establish the actual fields.
+The evaluator checks each receiving argument, even when two reads share a
+channel. Use a single merge for a repeated pair. Renaming local identifiers
+consistently preserves the result. Changing both projections to `ok` still
+compiles in this example and fails the independent check. A graph-wide join
+mismatch reports `FIDELITY_OPERATION_JOIN` across the closed inventory.
+
+The compiler snapshots the input and output declarations for each bound
+action. V11 checks every direct and joined read against those declarations.
+The source fields must exist and have one common concrete type. The receiving
+input must declare that type or accept any value. Required inputs need
+guaranteed outputs. Sensitive fields, secret values and untyped producers
+cannot establish this evidence. Even if the reviewer and proposal agree on
+an undeclared name, the review fails. This check concerns the declared
+interface. Actual service responses remain outside the compiler.
+
+A v11 inventory requires at least one join. Other arguments can use the
+ordinary direct reference shape. Versions 9 and 10 continue to accept only
+direct references. A partial pair, mixed reference shapes, a direct reference
+crossing arms, extra local statements and non-confirmed criteria cannot pass.
+Neither the reviewer nor a successful comparison grants execution authority.

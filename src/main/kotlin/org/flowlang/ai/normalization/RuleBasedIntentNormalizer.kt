@@ -4,6 +4,8 @@
 
 package org.flowlang.ai.normalization
 
+import org.flowlang.frontend.ai.SourceTargetCatalog
+import org.flowlang.modules.ModuleCatalog
 import org.flowlang.safety.EnvironmentSafetyPolicy
 import org.flowlang.scenarios.ScenarioPackRegistry
 
@@ -13,8 +15,15 @@ import org.flowlang.scenarios.ScenarioPackRegistry
  * This provider is intentionally not an LLM adapter. It is the reproducible
  * reference implementation used by tests and conformance vectors.
  */
-class ScenarioPackIntentNormalizer(private val environmentPolicy: EnvironmentSafetyPolicy? = null) : AiIntentProvider {
-    override fun normalize(request: AiIntentRequest): AiIntentResponse = ScenarioPackRegistry.normalize(request, environmentPolicy)
+class ScenarioPackIntentNormalizer @JvmOverloads constructor(
+    private val environmentPolicy: EnvironmentSafetyPolicy? = null,
+    private val modules: ModuleCatalog? = null,
+    private val targets: SourceTargetCatalog = SourceTargetCatalog.EMPTY
+) : AiIntentProvider {
+    override fun normalize(request: AiIntentRequest): AiIntentResponse = draft(request).response
+
+    fun draft(request: AiIntentRequest): NormalizationDraft =
+        ScenarioPackRegistry.draft(request, environmentPolicy, modules, targets)
 
     companion object {
         const val PROVIDER_ID: String = "scenario-pack"

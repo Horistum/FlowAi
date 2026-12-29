@@ -16,6 +16,7 @@ import org.flowlang.intent.IntentValidationIssue
 import org.flowlang.intent.IntentValue
 import org.flowlang.intent.PolicyCondition
 import org.flowlang.intent.SafetyRequirement
+import org.flowlang.intent.ModuleCapability
 import org.flowlang.intent.StandardCapability
 import org.flowlang.intent.asTextOrNull
 
@@ -249,6 +250,7 @@ object CanonicalControlRequirementAuthority {
         }
         candidateSteps.forEach { scoped ->
             val step = scoped.step
+            if (step.capability is ModuleCapability) return@forEach
             when (step.params[name].asBooleanLike()) {
                 true -> confirmations += "${step.id}.$name=true"
                 false -> denials += "${step.id}.$name=false"
@@ -377,6 +379,7 @@ object CanonicalControlRequirementAuthority {
         val denials = mutableListOf<String>()
         graph.parameterSteps(requirement).forEach { scoped ->
             val step = scoped.step
+            if (step.capability is ModuleCapability) return@forEach
             names.forEach { name ->
                 val assessment = AuthoredControlEvidenceTextAuthority.assess(name, step.params[name])
                 val detail = "${step.id}.$name: ${assessment.reason}"

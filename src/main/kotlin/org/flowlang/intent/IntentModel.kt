@@ -28,7 +28,13 @@ data class IntentDocument(
     val workflows: List<IntentWorkflow> = emptyList(),
     val policies: List<IntentPolicy> = emptyList(),
     val failure: IntentFailurePolicy = IntentFailurePolicy()
-)
+) {
+    // Derived from this instance only. Preserve data-class equality and the existing wire contract.
+    @Transient private val directives = IntentSourceDirectiveAuthority.Binding(description.orEmpty())
+
+    fun sourceDirectives(previous: IntentSourceDirectiveAuthority.Snapshot? = null): IntentSourceDirectiveAuthority.Snapshot =
+        directives.snapshot(previous)
+}
 
 data class IntentInput(
     val name: String,
@@ -167,7 +173,7 @@ enum class IntentWorkflowKind {
 
 data class IntentStep(
     val id: String,
-    val capability: StandardCapability,
+    val capability: OperationCapability,
     val description: String? = null,
     val uses: String? = null,
     val requires: List<String> = emptyList(),
@@ -175,7 +181,27 @@ data class IntentStep(
     val params: Map<String, IntentValue> = emptyMap()
 )
 
-enum class StandardCapability {
+/** A syntactically valid identity carries no authority until its binding is verified. */
+sealed interface OperationCapability {
+    val name: String
+
+    companion object {
+        fun parseExact(value: String): OperationCapability? =
+            StandardCapability.entries.firstOrNull { it.name == value } ?: ModuleCapability.parse(value)
+    }
+}
+
+data class ModuleCapability(override val name: String) : OperationCapability {
+    init { require(org.flowlang.modules.ModuleOperation.validName(name)) }
+    override fun toString(): String = name
+
+    companion object {
+        fun parse(value: String): ModuleCapability? =
+            if (org.flowlang.modules.ModuleOperation.validName(value)) ModuleCapability(value) else null
+    }
+}
+
+enum class StandardCapability : OperationCapability {
     CHECKOUT,
     BUILD,
     TEST,
@@ -211,6 +237,15 @@ enum class StandardCapability {
     companion object
 }
 
+/** The portable operation identity is independent of every supplied argument. */
+val StandardCapability.portableOperation: String
+    get() = when (this) {
+        StandardCapability.RUN_COMMAND -> "manual-runtime-action"
+        StandardCapability.DATA_SYNC, StandardCapability.SYNC -> "data-sync"
+        StandardCapability.DATA_TRANSFORM, StandardCapability.TRANSFORM -> "data-transform"
+        else -> name.lowercase().replace('_', '-')
+    }
+
 data class IntentPolicy(
     val name: String,
     val type: IntentPolicyType,
@@ -232,4 +267,9 @@ data class IntentFailurePolicy(
     val notify: Boolean = false,
     val rollback: Boolean = false,
     val stopOnError: Boolean = true
-)
+) {
+    fun capabilities(): Set<StandardCapability> = buildSet {
+        if (rollback) add(StandardCapability.ROLLBACK)
+        if (notify) add(StandardCapability.NOTIFY)
+    }
+}

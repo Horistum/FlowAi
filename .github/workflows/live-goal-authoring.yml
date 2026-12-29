@@ -145,7 +145,7 @@ jobs:
           0c3beb5e73cb3e48fb9f94751f2951438c3849e33824d7d8768429128ed35ab9  tools/authoring_replays.py
           d10100ab06cdc838aeebcadba5990a87d4cc6779dd764fc2fdef80b2ee30b3b3  tools/authoring_vault.py
           18d5ff2cb358fdefd6b8494d68a18891c8e0279439da4feab15e677cf39ffb48  tools/authoring_host/__init__.py
-          ea211dc822f94f5bb38c2c1634369b5ea2700526cae9bd7acf67f6c63308a91d  tools/authoring_host/contracts.py
+          56995d832c44099f14b0a3fd95972ca9c6c1cf206230ae683a203d174c86a6f4  tools/authoring_host/contracts.py
           PINNED
           python -E -s -S tools/authoring_replays.py prepare
       - name: Install archive recovery dependency

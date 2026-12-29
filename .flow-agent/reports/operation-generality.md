@@ -1,0 +1,211 @@
+# AI-A3-S4.14 · Production path review for PR 304
+
+## Scope and verdict
+
+This is a candidate for PR 304. The same source declaration can be compiled
+without enabling a scenario provider. Catalog substitution still requires
+evidence of a compatible action, a complete request and an adapter capable
+of the requested work. Open-ended language and execution remain separate
+problems. This review establishes no general model success rate.
+
+I scanned the Kotlin production tree by Gradle source owner and the two
+Python authoring directories. That covers 501 Kotlin files, including 188
+in the conformance kit, 38 Python catalog author files and 32 host files.
+The scan searched for concrete product names, branches on capabilities,
+template access, regular expressions and tokenization. I traced the paths
+below manually. A scan is a way to locate decisions. It cannot certify every
+branch in the tree. Held-out prompts and independent expected answers were
+outside the development inputs.
+
+| Decision | Counterexample on the earlier path | Owner and current check |
+| --- | --- | --- |
+| Source coverage | Even a complete sequence had to opt into heuristic packs. An unknown provisioning tool could be lost to a matching trigger. | The CLI and OperationIntentNormalizer admit complete draft contracts directly. The compatibility registry shares composition and requires a unique owner for a standalone hint. |
+| Operation vocabulary | An unscoped declaration relied on a few verb patterns. A switch, repository branch or build context could gain a different interpretation under a new spelling. | SourceArguments uses standard catalog fields and operand forms. Portable selectors retain text. Scoped signatures preserve typed values and direct reads. The same URL, revision, image and directory validators serve both forms. An isolated assignment such as `method=POST` cannot claim the surrounding conditional request. It also cannot silently supply an argument to a template. |
+| Installed action selection | Module names in operands, unrelated context and partially specified commands could bias available choices. A bare verb could identify two owners. | Python source readers share candidate evidence. Qualified actions, complete argument sets, protocol collisions and portable collisions have separate controls. Kotlin resolves public input and output types before any permission check. |
+| Denial | A replacement description, an action advertising multiple capabilities or an implicit failure action could hide forbidden work. | Independent source and description snapshots retain complete negated capability clauses. Intent validation checks steps, bound declarations and failure actions. The older backup evidence rule also remains in force. |
+| Effective inputs | A source-exact checkout could acquire a depth default or an extra system parameter. System configuration reached rendering after approval checks. | Closed source reviews compare effective task fields. Safety and planning share the same schema-authorized parameters. Explicit action arguments take precedence. |
+| Placement | A sensitive workload could be represented only by its destination. A runner name is a different role. | Baseline policy classifies known workload values. Unknown literal site names convey no environment classification. A dynamic destination remains unknown pending evidence. A sensitive signal cannot be downgraded by a second, benign value. |
+| Mutation | An action claiming to inspect a value could declare external writes. Canonical effects could conceal them. | Binding rejects conflicting declared mutations independently of the generator. Local workspace effects and network transport remain distinct. |
+| Producer and consumer | The earlier v11 check accepted a missing direct edge after a merge. Earlier direct reviews accepted an optional Boolean output as the only source of a required input. | Versions 9–11 compare the complete direct relations and the captured signatures. Each selected field must pass. Only v11 admits local pairs. The synthetic relay explicitly guarantees its two outputs. Optional outputs remain covered by negative tests. |
+| Feature selection | A literal in the parameter named operation changed the required standard feature. A new capability could inherit support from a similarly named one. | FlowPlanner uses the portable operation identity. CompatibilityAnalyzer honors exact feature declarations and modeled execution primitives. An arbitrary suffix never creates a feature. |
+
+## Execution paths and installed authoring
+
+Two compatibility templates used to emit rollback as both a normal step
+and a workflow failure flag. An accepted deployment could therefore undo
+itself after success. All eleven templates that support notification had
+the same routing problem. A bare notification also picked a channel by
+default. The source reader now separates ordinary and failure mentions.
+Explicit channel configuration remains data. The two corpus readers include
+handler capabilities in their inventory. The published expectations are
+unchanged. [Compiled path checks](../../tests/FlowAiNormalizationTests.kt)
+verify the actual handler and the absence of an ordinary rollback. A
+standalone rollback remains an ordinary operation.
+
+An independent installation also exposed a difference between the test
+catalog and the CLI. A fixture used `standard` as a lowering strategy. The
+CLI publishes semantic and module actions. Installed signature matching now
+uses the actual binding and keeps approval gates separate. The installed
+unscoped test exercises a newly named module, a condition, a bounded retry
+and a recovery handler. The provider receives no reviewer-owned criteria.
+
+## Distribution checks
+
+The direct transfer check keeps a negative control with the installed checkout.
+Its optional path cannot guarantee a required chart. The interactive and file
+paths both stop. A separate temporary installation changes only the test
+producer guarantee and exercises the positive transfer and wrong-edge controls.
+No production module gains that guarantee.
+
+The first installed relocation comparison exposed a second issue. A change
+in JVM getter order swapped two compatibility flags and changed the manifest
+digest. The report now gives the flags stable field positions and still checks
+for added issues. In 12 separate launches on the corrected build, each target
+returned identical stdout in four working directories, two with misleading
+local files. This includes the expected unsupported result for one target.
+The comparison covers serialization and exit codes only.
+
+## Removing template authority after 52637fff
+
+A declaration could already bypass the packs, but the frontend still shipped
+their implementations. More importantly, `normalize --scenario-pack --lower`
+could compile a suggestion without a source contract. A request to build and
+test a service could acquire a checkout. The previous positive CLI regression
+used that path. The replacement [CLI tests](../../src/test/kotlin/ReviewedAiProposalCliConvergenceTests.kt)
+exercise an explicit two-operation plan and retain the original prose as a
+negative test for lowering, pipeline generation and rendering. A preview
+remains available. No plan or output directory may be created on rejection.
+
+The reference distribution owns the five scenario sources and the historical
+provider facade. [Frontend boundary tests](../../flow-frontends/src/test/kotlin/org/flowlang/frontend/FrontendBoundaryTests.kt)
+check their absence. Inspection of the installed product found all 27 classes
+in the scenario package and both provider classes in the reference JAR. The
+frontend JAR contains zero references to the scenario package. The CLI still
+depends on the distribution for compatibility previews and inventory.
+[Compatibility tests](../../flow-reference-distribution/src/test/kotlin/org/flowlang/scenarios/CompatibilitySuggestionTests.kt)
+check that neither a partial selection nor an unresolved placement becomes
+a fallback operation.
+
+Two compatible actions in one module previously left no way to name the
+intended action without a separate scope or review. The [named declaration](../../docs/AI_NORMALIZATION_CONTRACT.md#named-actions-without-placement)
+records an exact installed owner, action, standard capability, typed arguments
+and references in v9. It does not invent a location. The existing permission
+and independent compilation checks still apply. The model sees only the
+selected public bindings for this sequence. The [installed check](../../tools/verify_infrastructure_goals.py)
+uses two calls to the same renamed module, a Boolean operand, a direct
+reference and a nonexistent field. The latter must fail before dispatch.
+[Mutation tests](../../flow-frontends/src/test/kotlin/org/flowlang/frontend/ai/NamedOperationTests.kt)
+independently change the installed action, producer occurrence and field
+on an otherwise compilable proposal.
+
+The catalog author also used to treat an unquoted output reference as
+ordinary text. The [signature reader](../../examples/goal-authoring/source_signatures.py)
+retains its position and field until allocation. The source order of a
+negative condition can differ from compiled arm order. Each arm gets its
+own visible producer set. [Tests](../../tools/tests/test_installed_signatures.py)
+check swapped arms, quoted data, incompatible signatures and references
+that would escape a retry or the attempted body of a handler. These checks
+apply to complete catalog declarations. They do not infer missing data flow
+from natural-language proximity.
+
+### Local verification of the follow-up
+
+Two offline JDK 25 runs passed 505 and 353 tests, with 28 overlapping names.
+The first covered all 317 frontend, 35 reference distribution and 92 CLI
+tests plus 61 integration tests. The installed conformance command passed
+326 checks. These overlap with the JVM suite. The documented two-call
+example and a renamed installation also passed through the authoring host
+using deterministic provider replies. No live model or private inputs were
+used. The focused repository checks passed 168 tests. Local Python discovery
+ran 1,224 tests with three skips and twelve observer failures. The environment
+denied Unix-domain sockets. See the hosted tooling result on the current
+revision for the observer tests. These runs do not establish native execution
+or replace the independent merge gates.
+
+## Evidence
+
+- [Portable and scoped source checks](../../flow-frontends/src/test/kotlin/org/flowlang/frontend/ai/SourceGoalContractTests.kt) cover permutations, Unicode, duplicate fields, partial declarations and typed references.
+- [Binding tests](../../flow-frontends/src/test/kotlin/org/flowlang/scenarios/DeclaredOperationsTests.kt) substitute schemas and reuse an accepted proposal against a different installation. The compiler must veto conflicting effects even when generation is bypassed.
+- [Effective fields](../../flow-frontends/src/test/kotlin/org/flowlang/frontend/ai/SourceOperationScopeTests.kt), [direct reads](../../flow-frontends/src/test/kotlin/org/flowlang/frontend/ai/OperationDirectReviewTests.kt) and [joined reads](../../flow-frontends/src/test/kotlin/org/flowlang/frontend/ai/OperationJoinReviewTests.kt) distinguish an ordering proof from the value it accompanies.
+- [Generated projections](../../flow-cli/src/test/kotlin/org/flowlang/cli/honest/GeneratedOperationProjectionTests.kt) exercise six generated installations, 39 compilations and 117 evaluations across three provider configurations. They include 81 negative verdicts. Cases vary capabilities, two joins, repeated consumption, direct fields, sibling regions and nested recovery.
+- [Safety checks](../../src/test/kotlin/EnvironmentSafetyProductionIntegrationTests.kt) cover explicit overrides, finite input domains, sensitive destinations, opaque sites, runner placement and system configuration in both Flow and Intent.
+- [Negotiation](../../src/test/kotlin/TargetNegotiationReportAnalyzerTests.kt) pairs undeclared siblings with explicit partial support. [Installed signatures](../../tools/tests/test_installed_signatures.py) test owner collisions and renamed operands.
+
+Use the [reproduction commands](independent-operation-evidence.md#verification)
+and review the exact PR head and merge checks before relying on a change.
+The test cases above exercise public generated contracts. They do not
+establish execution readiness for any new adapter.
+
+## Module-owned meanings after dd1eeec7
+
+A new action previously needed a meaning already known to the compiler.
+The [installation example](../../docs/MODULE_OPERATIONS.md) now defines
+a new meaning and a transfer without changing any source code or replacing
+a packaged module. The local name belongs to one module, and a declaration
+cannot also claim a portable capability. Standard names and their aliases
+remain available to existing consumers.
+
+| Boundary | What the check establishes | Counterexample |
+| --- | --- | --- |
+| Source and binding | The request retains the qualified identity and exact action. Only a matching installed declaration supplies description, fields, defaults, effect categories and required features. | A missing module, wrong namespace, padded action, incompatible literal or a bare fallback fails validation. |
+| Control evidence | Module arguments remain data. A portable policy needs its own evidence. | A Boolean named `backup` cannot contradict a veto of portable backup or discharge a backup policy. A `dryRun` field cannot discharge a dry-run policy. A denial of the actual qualified operation still blocks it. |
+| Data flow | A required operand needs the bound, public, typed and guaranteed output of the selected occurrence. | The [frontend test](../../flow-frontends/src/test/kotlin/org/flowlang/frontend/ai/ModuleOperationTests.kt) generates five pairs of owners, reverses registration order and changes the source occurrence or field without changing its type. |
+| Planning and rendering | A task retains its exact semantic feature, declared effects, binding and effective parameters. A target still has to support the operation. | [Plan mutations](../../flow-adapter-runtime/src/test/kotlin/org/flowlang/generators/manifest/ModuleOperationMaterializationTests.kt) change both operand maps, inherited values, effects, feature requirements or the installed contract. |
+| Replay | The host checks captured declarations during authoring and against the caller-selected installation for explicit replay. Provider binding hints are optional. | The [installed probe](../../tools/verify_infrastructure_goals.py) creates two post-build module files with a shared random local name, reads twice and writes from the first result. Replay survives relocation and rejects a single changed effect. |
+
+For local verification the installed CLI also ran with three fresh namespaces
+and randomized signatures. The checks compared plans with and without
+compatibility suggestions, mixed a portable action with a module producer,
+then changed ownership, types, guarantees, safety declarations and availability.
+The public example and installed authoring check use deterministic inputs.
+Neither needs a live model or private evaluation data.
+
+Architecture checks exposed an outdated owner for the legacy normalizer on
+the previous PR head. Its owner is the reference distribution. The updated
+responsibility catalog records the lowering and effect checks that now use
+the binding authorities. The checks themselves keep their original strictness.
+
+## What remains specialized
+
+- Free prose, natural-language guards, time expressions and some HTTP
+  forms still use bounded language rules. Unicode identifiers do not
+  imply general multilingual understanding. An unknown verb has no
+  authority over a provider.
+- The opt-in registry still has 12 templates and a fallback. It can rank
+  unstructured legacy requests. The provision template still knows its
+  supported resource and implementation. Legacy deployment can still add
+  preparatory tasks in a preview. CLI planning requires a complete source
+  declaration. Direct Kotlin clients still have access to the compatibility
+  API through the reference distribution. No new template was added.
+- A workflow failure flag applies to the whole workflow. It cannot limit
+  rollback to a particular failed step or carry a notification recipient.
+  Use an explicit attempt and a bound action for that. The clause reader
+  covers bounded timing expressions. It can ask for confirmation of a
+  shared qualifier and cannot interpret arbitrary coordination.
+- Named declarations use one unconfigured system type per action and
+  accept at most twelve clauses. Mixed named, placed and portable forms
+  require separate review. An optional output cannot feed a required input.
+- Portable and unbound steps still use standard capabilities. Module
+  meanings require an exact action, a qualified identifier and the installed
+  contract. Descriptors reuse existing data types and effect categories.
+  Module effects do not yet bind a resource to a specific operand for
+  runtime precondition review. The review remains unresolved in that case.
+  The text-only v7 format cannot distinguish identical repeated selectors.
+  Use occurrence review for those. The v11 merge language is limited to
+  explicit Boolean pairs. It still checks local assignments rendered by
+  the canonical planner.
+- Source polarity has legacy concept aliases, including recovery and
+  approval. The special backup check handles assertions as well as work.
+  General denials require a complete canonical clause. A denial qualified
+  by a different resource can require human review.
+- Named implementations in concrete adapters, the reference distribution,
+  legacy type aliases and historical migration evidence still exist. Exact
+  feature negotiation can downgrade an installation that relied on prefix
+  matching. Declare each supported feature in that target's inventory.
+  A compatibility result alone never permits native execution.
+- A plan alone cannot prove that every unused output or descriptive
+  field stayed identical across installations. Full declaration comparison
+  uses the retained host snapshot and an explicit root.
+- A contract can only be checked for the effects its owner declares.
+  Independent runtime certification, held-out comparison, promotion and
+  recovery closure remain outstanding.

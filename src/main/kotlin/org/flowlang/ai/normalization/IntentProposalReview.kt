@@ -85,11 +85,14 @@ class IntentProposalReview(registry: ModuleCatalog) {
     fun reviewWithEvidence(response: AiIntentResponse): IntentProposalReviewEvidence =
         reviewWithEvidence(response.normalizedIntent)
 
-    fun reviewWithEvidence(intent: IntentDocument): IntentProposalReviewEvidence {
+    fun reviewWithEvidence(intent: IntentDocument): IntentProposalReviewEvidence =
+        reviewWithEvidence(intent, null)
+
+    internal fun reviewWithEvidence(intent: IntentDocument, request: AiIntentRequest?): IntentProposalReviewEvidence {
         // Re-derive the verdict from the intent using the same core validator used by the manual
         // `intent <file>` path. Mandatory capability safety is enforced in that validator, not here,
         // so the AI trust boundary cannot accidentally become a second safety dialect.
-        val validation = validator.validate(intent)
+        val validation = validator.validate(intent, request?.sourceDirectives())
         val blocking = validation.issues.filter { it.level == "error" }
         val decision = if (blocking.isEmpty()) {
             IntentProposalDecision.Accepted(intent)

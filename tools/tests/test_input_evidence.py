@@ -29,6 +29,7 @@ def typed_draft(text, fields, *, outputs=None):
     data["input"]["request"]["userText"] = text
     data["input"]["capabilityCatalog"] = [capability("READ", ["target"]), capability("APPLY", list(fields))]
     installed(data, "meter.read", "READ", {"target": "text"}, ["target"], outputs or {})
+    data["input"]["moduleBindings"][-1]["requiredOutputs"] = list(outputs or {})
     installed(data, "meter.apply", "APPLY", fields, list(fields), {})
     return catalog.catalog_draft(catalog.StagedDialogue(data))
 

@@ -145,20 +145,16 @@ def verify(root, cli, work, config, sequence, counter):
             and "planFile" not in extra_known, "A classified namespace was added outside the approved scope")
     del step["params"]["namespace"]
     verify_source_export(work, cfg, sequence, command, proposal, cli, counter)
-    verify_scoped_sequence(work, cfg, sequence, command, proposal)
+    verify_scoped_sequence(cli, work, cfg, sequence, command, proposal)
     verify_scoped_branches(root, cli, work, cfg, sequence, command)
     verify_joined_outputs(work, cfg, sequence, command)
     verify_external_scope(cli, work, config, sequence, command, proposal)
     counter.unlink(missing_ok=True)
 
 
-def verify_external_scope(cli, work, config, sequence, command, template):
-    """Load a fresh module declaration through the native external contract root, then remove its capability."""
-    import copy
-    import uuid
+def extract_contracts(cli, contracts):
     import zipfile
 
-    contracts = work / "external"
     contracts.mkdir()
     prefix = "flow/reference-contracts/"
     for jar in (cli.parent.parent / "lib").glob("*.jar"):
@@ -171,6 +167,14 @@ def verify_external_scope(cli, work, config, sequence, command, template):
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 dest.write_bytes(archive.read(prefix + path))
             break
+
+
+def verify_external_scope(cli, work, config, sequence, command, template):
+    """Load a fresh module declaration through the native external contract root, then remove its capability."""
+    import copy
+    import uuid
+    contracts = work / "external"
+    extract_contracts(cli, contracts)
     # The distribution allows replacing the contents of the indexed module slots in an external root.
     descriptor = contracts / "modules/notify.yaml"
     require(descriptor.is_file(), "Missing installed reference contract index")
@@ -178,7 +182,8 @@ def verify_external_scope(cli, work, config, sequence, command, template):
     action = {"kind": "action", "implements": ["NOTIFY"], "targetTypes": ["notify"],
               "input": {"channel": {"type": "text", "required": True}, "receipt": {"type": "boolean", "required": True},
                         "executionEnvironment": {"type": "text", "required": True}},
-              "output": {"ok": {"type": "boolean"}, "delivered": {"type": "boolean"}}, "effects": {"writes": ["notification.record"]}, "safety": {"destructive": False}}
+              "output": {"ok": {"type": "boolean", "required": True}, "delivered": {"type": "boolean", "required": True}},
+              "effects": {"writes": ["notification.record"]}, "safety": {"destructive": False}}
     declaration = {"kind": "FlowModule", "name": module, "version": "1.0", "description": "Receipt service",
                    "systemTypes": {"notify": {"input": {}}}, "actions": {"deliver": action}}
     declaration["actions"]["inspect"] = dict(kind="action", implements=["VERIFY"], targetTypes=["notify"],
@@ -269,10 +274,12 @@ def verify_external_scope(cli, work, config, sequence, command, template):
     for operation in public["actions"].values():
         del operation["input"]["executionEnvironment"]
     descriptor.write_text(json.dumps(public))
+    verify_named_sequence(work, cfg_path, sequence, command, public["name"])
     verify_unscoped_occurrences(work, cfg_path, sequence, command, public["name"])
+    verify_module_operations(work, cfg_path, sequence, command, contracts, uuid.uuid4().hex[:8])
 
 
-def verify_scoped_sequence(work, config, sequence, command, template):
+def verify_scoped_sequence(cli, work, config, sequence, command, template):
     import copy
 
     url = "https://github.com/field-ops/report-pack.git"
@@ -338,27 +345,45 @@ def verify_scoped_sequence(work, config, sequence, command, template):
     second = dict(uses="helm.upgrade", capability="DEPLOY", inputs=dict(release="ledger", namespace="qa"),
                   valueFrom={"chart": {"step": 1, "output": "path"}})
     answer(folder, "scope-step-1", json.dumps(first))
-    answer(folder, "scope-step-2", json.dumps(second))
+    # The installed checkout action exposes a path but does not guarantee
+    # one. Do not spend a provider call on that path as a required chart.
+    answer(folder, "scope-step-2", json.dumps(second), 2)
+    answer(folder, "scope-step-2", json.dumps(dict(uses=second["uses"], capability=second["capability"],
+                                                   inputs=dict(second["inputs"], chart="chart"))))
     ready = answer(folder, "scope-step-3", "done")
     require(ready["status"] == "scope-ready" and len(ready["infrastructureScope"]["operations"]) == 2, "Lost a declared operation")
     declared = work / "ordered-steps.json"
     declared.write_text(json.dumps([first, second]))
-    from_file = command(3, "plan", "Run git on the existing Praha to checkout url " + url,
-                        "--target", "jenkins", "--scope-file", declared, "--out", work / "file-scope")
-    require(from_file["status"] == "scope-ready" and
-            [step["parameters"] for step in from_file["infrastructureScope"]["operations"]] ==
-            [dict(step["inputs"], executionEnvironment="Praha") for step in (first, second)] and
-            from_file["infrastructureScope"]["operations"][1]["valueFrom"] == second["valueFrom"],
-            "Structured scope lost an optional operand or producer output")
+    args = ["plan", "Run git on the existing Praha to checkout url " + url, "--target", "jenkins", "--scope-file", declared]
+    command(2, *args, "--out", work / "unguaranteed-path")
+
+    # Supply a different installation explicitly guaranteeing that output.
+    # Preserve the built-in descriptor and the literal and wrong-field mutants.
+    root = work / "guaranteed-output"
+    extract_contracts(cli, root)
+    producer = root / "modules/git.yaml"
+    contents = producer.read_text()
+    field = "      path:\n        type: text\n"
+    require(contents.count(field) == 1, "The installed checkout output contract changed")
+    producer.write_text(contents.replace(field, field + "        required: true\n"))
+    cfg = loads(read(config))
+    cfg["compiler"]["contracts"] = str(root)
+    configured = work / "transfer-provider.json"
+    configured.write_bytes(canonical(cfg))
+    args.extend(["--config", configured])
     intent["systems"].append({"name": "installer", "type": "helm", "config": {}})
     intent["workflows"][0]["steps"].append(deploy)
     sequence([proposal])
-    good = command(3, "plan", "--from-scope", folder, "--config", config, "--out", work / "resolved-transfer")
+    good = command(3, *args, "--out", work / "resolved-transfer")
     require(good["status"] == "plan-ready-for-review" and not good["renderAuthorized"], "Native producer output did not reach the consumer")
+    require([step["parameters"] for step in good["infrastructureScope"]["operations"]] ==
+            [dict(step["inputs"], executionEnvironment="Praha") for step in (first, second)] and
+            good["infrastructureScope"]["operations"][1]["valueFrom"] == second["valueFrom"],
+            "Structured scope lost an optional operand or producer output")
     for name, substitute in (("literal", "source.path"), ("wrong-field", "ref:source.ok")):
         deploy["params"]["chart"] = substitute
         sequence([proposal])
-        bad = command(4, "plan", "--from-scope", folder, "--config", config, "--out", work / ("transfer-" + name))
+        bad = command(4, *args, "--out", work / ("transfer-" + name))
         require(bad["status"] != "plan-ready-for-review" and not bad.get("renderAuthorized"), "An incorrect value source was accepted")
 
 
@@ -659,6 +684,86 @@ def verify_occurrences(cli, work, cfg, sequence, command, contracts, module, tem
     rejected = work / "truncated-sequence"
     command(2, "plan", request["userText"], "--config", cfg, "--requirements", path, "--out", rejected)
     require(not rejected.exists(), "A truncated review was sent to the provider")
+
+
+def verify_module_operations(work, cfg, sequence, command, contracts, tag):
+    """Add two modules after packaging. Neither the file names nor the operation labels are in the release."""
+    owners = ["instrument" + tag, "ledger" + tag]
+    local = "OBSERVATION_" + tag.upper()
+    field, argument = "reading" + tag, "entry" + tag
+    choices, names = [], []
+    for index, owner in enumerate(owners):
+        system, action = owner + "Port", "action" + tag
+        label = "Measure the sample" if index == 0 else "Record the sample"
+        slot = {"type": "number", "required": True}
+        definition = dict(kind="action", targetTypes=[system], operation=dict(name=local, description=label),
+                          input={argument: slot} if index else {}, output={} if index else {field: slot},
+                          effects={"creates" if index else "reads": [owner + ".sample"]}, safety={"destructive": False})
+        module = dict(kind="FlowModule", name=owner, version="1.0", description=label,
+                      systemTypes={system: dict(input={})}, actions={action: definition})
+        (contracts / "modules" / (owner + (".yaml" if index else ".yml"))).write_bytes(canonical(module))
+        choices.append(dict(uses=owner + "." + action, systemType=system))
+        names.append(owner + ":" + local)
+    read_call = "Use " + choices[0]["uses"] + " " + names[0]
+    write_call = "Use " + choices[1]["uses"] + " " + names[1]
+    goal = f"{read_call}, then {read_call}, then {write_call} {argument}=@1.{field}."
+    sequence([{"response": {"sourceSelections": dict(step1=choices[0], step2=choices[0], step3=choices[1])}}])
+    invalid = work / "module-operation-missing"
+    command(2, "plan", goal.replace(names[1], names[1] + "_MISSING"), "--config", cfg, "--out", invalid)
+    require(not invalid.exists(), "A fabricated module operation reached dispatch")
+    folder = work / "module-operations"
+    result = command(0, "plan", goal, "--config", cfg, "--out", folder)
+    public = loads(read(folder / "attempt-000/provider-request.json"))["input"]
+    plan = loads(read(folder / "attempt-000/review/execution-plan.json"))
+    require(result["sourceGoalReview"]["state"] == "REQUIREMENTS_SATISFIED"
+            and {row["capability"] for row in public["capabilityCatalog"] if ":" in row["capability"]} == set(names)
+            and not {"requirements", "reviewerId"}.intersection(public)
+            and [task["semanticCapability"] for task in plan["tasks"]] == [names[0], names[0], names[1]]
+            and [task["effectModel"][0]["operation"] for task in plan["tasks"]] == ["READ", "READ", "CREATE"]
+            and all("operation." + name in plan["requiredCapabilities"] for name in names),
+            "An installed operation lost its namespace, effects or target obligations")
+    steps = loads(read(result["proposalFile"]))["response"]["normalizedIntent"]["workflows"][0]["steps"]
+    require(steps[2]["params"][argument] == "ref:step_1." + field,
+            "The reference was redirected to the adjacent producer")
+
+    # The caller selects the installation for replay. A path change is harmless,
+    # but a change in effects is significant even if all public fields match.
+    import shutil
+    moved = work / "relocated-module-operations"
+    shutil.copytree(contracts, moved)
+    check = ("check", "--run", folder, "--contracts", moved, "--json")
+    replay = command(0, *check)
+    require(replay["criteria"] == "source" and replay["sessionStatus"] == "accepted",
+            "The unchanged, relocated installation failed source review")
+    descriptor = moved / "modules" / (owners[0] + ".yml")
+    edited = loads(read(descriptor))
+    edited["actions"][choices[0]["uses"].split(".")[1]]["effects"] = {"writes": [owners[0] + ".sample"]}
+    descriptor.write_bytes(canonical(edited))
+    command(2, *check)
+
+
+def verify_named_sequence(work, cfg, sequence, command, module):
+    """Use only the published action and its typed output. No placement or private layout."""
+    action = module + ".deliver"
+    goal = f"Use {action} NOTIFY channel=North receipt=false, then Use {action} NOTIFY channel=South receipt=@1.ok."
+    choice = dict(uses=action, systemType="notify")
+    sequence([{"response": {"sourceSelections": dict(step1=choice, step2=choice)}}])
+    invalid = work / "named-invalid"
+    command(2, "plan", goal.replace("@1.ok", "@1.undeclared"), "--config", cfg, "--out", invalid)
+    require(not invalid.exists(), "An unknown projected field reached the provider")
+    folder = work / "named-operations"
+    result = command(0, "plan", goal, "--config", cfg, "--out", folder)
+    public = loads(read(folder / "attempt-000/provider-request.json"))["input"]
+    require(result["sourceGoalReview"]["state"] == "REQUIREMENTS_SATISFIED"
+            and not {"placementReview", "infrastructureScope"}.intersection(result)
+            and not {"infrastructureScope", "requirements", "reviewerId"}.intersection(public)
+            and [binding["uses"] for binding in public["moduleBindings"]] == [action]
+            and public["sourceSequence"][1]["valueFrom"] == {"receipt": {"step": 1, "output": "ok"}},
+            "The named operation lost its field, selected a placement or exposed unrelated contracts")
+    steps = loads(read(result["proposalFile"]))["response"]["normalizedIntent"]["workflows"][0]["steps"]
+    require(steps[0]["params"]["receipt"] is False and steps[1]["params"]["receipt"] == "ref:step_1.ok"
+            and steps[1]["requires"] == [steps[0]["id"]],
+            "The named operation lost a typed input, producer or prerequisite")
 
 
 def verify_unscoped_occurrences(work, cfg, sequence, command, module):

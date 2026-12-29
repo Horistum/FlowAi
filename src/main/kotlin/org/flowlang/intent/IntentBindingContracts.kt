@@ -14,7 +14,8 @@ enum class IntentBindingParameterSource {
 }
 
 enum class IntentBindingEffectPolicy {
-    PRESERVE_CANONICAL
+    PRESERVE_CANONICAL,
+    MODULE_DECLARED
 }
 
 /**
@@ -26,7 +27,7 @@ enum class IntentBindingEffectPolicy {
  */
 data class IntentBindingContract(
     val id: String,
-    val capability: StandardCapability,
+    val capability: OperationCapability,
     val module: String,
     val action: String,
     val systemTypes: Set<String>,
@@ -46,10 +47,16 @@ object IntentBindingContractAuthority {
     fun derive(
         module: String,
         action: String,
-        capability: StandardCapability,
+        capability: OperationCapability,
         contract: ModuleActionContract
     ): IntentBindingContract {
-        val semanticParameters = canonicalSemanticParameters(capability)
+        val semanticParameters = when (capability) {
+            is StandardCapability -> canonicalSemanticParameters(capability)
+            is ModuleCapability -> {
+                require(contract.operation?.name == capability.name)
+                contract.input.keys - CanonicalIntentMeaningAuthority.bindingMetadata(capability)
+            }
+        }
         val mapped = if (contract.additionalParams) {
             semanticParameters
         } else {
@@ -63,7 +70,11 @@ object IntentBindingContractAuthority {
             systemTypes = contract.targetTypes,
             mappedSemanticParameters = mapped,
             unsupportedSemanticParameters = semanticParameters - mapped,
-            bindingOnlyParameters = contract.input.keys - mapped
+            bindingOnlyParameters = contract.input.keys - mapped,
+            effectPolicy = when (capability) {
+                is StandardCapability -> IntentBindingEffectPolicy.PRESERVE_CANONICAL
+                is ModuleCapability -> IntentBindingEffectPolicy.MODULE_DECLARED
+            }
         )
     }
 
@@ -74,7 +85,7 @@ object IntentBindingContractAuthority {
     ): ResolvedIntentBindingParameters {
         val resolvedBinding = requireNotNull(binding) { "Resolved parameter calculation requires a binding contract." }
         val resolvedAction = requireNotNull(action) { "Resolved parameter calculation requires an action contract." }
-        val supplied = step.params.filterKeys { it !in CanonicalIntentMeaningAuthority.BINDING_METADATA_PARAMS }
+        val supplied = step.params - CanonicalIntentMeaningAuthority.bindingMetadata(step.capability)
         val values = linkedMapOf<String, IntentValue>()
         val sources = linkedMapOf<String, IntentBindingParameterSource>()
 

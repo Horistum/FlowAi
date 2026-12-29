@@ -39,7 +39,7 @@ class ContractResourceResolver(
     private val loader: ClassLoader = ContractResourceResolver::class.java.classLoader
 ) {
     fun open(externalRoot: File? = null): ContractResourceSnapshot {
-        // Only paths enumerated by the packaged release index enter this snapshot.
+        // Every packaged path stays mandatory. Only an explicit installation may add module descriptors.
         val entries = BoundedIo.decodeUtf8(resource(INDEX)).lineSequence().filter { it.isNotEmpty() }.take(InputLimits.MAX_RELEASE_FILES + 1).map { line ->
             val fields = line.split('\t', limit = 3)
             check(fields.size == 2 && fields[0].matches(Regex("[0-9a-f]{64}")) && validPath(fields[1])) {
@@ -55,9 +55,23 @@ class ContractResourceResolver(
         val external = externalRoot?.absoluteFile?.toPath()?.normalize()?.also {
             require(Files.isDirectory(it) && !Files.isSymbolicLink(it)) { "External contract root must be a directory: $it" }
         }
+        val inventory = if (external == null) entries else {
+            val directory = external.resolve("modules")
+            require(!Files.isSymbolicLink(directory) && Files.isDirectory(directory)) {
+                "External modules must be a regular directory."
+            }
+            val packaged = entries.mapTo(mutableSetOf()) { it.first }
+            val additions = BoundedIo.files(directory.toFile()) { it.extension in setOf("yaml", "yml") }
+                .map { "modules/" + it.name }.filterNot { it in packaged }.map { path ->
+                    require(validPath(path)) { "Invalid external module resource path." }
+                    path to null
+                }
+            (entries + additions).sortedBy { it.first }
+        }
+        BoundedIo.requireWithin(inventory.size.toLong(), InputLimits.MAX_RELEASE_FILES, "INPUT_FILE_COUNT_LIMIT")
         val root = Files.createTempDirectory("flow-contracts-").toFile()
         try {
-            val provenance = entries.map { (path, expectedHash) ->
+            val provenance = inventory.map { (path, expectedHash) ->
                 val bytes = if (external == null) resource("$PREFIX/$path", minOf(InputLimits.MAX_SOURCE_BYTES, budget.remainingBytes())) else {
                     val file = external.resolve(path)
                     var component: java.nio.file.Path = external

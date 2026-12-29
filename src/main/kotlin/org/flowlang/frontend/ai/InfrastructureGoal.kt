@@ -80,11 +80,6 @@ internal object InfrastructureGoalReader {
         return Located(Placement.DESTINATION, place(site) ?: return null, action)
     }
 
-    private val assignment = Regex("""([A-Za-z][A-Za-z0-9_]{0,63})=([A-Za-z0-9/@][A-Za-z0-9_./:@-]{0,255}|-[1-9][0-9]{0,9})""")
-    private val output = Regex("""@([1-9][0-9]{0,2})\.([A-Za-z_][A-Za-z0-9_]{0,63})""")
-    private val integer = Regex("""0|-?[1-9][0-9]*""")
-    private val reservedInputs = setOf("system", "executionenvironment", "workloadenvironment")
-
     /** The language adapter produces the same typed occurrence as an independent reviewer. */
     fun scopedOperation(text: String, position: Int, operation: (String) -> RequirementSelector?): OperationOccurrence? {
         val clause = SourceWords(text)
@@ -96,30 +91,20 @@ internal object InfrastructureGoalReader {
             destination(clause.remaining, allowFront = false)
         } ?: return null
         if (located.place.state != "existing") return null
-        val words = SourceWords(located.action)
         val inputs = mutableMapOf<String, Any>(located.placement.key to located.place.name)
         val references = mutableMapOf<String, OccurrenceOutput>()
-        val recognized = operation(located.action.joinToString(" "))
         val capability: StandardCapability
-        if (recognized != null) {
+        // Scoped signatures belong to the installed action. Do not project a
+        // typed argument or producer reference through a portable text selector.
+        if (located.action.any { '=' in it }) {
+            val named = SourceArguments.read(located.action) ?: return null
+            capability = named.capability as? StandardCapability ?: return null
+            inputs.putAll(named.literals)
+            references.putAll(named.references)
+        } else {
+            val recognized = operation(located.action.joinToString(" ")) ?: return null
             capability = recognized.capability
             inputs.putAll(recognized.parameters)
-        } else {
-            capability = words.label(capabilities) ?: return null
-            val tokens = words.remaining
-            if (tokens.size !in 1..16) return null
-            for (token in tokens) {
-                val (key, value) = assignment.matchEntire(token)?.destructured ?: return null
-                if (key.lowercase() in reservedInputs || key in inputs || key in references || value.endsWith('.')) return null
-                if (value.startsWith('@')) {
-                    val (number, name) = output.matchEntire(value)?.destructured ?: return null
-                    references[key] = OccurrenceOutput(number.toInt(), name)
-                } else inputs[key] = when {
-                    integer.matches(value) -> value.toIntOrNull() ?: return null
-                    value == "true" || value == "false" -> value.toBoolean()
-                    else -> value
-                }
-            }
         }
         return OperationOccurrence(position, capability, tool, inputs = inputs, valueFrom = references)
             .takeIf(OperationSequence::valid)

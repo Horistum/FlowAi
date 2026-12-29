@@ -289,7 +289,9 @@ class IntentToAstPlanner(
         binding: IntentBindingEvidence,
         identity: IntentStepIdentity
     ): List<StatementNode> {
-        val semanticEffects = CanonicalIntentEffectAuthority.effectsFor(
+        val semanticEffects = if (step.capability is ModuleCapability) {
+            requireNotNull(binding.operationEffects)
+        } else CanonicalIntentEffectAuthority.effectsFor(
             step.capability,
             CanonicalIntentMeaningAuthority.semanticParameters(step)
         )
@@ -314,19 +316,12 @@ class IntentToAstPlanner(
         } else {
             standardAction(
                 step = step,
-                operation = semanticOperation(step.capability),
+                operation = (step.capability as StandardCapability).portableOperation,
                 intent = intent,
                 semanticEffects = semanticEffects,
                 identity = identity
             )
         }
-
-    private fun semanticOperation(capability: StandardCapability): String = when (capability) {
-        StandardCapability.RUN_COMMAND -> "manual-runtime-action"
-        StandardCapability.DATA_SYNC, StandardCapability.SYNC -> "data-sync"
-        StandardCapability.DATA_TRANSFORM, StandardCapability.TRANSFORM -> "data-transform"
-        else -> capability.name.lowercase().replace('_', '-')
-    }
 
     private fun boundAction(
         step: IntentStep,
@@ -340,7 +335,11 @@ class IntentToAstPlanner(
         requireNotNull(binding.bindingContractId) {
             "Internal planner invariant: resolved binding '${binding.requestedAction}' has no binding contract identity."
         }
-        require(binding.effectPolicy == IntentBindingEffectPolicy.PRESERVE_CANONICAL) {
+        val policy = when (step.capability) {
+            is ModuleCapability -> IntentBindingEffectPolicy.MODULE_DECLARED
+            is StandardCapability -> IntentBindingEffectPolicy.PRESERVE_CANONICAL
+        }
+        require(binding.effectPolicy == policy) {
             "Internal planner invariant: resolved binding '${binding.requestedAction}' does not preserve canonical effects."
         }
         return ActionNode(
@@ -353,7 +352,7 @@ class IntentToAstPlanner(
             semanticEffects = semanticEffects,
             sourceId = identity.semanticId.authored,
             sourceDescription = identity.displayName,
-            bindingMetadata = step.params.filterKeys { it in CanonicalIntentMeaningAuthority.BINDING_METADATA_PARAMS }
+            bindingMetadata = step.params.filterKeys { it in CanonicalIntentMeaningAuthority.bindingMetadata(step.capability) }
                 .mapValues { (_, value) -> value.toExpression() },
             declaredOutputs = step.produces
         )
@@ -411,7 +410,7 @@ class IntentToAstPlanner(
             semanticEffects = semanticEffects,
             sourceId = identity.semanticId.authored,
             sourceDescription = identity.displayName,
-            bindingMetadata = step.params.filterKeys { it in CanonicalIntentMeaningAuthority.BINDING_METADATA_PARAMS }
+            bindingMetadata = step.params.filterKeys { it in CanonicalIntentMeaningAuthority.bindingMetadata(step.capability) }
                 .mapValues { (_, value) -> value.toExpression() },
             declaredOutputs = step.produces
         )

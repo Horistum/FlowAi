@@ -24,7 +24,7 @@ from source_actions import requested_actions
 from source_identity import bare_identifier, direct_operand, object_roles
 from source_retry import adjacent_attempt_count, retry_policies
 from source_slots import align_clause_ids
-from source_words import tokens
+from source_words import command_head, tokens, word_form
 
 
 _BEFORE = {"before", "před", "vor", "antes"}
@@ -33,16 +33,19 @@ _AFTER = {"after", "po", "nach", "después"}
 
 def _ordering_operand(text):
     """Separate an unquoted terminal relation from the original action and its operands."""
-    words = tokens(text.rstrip().rstrip(".!;"))
-    if len(words) < 4 or not words[-1].key.isalpha():
+    parts = text.rstrip().rstrip(".!;").rsplit(None, 1)
+    if len(parts) != 2 or not word_form(parts[1]):
         return None
-    i = -3 if words[-2].key == "de" else -2
+    words = tokens(parts[0])
+    if len(words) < 3:
+        return None
+    i = -2 if words[-1].key == "de" else -1
     direction = words[i].key
-    if direction not in _BEFORE | _AFTER or (i == -3) != (direction in {"antes", "después"}):
+    if direction not in _BEFORE | _AFTER or (i == -2) != (direction in {"antes", "después"}):
         return None
     if not text[words[i].start - 1].isspace():
         return None
-    return words[-1].key, direction in _BEFORE, text[:words[i].start].rstrip()
+    return parts[1].casefold(), direction in _BEFORE, text[:words[i].start].rstrip()
 
 
 @dataclass(frozen=True)
@@ -56,8 +59,8 @@ class Precedence:
 def temporal_edges(sentences, *, inventory=()):
     """Resolve references against the full source inventory before projecting onto a candidate."""
     def head(text):
-        verb = re.match(r"([^\W\d_]+)\s+", text)
-        return verb[1].casefold() if verb and not qualified(text) else None
+        verb = command_head(text)
+        return verb.casefold() if verb and not qualified(text) else None
 
     heads = list(map(head, sentences))
     counts = Counter(heads) | Counter(map(head, inventory))
@@ -420,7 +423,8 @@ def source_sequence(draft, selection, selected, clauses, manual, ask, *, protect
                 selection.failure_call = Call(capability, failure_action or failure_clause)
         choices = {name: draft.choices[name] for name, cap in selection.labels.items()
                    if (cap in selected | recovered or protected and failure_clause is None) and name in draft.choices}
-        if not protected and not policies and len(choices) == len(selected) and 2 <= len(choices) <= 8:
+        if (not selection.declared and not protected and not policies
+                and len(choices) == len(selected) and 2 <= len(choices) <= 8):
             proposal = single_occurrences(draft, choices, clauses, manual, ask, selection=selection)
             return (proposal, selected) if proposal is not None else None
         labels = {name: choice.row() for name, choice in choices.items()}

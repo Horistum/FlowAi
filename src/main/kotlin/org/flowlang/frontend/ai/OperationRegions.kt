@@ -38,14 +38,26 @@ internal object OperationRegions {
         source.position < consumer.position && consumer.regionPath.take(source.regionPath.size) == source.regionPath
 
     /** Consume the declared preorder once. An arm cannot reopen or silently change its control. */
-    fun validate(ops: List<OperationOccurrence>) {
+    fun validate(ops: List<OperationOccurrence>, joinCount: Int = 0) {
         require(ops.any { it.regionPath.isNotEmpty() })
         for (op in ops) {
             require(op.regionPath.size <= IntentStructure.MAX_DEPTH)
-            require(op.valueFrom.values.all { covers(ops[it.step - 1], op) })
+            for (ref in op.valueFrom.values) when (ref) {
+                is OccurrenceOutput -> require(covers(ops[ref.step - 1], op))
+                is JoinedOutput -> {
+                    val left = ops[ref.join.then.step - 1].regionPath
+                    val right = ops[ref.join.otherwise.step - 1].regionPath
+                    val decision = left.lastOrNull() as? ConditionArm ?: error("Expected a condition")
+                    val parent = left.dropLast(1)
+                    require(decision.arm == "then" && right == parent + decision.copy(arm = "otherwise"))
+                    require(ref.join.then.step < ref.join.otherwise.step)
+                    require(op.regionPath.take(parent.size) == parent)
+                    require(op.regionPath.size == parent.size || op.regionPath[parent.size].node > decision.node)
+                }
+            }
         }
         var cursor = 0
-        var statements = 0
+        var statements = 3 * joinCount
         fun consume(parent: List<OperationRegion>) {
             val start = cursor
             var position = 0
@@ -91,7 +103,7 @@ internal object OperationRegions {
 
     /** Extract actual arms from the authorized plan. Only a terminal rethrow constitutes propagation. */
     fun match(ops: List<OperationOccurrence>, inputs: List<CanonicalGraphInput>,
-              roots: List<CanonicalPlanNode>): List<CanonicalPlanNode>? {
+              roots: List<CanonicalPlanNode>, joins: OperationJoins? = null): List<CanonicalPlanNode>? {
         val predicates = ops.flatMap { it.regionPath }.filterIsInstance<ConditionArm>().map { it.condition }.toSet()
         if (inputs.size != predicates.size || inputs.map { it.name }.toSet() != predicates ||
             inputs.any { !it.required || it.type.value != "boolean" || it.defaultValue != null ||
@@ -99,8 +111,20 @@ internal object OperationRegions {
         val tasks = mutableListOf<CanonicalPlanNode>()
         fun walk(nodes: List<CanonicalPlanNode>, path: List<OperationRegion>): Boolean {
             if (nodes.isEmpty() || path.size > IntentStructure.MAX_DEPTH) return false
-            for ((index, node) in nodes.withIndex()) {
-                val pos = index + 1
+            var pos = 0
+            var tail = false
+            for (node in nodes) {
+                if (joins != null && node.kind == "set") {
+                    // Local projections close the arm. A merge follows the decision at its parent.
+                    when (joins.record(node, path, pos)) {
+                        OperationJoins.Local.MERGE -> if (tail) return false
+                        OperationJoins.Local.PROJECTION -> tail = true
+                        null -> return false
+                    }
+                    continue
+                }
+                if (tail) return false
+                pos++
                 when (node.kind) {
                     "condition" -> {
                         val arm = ConditionArm(pos, "then", node.condition ?: return false)

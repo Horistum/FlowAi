@@ -10,7 +10,9 @@ import json
 import re
 
 from catalog_diagnostics import Decision, record_decision
-from operations_profile import GroundedArguments, clause_literal_schema, record
+from control_evidence import qualified
+from operations_profile import GroundedArguments, clause_literal_schema, quoted_ranges, record
+from source_words import word_form
 from staged_profile import OperationFields
 
 
@@ -45,10 +47,14 @@ def object_roles(dialogue, name):
 
 def bare_identifier(instruction):
     parts = instruction.strip().rstrip(".!?;").split()
-    if len(parts) != 2 or not parts[0].isalpha():
+    if len(parts) != 2 or not word_form(parts[0]) or qualified(parts[0]):
         return None
-    identifier = parts[1].strip('"‘’„“”«»' + "'" + chr(96))
-    return identifier if re.fullmatch(r"[\w]+(?:[-_./:@][\w]+)+", identifier) else None
+    raw = parts[1]
+    identifier = raw[1:-1] if (1, len(raw) - 1) in quoted_ranges(raw) else raw
+    components = re.split(r"[-./:@]", identifier)
+    if len(components) == 1 and "_" not in identifier[1:-1]:
+        return None
+    return identifier if all(word_form(value, separators="_", digits=True) for value in components) else None
 
 
 def direct_operand(draft, name, instruction):

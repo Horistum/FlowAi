@@ -47,7 +47,7 @@ object ModuleYamlLoader {
             SystemTypeContract(name = typeName, input = parseSchema(asMap(body)["input"]))
         }
         val actions = asMap(root["actions"]).mapValues { (actionName, body) ->
-            parseAction(actionName, asMap(body))
+            parseAction(name, actionName, asMap(body))
         }
         return FlowModule(name = name, version = version, description = description, systemTypes = systemTypes, actions = actions)
     }
@@ -58,7 +58,7 @@ object ModuleYamlLoader {
         throw LoadException(error.message ?: "Invalid canonical module descriptor.", error)
     }
 
-    private fun parseAction(name: String, body: Map<String, Any?>): ModuleActionContract {
+    private fun parseAction(owner: String, name: String, body: Map<String, Any?>): ModuleActionContract {
         val targetTypes = asList(body["targetTypes"]).map { it.toString() }.toSet()
         val input = parseSchema(body["input"])
         val output = parseSchema(body["output"])
@@ -109,7 +109,11 @@ object ModuleYamlLoader {
             errors = errors,
             secrets = secrets,
             requiredCapabilities = requiredCapabilities,
-            implementedCapabilities = implementedCapabilities
+            implementedCapabilities = implementedCapabilities,
+            operation = body["operation"]?.let {
+                val definition = asMap(it)
+                ModuleOperation(owner + ":" + definition.getValue("name"), definition.getValue("description") as String)
+            }
         )
     }
 

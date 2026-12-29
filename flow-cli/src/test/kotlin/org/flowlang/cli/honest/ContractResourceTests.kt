@@ -41,6 +41,45 @@ class ContractResourceTests {
         }
     }
 
+    @Test fun addedModuleFilesBelongOnlyToTheExplicitSnapshot() {
+        ContractResourceResolver().open().use { external ->
+            val modules = File(external.root, "modules")
+            val file = File(modules, "independent.yml")
+            val descriptor = """
+                kind: FlowModule
+                name: aperture
+                description: A separately installed instrument
+                version: "2.0"
+                systemTypes: {meter: {input: {}}}
+                actions:
+                  observe:
+                    kind: action
+                    operation: {name: PHOTOMETRY, description: Acquire a reading}
+                    targetTypes: [meter]
+                    input: {}
+                    output: {flux: {type: number, required: true}}
+                    effects: {reads: [light.intensity]}
+                    safety: {destructive: false}
+            """.trimIndent()
+            file.writeText(descriptor)
+            val call = "Use aperture.observe aperture:PHOTOMETRY"
+            val command = arrayOf("normalize", "--lower", call)
+            assertIs<CliExecutionResult.Rejected>(executeCli(command))
+            val result = assertIs<CliExecutionResult.TargetNeutral>(
+                executeCli(command + arrayOf("--contracts", external.root.path)))
+            val sections = result.presentation.items.filterIsInstance<CliPresentationItem.Section>()
+            val paths = assertIs<List<*>>(sections.first().value).filterIsInstance<ContractResourceProvenance>()
+            assertEquals(digest(file.readBytes()), paths.single { it.path == "modules/independent.yml" }.sha256)
+            assertTrue(Json.mapper.writeValueAsString(sections).contains("operation.aperture:PHOTOMETRY"))
+            val duplicate = File(modules, "second.yaml")
+            duplicate.writeText(descriptor)
+            assertIs<CliExecutionResult.Rejected>(executeCli(command + arrayOf("--contracts", external.root.path)))
+            duplicate.delete()
+            Files.createSymbolicLink(duplicate.toPath(), file.toPath())
+            assertFailsWith<IllegalArgumentException> { ContractResourceResolver().open(external.root) }
+        }
+    }
+
     @Test fun explicitOverrideSnapshotsAuthoredBytesWithoutFallingBack() {
         ContractResourceResolver().open().use { external ->
             val path = "examples/intent/build-test-deploy.intent.yaml"

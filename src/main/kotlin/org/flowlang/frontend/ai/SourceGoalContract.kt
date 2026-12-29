@@ -4,17 +4,21 @@
 
 package org.flowlang.frontend.ai
 
+import com.fasterxml.jackson.annotation.JsonIgnore
 import java.net.URI
 import org.flowlang.ai.normalization.AiIntentContext
 import org.flowlang.ai.normalization.AiIntentRequest
 import org.flowlang.ai.normalization.NormalizationMode
 import org.flowlang.intent.StandardCapability
 
-data class SourceGoalCoverage(
+data class SourceGoalCoverage @JvmOverloads constructor(
     val contract: SourceGoalContract?,
     val unconsumedClauses: List<String>,
     val partial: Boolean = false,
-    val infrastructure: InfrastructureGoal? = null
+    val infrastructure: InfrastructureGoal? = null,
+    // An embedded phrase can veto a lossy template without declaring a source
+    // contract for a longer request that has its own independent review.
+    @get:JsonIgnore internal val embeddedOperand: Boolean = false
 )
 
 /** Only complete readings of the original request can become compiler-owned obligations. */
@@ -71,13 +75,14 @@ sealed interface SourceGoalContract {
             return target?.takeIf { words.finished }
         }
 
-        internal fun workspaceSource(text: String): RequirementSelector? {
+        internal fun workspaceSource(text: String, recognized: () -> Unit): RequirementSelector? {
             val words = SourceWords(text)
             if (!words.take("use")) return null
             val url = words.name(urlSyntax)?.takeIf { it.endsWith(".git") } ?: return null
             if (!words.take("at")) return null
             words.take("branch", "ref")
             val branch = words.name(branchSyntax) ?: return null
+            recognized()
             return if (words.finished) checkoutSelector(url, branch) else null
         }
 
@@ -267,9 +272,10 @@ sealed interface SourceGoalContract {
             return checkoutSelector(url, branch)
         }
 
-        internal fun checkoutClause(text: String): RequirementSelector? = checkoutClause(SourceWords(text))
+        internal fun checkoutClause(text: String, recognized: () -> Unit): RequirementSelector? =
+            checkoutClause(SourceWords(text), recognized)
 
-        private fun checkoutClause(words: SourceWords): RequirementSelector? {
+        private fun checkoutClause(words: SourceWords, recognized: () -> Unit = {}): RequirementSelector? {
             if (!words.take("fetch", "fetches") && !(words.take("check", "checks") && words.take("out"))) return null
             val url: String
             val branch: String
@@ -286,15 +292,22 @@ sealed interface SourceGoalContract {
                 if (!words.take("branch")) return null
                 branch = words.name(branchSyntax) ?: return null
             }
+            recognized()
             return if (words.finished) checkoutSelector(url, branch) else null
         }
 
-        private fun checkoutSelector(url: String, branch: String): RequirementSelector? {
-            val uri = runCatching { URI(url) }.getOrNull() ?: return null
-            if (uri.host.isNullOrBlank() || uri.port > 65535 || uri.path.endsWith('/') || uri.path.endsWith('.') ||
-                branch == "HEAD" || branch.endsWith('.') || branch.contains("..") ||
-                branch.split('/').any { it.isEmpty() || it.startsWith('.') || it.endsWith(".lock") }) return null
+        internal fun validRepository(url: String): Boolean {
+            if (!urlSyntax.matches(url)) return false
+            val uri = runCatching { URI(url) }.getOrNull() ?: return false
+            return !uri.host.isNullOrBlank() && uri.port <= 65535 && !uri.path.endsWith('/') && !uri.path.endsWith('.')
+        }
 
+        internal fun validRevision(branch: String): Boolean =
+            branchSyntax.matches(branch) && branch != "HEAD" && !branch.endsWith('.') && !branch.contains("..") &&
+                branch.split('/').none { it.isEmpty() || it.startsWith('.') || it.endsWith(".lock") }
+
+        private fun checkoutSelector(url: String, branch: String): RequirementSelector? {
+            if (!validRepository(url) || !validRevision(branch)) return null
             return RequirementSelector(StandardCapability.CHECKOUT, parameters = mapOf("url" to url, "branch" to branch))
         }
     }

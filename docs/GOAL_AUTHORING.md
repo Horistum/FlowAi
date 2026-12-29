@@ -237,7 +237,9 @@ flow-author answer --run charts-scope --reviewer operator --answer scope-cluster
 flow-author plan --from-scope charts-scope --config provider.json --out charts-review
 ```
 
-The default local profile uses the installed bindings selected during scope review. The host compares every declared operation and literal with the canonical plan. Consecutive operations in the same execution region need a compiled dependency. To consume a typed output from an earlier operation, set an input through `"valueFrom":{"chart":{"step":1,"output":"path"}}` and leave that input out of `inputs`. The installed catalog supplies the input and output types. The compiled plan must reference the selected output and contain its resolved value edge. An ordering dependency alone cannot establish shared checkout files on the target runner.
+The default local profile uses the installed bindings selected during scope review. The host compares every declared operation and literal with the canonical plan. Consecutive operations in the same execution region need a compiled dependency.
+
+To consume a typed output from an earlier operation, set an input through `"valueFrom":{"chart":{"step":1,"output":"path"}}` and leave that input out of `inputs`. The output must be public and have a concrete, compatible type. A required input needs a guaranteed output. For example, the bundled checkout declares `path` as optional, so this reference cannot supply a mandatory chart. The host stops before dispatch in that case. Use the explicit chart location shown above or an implementation that guarantees the requested output. The compiled plan must reference the selected output and contain its resolved value edge. An ordering dependency alone cannot establish shared checkout files on the target runner.
 
 For nested actions, add a `regionPath` to each affected declaration. See [declaring control regions](#declaring-control-regions) for the public inputs and [independent path review](REQUEST_FIDELITY_REVIEW.md#operations-in-control-regions) for a separate, private assessment. Workflows with approvals or workflow-wide handlers still need their own independent criteria.
 
@@ -337,6 +339,8 @@ flow-core modules --bindings --contracts "$CONTRACT_ROOT"
 flow-core goal-contract request.json --explain --contracts "$CONTRACT_ROOT"
 ```
 
+To introduce a meaning outside the standard catalog, add a [module-defined operation](MODULE_OPERATIONS.md) to the selected contract root. The same guide covers replay with `flow-author check --contracts`.
+
 The host uses `compiler.contracts` for these commands and for `proposal`.
 The contracts supply the target IDs. A registered renderer can also supply
 its actual output filename. A descriptor without a provider can appear in
@@ -420,7 +424,7 @@ flow-author plan 'If ready is true, read /north up to four times, seven seconds 
 
 For other installed actions, use their declared names and public input names, for example `inventory.observe resource=hall`. A single required field also accepts a single simple literal. The catalog determines eligible bindings. The model selects among those bindings and cannot insert an extra operation. Use `then` between actions in an arm. Give each retry its own total attempt count and interval. A failure instruction must specify whether to continue or propagate the failure. An explicit false condition needs both alternatives.
 
-This reader covers one named decision, optional local retries and one enclosing handler. More complex nesting, quoted argument groups and cross-operation output references can be declared with a scope file. A successful draft still needs separate review and does not authorize execution.
+This reader covers one named decision, optional local retries and one enclosing handler. Within a complete catalog declaration, `@N.output` reads an earlier visible output. The same spelling inside quotes is literal text. Count operations in textual order, including for a negative condition whose compiled arms are reversed. Values cannot cross sibling branches, escape a retry or pass from an attempted body into its failure handler. More complex nesting and explicit joins can be declared with a scope file. A successful draft still needs separate review and does not authorize execution.
 
 ### Keeping repeated operations separate
 
@@ -519,13 +523,16 @@ A free-prose hint or separate scope file may guide a draft. Neither can supply m
 
 ### Check which result a later operation consumes
 
-For example, the following goal selects the path of a particular checkout. The installed binding inventory must declare compatible output and input types.
+The following declaration uses an installed action twice. The second operation consumes the first response. The optional JSON output can supply this optional body. The compiler checks the producer identity, the field, its type and the resolved value dependency.
 
-```text
-Run Git on the existing Build-West to fetch branch main from https://github.com/example/charts.git, then run Helm on the existing Build-West to deploy release=Lake-4 chart=@1.path
+```sh
+flow-author plan 'Use rest.call CALL_API method=GET path=/healthz, then Use rest.call CALL_API method=POST path=/audit body=@1.json.' \
+  --config provider.json --out observation-review
 ```
 
-Here `@1.path` selects the named output from the first operation. The compiler checks the consumer expression, the producer identity, the field and the resolved value dependency. A string containing the path or an ordering dependency alone fails. The Helm action still lacks a native deployment projection. Checking this plan cannot establish workspace continuity or authorize deployment.
+Use the exact action identifier and name its declared capability. This form does not ask for a runner or a workload location. Every operation must use the named form, even when it needs no arguments. The provider receives only the selected binding choices and public arguments. A selected action cannot replace an approval gate.
+
+A required input needs a guaranteed output. For example, the bundled checkout's optional `path` cannot be the sole source of a mandatory chart. A literal chart path can be declared directly. Ordering alone cannot establish workspace continuity.
 
 For an independent review of an arbitrary-language request, use [ordered occurrences](REQUEST_FIDELITY_REVIEW.md#ordered-occurrences) with `--requirements`. The provider receives the original request. Keep the independent checks separate from the prompt. The source reader remains bounded to its documented English forms.
 
@@ -792,8 +799,17 @@ criteria, target support and rendering. Inspect `targetDisposition` and
 `renderAuthorized` for the resulting decision. These commands perform no
 deployment or resource removal.
 
-The old `flow-core normalize` scenario classifier now requires `--scenario-pack`.
-Add that flag to existing scripts that intentionally use its heuristic drafts.
+For a complete ordered declaration, [normalize without a provider](AI_NORMALIZATION_CONTRACT.md#declared-operations-and-optional-compatibility-templates).
+The `--scenario-pack` flag previews legacy drafts. Planning always requires a complete declaration. A user
+who needs open-ended interpretation can still use `flow-author plan`.
+
+The catalog author can match an installed action by its short name with
+named fields or one quoted operand. A short name needs a single owner.
+Use the full `module.action` spelling to disambiguate. A matching portable
+signature alone cannot choose a module. Names in paths, assigned values
+and quoted data cannot supply a missing implementation. A guarded arm
+retains its own operations, ordering, handler and retry bounds. Competing
+protocol and action readings require clarification.
 
 ## Provider replies
 
