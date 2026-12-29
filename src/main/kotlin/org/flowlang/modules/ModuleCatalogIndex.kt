@@ -93,12 +93,12 @@ class ModuleCatalogIndex private constructor(
                     reject("requires an explicit, public, required $type input for resource operand '$name'")
             }
             for ((_, _, binding) in action.effects.resourceBindings) {
-                val (key, scope, output) = binding
-                if (output != null) {
+                val (key, scope) = binding
+                binding.outputField()?.let { output ->
                     val field = action.output[output]
                     if (field == null || field.type != SchemaType.MAP || !field.required ||
                         field.defaultValue != null || field.sensitive || output in secrets)
-                        reject("requires a public, required map output for allocation '$output'")
+                        reject("requires a public, required map output for resource identity '$output'")
                 }
                 checkInput(key, if (scope == null) SchemaType.MAP else SchemaType.TEXT)
                 if (scope != null) checkInput(scope, SchemaType.TEXT)

@@ -73,6 +73,9 @@ internal object StandardCliCommands {
         output.section("VALIDATION REPORT", compilation.validation)
         output.section("EXECUTION PLAN", plan)
         output.section("CANONICAL EXECUTION PLAN", compilation.canonicalPlan)
+        val resources = resourceTargets(compilation)
+        if (resources.isNotEmpty()) output.section("RESOURCE REVIEW TARGETS",
+            mapOf("graphDigest" to compilation.graphDigest.value, "resourceTargets" to resources))
         output.section("PLAN PREVIEW", PlanPreview().render(plan))
         output.section("TARGET-NEUTRAL NEGOTIATION REPORT", CompatibilityAnalyzer(targets).negotiate(plan))
     }

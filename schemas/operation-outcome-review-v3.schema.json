@@ -694,7 +694,10 @@
           "const": "trusted-observer-assertion"
         },
         "scope": {
-          "const": "bounded-sequential-trace-and-declared-recovery-postconditions"
+          "enum": [
+            "bounded-sequential-trace-and-declared-recovery-postconditions",
+            "bounded-parallel-trace-and-declared-recovery-postconditions"
+          ]
         },
         "invocationTargets": {
           "type": "array",
@@ -735,6 +738,18 @@
                     }
                   }
                 ]
+              },
+              "parallelPath": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 255
+                },
+                "propertyNames": {
+                  "type": "string",
+                  "minLength": 1
+                }
               }
             }
           },
@@ -745,6 +760,61 @@
               }
             }
           ]
+        },
+        "compensations": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "state",
+              "code",
+              "invocationIds",
+              "observationIds"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,127}$"
+              },
+              "state": {
+                "enum": [
+                  "SATISFIED",
+                  "VIOLATED",
+                  "UNRESOLVED"
+                ]
+              },
+              "code": {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,127}$"
+              },
+              "invocationIds": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,127}$"
+                },
+                "not": {
+                  "minItems": 5
+                }
+              },
+              "observationIds": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,127}$"
+                },
+                "not": {
+                  "minItems": 3
+                },
+                "uniqueItems": true
+              }
+            }
+          },
+          "not": {
+            "minItems": 33
+          }
         }
       }
     },

@@ -227,19 +227,34 @@
         "creates": {
           "type": "array",
           "uniqueItems": true,
-          "items": {"$ref": "#/$defs/resourceEffect"}
-        }
+          "items": {"$ref": "#/$defs/resourceEffect", "not": {"required": ["preservesAs"]}}
+        },
+        "reads": {"$ref": "#/$defs/addressEffects"},
+        "updates": {"$ref": "#/$defs/addressEffects"},
+        "writes": {"$ref": "#/$defs/addressEffects"}
       },
       "additionalProperties": {
         "type": "array",
         "uniqueItems": true,
-        "items": {"$ref": "#/$defs/resourceEffect", "not": {"required": ["output"]}}
+        "items": {
+          "$ref": "#/$defs/resourceEffect",
+          "not": {"anyOf": [{"required": ["output"]}, {"required": ["preservesAs"]}]}
+        }
       }
+    },
+    "addressEffects": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {"$ref": "#/$defs/resourceEffect", "not": {"required": ["output"]}}
     },
     "resourceEffect": {
       "type": "object",
       "required": ["resource", "parameter"],
-      "not": {"required": ["scopeParameter", "output"]},
+      "not": {"anyOf": [
+        {"required": ["scopeParameter", "output"]},
+        {"required": ["scopeParameter", "preservesAs"]},
+        {"required": ["output", "preservesAs"]}
+      ]},
       "additionalProperties": false,
       "properties": {
         "resource": {
@@ -256,11 +271,18 @@
         "scopeParameter": {"$ref": "#/$defs/resourceParameter"},
         "output": {
           "description": "Required public result field holding the allocated address for a literal scope and type request.",
-          "type": "string",
-          "pattern": "^[A-Za-z][A-Za-z0-9_]{0,127}$",
-          "not": {"pattern": "[^A-Za-z0-9_]"}
+          "$ref": "#/$defs/resourceField"
+        },
+        "preservesAs": {
+          "description": "Required public result field preserving the identity of this address input.",
+          "$ref": "#/$defs/resourceField"
         }
       }
+    },
+    "resourceField": {
+      "type": "string",
+      "pattern": "^[A-Za-z][A-Za-z0-9_]{0,127}$",
+      "not": {"pattern": "[^A-Za-z0-9_]"}
     },
     "resourceParameter": {
       "type": "string",

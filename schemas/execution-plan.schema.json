@@ -664,8 +664,16 @@
     },
     "semanticEffect": {
       "type": "object",
-      "if": {"properties": {"resourceBinding": {"type": "object", "required": ["output"]}}, "required": ["resourceBinding"]},
-      "then": {"properties": {"operation": {"const": "CREATE"}}},
+      "allOf": [
+        {
+          "if": {"properties": {"resourceBinding": {"type": "object", "required": ["output"]}}, "required": ["resourceBinding"]},
+          "then": {"properties": {"operation": {"const": "CREATE"}, "external": {"const": true}}}
+        },
+        {
+          "if": {"properties": {"resourceBinding": {"type": "object", "required": ["preservesAs"]}}, "required": ["resourceBinding"]},
+          "then": {"properties": {"operation": {"enum": ["READ", "UPDATE", "UPSERT"]}, "external": {"const": true}}}
+        }
+      ],
       "required": [
         "domain",
         "operation",
@@ -721,11 +729,16 @@
         "resourceBinding": {
           "type": ["object", "null"],
           "required": ["parameter"],
-          "not": {"type": "object", "required": ["scopeParameter", "output"]},
+          "not": {"type": "object", "anyOf": [
+            {"required": ["scopeParameter", "output"]},
+            {"required": ["scopeParameter", "preservesAs"]},
+            {"required": ["output", "preservesAs"]}
+          ]},
           "properties": {
             "parameter": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,127}$"},
             "scopeParameter": {"type": ["string", "null"], "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,127}$"},
-            "output": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,127}$", "not": {"pattern": "[^A-Za-z0-9_]"}}
+            "output": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,127}$", "not": {"pattern": "[^A-Za-z0-9_]"}},
+            "preservesAs": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,127}$", "not": {"pattern": "[^A-Za-z0-9_]"}}
           },
           "additionalProperties": false
         },

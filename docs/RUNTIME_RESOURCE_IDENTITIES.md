@@ -145,8 +145,18 @@ A separately exposed direct field uses its own binding with an empty path.
 The operation selector still names the request parameter with no nested path.
 A sibling field, another creator or an unrelated producer returning an equal
 address cannot satisfy the slot. Neither form can attest a different logical
-resource at the same output. A later consumer needs the actual value edge
-from that creator and its own signed binding evidence.
+resource at the same output. Each consumer needs an actual value edge and
+the signed binding for its immediate producer. A chain may cross an explicit
+[`preservesAs` field](MODULE_OPERATIONS.md#returning-the-same-identity).
+Each hop checks the input address, output slot, resource ID and instance ID.
+The creator remains the origin of the generation.
+
+A caller can also construct the address from separate scalar fields. For v3
+the dynamic key must come from the successful creator invocation. A dynamic
+scope must come from that invocation too. Each component has a separate
+signed claim for the allocated address and instance. This does not replace
+the required allocation, creation and ownership evidence. A literal key or
+an equal string from an unrelated invocation cannot prove lineage.
 
 Two explicit module allocations may reuse an address only in this order.
 

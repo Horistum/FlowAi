@@ -33,6 +33,7 @@ flow-core preconditions proposal.json --source-kind proposal \
   --out precondition-review
 ```
 
+`--source-kind flow` compiles a native Flow document with the selected module root.
 `--source-kind intent` accepts an Intent document through the same canonical
 compiler. `--target` and `--render` are not supported. `--out` must be a new
 directory; the review and canonical planning artifacts are published atomically

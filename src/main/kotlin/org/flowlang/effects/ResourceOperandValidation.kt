@@ -125,8 +125,8 @@ internal object ResourceOperandValidation {
                             else if (field == null && producer.binding in source.declaredOutputs) producer.binding else return false
                         val contract = registry.findAction(source.module, source.action) ?: return false
                         val output = contract.output[name] ?: return false
-                        val allocation = contract.effects.resourceBindings.firstOrNull { it.binding.output == name }
-                        if (allocation != null && allocation.resource != resource) return false
+                        val identity = contract.effects.resourceBindings.firstOrNull { it.binding.outputField() == name }
+                        if (identity != null && identity.resource != resource) return false
                         val expected = if (resource == null) SchemaType.TEXT else SchemaType.MAP
                         if (!output.required || output.sensitive || output.type != expected) return false
                     }

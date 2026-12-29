@@ -94,3 +94,14 @@ resourceLifecycle:
     - No live execution, hidden evaluation data, new scenario, inferred adapter behavior or release change.
   verification:
     - Test unknown module names, aliasing, repeated use, removal, reincarnation, wrong output and instance substitution. Check installed schemas, conformance and isolation on the PR branch.
+resourceContinuity:
+  startingRevision: dd8f17af725a9bf516b0f8ee91a268c8fbb1e14b
+  requestedIn: 305
+  invariant: A resource identity can cross a value transformation only via an explicit type-preserving relation. Parallel writes require disjoint addresses. A recovery claim must link the exact affected generation and a separately observed restoration. Split inputs need independent value evidence for every dynamic component.
+  scope:
+    - Extend canonical roles and verified evidence to cover address forwarding, dynamic components, parallel branches and compensation.
+    - Share state and coverage rules across all modules. Check the original PR for ambiguous or downgraded claims and source or schema drift.
+  exclusions:
+    - No live automation, automatic rollback, provider-specific dispatch, evaluation data, model access or release changes.
+  verification:
+    - Verify positive and adversarial histories on unrelated modules, altered edges and identities. Exercise public schemas, installed tools, isolation and conformance.

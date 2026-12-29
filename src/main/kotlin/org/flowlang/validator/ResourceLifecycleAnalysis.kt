@@ -7,6 +7,7 @@ package org.flowlang.validator
 import java.util.IdentityHashMap
 import org.flowlang.ast.*
 import org.flowlang.core.FlowAvailabilityAnalysis
+import org.flowlang.core.FlowAvailabilityLimits
 import org.flowlang.core.FlowProducerIdentity
 import org.flowlang.core.FlowStatementPath
 import org.flowlang.effects.EffectOperation
@@ -15,11 +16,30 @@ import org.flowlang.effects.ResourceState
 import org.flowlang.modules.ModuleCatalog
 import org.flowlang.modules.ModuleResourceEffect
 
-private data class Address(val scope: String?, val type: String, val key: String?) {
-    val exact get() = scope != null && key != null
-    fun mayReferTo(other: Address) = type == other.type &&
-        (scope == null || scope == other.scope) && (key == null || key == other.key)
+private sealed interface Part {
+    data class Text(val value: String) : Part
+    data class Source(val producer: FlowProducerIdentity?, val path: List<String>) : Part
 }
+
+private data class Address(val scope: Part?, val type: String, val key: Part?) {
+    val exact get() = scope is Part.Text && key is Part.Text
+    val identifiable get() = scope != null && key != null
+
+    /** A still-symbolic component may resolve to any literal at runtime. */
+    fun mayReferTo(other: Address) = type == other.type &&
+        (scope !is Part.Text || scope == other.scope) && (key !is Part.Text || key == other.key)
+}
+
+/** Union of possible accesses on the arm. Any non-read needs exclusive access. */
+private class ArmEffects {
+    val exclusive = mutableMapOf<Address, Boolean>()
+    var opaque = false
+
+    fun touch(address: Address, changes: Boolean) {
+        exclusive[address] = changes || exclusive[address] == true
+    }
+}
+
 private typealias KnownStates = MutableMap<Address, ResourceState>
 
 /**
@@ -47,11 +67,11 @@ internal class ResourceLifecycleAnalysis(
         return issues
     }
 
-    private fun sequence(steps: List<StatementNode>, states: KnownStates): KnownStates? {
+    private fun sequence(steps: List<StatementNode>, states: KnownStates, arm: ArmEffects? = null): KnownStates? {
         fun alternatives(arms: List<List<StatementNode>>): Boolean {
             var common: KnownStates? = null
-            for (arm in arms) {
-                val end = sequence(arm, states.toMutableMap()) ?: continue
+            for (alternative in arms) {
+                val end = sequence(alternative, states.toMutableMap(), arm) ?: continue
                 val shared = common
                 if (shared == null) common = end else shared.entries.retainAll(end.entries)
             }
@@ -62,17 +82,17 @@ internal class ResourceLifecycleAnalysis(
         for (step in steps) {
             when (step) {
                 is ActionNode -> {
-                    action(step, states)
+                    action(step, states, arm)
                     val handlers = step.handler?.rules?.filterIsInstance<WhenNode>().orEmpty()
                     if (handlers.isNotEmpty()) {
-                        handlers.forEach { sequence(it.steps, mutableMapOf()) }
+                        handlers.forEach { sequence(it.steps, mutableMapOf(), arm) }
                         states.clear()
                     }
                 }
                 is IfNode -> {
                     val condition = step.condition as? BooleanLiteralNode
                     if (condition != null) {
-                        if (sequence(if (condition.value) step.then else step.otherwise, states) == null) return null
+                        if (sequence(if (condition.value) step.then else step.otherwise, states, arm) == null) return null
                     } else if (!alternatives(listOf(step.then, step.otherwise))) return null
                 }
                 is MatchNode -> {
@@ -80,23 +100,19 @@ internal class ResourceLifecycleAnalysis(
                     if (!alternatives(arms)) return null
                 }
                 is FailNode -> return null
-                is ParallelNode -> {
-                    // Interleavings can invalidate facts even between steps of one branch.
-                    // Per-call role validation still applies in the main validator.
-                    states.clear()
-                }
+                is ParallelNode -> if (!parallel(step, states, arm)) return null
                 is ForNode -> {
                     if ((step.source as? ListLiteralNode)?.items?.isEmpty() == true) continue
-                    sequence(step.body, states.toMutableMap())
+                    sequence(step.body, states.toMutableMap(), arm)
                     states.clear() // zero or many iterations
                 }
                 is RetryNode -> {
-                    sequence(step.steps, mutableMapOf())
+                    sequence(step.steps, mutableMapOf(), arm)
                     states.clear()
                 }
                 is TryNode -> {
-                    val success = sequence(step.steps, states.toMutableMap())
-                    val recovery = sequence(step.errorHandler.steps, mutableMapOf())
+                    val success = sequence(step.steps, states.toMutableMap(), arm)
+                    val recovery = sequence(step.errorHandler.steps, mutableMapOf(), arm)
                     states.clear()
                     if (success == null && recovery == null) return null
                     states.putAll(success ?: requireNotNull(recovery))
@@ -108,67 +124,144 @@ internal class ResourceLifecycleAnalysis(
         return states
     }
 
-    private data class Component(val producer: FlowProducerIdentity, val field: String?)
-    private val known = mutableMapOf<Component, String?>()
+    /**
+     * All arms start with the same facts. Reads can share an address, but the
+     * post-state of a changed address must have a unique writer and no sibling
+     * readers. Unresolved keys are checked again against the signed run.
+     */
+    private fun parallel(fork: ParallelNode, states: KnownStates, outer: ArmEffects?): Boolean {
+        val siblings = ArmEffects()
+        val post = mutableMapOf<Address, ResourceState?>()
+        var continues = true
+        for (branch in fork.branches) {
+            val arm = ArmEffects()
+            val end = sequence(branch.steps, states.toMutableMap(), arm)
+            if (end == null) continues = false
+            if (arm.opaque) siblings.opaque = true
+            for ((address, exclusive) in arm.exclusive) {
+                val previous = siblings.exclusive[address]
+                if (previous != null && (previous || exclusive) && address.identifiable) {
+                    issues += ValidationIssue("error", "RESOURCE_PARALLEL_CONFLICT",
+                        "Unordered branches share a resource with at least one non-read effect.")
+                }
+                siblings.touch(address, exclusive)
+                if (address.exact)
+                    post[address] = if (previous == null || post[address] == end?.get(address)) end?.get(address) else null
+            }
+        }
+        if (siblings.opaque) outer?.opaque = true
+        siblings.exclusive.forEach { (address, changes) -> outer?.touch(address, changes) }
+        if (!continues) return false
+        if (siblings.opaque) {
+            states.clear()
+        } else {
+            for ((address, state) in post) {
+                if (state == null) states.remove(address) else states[address] = state
+            }
+            for ((partial, changes) in siblings.exclusive)
+                if (!partial.exact && changes) states.keys.removeAll(partial::mayReferTo)
+        }
+        return true
+    }
 
-    /** Follow the same resolved assignments as operand validation. A merge can
-     * retain a shared scope even if its keys differ. No evaluation of user code. */
-    private fun text(node: ActionNode, input: ExpressionNode?, field: String? = null): String? {
+    private data class Component(val producer: FlowProducerIdentity, val path: List<String>)
+    private val known = mutableMapOf<Component, Part>()
+
+    /**
+     * Resolve one scalar through assignments, unambiguous merges and explicitly
+     * preserving module outputs. An allocation or an unrelated field is a new
+     * symbolic source, never evidence for a particular input value.
+     */
+    private fun part(node: ActionNode, input: ExpressionNode?, field: String? = null): Part? {
         val pending = ArrayDeque<Component>()
         val visited = mutableSetOf<Component>()
-        var literal: String? = null
-        fun accept(value: String?): Boolean {
-            if (value == null || literal != null && literal != value) return false
-            literal = value
+        var result: Part? = null
+        fun accept(value: Part): Boolean {
+            if (result != null && result != value) return false
+            result = value
             return true
         }
-        fun collect(at: FlowStatementPath?, value: ExpressionNode?, part: String?): Boolean {
-            if (value is MapLiteralNode && part != null) return collect(at, value.entries[part], null)
-            if (value is StringLiteralNode && part == null) return accept(value.value)
+        fun collect(at: FlowStatementPath?, value: ExpressionNode?, path: List<String>): Boolean {
+            if (path.size > FlowAvailabilityLimits.MAX_DEPTH) return false
+            if (value is MapLiteralNode && path.isNotEmpty())
+                return collect(at, value.entries[path.first()], path.drop(1))
+            if (value is StringLiteralNode && path.isEmpty()) return accept(Part.Text(value.value))
             if (value !is ReferenceNode || at == null || value.safe || value.scope != "auto") return false
-            val name = value.path.singleOrNull() ?: return false
+            val name = value.path.firstOrNull() ?: return false
             val binding = availability.bindingBefore(at, name)
             if (!binding.safeToRead) return false
-            pending.add(Component(binding.uniqueProducer ?: return false, part))
+            if (binding.external) return accept(Part.Source(null, value.path + path))
+            pending.add(Component(binding.uniqueProducer ?: return false, value.path.drop(1) + path))
             return true
         }
-        if (!collect(paths[node], input, field)) return null
+        if (!collect(paths[node], input, listOfNotNull(field))) return null
+        // All uses of the same merge output still agree when its alternatives
+        // have different values. Only identity, not a particular value, is known.
+        val fallback = pending.singleOrNull()?.let { Part.Source(it.producer, it.path) }
         while (pending.isNotEmpty()) {
             val item = pending.removeLast()
             if (!visited.add(item)) continue
-            if (item in known) {
-                if (!accept(known[item])) return null
+            val fact = known[item]
+            if (fact != null) {
+                if (!accept(fact)) return fallback
                 continue
             }
-            val source = availability.valueSource(item.producer) as? SetNode ?: return null
             val at = item.producer.statementPath
-            val merge = availability.mergeAt(at)
-            if (merge == null) {
-                if (!collect(at, source.value, item.field)) return null
-            } else merge.incoming.forEach { pending.add(Component(it.producer, item.field)) }
+            when (val source = availability.valueSource(item.producer)) {
+                is SetNode -> {
+                    val merge = availability.mergeAt(at)
+                    if (merge == null) {
+                        if (!collect(at, source.value, item.path)) return fallback
+                    } else merge.incoming.forEach { pending.add(Component(it.producer, item.path)) }
+                }
+                is ActionNode -> {
+                    val original = preservedInput(source, item)
+                    if (original == null) {
+                        if (!accept(Part.Source(item.producer, item.path))) return fallback
+                    } else if (!collect(at, original, listOf(item.path.last()))) return fallback
+                }
+                else -> return fallback
+            }
         }
-        if (literal != null) visited.forEach { known[it] = literal }
-        return literal
+        val value = result ?: return fallback
+        visited.forEach { known[it] = value }
+        return value
+    }
+
+    private fun preservedInput(node: ActionNode, item: Component): ExpressionNode? {
+        val field = item.path.lastOrNull()
+        if (field != "scope" && field != "key") return null
+        val result = node.result?.name
+        val outputs = listOfNotNull(result) + node.declaredOutputs
+        val effects = catalog.findAction(node.module, node.action)?.effects ?: return null
+        val role = effects.resourceBindings.map { it.binding }.distinct().singleOrNull {
+            it.preservesAs != null && it.matchesOutput(result, outputs, item.producer.binding, item.path.dropLast(1))
+        } ?: return null
+        return node.params[role.parameter]
     }
 
     private fun address(node: ActionNode, effect: ModuleResourceEffect): Address {
         val role = effect.binding
         val value = node.params[role.parameter]
-        val scope = role.scopeParameter
-        if (scope != null) return Address(text(node, node.params[scope]), effect.resource, text(node, value))
-        return Address(text(node, value, "scope"), effect.resource, text(node, value, "key"))
+        val split = role.scopeParameter
+        return if (split == null) Address(part(node, value, "scope"), effect.resource, part(node, value, "key"))
+        else Address(part(node, node.params[split]), effect.resource, part(node, value))
     }
 
-    private fun action(node: ActionNode, states: KnownStates) {
+    private fun action(node: ActionNode, states: KnownStates, arm: ArmEffects?) {
         val effects = catalog.findAction(node.module, node.action)?.effects ?: return states.clear()
         if (effects.resourceBindings.isEmpty()) {
             // An unbound mutation may invalidate prior knowledge. Labels do not establish identity.
             if (effects.creates.isNotEmpty() || effects.writes.isNotEmpty() || effects.deletes.isNotEmpty() ||
-                effects.filesystem.isNotEmpty() || node.semanticEffects.any { it.operation.changesState }) states.clear()
+                effects.filesystem.isNotEmpty() || node.semanticEffects.any { it.operation.changesState }) {
+                arm?.opaque = true
+                states.clear()
+            }
             return
         }
         val byAddress = effects.resourceBindings.groupBy { address(node, it) }
         for ((address, aliases) in byAddress) {
+            arm?.touch(address, aliases.any { it.bucket.operation != EffectOperation.READ })
             if (!address.exact) continue
             val operations = aliases.map { it.bucket.operation }.toSet()
             val current = ResourceLifecycle(states[address] ?: ResourceState.UNKNOWN)

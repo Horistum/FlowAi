@@ -18,6 +18,7 @@ import java.security.interfaces.EdECPublicKey
 import java.security.spec.X509EncodedKeySpec
 import java.util.Base64
 import java.time.Instant
+import org.flowlang.effects.ResourceState
 import org.flowlang.frontend.ai.RequirementSelector
 import org.flowlang.io.BoundedIo
 import org.flowlang.serialization.ContractReadPolicy
@@ -105,6 +106,7 @@ object OperationOutcomeReader {
             }
             d.execution?.let { execution ->
                 text(execution.workflow)
+                validateCompensations(execution, d.operations, bytes)
                 require(execution.recoveries.size <= 32 && execution.recoveries.map { it.id }.distinct().size == execution.recoveries.size)
                 execution.recoveries.forEach { recovery ->
                     require(id.matches(recovery.id))
@@ -128,6 +130,39 @@ object OperationOutcomeReader {
             }
         }
     }
+    private fun validateCompensations(
+        execution: RunEvidenceRequirement, operations: List<OperationOutcomeRequirement>, bytes: ByteArray
+    ) {
+        val pairs = execution.compensations
+        require(pairs.size <= 32 && pairs.distinctBy { it.id }.size == pairs.size)
+        val byId = operations.associateBy { it.id }
+        val raw = mapper.readTree(BoundedIo.decodeUtf8(bytes)).path("execution").path("compensations")
+        require(raw.isMissingNode || raw.isArray && raw.size() == pairs.size)
+        val mutations = mutableSetOf<String>()
+        for ((index, pair) in pairs.withIndex()) {
+            val fields = raw[index]
+            require(!fields.path("recovery").isNull)
+            require(id.matches(pair.id) && mutations.add(pair.change) && mutations.add(pair.undo))
+            require(pair.recovery == null || execution.recoveries.any { it.id == pair.recovery })
+            val refs = listOfNotNull(pair.change, pair.undo, pair.baseline, pair.verification)
+            require(refs.distinct().size == refs.size && refs.all { it in byId })
+            require(refs.map { byId.getValue(it).resource }.distinct().size == 1)
+            require(refs.filter { it != pair.change }.all { byId.getValue(it).evidence?.status == ExpectedOperationStatus.SUCCEEDED })
+            when (pair.kind) {
+                CompensationKind.RESTORE -> {
+                    require(pair.baseline != null && pair.verification != null)
+                    require(pair.facts.size in 1..32 && pair.facts.distinct().size == pair.facts.size && pair.facts.all(id::matches))
+                    // A baseline snapshot precedes the change. Ordinary postconditions are checked only after closure.
+                    require(byId.getValue(pair.baseline).postconditions.isEmpty())
+                }
+                CompensationKind.REMOVE_CREATED -> {
+                    require(pair.baseline == null && pair.verification == null && pair.facts.isEmpty())
+                    require(listOf("baseline", "verification", "facts").none(fields::has))
+                }
+            }
+        }
+    }
+
     private fun observations(bytes: ByteArray): OperationObservationBundle = guarded {
         decode(bytes, OperationObservationBundle::class.java).also { d ->
             require(d.formatVersion in 1..3 && d.observations.size <= MAX_RECORDS)
@@ -158,15 +193,17 @@ object OperationOutcomeReader {
         require(bytes.size <= MAX_PAYLOAD)
         decode(bytes, OperationObservation::class.java).also { o ->
             require(o.formatVersion in 1..3 && id.matches(o.id) && id.matches(o.runId))
-            if (o.formatVersion == 1) legacyFields(bytes, "invocationId")
+            // Optional fields must be absent in older formats. An explicit null is not an omitted field.
+            val fields = mapper.readTree(BoundedIo.decodeUtf8(bytes))
+            if (o.formatVersion == 1) require(!fields.has("invocationId"))
             require(if (o.formatVersion == 1) o.invocationId == null else o.invocationId != null)
             o.invocationId?.let { require(id.matches(it)) }
             if (o.formatVersion < 3) {
-                legacyFields(bytes, "resourceId"); legacyFields(bytes, "instanceId")
+                require(!fields.has("resourceId") && !fields.has("instanceId"))
                 require(o.kind != ObservationKind.ALLOCATION)
             } else {
                 require(o.resourceId != null && id.matches(o.resourceId))
-                require(!mapper.readTree(BoundedIo.decodeUtf8(bytes)).path("instanceId").isNull)
+                require(!fields.path("instanceId").isNull)
                 o.instanceId?.let(::text)
             }
             require(digestPattern.matches(o.graphDigest) && digestPattern.matches(o.contractSha256) && digestPattern.matches(o.sourceSha256))
@@ -177,8 +214,18 @@ object OperationOutcomeReader {
             require(o.nodeId != null || o.kind == ObservationKind.BINDING)
             require((o.kind in setOf(ObservationKind.BINDING, ObservationKind.ALLOCATION)) == (o.binding != null))
             o.binding?.let { require(id.matches(it)) }
+            if (o.component == null) require(!fields.has("component"))
+            else {
+                require(o.kind == ObservationKind.BINDING && fields.path("component").textValue() == o.component.name)
+                if (o.nodeId == null) require(!fields.has("nodeId") && o.formatVersion < 3 && o.path.isEmpty())
+            }
             require(o.path.isEmpty() || o.kind in setOf(ObservationKind.BINDING, ObservationKind.ALLOCATION))
             require(o.kind == ObservationKind.STATE || o.facts.isEmpty())
+            if (o.presence == null) require(!fields.has("presence"))
+            else {
+                require(o.formatVersion >= 2 && o.kind == ObservationKind.STATE && fields.path("presence").textValue() == o.presence.name)
+                require(o.presence == ResourceState.PRESENT || o.presence == ResourceState.ABSENT)
+            }
             require((o.kind == ObservationKind.CREATION) == (o.created != null))
             require((o.kind == ObservationKind.OWNERSHIP) == (o.owner != null))
             o.owner?.let(::text)

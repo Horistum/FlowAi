@@ -627,6 +627,101 @@
               }
             }
           ]
+        },
+        "compensations": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "kind",
+              "change",
+              "undo"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,127}$"
+              },
+              "kind": {
+                "enum": [
+                  "RESTORE",
+                  "REMOVE_CREATED"
+                ]
+              },
+              "change": {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,127}$"
+              },
+              "undo": {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,127}$"
+              },
+              "baseline": {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,127}$"
+              },
+              "verification": {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,127}$"
+              },
+              "facts": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,127}$"
+                },
+                "not": {
+                  "minItems": 33
+                },
+                "minItems": 1,
+                "uniqueItems": true
+              },
+              "recovery": {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,127}$"
+              }
+            },
+            "if": {
+              "properties": {
+                "kind": {
+                  "const": "RESTORE"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "baseline",
+                "verification",
+                "facts"
+              ]
+            },
+            "else": {
+              "not": {
+                "anyOf": [
+                  {
+                    "required": [
+                      "baseline"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "verification"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "facts"
+                    ]
+                  }
+                ]
+              }
+            }
+          },
+          "not": {
+            "minItems": 33
+          }
         }
       }
     }

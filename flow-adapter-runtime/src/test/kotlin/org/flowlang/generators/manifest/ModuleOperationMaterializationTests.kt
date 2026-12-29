@@ -197,6 +197,42 @@ class ModuleOperationMaterializationTests {
         assertTrue(issues.any { it.code == "planning.effect.evidence.invalid" }, issues.toString())
     }
 
+    @Test fun preservingAnIdentityBindsOnlyTheDeclaredFieldWithoutAuthorizingAnAllocation() {
+        val role = ResourceOperandBinding("sample", preservesAs = "carried")
+        val field = SchemaField(SchemaType.MAP, required = true)
+        val installed = catalog(action.copy(
+            input = mapOf("sample" to field),
+            output = mapOf("carried" to field, "other" to field),
+            effects = Effects.bound(listOf(ModuleResourceEffect(ModuleEffectBucket.READS, "batch", role)))
+        ))
+        val address = IntentObject(mapOf("type" to IntentString("batch"), "scope" to IntentString("north"),
+            "key" to IntentString("42")))
+        val authored = step.copy(params = step.params + ("sample" to address))
+        val source = intent.copy(workflows = listOf(intent.workflows.single().copy(steps = listOf(authored))))
+        val plan = FlowPlanner(installed).plan(FrontendCompilerComposition.intentPlanner(installed).plan(source))
+        val task = plan.tasks.single()
+        val name = requireNotNull(task.resultName)
+        fun graph(candidate: TaskNode) = CanonicalExecutionGraphBuilder.build(plan.copy(nodes = listOf(candidate)))
+        assertTrue(CanonicalExecutionGraphValidator.validate(graph(task)).valid)
+        assertTrue(role.matchesOutput(name, task.outputs, name, listOf("carried")))
+        assertTrue(role.matchesOutput(null, listOf("carried"), "carried", emptyList()))
+        assertFalse(role.matchesOutput(name, task.outputs, name, listOf("other")))
+        assertFalse(role.matchesOutput(name, task.outputs, name, listOf("carried", "key")))
+        assertFalse(role.matchesAllocation(name, task.outputs, name, listOf("carried")))
+        val missing = CanonicalExecutionGraphValidator.validate(graph(task.copy(resultName = null, outputs = emptyList())))
+        assertTrue(missing.issues.any { it.code == "graph.resource.binding.invalid" }, missing.issues.toString())
+
+        val operands = PlanOperands(source, FlowIntentExpressionParser)
+        ExecutionPlanMaterializationValidator.requireValid(plan, installed, operands)
+        for (replacement in listOf(role.copy(preservesAs = "other"), role.copy(preservesAs = null))) {
+            val swapped = task.copy(effectModel = listOf(task.effectModel.single().copy(resourceBinding = replacement)))
+            assertNotEquals(CanonicalExecutionGraphDigestComputer.digest(graph(task).graph),
+                CanonicalExecutionGraphDigestComputer.digest(graph(swapped).graph))
+            val issues = ExecutionPlanMaterializationValidator.validate(plan.copy(nodes = listOf(swapped)), installed, operands)
+            assertTrue(issues.any { it.code == "planning.effect.evidence.invalid" }, issues.toString())
+        }
+    }
+
     @Test fun aFlowResultOutsideTheReviewGrammarNeedsAnExplicitUsableDirectOutput() {
         val role = ResourceOperandBinding("request", output = "assigned")
         val longest = "r".repeat(128)

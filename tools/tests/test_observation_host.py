@@ -57,7 +57,8 @@ class ObservationHostTests(unittest.TestCase):
                           scopes=["isolated-test"], resourceTypes=["generic-resource"], kinds=["RESULT", "STATE", "OWNERSHIP", "CREATION", "BINDING"], workflows=["main"])])
 
     def event(self, kind, data, capture=b"", event_id=None, tip=None):
-        return journal.event_for(tip or self.tip, event_id or "event-" + str(self.tip["sequence"] + 1), kind, data, capture)
+        version = 2 if self.req["formatVersion"] == 3 else 1
+        return journal.event_for(tip or self.tip, event_id or "event-" + str(self.tip["sequence"] + 1), kind, data, capture, version)
 
     def append(self, kind, data, capture=b"", event_id=None):
         event = self.event(kind, data, capture, event_id)
@@ -209,6 +210,122 @@ class ObservationHostTests(unittest.TestCase):
         self.rejected("OBSERVATION", dict(self.claim("BINDING", binding="handle", path=["one"]), id="conflict"))
         self.rejected("OBSERVATION", self.claim("RESULT", binding="handle"))
         self.rejected("OBSERVATION", self.claim("RESULT", path=[]))
+
+    def reset_session(self):
+        self.directory = self.root / "components"
+        requirements = canonical(self.req)
+        self.review.update(formatVersion=self.req["formatVersion"], requirementsSource={"sha256": digest(requirements)})
+        self.trust["formatVersion"] = self.req["formatVersion"]
+        self.tip = journal._create(self.directory, "proposal", b"{}", requirements, canonical(self.review), "f" * 64)
+
+    def test_input_components_bind_to_the_consumer_before_start_and_share_only_one_scalar(self):
+        self.review["execution"]["invocationTargets"][0]["componentInputs"] = ["area"]
+        other = dict(self.resource, key="two")
+        self.req["resources"].append({"identity": other})
+        self.reset_session()
+        self.start()
+        claim = dict(id="scope", kind="BINDING", status="SUCCEEDED", binding="area", component="SCOPE",
+                     invocationId="first", resource=self.resource, observedAt=START)
+        for changes in ({"binding": "unknown"}, {"component": None}, {"component": "TYPE"}, {"path": ["x"]},
+                        {"observedAt": END}, {"nodeId": None}, {"status": "FAILED"}):
+            self.rejected("OBSERVATION", dict(claim, **changes))
+        self.append("OBSERVATION", claim, b"actual-scoped-input")
+        self.append("OBSERVATION", dict(claim, id="other", resource=other), b"same-scope")
+        self.rejected("OBSERVATION", dict(claim, id="duplicate"))
+        self.rejected("OBSERVATION", dict(claim, id="conflict", component="KEY"))
+        self.finish()
+        self.close()
+        result = self.export()
+        bundle = json.loads((Path(result["directory"]) / "observations.json").read_bytes())
+        signed = json.loads(base64.b64decode(bundle["observations"][0]["payload"]))
+        self.assertNotIn("nodeId", signed)
+        self.assertEqual(("first", "area", "SCOPE"), (signed["invocationId"], signed["binding"], signed["component"]))
+
+    def test_allocated_components_require_actual_output_and_cannot_replace_the_whole_slot(self):
+        self.req.update(formatVersion=3, resources=[{"id": "sample", "allocation": {"scope": self.resource["scope"],
+                                                                                       "type": self.resource["type"]}}])
+        self.reset_session()
+        self.start()
+        self.finish()
+        claim = self.claim("BINDING", binding="handle", path=["serial"], component="KEY",
+                           resourceId="sample", instanceId="generation")
+        no_node = dict(claim)
+        del no_node["nodeId"]
+        self.rejected("OBSERVATION", no_node)
+        self.rejected("OBSERVATION", dict(claim, kind="ALLOCATION"))
+        self.rejected("OBSERVATION", dict(claim, observedAt=START))
+        self.append("OBSERVATION", claim, b"observed-key")
+        whole = dict(claim, id="map")
+        del whole["component"]
+        self.rejected("OBSERVATION", whole)
+        self.append("OBSERVATION", dict(whole, path=["issued"]), b"observed-map")
+        self.close()
+        result = self.export()
+        bundle = json.loads((Path(result["directory"]) / "observations.json").read_bytes())
+        first = json.loads(base64.b64decode(bundle["observations"][0]["payload"]))
+        self.assertEqual((3, "KEY", ["serial"], "generation"),
+                         (first["formatVersion"], first["component"], first["path"], first["instanceId"]))
+
+    def restore_session(self, version):
+        self.req["formatVersion"] = version
+        resources = [dict(id="sample", identity=self.resource), dict(id="other", identity=dict(self.resource, key="two"))]
+        if version == 3:
+            resources = [dict(id=entry["id"], allocation=dict(scope=self.resource["scope"], type=self.resource["type"]))
+                         for entry in resources]
+        self.req["resources"] = resources
+        self.req["operations"] = [dict(id=name, resource="sample") for name in ("probe", "change", "undo", "verify")]
+        self.req["execution"]["compensations"] = [dict(id="restore", kind="RESTORE", baseline="probe",
+            change="change", undo="undo", verification="verify", facts=["reading"])]
+        self.review["results"].append({"id": "change", "nodeId": "repair", "resource": self.resource})
+        self.reset_session()
+
+    def test_restore_baseline_constrains_future_changes_and_is_scoped_to_its_target(self):
+        self.restore_session(2)
+        self.start()
+        baseline = dict(self.claim("STATE", facts={"reading": 5}, presence="PRESENT"), observedAt=CLOSED)
+        self.rejected("OBSERVATION", baseline)
+        self.finish()
+        self.rejected("OBSERVATION", dict(baseline, observedAt=START))
+        self.rejected("OBSERVATION", dict(baseline, resource=dict(self.resource, key="two")))
+        self.append("OBSERVATION", baseline, b"before")
+        change = dict(invocationId="action", nodeId="repair", attempt=1, startedAt=END)
+        self.rejected("START", change, b"")
+        self.rejected("CLOSE", dict(completedAt=END, status="SUCCEEDED"))
+        self.append("START", dict(change, startedAt=CLOSED))
+        self.append("FINISH", dict(invocationId="action", completedAt=FINAL, status="SUCCEEDED"), b"completed")
+        after = dict(baseline, id="final", invocationId="action", nodeId="repair", observedAt=FINAL)
+        self.rejected("OBSERVATION", after)
+        self.append("CLOSE", dict(completedAt=FINAL, status="SUCCEEDED"), b"closed")
+        self.append("OBSERVATION", after, b"after")
+        self.assertEqual(2, journal.snapshot(self.directory)["observationCount"])
+
+    def test_late_allocated_baseline_must_still_precede_the_actual_change(self):
+        self.restore_session(3)
+        self.start()
+        self.finish()
+        self.append("START", dict(invocationId="action", nodeId="repair", attempt=1, startedAt=CLOSED))
+        self.append("FINISH", dict(invocationId="action", completedAt=FINAL, status="SUCCEEDED"), b"completed")
+        self.append("CLOSE", dict(completedAt=FINAL, status="SUCCEEDED"), b"closed")
+        before = self.claim("STATE", facts={"reading": 5}, resourceId="sample", instanceId="generation", presence="PRESENT")
+        self.rejected("OBSERVATION", dict(before, observedAt=FINAL))
+        self.rejected("OBSERVATION", dict(before, resourceId="other"))
+        self.append("OBSERVATION", before, b"sampled-before-change")
+        self.assertEqual(1, journal.snapshot(self.directory)["observationCount"])
+
+    def test_presence_is_a_signed_state_field_and_does_not_need_an_invented_fact(self):
+        self.start()
+        self.finish()
+        self.close()
+        self.rejected("OBSERVATION", self.claim("RESULT", presence="ABSENT"))
+        final = dict(self.claim("STATE", presence="ABSENT"), observedAt=FINAL)
+        for value in (None, "UNKNOWN", "absent", True):
+            self.rejected("OBSERVATION", dict(final, presence=value))
+        self.append("OBSERVATION", final, b"observed-absence")
+        result = self.export()
+        bundle = json.loads((Path(result["directory"]) / "observations.json").read_bytes())
+        signed = json.loads(base64.b64decode(bundle["observations"][0]["payload"]))
+        self.assertEqual("ABSENT", signed["presence"])
+        self.assertNotIn("facts", signed)
 
     def test_independent_binding_grant_is_required_for_export(self):
         self.start(); self.finish()

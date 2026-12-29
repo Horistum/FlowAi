@@ -13,6 +13,7 @@ import org.flowlang.frontend.ai.ExternalAiProposalReader
 import org.flowlang.frontend.ai.ReviewedAiProposalFrontend
 import org.flowlang.frontend.intent.IntentYamlFrontend
 import org.flowlang.frontend.outcomes.*
+import org.flowlang.frontend.source.FlowSourceFrontend
 import org.flowlang.modules.ModuleRegistry
 import org.flowlang.safety.StandardEnvironmentSafetyPolicyNotes
 
@@ -32,8 +33,6 @@ class OutcomeCliResult internal constructor(
 /** Independent assessment; target selection and executable rendering are intentionally unavailable. */
 internal object OutcomeCommand {
     fun execute(args: CliArguments, output: CliOutputCollector, contractRoot: File): CliExecutionResult {
-        val kind = requireNotNull(args.value(CliValueOption.SOURCE_KIND)) { "outcomes requires --source-kind." }
-        require(kind in setOf("intent", "proposal")) { "Unsupported outcome source kind." }
         val requirements = OperationOutcomeReader.requirements(File(requireNotNull(args.value(CliValueOption.REQUIREMENTS)) {
             "outcomes requires --requirements."
         }))
@@ -59,13 +58,14 @@ internal object OutcomeCommand {
 /** Both evidence assessments consume exactly the existing canonical frontend boundary. */
 internal fun compileAssessmentSource(args: CliArguments, contractRoot: File): CompilationUnit {
     val kind = requireNotNull(args.value(CliValueOption.SOURCE_KIND)) { "Assessment requires --source-kind." }
-    require(kind in setOf("intent", "proposal")) { "Unsupported assessment source kind." }
     val compiler = FrontendCompilerComposition.compiler(ModuleRegistry.fromDirectory(File(contractRoot, "modules")),
         StandardEnvironmentSafetyPolicyNotes.policy(contractRoot))
     val file = File(args.positionals.single())
     val compiled = when (kind) {
         "intent" -> IntentYamlFrontend(compiler).compile(file)
-        else -> ReviewedAiProposalFrontend(compiler).compile(ExternalAiProposalReader.read(file).proposal)
+        "flow" -> FlowSourceFrontend(compiler).compile(file)
+        "proposal" -> ReviewedAiProposalFrontend(compiler).compile(ExternalAiProposalReader.read(file).proposal)
+        else -> error("Unsupported assessment source kind.")
     }
     if (compiled !is CompilationResult.Accepted) throw CliTypedFailure(CliDiagnosticCode.INTEGRITY_BLOCKED,
         "Evidence assessment requires a source accepted by the compiler.")

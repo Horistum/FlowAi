@@ -218,6 +218,23 @@ class RunEvidenceTests {
         assertEquals(RecoveryPath.PROPAGATED,result.execution!!.recoveries.single().observation!!.path)
         assertCode(review(run().copy(status=ObservationStatus.FAILED,errorId="invented-error")),"OUTCOME_RUN_STATUS_MISMATCH")
     }
+    @Test fun failedHandlerDoesNotReachTheTrailingRethrow() = case {
+        unit = compile(source.replace("\"disposition\":\"recover\"", "\"disposition\":\"propagate\""))
+        contract = contract.copy(graphDigest = unit.graphDigest.value, execution = contract.execution!!.copy(
+            status = ExpectedOperationStatus.FAILED, recoveries = contract.execution!!.recoveries.map {
+                it.copy(disposition = RequiredFailureDisposition.PROPAGATE, expected = ExpectedRecoveryPath.PROPAGATED)
+            }))
+        val history = run()
+        val failed = history.copy(status = ObservationStatus.FAILED, errorId = "repair-error",
+            invocations = history.invocations.dropLast(1).map {
+                if (it.id == "repair") it.copy(status = ObservationStatus.FAILED, errorId = "repair-error") else it
+            })
+        val trace = RunTraceReviewer(unit.graph, failed).verify()
+        val region = trace.recoveries.values.single()
+        assertEquals(RecoveryPath.FAILED, region.path)
+        assertEquals("error-probe-2", region.errorId)
+        assertCode(review(failed.copy(errorId = "error-probe-2")), "OUTCOME_RUN_STATUS_MISMATCH")
+    }
     @Test fun unknownVersionsAndLegacyExtensionFieldsAreRejected() = case {
         val file=File(root,"bad.json")
         val valid=json(contract).toString()

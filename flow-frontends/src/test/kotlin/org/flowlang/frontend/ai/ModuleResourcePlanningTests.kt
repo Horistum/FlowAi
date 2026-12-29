@@ -40,7 +40,18 @@ class ModuleResourcePlanningTests {
         """.trimIndent().prependIndent("  ")
     }.joinToString("\n", prefix = "\n")
 
-    private val compiler = FrontendCompilerComposition.compiler(ModuleRegistry.fromDescriptors(listOf(catalog)))
+    private val relay = """
+        reshape:
+          kind: action
+          operation: {name: RESHAPE, description: Amend a sheet and return the same address}
+          targetTypes: [shelf]
+          input: {record: {type: map, required: true}}
+          output: {carried: {type: map, required: true}, sibling: {type: map, required: true}}
+          effects: {updates: [{resource: sheet, parameter: record, preservesAs: carried}]}
+          safety: {destructive: false}
+    """.trimIndent().prependIndent("  ")
+
+    private val compiler = FrontendCompilerComposition.compiler(ModuleRegistry.fromDescriptors(listOf("$catalog\n$relay")))
     private val address = """{scope: "east", type: "sheet", key: "a:b"}"""
     private val create = "herbarium.event0 site { address: $address }"
     private val read = """herbarium.event1 site { tag: "a:b" wing: "east" }"""
@@ -100,6 +111,19 @@ class ModuleResourcePlanningTests {
         rejected("$branches set dest = merge(left, right) $remove $consume", "RESOURCE_NOT_PRESENT")
         val dynamic = branches.replace("right = $address", "right = " + address.replace("east", "west"))
         compile("$dynamic set dest = merge(left, right) $remove $consume").requireAccepted()
+    }
+
+    @Test fun onlyTheDeclaredOutputCarriesKnownIdentityAcrossTransformationsAndAliases() {
+        val first = "herbarium.reshape site { record: $address } -> revision"
+        val next = "set source = revision.carried herbarium.reshape site { record: source } -> amended"
+        val alias = "set dest = amended.carried"
+        val consume = change.replace(address, "dest")
+        rejected("$first $next $alias $remove $consume", "RESOURCE_NOT_PRESENT")
+        rejected("$first $remove " + change.replace(address, "revision.carried"), "RESOURCE_NOT_PRESENT")
+        compile("$first $next $alias $remove $create $consume").requireAccepted()
+        compile("$first $next $alias " + remove.replace("east", "west") + " $consume").requireAccepted()
+        // A map of the same type does not imply the preserved identity.
+        compile("$first $remove " + change.replace(address, "revision.sibling")).requireAccepted()
     }
 
     @Test fun anUnknownKeyOnlyInvalidatesKnowledgeInOverlappingScopes() {

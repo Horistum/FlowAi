@@ -44,8 +44,7 @@ internal class ResourceEffectReview(
                         allocation?.invoke(node, parameter) ?: throw UnresolvedOutcome("OUTCOME_ALLOCATION_REQUIRES_RUN")
                     )
                     scope == null -> inspector.operand(node, parameter, emptyList(), inputType = "map")
-                    else -> ResourceOperand.Literal(ResourceIdentity(inspector.literalText(node, scope), first.resource,
-                        inspector.literalText(node, parameter)))
+                    else -> inspector.split(node, first.resource, scope, parameter)
                 }
                 Role(operand, group)
             }

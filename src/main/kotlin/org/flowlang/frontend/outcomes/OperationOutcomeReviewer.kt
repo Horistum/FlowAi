@@ -17,6 +17,9 @@ object OperationOutcomeReviewer {
         unit.authorization.requireIntegrity()
         val contract = requirements.document()
         if (contract.graphDigest != unit.graphDigest.value) throw OutcomeInputException("OUTCOME_GRAPH_MISMATCH")
+        val workflow = unit.graph.workflows.singleOrNull()
+        if (contract.execution != null && workflow != null && contract.execution.workflow != workflow.name)
+            throw OutcomeInputException("OUTCOME_WORKFLOW_MISMATCH")
         if (evaluatedAt < Instant.parse(contract.startedAt)) throw OutcomeInputException("OUTCOME_INVALID_EVALUATION_TIME")
         require(observations == null || trust != null) { "Observations require caller-owned trust." }
         if (contract.formatVersion >= 2) return AttemptOutcomeReviewer.evaluate(unit, requirements, observations, trust, evaluatedAt)
@@ -40,6 +43,8 @@ object OperationOutcomeReviewer {
             try {
                 node = inspector.select(operation.selector)
                 if (diagnostics.isNotEmpty()) throw UnresolvedOutcome(diagnostics.single())
+                if (node.semantics.effects.any { it.resourceBinding?.preservesAs != null })
+                    throw UnresolvedOutcome("OUTCOME_PRESERVATION_REQUIRES_TRACE")
                 fun resolve(operand: ResourceOperand) = inspector.resource(operand, operation, used)
                 val identity = resolve(review.operand(node, operation))
                 if (identity != expectedIdentity) throw Violation("OUTCOME_RESOURCE_MISMATCH")

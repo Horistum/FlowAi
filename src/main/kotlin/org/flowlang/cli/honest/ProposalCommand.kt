@@ -41,7 +41,7 @@ data class ProposalResourceTarget(
     val parameters: List<String>
 )
 
-private fun resourceTargets(unit: CompilationUnit): List<ProposalResourceTarget> {
+internal fun resourceTargets(unit: CompilationUnit): List<ProposalResourceTarget> {
     val nodes = unit.graph.nodes.filterIsInstance<CanonicalTaskNode>()
         .filter { node -> node.semantics.effects.any { it.resourceBinding != null } }
     if (nodes.isEmpty()) return emptyList()

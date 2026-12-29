@@ -43,9 +43,10 @@ def validate_direct_output(producer, consumer, field, output, *, required):
             continue
         if "output" in role:
             raise ValueError("An allocation request must supply a literal scope and type.")
-        if any(effect["resourceBinding"].get("output") == output and effect["resource"] != requirement["resource"]
-               for effect in producer.get("resourceEffects", ())):
-            raise ValueError("The allocated output has a different resource type.")
+        for effect in producer.get("resourceEffects", ()):
+            source = effect["resourceBinding"]
+            if source.get("output", source.get("preservesAs")) == output and effect["resource"] != requirement["resource"]:
+                raise ValueError("The address output has a different resource type.")
 
 
 def record(fields, required=None):
@@ -338,6 +339,8 @@ def bound_choices(catalog, bindings):
                 scope = role.get("scopeParameter")
                 if "output" in role:
                     address = role["parameter"] + " {scope, type} returns " + role["output"] + " {scope, type, key}"
+                elif "preservesAs" in role:
+                    address = role["parameter"] + " {scope, type, key} preserves identity in " + role["preservesAs"]
                 elif scope is None:
                     address = role["parameter"] + " {scope, type, key}"
                 else:
@@ -559,11 +562,17 @@ class OperationDialogue:
             check_numeric_representation(value)
             for effect in action.get("resourceEffects", ()):
                 role = effect["resourceBinding"]
-                if role["parameter"] == key and "output" in role:
-                    if (not isinstance(value, dict) or value.keys() != {"scope", "type"}
-                            or value["type"] != effect["resource"] or not isinstance(value["scope"], str)
-                            or not value["scope"].strip() or len(value["scope"]) > 1000):
-                        raise ValueError("An allocation request needs only a literal scope and the declared type.")
+                if key not in (role["parameter"], role.get("scopeParameter")):
+                    continue
+                if role.get("scopeParameter") is None:
+                    expected = {"scope", "type"} if "output" in role else {"scope", "type", "key"}
+                    if not isinstance(value, dict) or value.keys() != expected or value["type"] != effect["resource"]:
+                        raise ValueError("A resource operand needs its exact fields and declared type.")
+                    parts = value.values()
+                else:
+                    parts = (value,)
+                if not all(isinstance(part, str) and part.strip() and len(part) <= 1000 for part in parts):
+                    raise ValueError("Resource addresses require non-blank text.")
             if field_type == "number" and isinstance(raw, str) and Decimal(raw) != Decimal(str(value)):
                 raise ValueError("Numeric conversion would change the supplied value")
         return value

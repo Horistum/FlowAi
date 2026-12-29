@@ -103,11 +103,12 @@ both full CI jobs. Conformance also checks output correlation and the published 
 
 Identities remain exact, independently declared and frozen before capture. This does not
 admit unknown-at-planning-time resource addresses, arbitrary resource discovery or trust
-in native provider responses without an authorized observer. The admitted subset still
-excludes version 2 workflow-input bindings, aliases, branches, parallelism and nested
-failure/retry regions. Existing expression/type and run-shape boundaries remain enforced.
+in native provider responses without an authorized observer. The original sequential subset excluded workflow-input bindings, aliases,
+branches, parallelism and nested failure/retry regions. The
+[current contract](RUN_EVIDENCE.md#resource-continuity) also checks scalar input
+components, identity-preserving outputs and complete parallel branches. Existing expression/type and run-shape boundaries remain enforced.
 Signatures attribute assertions; they do not establish observation truth or atomic external
-state. Resource generation/replacement under an unchanged address is not modeled.
+state. A new generation under an unchanged address requires version 3 evidence.
 
 Next: independently deployed observers, external durable checkpoint retention, and a
 bounded contract for runtime-allocated identities. Production cloud execution and live-model

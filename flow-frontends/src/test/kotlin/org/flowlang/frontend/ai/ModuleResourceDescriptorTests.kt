@@ -6,6 +6,7 @@ package org.flowlang.frontend.ai
 
 import kotlin.io.path.createTempFile
 import kotlin.test.*
+import org.flowlang.cli.Json
 import org.flowlang.compiler.CompilationResult
 import org.flowlang.compiler.requireAccepted
 import org.flowlang.frontend.FrontendCompilerComposition
@@ -14,6 +15,8 @@ import org.flowlang.effects.EffectDomain
 import org.flowlang.effects.EffectOperation
 import org.flowlang.effects.ModuleEffectCanonicalizer
 import org.flowlang.effects.ResourceOperandBinding
+import org.flowlang.effects.SemanticEffect
+import org.flowlang.effects.canonicalObservationValue
 import org.flowlang.modules.*
 
 class ModuleResourceDescriptorTests {
@@ -164,13 +167,76 @@ class ModuleResourceDescriptorTests {
         }
     }
 
-    @Test fun rawFlowRequiresTheDeclaredAllocationRequestAndMatchesTheProducerTypeThroughAnAlias() {
+    @Test fun identityOutputsPreserveTheWireAndCanonicalObservationOfExistingBindings() {
+        val role = ResourceOperandBinding("first")
+        fun check(binding: ResourceOperandBinding, operation: EffectOperation, wire: String, observation: String) {
+            val encoded = Json.mapper.writeValueAsBytes(binding)
+            assertEquals(Json.mapper.readTree(wire), Json.mapper.readTree(encoded))
+            assertEquals(binding, Json.mapper.readValue(encoded, ResourceOperandBinding::class.java))
+            val effect = SemanticEffect(EffectDomain.UNKNOWN, operation, "item", resourceBinding = binding)
+            assertEquals(observation, effect.canonicalObservationValue())
+        }
+        check(role, EffectOperation.READ, """{"parameter":"first"}""",
+            "UNKNOWN:READ:item::true::operand=5:first|0:")
+        check(role.copy(output = "assigned"), EffectOperation.CREATE, """{"parameter":"first","output":"assigned"}""",
+            "UNKNOWN:CREATE:item:ABSENT->PRESENT:true::operand=5:first|0::output=8:assigned")
+        check(role.copy(preservesAs = "carried"), EffectOperation.READ, """{"parameter":"first","preservesAs":"carried"}""",
+            "UNKNOWN:READ:item::true::operand=5:first|0::preservesAs=7:carried")
+    }
+
+    @Test fun preservingAnAddressRequiresOneWholeMapAndAUniqueGuaranteedPublicField() {
+        val role = "{resource: item, parameter: first, preservesAs: carried}"
+        val valid = descriptor("reads: [$role]")
+            .replace("output: {}", "output: {carried: {type: map, required: true}}")
+        val module = CanonicalModuleLoader.loadText(valid)
+        val action = module.actions.getValue("fold")
+        val binding = ResourceOperandBinding("first", preservesAs = "carried")
+        val combined = CanonicalModuleLoader.loadText(valid.replace("reads:", "writes: [$role], updates: [$role], reads:"))
+        val effects = ModuleEffectCanonicalizer.canonicalize(combined.actions.getValue("fold").effects)
+        assertEquals(listOf(EffectOperation.READ, EffectOperation.UPSERT, EffectOperation.UPDATE), effects.map { it.operation })
+        assertTrue(effects.all { it.resourceBinding == binding && ModuleEffectCanonicalizer.isDeclaredProjection(it) })
+        assertFailsWith<IllegalArgumentException> { effects[1].copy(external = false) }
+        for (invalid in listOf(
+            valid.replace("preservesAs: carried", "preservesAs: carried, output: carried"),
+            valid.replace("preservesAs: carried", "preservesAs: carried, scopeParameter: zone"),
+            valid.replace("preservesAs: carried", "preservesAs: null"),
+            valid.replace("preservesAs: carried", "preservesAs: missing"),
+            valid.replace("carried", "nested.carried"),
+            valid.replace("first: {type: map", "first: {type: text"),
+            valid.replace("carried: {type: map", "carried: {type: text"),
+            valid.replace("carried: {type: map", "carried: {sensitive: true, type: map"),
+            valid.replace("carried: {type: map, required: true", "carried: {type: map, required: false"),
+            valid.replace("carried: {type: map", "carried: {type: map, default: {}"),
+            valid.replace("reads:", "updates: [$first], reads:"),
+            valid.replace("reads:", "writes: [${role.replace("first", "second")}], reads:"),
+            valid.replace("reads:", "creates: [{resource: item, parameter: second, output: carried}], reads:")
+        )) {
+            assertNotEquals(valid, invalid)
+            assertFailsWith<CanonicalModuleLoader.ContractException>(invalid) { CanonicalModuleLoader.loadText(invalid) }
+        }
+        val entry = action.effects.resourceBindings.single()
+        for (bucket in listOf(ModuleEffectBucket.CREATES, ModuleEffectBucket.DELETES, ModuleEffectBucket.FILESYSTEM,
+            ModuleEffectBucket.EXECUTES, ModuleEffectBucket.NETWORK)) {
+            val text = valid.replace("reads:", "${bucket.wireName}:")
+            assertFailsWith<CanonicalModuleLoader.ContractException>(text) { CanonicalModuleLoader.loadText(text) }
+            val unsupported = Effects.bound(listOf(entry.copy(bucket = bucket)))
+            assertFailsWith<IllegalArgumentException> { ModuleEffectCanonicalizer.canonicalize(unsupported) }
+            assertFailsWith<ModuleCatalogException> {
+                ModuleCatalogIndex.fromModules(listOf(module.copy(actions = mapOf("fold" to action.copy(effects = unsupported)))))
+            }
+        }
+    }
+
+    @Test fun rawFlowRequiresTheDeclaredAddressAndMatchesTheProducerTypeThroughAnAlias() {
         fun compile(
             request: String = """{type: "sample", scope: "north"}""",
             result: String = " -> box",
             type: String = "sample",
-            consume: Boolean = true
+            consume: Boolean = true,
+            preserving: Boolean = false
         ): CompilationResult {
+            val effect = if (preserving) "updates: [{resource: sample, parameter: request, preservesAs: location}]"
+                else "creates: [{resource: sample, parameter: request, output: location}]"
             val module = """
                 kind: FlowModule
                 name: sensor
@@ -184,7 +250,7 @@ class ModuleResourceDescriptorTests {
                     targetTypes: [device]
                     input: {request: {type: map, required: true}}
                     output: {location: {type: map, required: true}}
-                    effects: {creates: [{resource: sample, parameter: request, output: location}]}
+                    effects: {$effect}
                     safety: {destructive: false}
                   inspect:
                     kind: action
@@ -222,6 +288,11 @@ class ModuleResourceDescriptorTests {
         compile().requireAccepted()
         invalid(compile(result = "", consume = false), "RESOURCE_ALLOCATION_OUTPUT_MISSING")
         invalid(compile(type = "other"), "RESOURCE_OPERAND_INVALID")
+        val address = """{type: "sample", scope: "north", key: "chosen"}"""
+        compile(address, preserving = true).requireAccepted()
+        invalid(compile(preserving = true), "RESOURCE_OPERAND_INVALID")
+        invalid(compile(address, preserving = true, consume = false, result = ""), "RESOURCE_PRESERVED_OUTPUT_MISSING")
+        invalid(compile(address, preserving = true, type = "other"), "RESOURCE_OPERAND_INVALID")
         for (request in listOf(
             """{type: "sample", scope: "north", key: "chosen"}""",
             """{type: "foreign", scope: "north"}""",

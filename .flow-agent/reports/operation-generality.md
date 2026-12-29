@@ -231,17 +231,37 @@ now links those calls without a provider registry.
 
 Allocation evidence names a result slot and binds both directions. Each logical
 resource must match its own allocation, and another resource cannot claim that
-same output through a binding assertion. An explicit module allocation currently
-requires a direct creator value edge. A map passed through a different producer
-does not by itself prove preservation of identity. Historical portable allocations
-keep their existing forwarding rules.
+same output through a binding assertion. A module allocation can flow through one or more
+explicit preserving roles. Each role needs its own signed binding and independently
+checked input. Historical portable allocations keep their existing forwarding rules.
 
-The lifecycle fold uses authenticated invocation order. Unsupported concurrent
-shapes, missing roles, failed changes and unknown generations cannot produce
-a successful lifecycle assessment. No run order is reconstructed from observation
+The lifecycle fold checks unordered conflicts before applying authenticated
+transitions. Unsupported concurrent shapes, missing roles, unconfirmed failed
+changes and unknown generations prevent a successful assessment. No run order is reconstructed from observation
 file order, lexical IDs or timestamps. Static validation can reject known
 contradictions. It does not assert that external resources exist. Outcome version
 1 has no authenticated trace and cannot offer generation tracking.
+
+## Continuity review after dd8f17a
+
+The [evidence contract](../../docs/RUN_EVIDENCE.md#resource-continuity) defines
+the following checks independently of provider and operation names.
+
+| Risk | Decision | Negative control |
+| --- | --- | --- |
+| A map with the right shape hides a different producer. | Carry an exact input-to-output relation in the graph and verify each transfer. | Drop an intermediate binding, swap equal-typed fields or change the generation. |
+| A matching address hides unrelated scalar inputs. | Resolve the actual source for each coordinate before comparing the address. | Substitute an invocation, change the component role, contradict a shared input or remove evidence for one address. |
+| A lucky schedule hides an unsafe parallel plan. | Derive ancestry once for capture and replay. Require exclusive non-read access across siblings. | Serialize a conflicting pair, leak a sibling output, omit a leaf or start before the join. |
+| A rollback succeeded only as a command. | Compare typed baseline and final snapshots or prove absence on the exact deleted instance. | Change a fact type, insert another write, provide an early snapshot or omit presence evidence. |
+| Clock ties hide causality. | Use the verified sequence and fork relation for creation and compensation order. | Read before creation with identical timestamps. |
+| A failed handler appears to rethrow the original error. | Preserve the first actual terminal failure of the handler. | Stop before the trailing rethrow and substitute the original error ID. |
+
+Static and runtime checks answer different questions. The compiler follows
+known assignments and merges. The signed reviewer needs direct canonical
+invocations for transfers. It cannot certify cancellation, arbitrary local
+expressions, an unobserved state change or a second lifetime in v2. Recovery
+checks establish only the requested facts and instance presence at observation
+time. A provider can still misdeclare its effects or emit false evidence.
 
 ## What remains specialized
 
@@ -268,7 +288,7 @@ contradictions. It does not assert that external resources exist. Outcome versio
   contract. Descriptors reuse existing data types and effect categories.
   A legacy list of effect labels cannot prove any resource address.
   An input-only binding does not establish an output allocation, domain,
-  retry or recovery policy. Dynamic key and scope components remain unresolved.
+  retry or recovery policy. Dynamic key and scope components require exact evidence.
   The text-only v7 format cannot distinguish identical repeated selectors.
   Use occurrence review for those. The v11 merge language is limited to
   explicit Boolean pairs. It still checks local assignments rendered by

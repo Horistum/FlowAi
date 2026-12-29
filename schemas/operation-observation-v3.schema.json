@@ -233,6 +233,22 @@
           }
         }
       ]
+    },
+    "component": {
+      "type": "string",
+      "enum": [
+        "KEY",
+        "SCOPE"
+      ],
+      "description": "Attest only this scalar of the signed resource. The binding and path identify the exact source."
+    },
+    "presence": {
+      "type": "string",
+      "enum": [
+        "PRESENT",
+        "ABSENT"
+      ],
+      "description": "Independently observed presence of this exact resource at the signed observation time."
     }
   },
   "allOf": [
@@ -319,6 +335,34 @@
         "required": [
           "nodeId"
         ]
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "component"
+        ]
+      },
+      "then": {
+        "properties": {
+          "kind": {
+            "const": "BINDING"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "presence"
+        ]
+      },
+      "then": {
+        "properties": {
+          "kind": {
+            "const": "STATE"
+          }
+        }
       }
     }
   ]

@@ -196,16 +196,16 @@ class ModuleResourceOutcomeTests {
 
     @Test fun creationRequiresTheRightOperandAndMustPrecedeConsumption() {
         val fixture = ModuleResourceFixture()
-        fun created(unit: CompilationUnit, version: Int, alias: Boolean, seconds: Long): OperationOutcomeReview {
+        fun created(unit: CompilationUnit, version: Int, alias: Boolean, seconds: Long, target: String = "origin"): OperationOutcomeReview {
             val contract = fixture.contract(unit, version)
             val resources = if (alias) contract.resources.take(1) else contract.resources
             val request = contract.copy(
-                resources = resources.map { if (it.id == "origin")
-                    it.copy(disposition = ResourceDisposition.CREATED_IN_RUN, creator = fixture.selector) else it },
+                resources = resources.map { if (it.id == target)
+                    it.copy(disposition = ResourceDisposition.CREATED_IN_RUN, creator = fixture.selector, owner = null) else it },
                 operations = contract.operations.map { if (alias) it.copy(resource = "origin") else it }
             )
             return review(unit, request) { claims ->
-                claims + claims.first().copy(kind = ObservationKind.CREATION, id = "creation", created = true,
+                claims + claims.single { it.id == "result-$target" }.copy(kind = ObservationKind.CREATION, id = "creation", created = true,
                     observedAt = ago(seconds))
             }
         }
@@ -214,12 +214,20 @@ class ModuleResourceOutcomeTests {
         for (version in 1..2) {
             val invalid = created(distinct, version, false, 35)
             assertEquals("OUTCOME_CREATOR_RESOURCE_MISMATCH", invalid.results.first().code)
-            val accepted = created(alias, version, true, 35)
+            val accepted = created(distinct, version, false, 35, target = "archive")
             assertEquals(OperationOutcomeState.SATISFIED, accepted.state, accepted.toString())
+            val shared = created(alias, version, true, 35)
             if (version == 2) {
-                val event = accepted.lifecycle.single()
-                assertEquals(setOf(fixture.input, fixture.output), event.parameters.toSet())
-                assertEquals(setOf("READ", "UPSERT"), event.operations.map { it.name }.toSet())
+                // A proven creation requires absence. A simultaneous read of
+                // the same address needs presence. The effects have no order.
+                assertEquals(OperationOutcomeState.VIOLATED, shared.state)
+                assertEquals(listOf("OUTCOME_RESOURCE_INCOMPATIBLE_EFFECTS"), shared.diagnostics)
+                val event = accepted.lifecycle.single { it.parameters == listOf(fixture.output) }
+                assertEquals("ABSENT", event.before.name)
+                assertEquals(listOf("UPSERT"), event.operations.map { it.name })
+            } else {
+                // Version 1 has no invocation history or lifecycle proof.
+                assertEquals(OperationOutcomeState.SATISFIED, shared.state)
             }
             val late = created(alias, version, true, 25)
             assertEquals(OperationOutcomeState.UNRESOLVED, late.state, late.toString())

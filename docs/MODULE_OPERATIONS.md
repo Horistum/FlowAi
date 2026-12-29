@@ -129,7 +129,7 @@ flow-core preconditions "$demo/transfer.proposal.json" --source-kind proposal \
 
 Expect exit 3 and two `PRECONDITION_OBSERVATION_MISSING` results in `preflight/operation-precondition-review.json`. Both operations select the same task and resolve different addresses. Removing the destination requirement leaves an uncovered effect. Changing the destination to the same address as the source would require a single consistent ownership policy. A shared read cannot authorize a write through an alias.
 
-[Preconditions](OPERATION_PRECONDITIONS.md) require literal addresses. [Outcomes](OPERATION_OUTCOMES.md) can also follow a reference to a complete address with a unique signed binding and appropriate source evidence. A dynamic key or scope alone cannot establish that address. An input binding cannot prove a new output allocation. An installed declaration is a statement about intended effects. Independent evidence is still required to establish actual behavior.
+[Preconditions](OPERATION_PRECONDITIONS.md) require literal addresses. [Outcomes](OPERATION_OUTCOMES.md) can also follow a reference to a complete address with a unique signed binding and appropriate source evidence. Each dynamic key or scope needs [its own signed source](RUN_EVIDENCE.md#resource-continuity). An input binding cannot prove a new output allocation. An installed declaration is a statement about intended effects. Independent evidence is still required to establish actual behavior.
 
 ### Reviewing repeated calls
 
@@ -169,13 +169,42 @@ effects:
     - {resource: folio, parameter: request, output: address}
 ```
 
-Supply exactly `{scope: gallery, type: folio}` as the request. The provider assigns the key. An allocation requires a public, required map field on both sides, an unambiguous output and a declared result. Only a create can declare an output. A second allocation in the same call needs its own request and output. A generated address and a split key with `scopeParameter` cannot share a role.
+Supply exactly `{scope: gallery, type: folio}` as the request. The provider assigns the key. An allocation requires a public, required map field on both sides, an unambiguous output and a declared result. Only a create can declare an allocation with `output`. A second allocation in the same call needs its own request and output. A generated address and a split key with `scopeParameter` cannot share a role.
 
 A later call can use `ref:issued.address` in structured intent when the creator has result `issued`. Its own declaration might use `reads: [{resource: folio, parameter: locator}]`. The compiler checks the producer type even when two fields both have map signatures. Choosing the wrong sibling field cannot satisfy an independently pinned output slot. Use structured input for the request map. The scalar text assignment grammar cannot express this object.
 
+### Returning the same identity
+
+A transformation can change the representation of a record and still return the address of the original instance. Declare that relationship on its exact role. For example, an action may read one resource and return its address alongside an unrelated map.
+
+```yaml
+input:
+  locator: {type: map, required: true}
+output:
+  carried: {type: map, required: true}
+  summary: {type: map, required: true}
+effects:
+  reads:
+    - {resource: folio, parameter: locator, preservesAs: carried}
+```
+
+With a result named `view`, the next call can consume `ref:view.carried`. A `preservesAs` declaration is valid for reads, updates and writes. The input and output are required public maps. A split key, an allocating role or a deletion cannot make this promise. Two inputs cannot own the same output field. Every effect on the input must agree on its mapping.
+
+Compilation can follow the known address through this field, local assignments and equal incoming components. Changing the field changes graph identity. At review time each successful preserving invocation needs its own signed binding, including the last invocation if its result is unused. A sibling field or an arbitrary transformation cannot establish continuity of an allocated instance. See [the evidence contract](RUN_EVIDENCE.md#resource-continuity).
+
+### Reviewing a native Flow file
+
+Compile with `flow-core flow source.flow --contracts ROOT`. For a bound module
+the `RESOURCE REVIEW TARGETS` section prints the graph digest and the parameter
+names for each task. Pin that digest and select the corresponding canonical
+node IDs in the independent requirements. Use the reported canonical workflow
+name for `execution.workflow`. It can differ from the Flow document name. Use `--source-kind flow` with
+`preconditions` or `outcomes`, passing the same source and contract root.
+This also exposes native parallel branches to outcome review.
+
 ### What can be established
 
-- **Compilation** follows known literal addresses, local assignments and equal components from explicit merges. Alternative paths retain common facts. Unknown keys invalidate only overlapping facts for a known scope. The analysis does not infer a serial order for parallel branches or assume that a loop runs. It can reject a contradiction without knowing the initial contents of an external system.
+- **Compilation** follows known literal addresses, local assignments and equal components from explicit merges. Alternative paths retain common facts. Unknown keys invalidate only overlapping facts for a known scope. Parallel arms inherit entry facts. Sharing an identifiable address needs all arms to read it. Independent changes survive the join. Possible aliases invalidate overlapping facts. Loops can execute zero times. It can reject a contradiction without knowing the initial contents of an external system.
 - **Preconditions** concern existing instances. A future allocation requires run evidence.
 - **Outcome review** follows the authenticated invocation trace. See [runtime identities](RUNTIME_RESOURCE_IDENTITIES.md#module-declared-allocations-and-generations) for instance and slot checks. A successful declaration alone cannot establish that an operation happened.
 
@@ -183,7 +212,8 @@ A later call can use `ref:issued.address` in structured intent when the creator 
 
 ```bash
 ./gradlew :flow-semantic-kernel:test --tests '*ResourceLifecycleTests' \
-  :flow-frontends:test --tests '*ModuleResourcePlanningTests' --tests '*ModuleResourceLifecycleTests'
+  :flow-frontends:test --tests '*ModuleResourcePlanningTests' --tests '*ModuleResourceLifecycleTests' \
+  --tests '*ModuleResourceParallelTests' --tests '*ResourceComponentTests'
 ```
 
 ## Compatibility and limits

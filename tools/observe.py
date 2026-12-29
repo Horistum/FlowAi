@@ -11,7 +11,7 @@ import signal
 from functools import partial
 
 from authoring_host.contracts import HostError, canonical, loads
-from observation_host.journal import append, public_snapshot, snapshot
+from observation_host.journal import SOURCE_KINDS, append, public_snapshot, snapshot
 from observation_host.session import export, initialize, read_bytes
 from observation_host import channel, deployment, witness
 
@@ -21,7 +21,7 @@ def main(argv=None):
     commands = parser.add_subparsers(dest="command", required=True)
     init = commands.add_parser("init")
     init.add_argument("--source", required=True)
-    init.add_argument("--source-kind", choices=("intent", "proposal"), required=True)
+    init.add_argument("--source-kind", choices=SOURCE_KINDS, required=True)
     init.add_argument("--requirements", required=True)
     init.add_argument("--cli", required=True)
     add = commands.add_parser("append")
@@ -31,6 +31,8 @@ def main(argv=None):
     status.add_argument("--checkpoint")
     publish = commands.add_parser("export")
     publish.add_argument("--witness-socket")
+    for command in (init, publish):
+        command.add_argument("--contracts", help="External contract root with the same module inventory at initialization and export")
     for name in ("checkpoint", "cli", "trust", "private-key", "key-id", "out"):
         publish.add_argument("--" + name, required=True)
     for command in (init, add, status, publish):
@@ -56,7 +58,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         if args.command == "init":
-            result = initialize(args.journal, args.cli, args.source_kind, read_bytes(args.source), read_bytes(args.requirements))
+            result = initialize(args.journal, args.cli, args.source_kind, read_bytes(args.source), read_bytes(args.requirements),
+                                contracts=args.contracts)
         elif args.command == "append":
             result = append(args.journal, canonical(loads(read_bytes(args.event, 65536))),
                             read_bytes(args.capture, 65536) if args.capture else b"")
@@ -65,7 +68,10 @@ def main(argv=None):
         elif args.command == "export":
             parameters = (args.journal, loads(read_bytes(args.checkpoint)), args.cli, read_bytes(args.trust),
                           args.private_key, args.key_id, args.out)
-            result = deployment.confirmed_export(*parameters[:2], args.witness_socket, *parameters[2:]) if args.witness_socket else export(*parameters)
+            if args.witness_socket:
+                result = deployment.confirmed_export(*parameters[:2], args.witness_socket, *parameters[2:], contracts=args.contracts)
+            else:
+                result = export(*parameters, contracts=args.contracts)
         elif args.command == "enroll-witness":
             result = witness.enroll(args.store, loads(read_bytes(args.genesis)))
         elif args.command in ("serve", "serve-witness"):

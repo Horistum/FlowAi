@@ -45,7 +45,7 @@ def _validate_resource_roles(binding):
     systems = binding.get("publicSystemInputs", {})
     require(isinstance(systems, dict) and all(isinstance(item, dict) for item in systems.values()),
             "Invalid installed system signature")
-    addresses, scopes, occurrences, allocated = {}, set(), set(), set()
+    addresses, scopes, occurrences, output_owners = {}, set(), set(), {}
 
     def check_field(field, kind):
         require(isinstance(field, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]{0,127}", field)
@@ -61,27 +61,29 @@ def _validate_resource_roles(binding):
                 and resource == resource.strip() and not re.search(r"[\x00-\x1f\x7f-\x9f]", resource),
                 "Missing installed effect identity")
         role = effect.get("resourceBinding")
-        keys(role, ("parameter",), ("scopeParameter", "output"))
+        keys(role, ("parameter",), ("scopeParameter", "output", "preservesAs"))
         field, scope = role["parameter"], role.get("scopeParameter")
         check_field(field, "map" if scope is None else "text")
         if scope is not None:
             check_field(scope, "text")
             scopes.add(scope)
-        if "output" in role:
-            output = role["output"]
-            require(operation == "CREATE" and "scopeParameter" not in role
+        # A local filesystem update can also project to UPSERT.
+        external = effect.get("external", True)
+        if "output" in role or "preservesAs" in role:
+            allocating = "output" in role
+            output = role["output" if allocating else "preservesAs"]
+            allowed = ("CREATE",) if allocating else ("READ", "UPDATE", "UPSERT")
+            require(external is True and operation in allowed and len(role) == 2
                     and isinstance(output, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,127}", output)
                     and isinstance(binding.get("outputs"), dict) and binding["outputs"].get(output) == "map"
                     and isinstance(binding.get("requiredOutputs"), list) and output in binding["requiredOutputs"]
                     and isinstance(binding.get("sensitiveOutputs", []), list)
-                    and output not in binding.get("sensitiveOutputs", ()) and output not in allocated,
-                    "An allocation requires a unique, public, guaranteed address output")
-            allocated.add(output)
-        address = (resource, scope, role.get("output"))
+                    and output not in binding.get("sensitiveOutputs", ())
+                    and output_owners.setdefault(output, field) == field,
+                    "A resource output needs one compatible public, guaranteed address role")
+        address = (resource, scope, role.get("output"), role.get("preservesAs"))
         require(addresses.setdefault(field, address) == address,
-                "One resource parameter cannot identify different types, scopes or allocations")
-        # Writes and local filesystem updates can both project to UPSERT.
-        external = effect.get("external", True)
+                "One resource parameter cannot identify different types, scopes or outputs")
         occurrence = (operation, field, external)
         require(type(external) is bool and occurrence not in occurrences, "Invalid or duplicate resource effect")
         occurrences.add(occurrence)
@@ -825,9 +827,10 @@ class _ConnectionInventory:
                     "A required input needs guaranteed outputs on every path")
             if address is not None:
                 for effect in producer.get("resourceEffects", ()):
-                    if effect["resourceBinding"].get("output") == output:
+                    role = effect["resourceBinding"]
+                    if role.get("output", role.get("preservesAs")) == output:
                         require(effect["resource"] == address["resource"],
-                                "The allocated output has a different resource type")
+                                "The address output has a different resource type")
             # Even an unconstrained destination cannot make two different
             # output types interchangeable.
             expected = actual

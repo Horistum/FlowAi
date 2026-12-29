@@ -28,7 +28,14 @@ are required. The Kotlin product and its public outcome contracts are unchanged.
    Export a caller-selected checkpoint and assess it
    using the same installed `outcomes` command.
 
-The journal has three collection states: `OPEN`, `PENDING_INVOCATION` and `CLOSED`.
+For a native document select `--source-kind flow` during initialization.
+For external modules supply `--contracts ROOT` to both `init` and `export`.
+The compiler fingerprint then includes the names and contents of all external
+module descriptors. Moving identical declarations is safe. Changes or omission
+of the root require a new journal. A journal using the installed defaults
+continues to use its original compiler fingerprint.
+
+The journal has three collection states, `OPEN`, `PENDING_INVOCATION` and `CLOSED`.
 None means that the declared outcome is satisfied. A closed history can still lack
 results or final state and remain `UNRESOLVED`, or fail postconditions and be `VIOLATED`.
 An open journal exports its captured resource observations without an execution envelope;
@@ -74,7 +81,7 @@ and events. A checkpoint is `{sessionId, sequence, digest}`. Each event contains
 
 | Type | Required data | Meaning |
 | --- | --- | --- |
-| `START` | `invocationId`, `nodeId`, `attempt`, `startedAt`; optional `causedBy` | Record one pending invocation; only one may be outstanding |
+| `START` | `invocationId`, `nodeId`, `attempt`, `startedAt`; optional `causedBy` | An outstanding invocation may overlap only with members of a different arm of a common reviewed fork |
 | `FINISH` | `invocationId`, `completedAt`, `status`; `errorId` for failure | Complete that invocation from an actual captured result |
 | `OBSERVATION` | `id`, `kind`, `status`, `nodeId`, `invocationId`, `resource`, `observedAt`; kind-specific facts/owner/creation or binding/path | Add an immutable resource claim |
 | `CLOSE` | `completedAt`, `status`; `errorId` for failure | Explicit observer assertion that the run terminated |
@@ -88,9 +95,16 @@ Facts accept bounded strings, Booleans and exact integers. Fractional numeric fa
 rejected rather than rounded through a Python float; a string representation requires a
 matching independently declared string postcondition.
 
-Final `STATE` claims must follow `CLOSE`. Rejecting earlier state prevents a provisional
-capture from consuming the immutable final-observation slot. `CREATION` captures belong
+Final `STATE` claims must follow `CLOSE`. A [declared restoration baseline](RUN_EVIDENCE.md#resource-continuity)
+has a separate slot. Its sample must follow the matching successful read and precede the
+corresponding change, even if the evidence arrives later. A provisional capture cannot
+consume the final-observation slot. `CREATION` captures belong
 within their invocation interval; a later `FINISH` cannot predate an already recorded creation.
+
+The compiler describes supported forks in [parallel paths](RUN_EVIDENCE.md#parallel-calls).
+Serial histories keep the existing single-outstanding-call rule. A fork may have
+several pending calls. Closing the run requires every one to have finished. The
+history still needs complete graph replay and a resource conflict check.
 
 [S2.6 output bindings](RESOURCE_INVOCATION_LINEAGE.md) use `kind: BINDING`, a declared
 `binding` and optional structured `path`. They must identify a completed successful

@@ -210,6 +210,14 @@
           }
         }
       ]
+    },
+    "component": {
+      "type": "string",
+      "enum": [
+        "KEY",
+        "SCOPE"
+      ],
+      "description": "Attest only this scalar of the signed resource. The binding and path identify the exact source."
     }
   },
   "allOf": [
@@ -293,6 +301,34 @@
         "required": [
           "nodeId"
         ]
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "component"
+        ]
+      },
+      "then": {
+        "properties": {
+          "kind": {
+            "const": "BINDING"
+          }
+        },
+        "if": {
+          "not": {
+            "required": [
+              "nodeId"
+            ]
+          }
+        },
+        "then": {
+          "properties": {
+            "path": {
+              "maxItems": 0
+            }
+          }
+        }
       }
     }
   ]

@@ -21,10 +21,33 @@ data class RecoveryEvidenceRequirement(
     val expected: ExpectedRecoveryPath,
     val verificationOperations: List<String> = emptyList()
 )
+enum class CompensationKind { RESTORE, REMOVE_CREATED }
+
+/** References are independent operation requirement IDs, never operation labels. */
+data class CompensationRequirement(
+    val id: String,
+    val kind: CompensationKind,
+    val change: String,
+    val undo: String,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL) val baseline: String? = null,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL) val verification: String? = null,
+    @get:JsonInclude(JsonInclude.Include.NON_EMPTY) val facts: List<String> = emptyList(),
+    @get:JsonInclude(JsonInclude.Include.NON_NULL) val recovery: String? = null
+)
+
+data class CompensationResult(
+    val id: String,
+    val state: OperationOutcomeState,
+    val code: String,
+    val invocationIds: List<String> = emptyList(),
+    val observationIds: List<String> = emptyList()
+)
+
 data class RunEvidenceRequirement(
     val workflow: String,
     val status: ExpectedOperationStatus,
-    val recoveries: List<RecoveryEvidenceRequirement> = emptyList()
+    val recoveries: List<RecoveryEvidenceRequirement> = emptyList(),
+    @get:JsonInclude(JsonInclude.Include.NON_EMPTY) val compensations: List<CompensationRequirement> = emptyList()
 )
 
 /** Observer-attested invocation history. It records events; it is never an executable plan. */
@@ -72,7 +95,11 @@ data class RecoveryEvidenceResult(
 /** Digest-bound correlation targets, not an executable graph or permission to run. */
 data class InvocationTarget(val nodeId: String, val capability: String,
     @get:JsonInclude(JsonInclude.Include.NON_EMPTY)
-    val outputs: List<String> = emptyList())
+    val outputs: List<String> = emptyList(),
+    @get:JsonInclude(JsonInclude.Include.NON_EMPTY)
+    val componentInputs: List<String> = emptyList(),
+    @get:JsonInclude(JsonInclude.Include.NON_EMPTY)
+    val parallelPath: Map<String, Int> = emptyMap())
 data class RunEvidenceReview(
     val state: OperationOutcomeState,
     val code: String,
@@ -80,8 +107,9 @@ data class RunEvidenceReview(
     val status: ObservationStatus? = null,
     val invocations: List<ObservedInvocation> = emptyList(),
     val recoveries: List<RecoveryEvidenceResult> = emptyList(),
-    val invocationTargets: List<InvocationTarget> = emptyList()
+    val invocationTargets: List<InvocationTarget> = emptyList(),
+    @get:JsonInclude(JsonInclude.Include.NON_EMPTY) val compensations: List<CompensationResult> = emptyList(),
+    val scope: String = "bounded-sequential-trace-and-declared-recovery-postconditions"
 ) {
     val traceTruth: String get() = "trusted-observer-assertion"
-    val scope: String get() = "bounded-sequential-trace-and-declared-recovery-postconditions"
 }

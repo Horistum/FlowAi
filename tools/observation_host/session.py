@@ -12,9 +12,9 @@ from pathlib import Path
 import shutil
 import tempfile
 
-from authoring_host.contracts import canonical, digest, keys, loads, require
-from authoring_host.transport import compiler_environment, compiler_fingerprint, invoke
-from .journal import MAX_CAPTURE, _create, identifier, private, public_snapshot, snapshot, sync_directory
+from authoring_host.contracts import canonical, digest, keys, loads, public_contracts, require
+from authoring_host.transport import compiler_environment, compiler_fingerprint, contract_options, invoke
+from .journal import MAX_CAPTURE, SOURCE_KINDS, _create, identifier, private, public_snapshot, snapshot, sync_directory
 
 
 def read_bytes(path, limit=2_000_000):
@@ -32,16 +32,22 @@ def write_bytes(path, data):
         os.fsync(stream.fileno())
 
 
-def fingerprint(cli):
+def fingerprint(cli, contracts=None):
     cli = Path(cli)
     require(cli.is_absolute() and cli.is_file(), "An absolute installed compiler executable is required")
-    return compiler_fingerprint({"compiler": {"argv": [str(cli)]}})
+    executable = compiler_fingerprint({"compiler": {"argv": [str(cli)]}})
+    if contracts is None:
+        return executable  # Preserve journals initialized with the installed distribution.
+    # Bind module names and exact descriptor contents, never the caller's local path.
+    inventory = digest(canonical(public_contracts(contracts)["modules"]))
+    return digest(canonical(dict(compiler=executable, modules=inventory)))
 
 
-def _review(cli, source_kind, directory, observations=False):
+def _review(cli, source_kind, directory, observations=False, contracts=None):
     root = Path(directory).absolute()
     args = [str(cli), "outcomes", str(root / "source.input"), "--source-kind", source_kind,
-            "--requirements", str(root / "requirements.json"), "--out", str(root / "review")]
+            "--requirements", str(root / "requirements.json"), "--out", str(root / "review"),
+            *contract_options(str(Path(contracts).absolute()) if contracts is not None else None)]
     if observations:
         args += ["--observations", str(root / "observations.json"), "--trust", str(root / "trust.json")]
     result = invoke(args, b"", 120, compiler_environment())
@@ -54,17 +60,17 @@ def _review(cli, source_kind, directory, observations=False):
     return review, result["returncode"]
 
 
-def initialize(directory, cli, source_kind, source, requirements):
-    require(source_kind in ("intent", "proposal") and loads(requirements).get("formatVersion") in (2, 3),
+def initialize(directory, cli, source_kind, source, requirements, contracts=None):
+    require(source_kind in SOURCE_KINDS and loads(requirements).get("formatVersion") in (2, 3),
             "Observer requires a supported source and outcome requirements version 2 or 3")
     require(0 < len(source) <= 2_000_000 and 0 < len(requirements) <= 2_000_000, "Observer input limit exceeded")
-    before = fingerprint(cli)
+    before = fingerprint(cli, contracts)
     with tempfile.TemporaryDirectory(prefix="flow-observer-admission-") as temporary:
         root = Path(temporary)
         write_bytes(root / "source.input", source)
         write_bytes(root / "requirements.json", requirements)
-        review, code = _review(cli, source_kind, root)
-        require(code == 3 and fingerprint(cli) == before, "Observer initialization needs a stable pending compiler assessment")
+        review, code = _review(cli, source_kind, root, contracts=contracts)
+        require(code == 3 and fingerprint(cli, contracts) == before, "Observer initialization needs a stable pending compiler assessment")
     return _create(directory, source_kind, source, requirements, review, before)
 
 
@@ -122,11 +128,11 @@ class Signer:
                     source=base64.b64encode(source).decode())
 
 
-def export(directory, expected, cli, trust, private_key, key_id, output):
+def export(directory, expected, cli, trust, private_key, key_id, output, contracts=None):
     captured = snapshot(directory, expected)
     metadata, history = captured["_metadata"], captured["_history"]
     binding, req = loads(metadata["binding"]), loads(metadata["requirements"])
-    require(fingerprint(cli) == binding["compilerFingerprint"], "Installed compiler changed since observer initialization")
+    require(fingerprint(cli, contracts) == binding["compilerFingerprint"], "Compiler or modules changed since observer initialization")
     signer = Signer(private_key, key_id, trust, req, history.claims)
     common = dict(formatVersion=req["formatVersion"], contractSha256=digest(metadata["requirements"]), graphDigest=req["graphDigest"],
                   runId=req["runId"], challenge=req["challenge"])
@@ -152,9 +158,10 @@ def export(directory, expected, cli, trust, private_key, key_id, output):
                             "trust.json": trust, "observations.json": encoded,
                             "observer-snapshot.json": canonical(public_snapshot(captured))}.items():
             write_bytes(pending / name, value)
-        review, code = _review(cli, binding["sourceKind"], pending, observations=True)
-        require(loads(review)["graphDigest"] == req["graphDigest"] and fingerprint(cli) == binding["compilerFingerprint"],
-                "Compiler or graph changed while exporting observations")
+        options = {} if contracts is None else {"contracts": contracts}
+        review, code = _review(cli, binding["sourceKind"], pending, observations=True, **options)
+        require(loads(review)["graphDigest"] == req["graphDigest"] and fingerprint(cli, contracts) == binding["compilerFingerprint"],
+                "Compiler, modules or graph changed while exporting observations")
         require(history.closed is not None or code == 3, "An open observer run cannot be assessed as complete")
         # Retain only the assessment; generated plans are not observer-owned authority.
         shutil.rmtree(pending / "review")

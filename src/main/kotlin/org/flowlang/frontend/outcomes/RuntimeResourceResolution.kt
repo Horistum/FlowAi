@@ -47,7 +47,7 @@ internal object RuntimeResourceResolution {
             throw Violation("OUTCOME_ALLOCATION_CONFLICT")
         if (allocations.any { it.nodeId != creator.id.value || it.binding != slot.binding || it.path != slot.path })
             throw Violation("OUTCOME_ALLOCATION_PRODUCER_SLOT")
-        if (claims.any { it.kind == ObservationKind.BINDING && it.nodeId == creator.id.value &&
+        if (claims.any { it.kind == ObservationKind.BINDING && it.nodeId == creator.id.value && it.component == null &&
                 (it.binding != slot.binding || it.path != slot.path) })
             throw Violation("OUTCOME_ALLOCATION_VALUE_SLOT")
         val invocation = run.invocations.singleOrNull { it.nodeId == creator.id.value }
@@ -68,7 +68,7 @@ internal object RuntimeResourceResolution {
         // output as a different resource even when all of our own claims agree.
         val role = bound.singleOrNull { it.matchesAllocation(creator.resultName, creator.semantics.outputs, slot.binding, slot.path) }
         if (ledger.any { claim ->
-                claim.resourceId != resource.id && claim.nodeId == creator.id.value &&
+                (claim.resourceId != resource.id || claim.component != null) && claim.nodeId == creator.id.value &&
                     (claim.kind == ObservationKind.ALLOCATION || claim.kind == ObservationKind.BINDING) &&
                     (claim.binding == slot.binding && claim.path == slot.path ||
                         claim.binding != null && role?.matchesAllocation(creator.resultName, creator.semantics.outputs,

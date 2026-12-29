@@ -48,6 +48,8 @@ data class OperationOutcomeRequirements(
 )
 
 enum class ObservationKind { RESULT, STATE, CREATION, BINDING, OWNERSHIP, ALLOCATION }
+/** A component binding attests exactly one scalar of the signed resource. */
+enum class ResourceComponent { KEY, SCOPE }
 enum class ObservationStatus { SUCCEEDED, FAILED, UNKNOWN }
 data class OperationObservation(
     val formatVersion: Int,
@@ -70,7 +72,9 @@ data class OperationObservation(
     val owner: String? = null,
     @get:JsonInclude(JsonInclude.Include.NON_NULL) val invocationId: String? = null,
     @get:JsonInclude(JsonInclude.Include.NON_NULL) val resourceId: String? = null,
-    @get:JsonInclude(JsonInclude.Include.NON_NULL) val instanceId: String? = null
+    @get:JsonInclude(JsonInclude.Include.NON_NULL) val instanceId: String? = null,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL) val component: ResourceComponent? = null,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL) val presence: ResourceState? = null
 )
 /** Sign the original payload bytes; the separate source capture is bound by the signed digest. */
 data class SignedOperationObservation(val keyId: String, val payload: String, val signature: String, val source: String)

@@ -156,7 +156,6 @@
         "id",
         "kind",
         "status",
-        "nodeId",
         "invocationId",
         "resource",
         "observedAt"
@@ -232,6 +231,22 @@
             "maxLength": 128
           },
           "maxItems": 8
+        },
+        "component": {
+          "type": "string",
+          "enum": [
+            "KEY",
+            "SCOPE"
+          ],
+          "description": "Attest only this scalar of the signed resource. The binding and path identify the exact source."
+        },
+        "presence": {
+          "type": "string",
+          "enum": [
+            "PRESENT",
+            "ABSENT"
+          ],
+          "description": "Independently observed presence of this exact resource at the signed observation time."
         }
       },
       "allOf": [
@@ -321,6 +336,53 @@
                   ]
                 }
               ]
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "component"
+            ]
+          },
+          "then": {
+            "properties": {
+              "kind": {
+                "const": "BINDING"
+              }
+            },
+            "if": {
+              "not": {
+                "required": [
+                  "nodeId"
+                ]
+              }
+            },
+            "then": {
+              "properties": {
+                "path": {
+                  "maxItems": 0
+                }
+              }
+            }
+          },
+          "else": {
+            "required": [
+              "nodeId"
+            ]
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "presence"
+            ]
+          },
+          "then": {
+            "properties": {
+              "kind": {
+                "const": "STATE"
+              }
             }
           }
         }

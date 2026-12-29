@@ -118,7 +118,8 @@ and error IDs must be unique. Retry-body operations share the iteration number a
 the entire body restarts after failure. The original triggering invocation stays the
 cause for every handler invocation, including attempts within a handler retry.
 
-Events must be sequential, within the run interval and not in the evaluation future.
+Each sequential path must respect invocation order. Sibling arms may overlap.
+All events must be within the run interval and at or before evaluation.
 Fixed minimum retry delays are checked. No extra events may follow a terminal failure
 or successful completion. Incomplete, truncated, conflicting or unknown histories
 remain unresolved. A complete assertion comes from the trusted observer; signing
@@ -143,20 +144,112 @@ execution graph, executable plan or authorization. Resource results also retain 
 selected canonical IDs. Producers must bind their captured events to this reviewed
 compilation, never infer node IDs from command names.
 
+## Resource continuity
+
+### Addresses and value sources
+
+A declaration may bind the whole address or a key with a separate scope.
+For a map, keep the declared type literal. A dynamic key and scope may each
+use a different public text field. Each field needs an authenticated
+`BINDING` observation. Include `component` equal to `KEY` or `SCOPE`, its
+exact `binding` and `path`, and the complete address in `resource`. The
+indicated coordinate is the observed scalar. It must agree across all
+claims for that slot. Each distinct address using the slot needs evidence.
+A whole-map binding has no component. The two forms are not interchangeable.
+
+A producer claim identifies its successful invocation at completion. Version
+2 can also use a direct scalar workflow input. Omit `nodeId`, use the consuming
+`invocationId`, an empty path and a sampled time at or before the call starts.
+The compiler lists eligible slots in `invocationTargets[].componentInputs`.
+An input cannot shadow a local producer. Version 3 additionally requires
+[allocation provenance](RUNTIME_RESOURCE_IDENTITIES.md#module-declared-allocations-and-generations).
+
+A [preserving output](MODULE_OPERATIONS.md#returning-the-same-identity)
+requires its own whole-address binding after every successful invocation.
+Each consumer reports its immediate producer in `resourceLineage`. The
+creator and instance still identify the original generation. A fresh
+allocation, another output path and an equal address from another producer
+cannot stand in for that proof.
+
+### Parallel calls
+
+For a supported fork the pending review includes a `parallelPath` object on
+each enclosed invocation target. Each key is a canonical fork ID and the
+value is its zero-based branch index. The reviewer reconstructs membership
+from the authorized graph. A complete run must include each reached branch
+leaf exactly once, in local order. A nested fork inherits the enclosing
+path. The join waits for the latest branch completion. An output produced
+inside one arm stays local to that arm.
+
+Two calls on different branches of a common fork are unordered, even if a
+particular schedule happened to serialize them. The reviewer resolves
+aliases and checks all such pairs before committing any transition.
+Multiple reads may share an address. Any other effect needs exclusive access.
+A collision yields `OUTCOME_RESOURCE_PARALLEL_CONFLICT`. A partial or failed
+fork remains unresolved because cancellation and incomplete writes are unknown.
+
+### Compensation
+
+Declare optional `execution.compensations` in outcome requirements v2 or v3.
+References are operation requirement IDs on one logical resource. For example,
+the following item links a change and its inverse in a recovery region.
+
+```json
+{
+  "id": "restore",
+  "kind": "RESTORE",
+  "baseline": "readBefore",
+  "change": "edit",
+  "undo": "undoEdit",
+  "verification": "readAfter",
+  "facts": ["version", "locked"],
+  "recovery": "handler"
+}
+```
+
+1. The baseline is a successful read without final postconditions. Capture a
+   signed `STATE` with `presence: PRESENT` after that read completes and no
+   later than the start of the change.
+2. Both the change and its inverse must update or upsert the same instance.
+   The inverse must succeed. A failed change or a handler undo needs the exact
+   `recovery` ID. The change belongs to its protected work. The undo and final
+   read must occur in the corresponding handler. A successful unconditional
+   cleanup can omit the region.
+3. The final read must succeed. After run closure, capture a second signed
+   `STATE` with `presence: PRESENT`. Compare each requested scalar with the
+   baseline, preserving its type. Missing facts leave the proof unresolved.
+   A mismatch violates the obligation. Ordinary final postconditions still apply.
+
+To remove a newly created resource, use
+`{"id":"release","kind":"REMOVE_CREATED","change":"issue","undo":"remove"}`.
+The actual creator must have succeeded with creation evidence. The inverse
+must delete that instance and provide a signed `STATE` with
+`presence: ABSENT` at or after run closure. A success flag alone cannot
+establish absence. Omit baseline, verification and facts for this form.
+
+Each referenced step must have one observed invocation. The steps must be
+causally ordered. The same mutation cannot serve two obligations. Any other
+change to that address from the baseline or creation through closure invalidates
+the proof, even if the final values match. At most 32 obligations and 32 named
+facts per restoration are supported. Each result in `execution.compensations`
+lists the invocation and observation IDs checked. A successful restoration
+keeps the original failed event in the trace and establishes only the selected
+facts. This check neither runs a rollback nor proves transactional isolation.
+
 ## Admission limits
 
-The first version checks a **single sequential workflow** with tasks, approvals,
-root try regions and bounded read-only retries at root or inside a try body/handler.
-It checks both the reached path and the supported shape of unreached alternatives.
-Branches, parallelism, loops, nested tries/retries, local aliases, workflow failure
-handlers and multiple workflows remain unresolved. Runtime interpretation does not
-expand canonical semantics or target admission.
+The reviewer checks one workflow with tasks, approvals, complete parallel
+arms, root try regions and bounded read-only retries at root or inside a try
+body or handler. A parallel arm may contain another fork but no retry or try.
+Conditional branches, loops, nested tries or retries, local assignments,
+workflow failure handlers and multiple workflows remain unresolved in signed
+replay. The compiler can statically analyze more cases than a trace can prove.
 
 Version 2 admits literal exact resource addresses and canonical task-output handles
 with [producer-invocation lineage](RESOURCE_INVOCATION_LINEAGE.md). Each reached
 consumer is bound to the actual available successful producer and its exact output path;
 node-only version 1 evidence cannot be reused across attempts. Identities must still
-be independently declared before capture. Workflow-input handles and aliases remain
+be independently declared before capture. Whole-address workflow inputs and local aliases remain
 unresolved in version 2. The public limit remains 64
 resources, 64 outcome operations, 256 resource claims and 64 KiB per signed payload
 and source. A run contains at most 256 invocations; at most 32 recovery obligations
@@ -194,8 +287,7 @@ observer deployment. The fixture approval explicitly claims no human approval.
 [S2.5 durable external observation](DURABLE_RUN_OBSERVER.md) now provides transactional
 capture, process-restart reconciliation and signed checkpoint export through this same
 evaluator. [S2.6 resource lineage](RESOURCE_INVOCATION_LINEAGE.md) adds exact producer
-and creator invocation correlation. Deployed production observers, external checkpoint
-retention and runtime-allocated identity contracts remain next boundaries. AI-A3,
+and creator invocation correlation. Production deployment and independent external monitoring remain separate concerns. AI-A3,
 AR-06/AR-07, F-16/F-20 and live/render gates
 remain open; EF-09 remains paused.
 

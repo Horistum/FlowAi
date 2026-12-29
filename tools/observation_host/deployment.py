@@ -90,11 +90,11 @@ def append_request(event, capture=b""):
     return request("APPEND", event=event, capture=base64.b64encode(capture).decode("ascii"))
 
 
-def confirmed_export(directory, expected, witness_socket, cli, trust, private_key, key_id, output):
+def confirmed_export(directory, expected, witness_socket, cli, trust, private_key, key_id, output, contracts=None):
     from .session import export
     journal.checkpoint(expected)
     with channel.lock(Path(directory) / "collector.lock"):
         retained = channel.call(witness_socket, request("STATUS", sessionId=expected["sessionId"]))
         require(retained == expected, "Export must select the current witnessed checkpoint")
         # Existing export requires this exact journal snapshot and preserves signature domains.
-        return export(directory, expected, cli, trust, private_key, key_id, output)
+        return export(directory, expected, cli, trust, private_key, key_id, output, contracts=contracts)

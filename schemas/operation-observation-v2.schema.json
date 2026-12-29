@@ -215,6 +215,22 @@
     "invocationId": {
       "type": "string",
       "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,127}$"
+    },
+    "component": {
+      "type": "string",
+      "enum": [
+        "KEY",
+        "SCOPE"
+      ],
+      "description": "Attest only this scalar of the signed resource. The binding and path identify the exact source."
+    },
+    "presence": {
+      "type": "string",
+      "enum": [
+        "PRESENT",
+        "ABSENT"
+      ],
+      "description": "Independently observed presence of this exact resource at the signed observation time."
     }
   },
   "allOf": [
@@ -298,6 +314,53 @@
         "required": [
           "nodeId"
         ]
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "component"
+        ]
+      },
+      "then": {
+        "properties": {
+          "kind": {
+            "const": "BINDING"
+          }
+        },
+        "if": {
+          "not": {
+            "required": [
+              "nodeId"
+            ]
+          }
+        },
+        "then": {
+          "properties": {
+            "path": {
+              "maxItems": 0
+            }
+          }
+        }
+      },
+      "else": {
+        "required": [
+          "nodeId"
+        ]
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "presence"
+        ]
+      },
+      "then": {
+        "properties": {
+          "kind": {
+            "const": "STATE"
+          }
+        }
       }
     }
   ]

@@ -23,7 +23,7 @@ object ModuleEffectCanonicalizer {
     /** Reuse the projection itself when checking claims arriving from an execution plan. */
     fun isDeclaredProjection(candidate: SemanticEffect): Boolean =
         ModuleEffectBucket.entries.any { bucket ->
-            bucket.operation == candidate.operation &&
+            bucket.operation == candidate.operation && bucket.external == candidate.external &&
                 effect(bucket, candidate.resource, candidate.resourceBinding) == candidate
         }
 

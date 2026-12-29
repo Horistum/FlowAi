@@ -10,6 +10,7 @@ import kotlin.io.path.createTempDirectory
 import kotlin.test.*
 import org.flowlang.artifacts.ArtifactPublicationVerifier
 import org.flowlang.cli.Json
+import org.flowlang.distribution.reference.ContractResourceResolver
 
 class OutcomeCommandTests {
     private fun fixture(name: String) = requireNotNull(javaClass.getResourceAsStream(
@@ -40,6 +41,82 @@ class OutcomeCommandTests {
         assertEquals(2, executeCli(args + "--render").exitCode)
         assertEquals(2, executeCli(arrayOf("outcomes", source.path, "--source-kind", "flow", "--requirements", requirements.path)).exitCode)
     }
+    @Test fun nativeParallelWorkflowPublishesDigestBoundTargetsForTheObserver() = workspace { root ->
+        ContractResourceResolver().open().use { resources ->
+            val contracts = resources.root
+            File(contracts, "modules/folio.yaml").writeText("""
+                kind: FlowModule
+                name: folio
+                version: "1.0"
+                description: Read a record
+                systemTypes:
+                  archive: {input: {}}
+                actions:
+                  open:
+                    kind: action
+                    operation: {name: INSPECT, description: Inspect a record}
+                    targetTypes: [archive]
+                    input: {record: {type: map, required: true}}
+                    output: {}
+                    effects: {reads: [{resource: sheet, parameter: record}]}
+                    safety: {destructive: false}
+            """.trimIndent())
+            val source = File(root, "parallel.flow").apply {
+                writeText("""
+                    version "1.0"
+                    use module "folio" version "1.0"
+                    flow "visit" {
+                      systems { system "site" { type: archive } }
+                      steps {
+                        parallel {
+                          branch "one" { folio.open site { record: {scope: "east", type: "sheet", key: "a"} } }
+                          branch "two" { folio.open site { record: {scope: "east", type: "sheet", key: "a"} } }
+                        }
+                      }
+                    }
+                """.trimIndent())
+            }
+            val compiled = executeCli(arrayOf("flow", source.path, "--contracts", contracts.path))
+            assertEquals(0, compiled.exitCode, compiled.diagnostics.toString())
+            val targets = compiled.presentation.items.filterIsInstance<CliPresentationItem.Section>()
+                .single { it.title == "RESOURCE REVIEW TARGETS" }
+            val metadata = Json.mapper.readTree(Json.mapper.writeValueAsBytes(targets.value))
+            val operations = metadata["resourceTargets"].mapIndexed { index, task ->
+                mapOf("id" to "read$index", "resource" to "document", "parameter" to "record",
+                    "selector" to listOf("nodeId", "capability", "workflow").associateWith { task[it].asText() },
+                    "postconditions" to emptyMap<String, Any>(), "evidence" to mapOf("status" to "SUCCEEDED"))
+            }
+            val request = mapOf("formatVersion" to 2, "graphDigest" to metadata["graphDigest"].asText(),
+                "runId" to "history", "challenge" to "a".repeat(32), "startedAt" to "2026-01-01T00:00:00Z",
+                "reviewerId" to "reader", "operations" to operations,
+                "resources" to listOf(mapOf("id" to "document", "disposition" to "SHARED",
+                    "identity" to mapOf("scope" to "east", "type" to "sheet", "key" to "a"))),
+                "execution" to mapOf("workflow" to metadata["resourceTargets"][0]["workflow"].asText(), "status" to "SUCCEEDED"))
+            val requirements = File(root, "requirements.json").apply { writeBytes(Json.mapper.writeValueAsBytes(request)) }
+            val out = File(root, "review")
+            val args = arrayOf("outcomes", source.path, "--source-kind", "flow", "--contracts", contracts.path,
+                "--requirements", requirements.path, "--out", out.path)
+            val reviewed = assertIs<OutcomeCliResult>(executeCli(args))
+            assertEquals(3, reviewed.exitCode)
+            assertFalse(reviewed.review.executionAuthorized)
+            assertEquals(listOf("OUTCOME_RUN_MISSING"), reviewed.review.diagnostics)
+            val paths = reviewed.review.execution!!.invocationTargets.map { it.parallelPath }
+            assertEquals(1, paths.flatMap { it.keys }.distinct().size)
+            assertEquals(listOf(0, 1), paths.map { it.values.single() }.sorted())
+            assertNotNull(ArtifactPublicationVerifier().verify(out).publication)
+            val original = requirements.readBytes()
+            val mismatched = Json.mapper.readTree(original)
+            (mismatched["execution"] as ObjectNode).put("workflow", "another")
+            requirements.writeBytes(Json.mapper.writeValueAsBytes(mismatched))
+            assertEquals(2, executeCli(args.dropLast(2).toTypedArray()).exitCode)
+            requirements.writeBytes(original)
+            source.writeText(source.readText().replace("\"a\"", "\"b\""))
+            val changed = File(root, "changed")
+            assertEquals(2, executeCli(args.dropLast(1).toTypedArray() + changed.path).exitCode)
+            assertFalse(changed.exists())
+        }
+    }
+
     @Test fun invalidContractCannotPublishOrExposeItsContents() = workspace { root ->
         val file = File(root, "requirements.json").apply { writeText("{\"secret-do-not-echo\":true}") }
         val output = File(root, "out")
