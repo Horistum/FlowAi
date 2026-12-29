@@ -60,3 +60,14 @@ moduleOperationIdentity:
     - No deployment, live model calls or relaxation of governance and release gates.
   verification:
     - Exercise unknown contracts with installed CLI and host, repeat with new names, validate schema and existing conformance behavior, and inspect pull request gates.
+moduleEffectResources:
+  startingRevision: a381a114839ef1433ec4ceea26d36b069c327ae5
+  invariant: A module may bind each effect to the exact input that names its resource. The graph commits to that relationship. Independent review distinguishes different addresses and accounts for aliases without guessing from field names.
+  scope:
+    - Extend installed operation descriptors with checked resource operands. Preserve the existing label-only declaration and all portable meanings.
+    - Carry bindings through compilation, authorization, projections and independent resource review. Bind a literal map or an explicit key and scope to the declared resource type.
+    - Check multiple effects and shared identities, undeclared roles, dynamic values, incomplete coverage and changes of installation using independent generated modules.
+  exclusions:
+    - No live execution, credential access, new scenarios or adapters, provider promotion, public release, or change of the active roadmap gates.
+  verification:
+    - Check the installed compiler, signed observations, graph identity, materialization, source isolation and conformance. Record limitations in the PR and report.

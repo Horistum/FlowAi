@@ -68,7 +68,7 @@ not the requirement oracle.
 
 | Disposition | Obligation |
 | --- | --- |
-| `SHARED` | The selected operation's effects must all be reads. |
+| `SHARED` | Every applicable effect must be a read. For bound module actions this includes all aliases of the addressed resource. |
 | `MANAGED` | Requirements name `owner`; a modifying operation needs a fresh matching ownership claim no later than its result. |
 | `CREATED_IN_RUN` | Requirements select a creator covered for the same exact resource; a fresh successful `CREATION` claim must explicitly say `created: true`. |
 
@@ -186,6 +186,22 @@ individual attempts or the runtime correctness of that structure.
 [Attempt-aware run evidence](RUN_EVIDENCE.md) adds opt-in outcome contracts version 2
 for authenticated invocation history and post-recovery state. Version 1 retains its
 previous limits. Production cloud observer integration remains a separate gate.
+
+## Installed operation selectors
+
+Use the exact qualified identity and [declared address parameter](MODULE_OPERATIONS.md#binding-effects-to-resource-addresses).
+Leave `path` empty. Each declared resource operand needs coverage, including reads.
+`OUTCOME_UNCOVERED_EFFECT_RESOURCE` prevents a partial review from succeeding.
+If two operands resolve to one address, both are subject to all effects on it.
+Different addresses in one invocation can have different ownership policies.
+A creator must have a create or upsert effect for that identity and a timely
+creation observation. A write to another address cannot serve as the creator.
+
+Version 1 supports a literal address or an independently evidenced complete
+address reference. Invocation-aware review checks the actual producer and
+attempt for each binding. A successful trace alone leaves missing proof unresolved.
+The v3 allocation protocol still needs an output contract. A bound input used as
+the allocator yields `OUTCOME_ALLOCATION_CREATOR_UNBOUND`.
 
 For addresses allocated only during creation, see [runtime resource identities](RUNTIME_RESOURCE_IDENTITIES.md).
 Outcome version 3 and observer event version 2 are explicit opt-ins; the historical contracts above retain their semantics.

@@ -20,6 +20,9 @@ internal object RuntimeResourceResolution {
                 age: Int, now: Instant, used: MutableSet<String>): Resolved {
         val slot = requireNotNull(resource.allocation)
         val creator = inspector.select(requireNotNull(resource.creator))
+        // An input address cannot prove allocation of an as-yet unknown output.
+        if (creator.semantics.effects.any { it.resourceBinding != null })
+            throw UnresolvedOutcome("OUTCOME_ALLOCATION_CREATOR_UNBOUND")
         if (creator.semantics.effects.none { it.operation in setOf(EffectOperation.CREATE, EffectOperation.UPSERT) })
             throw Violation("OUTCOME_ALLOCATION_CREATOR_EFFECT")
         if (slot.binding !in creator.semantics.outputs) throw Violation("OUTCOME_ALLOCATION_OUTPUT")

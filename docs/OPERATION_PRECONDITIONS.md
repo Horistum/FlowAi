@@ -110,6 +110,16 @@ precondition contract. Missing coverage is reported as
 `PRECONDITION_UNCOVERED_EFFECT_RESOURCE`; unresolved semantic bindings are reported
 as `PRECONDITION_EFFECT_BINDING_UNRESOLVED`.
 
+### Installed operation selectors
+
+A selector may carry a qualified operation such as `relay:FORWARD`. For a
+[bound module effect](MODULE_OPERATIONS.md#binding-effects-to-resource-addresses),
+use the exact `parameter` from its declaration and omit `path`. The reviewer
+takes the scope input and resource type from the captured graph. A separate
+scope field cannot replace the key. Even identical addresses need a requirement
+for each distinct operand of a changing task. Every alias of a shared address
+must be read-only. A label-only operation cannot establish its resource operands.
+
 ## Independent preflight of an agent-selected plan
 
 The existing planning worker entrypoint now connects this assessment to a retained

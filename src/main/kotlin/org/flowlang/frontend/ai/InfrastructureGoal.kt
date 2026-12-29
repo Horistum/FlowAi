@@ -103,7 +103,7 @@ internal object InfrastructureGoalReader {
             references.putAll(named.references)
         } else {
             val recognized = operation(located.action.joinToString(" ")) ?: return null
-            capability = recognized.capability
+            capability = recognized.capability as? StandardCapability ?: return null
             inputs.putAll(recognized.parameters)
         }
         return OperationOccurrence(position, capability, tool, inputs = inputs, valueFrom = references)

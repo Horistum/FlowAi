@@ -44,6 +44,21 @@ def installed_catalog(portable, bindings):
     require(not any(":" in name for name in names), "A module operation cannot be a portable capability")
     for row in bindings:
         declared = row.get("operations", [])
+        if "resourceEffects" in row:
+            effects = row["resourceEffects"]
+            require(declared and isinstance(effects, list) and effects, "Missing owner of installed resource roles")
+            for effect in effects:
+                role = effect.get("resourceBinding") if isinstance(effect, dict) else None
+                require(isinstance(role, dict) and isinstance(effect.get("operation"), str)
+                        and isinstance(effect.get("resource"), str), "Missing installed effect identity")
+                keys(role, ("parameter",), ("scopeParameter",))
+                parameter, scope = role["parameter"], role.get("scopeParameter")
+                fields = row["inputs"]
+                require(isinstance(parameter, str) and parameter in row["requiredInputs"]
+                        and fields.get(parameter) == ("map" if scope is None else "text")
+                        and (scope is None or isinstance(scope, str) and scope != parameter
+                             and scope in row["requiredInputs"] and fields.get(scope) == "text"),
+                        "Resource role is not part of the public required signature")
         if not declared and not any(":" in name for name in row.get("capabilities", ())):
             continue
         require(isinstance(declared, list) and len(declared) == 1, "Expected exactly one installed module operation")

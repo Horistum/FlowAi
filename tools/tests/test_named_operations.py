@@ -113,6 +113,31 @@ class ModuleOperationTests(unittest.TestCase):
                                userAnswers=[], compilerFeedback=None, previousResponse=None),
                     output_schema={"oneOf": [{"properties": {"kind": {"const": "clarify"}}}]})
 
+    def test_resource_roles_follow_the_selected_signature_and_are_visible_to_the_author(self):
+        from authoring_host.session import _selected_bindings_match
+        row = self.binding("rail", "run", "PROJECT", "origin", "ok")
+        fields = {"origin": "map", "entry": "text", "zone": "text", "alternate": "text"}
+        row.update(inputs=fields, requiredInputs=list(fields))
+        row["operations"][0]["requiredParams"] = list(fields)
+        old = copy.deepcopy(row)
+        row["resourceEffects"] = [
+            dict(operation="READ", resource="measurement", resourceBinding=dict(parameter="origin")),
+            dict(operation="CREATE", resource="measurement", resourceBinding=dict(parameter="entry", scopeParameter="zone"))]
+        catalog = {item["capability"]: item for item in infrastructure.installed_catalog([], [row])}
+        choice, = bound_choices(catalog, [row])
+        self.assertIn("READ measurement via origin", choice.guide)
+        self.assertIn("CREATE measurement via entry in zone", choice.guide)
+        scope = {"selectedBinding": row["uses"]}
+        self.assertTrue(_selected_bindings_match(scope, [row], [row]))
+        self.assertFalse(_selected_bindings_match(scope, [old], [row]))
+        changed = copy.deepcopy(row)
+        changed["resourceEffects"][1]["resourceBinding"]["scopeParameter"] = "alternate"
+        self.assertFalse(_selected_bindings_match(scope, [row], [changed]))
+        for parameter in ("origin", "entry", "hidden"):
+            changed["resourceEffects"][1]["resourceBinding"]["scopeParameter"] = parameter
+            with self.assertRaises(HostError):
+                infrastructure.installed_catalog([], [changed])
+
     def test_independent_modules_can_share_a_local_meaning_and_keep_the_exact_owner(self):
         random = Random(9348)
         for _ in range(8):

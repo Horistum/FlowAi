@@ -72,9 +72,62 @@ flow-author check --run "$RUN" --contracts "$CONTRACT_ROOT" --json
 
 Use a new session directory for `RUN`. Only the first command calls the configured provider. The second uses the current compiler and caller-selected root. Moving an unchanged installation is allowed. Editing the recorded module set, including just an effect, requires a fresh session. The override applies to operation review. It grants no export authority. Supply independent occurrence requirements using versions 9 through 11 when reviewing other proposals.
 
+## Binding effects to resource addresses
+
+A resource type alone cannot distinguish reading one record from modifying another record of the same type. Each entry below gives the effect a type and the exact action input that supplies its address.
+
+```yaml
+input:
+  origin: {type: map, required: true}
+  partition: {type: text, required: true}
+  slot: {type: text, required: true}
+effects:
+  reads: [{resource: record, parameter: origin}]
+  writes: [{resource: record, parameter: slot, scopeParameter: partition}]
+```
+
+| Declaration | Supplied values | Resolved address | Independent review parameter |
+| --- | --- | --- | --- |
+| `parameter: origin` | `origin: {scope: north, type: record, key: item}` | `(north, record, item)` | `origin` |
+| `parameter: slot, scopeParameter: partition` | `slot: item`, `partition: south` | `(south, record, item)` | `slot` |
+
+The first form requires a map with exactly three fields. Its type must match the declaration. The second requires two distinct text inputs. The declaration supplies the type. Both forms use exact values, including case. Keys and scopes have 1–1000 characters and cannot be blank. Do not send secrets as address data.
+
+- Apply one representation per input. Multiple effects may share an input when the resource type and scope binding agree. Distinct keys can share a scope input. A scope input cannot double as an address key.
+- Use required, public, explicitly supplied inputs. Defaults, optional fields, system configuration fields and sensitive or secret parameters cannot serve as address components. Use the same identifier grammar as a resource requirement parameter.
+- Give every effect a binding or keep the entire action in the legacy label format. Only an action declaring `operation` can use bindings. Duplicate roles within one bucket are invalid. Destructive operations need safety controls and cannot claim only reads.
+- The eight buckets retain their meanings. `reads` is read-only. `writes` and `filesystem` map to upsert. `creates`, `updates`, `deletes`, `executes` and `network` map to create, update, delete, execute and emit. All except read block a shared-resource claim. No resource name establishes a domain or grants retry safety.
+- The installed inventory exposes `resourceEffects`. Each plan effect carries `resourceBinding`. The graph digest covers the input roles even when the argument values coincide. A changed role requires new review. Legacy effects omit the binding.
+
+### Check a mixed operation locally
+
+Start with a fresh contract root created by the copy loop above. Install the [example module](../examples/module-resources/relay.yml) and compile the [manual proposal](../examples/module-resources/transfer.proposal.json). The [independent requirements](../examples/module-resources/preconditions.json) pin two existing instances. The commands fill only the example graph digest. A real reviewer must check the graph before pinning it, supply fresh time and challenge values, and obtain signed observations under independent trust.
+
+```bash
+demo=examples/module-resources
+cp "$demo/relay.yml" "$CONTRACT_ROOT/modules/"
+flow-core proposal "$demo/transfer.proposal.json" --contracts "$CONTRACT_ROOT" --out "$CONTRACT_ROOT/plan"
+python3 - "$CONTRACT_ROOT" "$demo" <<'PY'
+import json, sys
+from pathlib import Path
+root, demo = map(Path, sys.argv[1:])
+plan = json.loads((root / "plan/proposal-review.json").read_text())
+criteria = json.loads((demo / "preconditions.json").read_text())
+criteria["graphDigest"] = plan["graphDigest"]
+(root / "review.json").write_text(json.dumps(criteria))
+PY
+flow-core preconditions "$demo/transfer.proposal.json" --source-kind proposal \
+  --contracts "$CONTRACT_ROOT" --requirements "$CONTRACT_ROOT/review.json" \
+  --evaluated-at 2026-12-01T10:00:30Z --out "$CONTRACT_ROOT/preflight"
+```
+
+Expect exit 3 and two `PRECONDITION_OBSERVATION_MISSING` results in `preflight/operation-precondition-review.json`. Both operations select the same task and resolve different addresses. Removing the destination requirement leaves an uncovered effect. Changing the destination to the same address as the source would require a single consistent ownership policy. A shared read cannot authorize a write through an alias.
+
+[Preconditions](OPERATION_PRECONDITIONS.md) require literal addresses. [Outcomes](OPERATION_OUTCOMES.md) can also follow a reference to a complete address with a unique signed binding and appropriate source evidence. A dynamic key or scope alone cannot establish that address. An input binding cannot prove a new output allocation. An installed declaration is a statement about intended effects. Independent evidence is still required to establish actual behavior.
+
 ## Compatibility and limits
 
-Standard enum values and their wire spellings are unchanged. Kotlin consumers of `IntentStep.capability` and related records must recompile against `OperationCapability`. Match `StandardCapability` for portable meanings and `ModuleCapability` for installed ones. Serialized operation identifiers remain strings. A bare unknown identifier, owner mismatch or unbound module operation fails validation.
+Standard enum values and their wire spellings are unchanged. Kotlin consumers of `IntentStep.capability`, `RequirementSelector.capability` and related records must recompile against `OperationCapability`. Match `StandardCapability` for portable meanings and `ModuleCapability` for installed ones. Serialized operation identifiers remain strings. A bare unknown identifier, owner mismatch or unbound module operation fails validation.
 
 For independent review use the retained source or an occurrence requirements file (v9–11). Inline `--expect` and `--forbid` selectors describe portable operations. A module argument named `backup`, `dryRun` or `changeTicket` remains data. It cannot satisfy a control obligation.
 

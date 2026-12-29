@@ -14,6 +14,7 @@ import org.flowlang.core.FlowAvailabilityLimitException
 import org.flowlang.core.FlowAvailabilityAnalyzer
 import org.flowlang.core.FlowAvailabilityIssueKind
 import org.flowlang.core.FlowValueAvailability
+import org.flowlang.effects.ResourceOperandValidation
 import org.flowlang.modules.ModuleCatalog
 import org.flowlang.modules.ModuleCatalogIndex
 import org.flowlang.modules.SchemaType
@@ -279,6 +280,10 @@ class FlowValidator(
                 contract.input[paramName]?.let { field ->
                     validateValueType("Action '${action.module}.${action.action}' parameter '$paramName'", value, field, action.sourceLocation, issues)
                 }
+            }
+            for (name in ResourceOperandValidation.invalidAction(contract.effects, action.params)) {
+                issues += err("RESOURCE_OPERAND_INVALID",
+                    "Parameter '$name' must supply its declared public resource address or a direct reference.", action.sourceLocation)
             }
             if (!contract.additionalParams) {
                 action.params.keys.filter { it !in contract.input.keys }.forEach {

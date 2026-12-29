@@ -4,6 +4,8 @@
 
 package org.flowlang.modules
 
+import org.flowlang.effects.ModuleEffectCanonicalizer
+import org.flowlang.effects.SemanticEffect
 import org.flowlang.standard.FlowStandardVersions
 
 data class CapabilityModuleContractReport(
@@ -46,7 +48,8 @@ data class ModuleActionSummary(
     val requiredCapabilities: List<String> = emptyList(),
     val implementedCapabilities: List<String> = emptyList(),
     val retrySupported: Boolean = false,
-    val timeoutSupported: Boolean = false
+    val timeoutSupported: Boolean = false,
+    val resourceEffects: List<SemanticEffect>? = null
 )
 
 data class CapabilityModuleIssue(
@@ -142,7 +145,8 @@ object ModuleContractAnalyzer {
             requiredCapabilities = requiredCapabilities,
             implementedCapabilities = operation?.let { listOf(it.name) } ?: implementedCapabilities.sorted(),
             retrySupported = retrySupported,
-            timeoutSupported = timeoutSupported
+            timeoutSupported = timeoutSupported,
+            resourceEffects = effects.takeIf { it.resourceBindings.isNotEmpty() }?.let(ModuleEffectCanonicalizer::canonicalize)
         )
 
     private fun Effects.flatten(): List<String> =

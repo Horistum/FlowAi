@@ -105,6 +105,22 @@ data class RecoverySemantics(
     }
 }
 
+/**
+ * A direct address operand or a key with its separate scope operand.
+ * The effect's resource is the expected type in both representations.
+ * This captures roles, never runtime values or credentials.
+ */
+data class ResourceOperandBinding(val parameter: String, val scopeParameter: String? = null) {
+    init {
+        require(identifier.matches(parameter))
+        require(scopeParameter == null || scopeParameter != parameter && identifier.matches(scopeParameter))
+    }
+
+    private companion object {
+        val identifier = Regex("[A-Za-z][A-Za-z0-9_.-]{0,127}")
+    }
+}
+
 data class SemanticEffect(
     val domain: EffectDomain,
     val operation: EffectOperation,
@@ -112,12 +128,17 @@ data class SemanticEffect(
     val transition: ResourceStateTransition? = defaultTransition(operation),
     val external: Boolean = true,
     val sourceCapability: String? = null,
-    val recovery: RecoverySemantics? = null
+    val recovery: RecoverySemantics? = null,
+    val resourceBinding: ResourceOperandBinding? = null
 ) {
     init {
         require(resource.isNotBlank()) { "Semantic effect resource must not be blank." }
         require(transition == defaultTransition(operation)) {
             "Semantic effect transition must match operation '$operation'."
+        }
+        if (resourceBinding != null) {
+            require(operation != EffectOperation.UNKNOWN && recovery == null)
+            require(resource.length <= 1000 && resource == resource.trim() && resource.none(Char::isISOControl))
         }
         if (recovery != null) {
             require(domain == EffectDomain.STATE_RECOVERY) {
@@ -153,7 +174,8 @@ data class SemanticEffect(
  * Alternatives name equivalent parameter slots, not additional affected resources.
  * Exactly one must be present. Empty, missing or ambiguous alternatives cannot
  * establish a resource binding. This does not infer addresses from effect labels.
- * Kept outside SemanticEffect to preserve historical graph/wire identities.
+ * Portable alternatives stay outside SemanticEffect to preserve historical
+ * identities. Explicit module bindings have no alternatives and are graph data.
  */
 data class BoundSemanticEffect(val effect: SemanticEffect, val parameterAlternatives: List<String> = emptyList()) {
     fun parameterIn(parameters: Set<String>): String? = parameterAlternatives.filter { it in parameters }.singleOrNull()
@@ -171,6 +193,9 @@ fun SemanticEffect.canonicalObservationValue(): String {
         external.toString(),
         sourceCapability?.let { if (it.isEmpty()) "%EMPTY" else observationField(it) }.orEmpty()
     ).joinToString(":")
+    resourceBinding?.let {
+        return "$base:operand=" + canonicalRecord(it.parameter, it.scopeParameter.orEmpty())
+    }
     return recovery?.let { "$base:recovery=${it.canonicalValue()}" } ?: base
 }
 

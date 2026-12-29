@@ -21,7 +21,15 @@ object OperationPreconditionReviewer {
     private data class ResourceEffect(val parameter: String, val identity: ResourceIdentity, val operation: EffectOperation)
     private data class OperandKey(val node: CanonicalNodeId, val parameter: String)
 
-    private fun resourceEffects(node: CanonicalTaskNode, inspector: Inspector, operands: PlanOperands, sourceId: String?): List<ResourceEffect> {
+    private fun resourceEffects(node: CanonicalTaskNode, inspector: Inspector, review: ResourceEffectReview,
+                                operands: PlanOperands, sourceId: String?): List<ResourceEffect> {
+        review.accesses(node) { operand ->
+            (operand as? ResourceOperand.Literal)?.identity ?: throw UnresolvedOutcome("PRECONDITION_DYNAMIC_RESOURCE")
+        }?.let { accesses ->
+            return accesses.flatMap { access ->
+                access.effects.map { ResourceEffect(access.parameter, access.identity, it.operation) }
+            }
+        }
         val effects = node.semantics.effects
         if (effects.isEmpty() || effects.any { it.domain == EffectDomain.UNKNOWN || it.operation == EffectOperation.UNKNOWN })
             throw UnresolvedOutcome("PRECONDITION_UNKNOWN_EFFECTS")
@@ -45,6 +53,7 @@ object OperationPreconditionReviewer {
                  observations: CapturedOutcomeInput<PreconditionObservationBundle>? = null,
                  trust: CapturedOutcomeInput<PreconditionObservationTrust>? = null,
                  evaluatedAt: Instant = Instant.now()): OperationPreconditionReview {
+        unit.authorization.requireIntegrity()
         val projection = unit.authorization.inspectionView().bindings
         val sourceIds = projection.nodeMetadata.associate { it.nodeId to it.sourceId }
         val operands = PlanOperands((unit.frontendEvidence as? IntentCompilationEvidence)?.intent, FlowIntentExpressionParser)
@@ -63,11 +72,12 @@ object OperationPreconditionReviewer {
             emptyList()
         }
         val inspector = Inspector(unit.graph, emptyList(), evaluatedAt)
+        val review = ResourceEffectReview(inspector)
         val resources = contract.resources.associateBy { it.id }
         val bindings = mutableSetOf<OperandKey>()
         val effectsByNode = mutableMapOf<CanonicalNodeId, Result<List<ResourceEffect>>>()
         fun effects(node: CanonicalTaskNode) = effectsByNode.getOrPut(node.id) {
-            runCatching { resourceEffects(node, inspector, operands, sourceIds[node.id]) }
+            runCatching { resourceEffects(node, inspector, review, operands, sourceIds[node.id]) }
         }.getOrThrow()
         val covered = mutableSetOf<OperandKey>()
         val results = contract.operations.map { operation ->
@@ -125,6 +135,9 @@ object OperationPreconditionReviewer {
             try {
                 if (effects(node).any { OperandKey(node.id, it.parameter) !in covered })
                     diagnostics += "PRECONDITION_UNCOVERED_EFFECT_RESOURCE"
+            } catch (failure: Violation) {
+                // An uncovered operand cannot itself supply a positive result.
+                diagnostics += failure.code.replaceFirst("OUTCOME_", "PRECONDITION_")
             } catch (failure: UnresolvedOutcome) {
                 diagnostics += failure.code.replaceFirst("OUTCOME_", "PRECONDITION_")
             }

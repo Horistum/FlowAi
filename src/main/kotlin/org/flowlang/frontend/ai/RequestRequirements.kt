@@ -12,6 +12,7 @@ import org.flowlang.compiler.CanonicalTriggerKind
 import org.flowlang.compiler.CompilationSource
 import org.flowlang.effects.EffectDomain
 import org.flowlang.effects.EffectOperation
+import org.flowlang.intent.OperationCapability
 import org.flowlang.intent.StandardCapability
 
 enum class RequirementOrigin { REVIEWER_AUTHORED, MODEL_EXTRACTED, SOURCE_DECLARED }
@@ -29,7 +30,7 @@ data class RequestRequirementsDocument(
 data class RequestRequirement(val id: String, val sourceQuote: String, val check: FidelityCheck)
 /** Semantic filters identify operations without depending on provider-chosen step IDs. */
 data class RequirementSelector(
-    val capability: StandardCapability,
+    val capability: OperationCapability,
     val workflow: String? = null,
     val parameters: Map<String, String> = emptyMap()
 )

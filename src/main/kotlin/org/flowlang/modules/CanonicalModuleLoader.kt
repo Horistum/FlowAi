@@ -4,6 +4,7 @@
 
 package org.flowlang.modules
 
+import org.flowlang.effects.ResourceOperandBinding
 import org.flowlang.io.BoundedIo
 import org.flowlang.io.InputLimits
 import org.flowlang.io.IoBudget
@@ -76,6 +77,7 @@ object CanonicalModuleLoader {
             validateSchema(system["input"], "$path.input", required = true)
         }
 
+        val actionEffects = mutableMapOf<String, Effects>()
         actions.forEach { (id, body) ->
             validateMemberId(id, "$source.actions")
             val path = "$source.actions.$id"
@@ -94,7 +96,7 @@ object CanonicalModuleLoader {
             }
             validateSchema(action["input"], "$path.input", required = true)
             validateSchema(action["output"], "$path.output", required = true)
-            validateEffects(action["effects"], "$path.effects")
+            actionEffects[id] = decodeEffects(action["effects"], "$path.effects", "operation" in action)
             validateContinuity(action["continuity"], "$path.continuity")
             validateSafety(action["safety"], "$path.safety")
             validateSupportBlock(action["retry"], "$path.retry")
@@ -120,7 +122,7 @@ object CanonicalModuleLoader {
             validateErrors(action["errors"], "$path.errors")
         }
 
-        val module = ModuleYamlLoader.decodeText(yaml, source)
+        val module = ModuleYamlLoader.decodeText(yaml, source, actionEffects)
         return if (module.actions.values.any { it.operation != null }) validateCatalog(listOf(module)).single() else module
     }
 
@@ -153,10 +155,32 @@ object CanonicalModuleLoader {
         }
     }
 
-    private fun validateEffects(value: Any?, path: String) {
+    /** Decode the checked entries here so no permissive decoder can stringify a resource record. */
+    private fun decodeEffects(value: Any?, path: String, moduleOperation: Boolean): Effects {
         val effects = map(value, path, required = true)
         rejectUnknownFields(effects, EFFECT_KEYS, path)
-        EFFECT_KEYS.forEach { key -> list(effects[key], "$path.$key") }
+        val bound = effects.values.any { bucket -> bucket is List<*> && bucket.any { it is Map<*, *> } }
+        if (!bound) return Effects.fromLabels(ModuleEffectBucket.entries.associateWith { bucket ->
+            list(effects[bucket.wireName], "$path.${bucket.wireName}")
+        })
+        if (!moduleOperation) throw ContractException("$path requires a module operation for bound effects.")
+        val entries = ModuleEffectBucket.entries.flatMap { bucket ->
+            val field = "$path.${bucket.wireName}"
+            objectList(effects[bucket.wireName], field).mapIndexed { index, item ->
+                val location = "$field[$index]"
+                rejectUnknownFields(item, RESOURCE_EFFECT_KEYS, location)
+                val resource = text(item, "resource", location)
+                val parameter = text(item, "parameter", location)
+                val scope = if ("scopeParameter" in item) text(item, "scopeParameter", location) else null
+                val binding = try {
+                    ResourceOperandBinding(parameter, scope)
+                } catch (error: IllegalArgumentException) {
+                    throw ContractException("$location requires valid, distinct resource operand names.", error)
+                }
+                ModuleResourceEffect(bucket, resource, binding)
+            }
+        }
+        return Effects.bound(entries)
     }
 
     private fun validateContinuity(value: Any?, path: String) {
@@ -294,7 +318,8 @@ object CanonicalModuleLoader {
     )
     private val STANDARD_CAPABILITIES = org.flowlang.intent.StandardCapability.values().map { it.name }.toSet()
     private val SCHEMA_FIELD_KEYS = setOf("type", "required", "sensitive", "default")
-    private val EFFECT_KEYS = setOf("reads", "writes", "creates", "updates", "deletes", "executes", "network", "filesystem")
+    private val EFFECT_KEYS = ModuleEffectBucket.entries.mapTo(mutableSetOf()) { it.wireName }
+    private val RESOURCE_EFFECT_KEYS = setOf("resource", "parameter", "scopeParameter")
     private val CONTINUITY_KEYS = setOf("provides", "requires", "preserves")
     private val CONTINUITY_CHANNEL_KEYS = setOf("kind", "name", "lifetime")
     private val CONTINUITY_KINDS = setOf("value", "workspace", "state")

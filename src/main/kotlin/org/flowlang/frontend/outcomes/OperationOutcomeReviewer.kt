@@ -9,7 +9,6 @@ import java.time.Instant
 import java.time.Duration
 import org.flowlang.ast.*
 import org.flowlang.compiler.*
-import org.flowlang.effects.EffectDomain
 import org.flowlang.effects.EffectOperation
 import org.flowlang.frontend.ai.RequirementSelector
 import org.flowlang.parser.ExpressionParser
@@ -37,6 +36,7 @@ object OperationOutcomeReviewer {
             emptyList()
         }
         val inspector = Inspector(graph, ledger, evaluatedAt)
+        val review = ResourceEffectReview(inspector)
         val results = contract.operations.map { operation ->
             val resource = resources.getValue(operation.resource)
             val expectedIdentity = requireNotNull(resource.identity)
@@ -45,11 +45,10 @@ object OperationOutcomeReviewer {
             try {
                 node = inspector.select(operation.selector)
                 if (diagnostics.isNotEmpty()) throw UnresolvedOutcome(diagnostics.single())
-                val identity = inspector.resource(node, operation, used)
+                fun resolve(operand: ResourceOperand) = inspector.resource(operand, operation, used)
+                val identity = resolve(review.operand(node, operation))
                 if (identity != expectedIdentity) throw Violation("OUTCOME_RESOURCE_MISMATCH")
-                val effects = node.semantics.effects
-                if (effects.isEmpty() || effects.any { it.domain == EffectDomain.UNKNOWN || it.operation == EffectOperation.UNKNOWN })
-                    throw UnresolvedOutcome("OUTCOME_UNKNOWN_EFFECTS")
+                val effects = review.effectsAt(node, operation, expectedIdentity, ::resolve)
                 val changes = effects.any { it.operation != EffectOperation.READ }
                 if (resource.disposition == ResourceDisposition.SHARED && changes) throw Violation("OUTCOME_SHARED_RESOURCE_CHANGE")
                 val result = inspector.observation(ObservationKind.RESULT, node.id.value, expectedIdentity, operation.maxAgeSeconds, used)
@@ -73,14 +72,20 @@ object OperationOutcomeReviewer {
                     // A creator must itself be in the reviewed contract for this exact resource.
                     val declarations = contract.operations.filter { it.resource == resource.id && inspector.select(it.selector).id == creator.id }
                     if (declarations.isEmpty()) throw UnresolvedOutcome("OUTCOME_CREATOR_NOT_COVERED")
-                    if (declarations.any { inspector.resource(creator, it, used) != expectedIdentity })
-                        throw Violation("OUTCOME_CREATOR_RESOURCE_MISMATCH")
+                    review.checkCreator(creator, declarations)
+                    for (declaration in declarations) {
+                        if (inspector.resource(review.operand(creator, declaration), declaration, used) != expectedIdentity)
+                            throw Violation("OUTCOME_CREATOR_RESOURCE_MISMATCH")
+                    }
                     val creation = inspector.observation(ObservationKind.CREATION, creator.id.value, expectedIdentity, operation.maxAgeSeconds, used)
                     if (creation.status != ObservationStatus.SUCCEEDED) throw UnresolvedOutcome("OUTCOME_CREATION_UNKNOWN")
                     if (creation.created != true) throw Violation("OUTCOME_RESOURCE_NOT_CREATED")
-                    if (effects.any { it.operation == EffectOperation.DELETE } &&
-                        Instant.parse(creation.observedAt) > Instant.parse(result.observedAt))
-                        throw UnresolvedOutcome("OUTCOME_CREATION_AFTER_REMOVAL")
+                    if (Instant.parse(creation.observedAt) > Instant.parse(result.observedAt)) {
+                        if (effects.any { it.operation == EffectOperation.DELETE })
+                            throw UnresolvedOutcome("OUTCOME_CREATION_AFTER_REMOVAL")
+                        if (effects.any { it.resourceBinding != null } || creator.semantics.effects.any { it.resourceBinding != null })
+                            throw UnresolvedOutcome("OUTCOME_CREATION_AFTER_CONSUMPTION")
+                    }
                 }
                 val state = inspector.observation(ObservationKind.STATE, node.id.value, expectedIdentity, operation.maxAgeSeconds, used)
                 if (state.status != ObservationStatus.SUCCEEDED) throw UnresolvedOutcome("OUTCOME_STATE_UNKNOWN")
@@ -97,6 +102,7 @@ object OperationOutcomeReviewer {
             }
         }
         // A declared subset cannot hide another destructive operation in this accepted graph.
+        diagnostics += review.coverage(graph, contract, results)
         val covered = results.mapNotNull { it.nodeId }.toSet()
         if (graph.nodes.any { node -> (node.semantics.safety.destructive || node.semantics.effects.any { it.operation == EffectOperation.DELETE }) &&
                 node.id.value !in covered }) diagnostics += "OUTCOME_UNCOVERED_DESTRUCTIVE_OPERATION"
@@ -163,14 +169,14 @@ object OperationOutcomeReviewer {
         private fun fresh(observation: OperationObservation, age: Int) {
             if (Duration.between(Instant.parse(observation.observedAt), now) > Duration.ofSeconds(age.toLong())) throw UnresolvedOutcome("OUTCOME_OBSERVATION_STALE")
         }
-        private fun knownText(node: CanonicalTaskNode, binding: String): Boolean {
+        private fun knownType(node: CanonicalTaskNode, binding: String, type: String): Boolean {
             charge(graph.dependencyEdges.size)
             val edges = graph.dependencyEdges.filter { it.targetNodeId == node.id && it.channel == binding &&
                 it.kind == CanonicalDependencyKind.VALUE && it.resolution == CanonicalDependencyResolution.RESOLVED }
             return when {
-                edges.isEmpty() -> graph.inputs.any { it.name == binding && it.type.value == "text" }
+                edges.isEmpty() -> graph.inputs.any { it.name == binding && it.type.value == type }
                 edges.size == 1 -> graph.valueMerges.any { it.targetNodeId == edges.single().sourceNodeId &&
-                    it.resultBinding == binding && it.valueType?.value == "text" }
+                    it.resultBinding == binding && it.valueType?.value == type }
                 else -> false
             }
         }
@@ -184,10 +190,15 @@ object OperationOutcomeReviewer {
             if (field("scope") != allocation.scope || field("type") != allocation.type)
                 throw Violation("OUTCOME_ALLOCATION_REQUEST_SCOPE")
         }
+        fun literalText(node: CanonicalTaskNode, parameter: String): String {
+            val rendered = node.semantics.parameters[parameter] ?: throw Violation("OUTCOME_RESOURCE_PARAMETER_MISSING")
+            return (expression(rendered) as? StringLiteralNode)?.value
+                ?: throw UnresolvedOutcome("OUTCOME_DYNAMIC_RESOURCE")
+        }
         fun operand(node: CanonicalTaskNode, operation: OperationOutcomeRequirement): ResourceOperand {
             return operand(node, operation.parameter, operation.path)
         }
-        fun operand(node: CanonicalTaskNode, parameter: String, path: List<String>): ResourceOperand {
+        fun operand(node: CanonicalTaskNode, parameter: String, path: List<String>, inputType: String = "text"): ResourceOperand {
             val source = node.semantics.parameters[parameter] ?: throw Violation("OUTCOME_RESOURCE_PARAMETER_MISSING")
             var value = expression(source)
             var pending = path
@@ -202,11 +213,11 @@ object OperationOutcomeReviewer {
                     ?: throw UnresolvedOutcome("OUTCOME_DYNAMIC_RESOURCE_FIELD")
                 return ResourceOperand.Literal(ResourceIdentity(field("scope"), field("type"), field("key")))
             }
-            // A direct text value may be rendered as a one-part string template. Its
+            // A direct input reference renders as a one-part string template. Its
             // actual owner must establish the type; never infer it from a shadowed name.
             if (value is TemplateStringNode && pending.isEmpty()) {
                 val reference = value.parts.singleOrNull() as? ReferenceNode
-                if (reference != null && reference.path.size == 1 && knownText(node, reference.path.single())) value = reference
+                if (reference != null && reference.path.size == 1 && knownType(node, reference.path.single(), inputType)) value = reference
             }
             if (value !is ReferenceNode || value.safe || value.scope != "auto" || value.path.isEmpty())
                 throw UnresolvedOutcome("OUTCOME_RESOURCE_NOT_ADDRESSABLE")
@@ -222,8 +233,8 @@ object OperationOutcomeReviewer {
             }
             return ResourceOperand.Output(producer, binding, path)
         }
-        fun resource(node: CanonicalTaskNode, operation: OperationOutcomeRequirement, used: MutableSet<String>): ResourceIdentity =
-            when (val operand = operand(node, operation)) {
+        fun resource(operand: ResourceOperand, operation: OperationOutcomeRequirement, used: MutableSet<String>): ResourceIdentity =
+            when (operand) {
                 is ResourceOperand.Literal -> operand.identity
                 is ResourceOperand.Output -> binding(operand, operation.maxAgeSeconds, used).resource
             }

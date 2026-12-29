@@ -194,7 +194,7 @@ sealed interface SourceGoalContract {
             val (url, branch) = selection.parameters.getValue("url") to selection.parameters.getValue("branch")
             val selector = RequirementSelector(StandardCapability.CHECKOUT)
             val checks = listOf(
-                RequestRequirement("checkout-scope", text, SoleOperation(selector.capability)),
+                RequestRequirement("checkout-scope", text, SoleOperation(StandardCapability.CHECKOUT)),
                 RequestRequirement("checkout-url", url, LiteralParameter(selector, "url", url)),
                 RequestRequirement("checkout-branch", branch, LiteralParameter(selector, "branch", branch))
             )

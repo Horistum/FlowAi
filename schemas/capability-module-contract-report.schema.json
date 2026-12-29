@@ -121,6 +121,13 @@
                     "type": "string"
                   }
                 },
+                "resourceEffects": {
+                  "type": ["array", "null"],
+                  "items": {
+                    "type": "object",
+                    "required": ["resource", "operation", "resourceBinding"]
+                  }
+                },
                 "destructive": {
                   "type": "boolean"
                 },

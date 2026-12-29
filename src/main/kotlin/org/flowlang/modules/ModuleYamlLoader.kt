@@ -33,7 +33,7 @@ object ModuleYamlLoader {
         CanonicalModuleLoader.loadDirectory(dir)
     }
 
-    internal fun decodeText(yaml: String, sourceName: String): FlowModule {
+    internal fun decodeText(yaml: String, sourceName: String, actionEffects: Map<String, Effects>): FlowModule {
         val root = try {
             FlowYaml.readMap(yaml, sourceName)
         } catch (error: FlowYamlException) {
@@ -47,7 +47,7 @@ object ModuleYamlLoader {
             SystemTypeContract(name = typeName, input = parseSchema(asMap(body)["input"]))
         }
         val actions = asMap(root["actions"]).mapValues { (actionName, body) ->
-            parseAction(name, actionName, asMap(body))
+            parseAction(name, actionName, asMap(body), actionEffects.getValue(actionName))
         }
         return FlowModule(name = name, version = version, description = description, systemTypes = systemTypes, actions = actions)
     }
@@ -58,11 +58,12 @@ object ModuleYamlLoader {
         throw LoadException(error.message ?: "Invalid canonical module descriptor.", error)
     }
 
-    private fun parseAction(owner: String, name: String, body: Map<String, Any?>): ModuleActionContract {
+    private fun parseAction(
+        owner: String, name: String, body: Map<String, Any?>, effects: Effects
+    ): ModuleActionContract {
         val targetTypes = asList(body["targetTypes"]).map { it.toString() }.toSet()
         val input = parseSchema(body["input"])
         val output = parseSchema(body["output"])
-        val effects = parseEffects(asMap(body["effects"]))
         val continuity = parseContinuity(asMap(body["continuity"]))
         val safetyMap = asMap(body["safety"])
         val safetyRequirements = strList(safetyMap["requires"])
@@ -147,17 +148,6 @@ object ModuleYamlLoader {
             }
         )
     }
-
-    private fun parseEffects(map: Map<String, Any?>): Effects = Effects(
-        reads = strList(map["reads"]),
-        writes = strList(map["writes"]),
-        creates = strList(map["creates"]),
-        updates = strList(map["updates"]),
-        deletes = strList(map["deletes"]),
-        executes = strList(map["executes"]),
-        network = strList(map["network"]),
-        filesystem = strList(map["filesystem"])
-    )
 
     @Suppress("UNCHECKED_CAST")
     private fun asMap(node: Any?): Map<String, Any?> = (node as? Map<String, Any?>) ?: emptyMap()

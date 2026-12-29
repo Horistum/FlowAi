@@ -12,6 +12,7 @@ import org.flowlang.capabilities.TargetCapability
 import org.flowlang.effects.CanonicalIntentEffectAuthority
 import org.flowlang.effects.CanonicalIntentEffectAuthority.PlanOperands
 import org.flowlang.effects.EffectOperation
+import org.flowlang.effects.ResourceOperandBinding
 import org.flowlang.frontend.FrontendCompilerComposition
 import org.flowlang.frontend.intent.FlowIntentExpressionParser
 import org.flowlang.intent.*
@@ -106,6 +107,38 @@ class ModuleOperationMaterializationTests {
         rejected("planning.operation.feature.missing", features = listOf("task.execute"))
         rejected("planning.operation.feature.missing", installation = catalog(
             action.copy(requiredCapabilities = listOf("transport.independent"))))
+    }
+
+    @Test fun equalOperandsAndLegacyLabelsCannotHideAChangedResourceRole() {
+        val role = ResourceOperandBinding("sample", "region")
+        val arguments = mapOf("sample" to "beam", "alternate" to "beam", "region" to "north", "zone" to "north")
+        fun installation(binding: ResourceOperandBinding) = catalog(action.copy(
+            input = arguments.mapValues { SchemaField(SchemaType.TEXT, required = true) },
+            effects = Effects.bound(listOf(ModuleResourceEffect(ModuleEffectBucket.READS, "sensor.samples", binding)))
+        ))
+        val installed = installation(role)
+        val authored = step.copy(params = step.params + arguments.mapValues { IntentString(it.value) })
+        val source = intent.copy(workflows = listOf(intent.workflows.single().copy(steps = listOf(authored))))
+        val plan = FlowPlanner(installed).plan(FrontendCompilerComposition.intentPlanner(installed).plan(source))
+        val operands = PlanOperands(source, FlowIntentExpressionParser)
+        val task = plan.tasks.single()
+        val effect = task.effectModel.single()
+        assertEquals(role, effect.resourceBinding)
+        assertEquals(listOf("sensor.samples"), task.effects)
+        assertEquals(task.params.getValue("sample"), task.params.getValue("alternate"))
+        assertEquals(task.params.getValue("region"), task.params.getValue("zone"))
+        ExecutionPlanMaterializationValidator.requireValid(plan, installed, operands)
+
+        fun rejected(candidate: TaskNode, inventory: ModuleCatalog) {
+            val issues = ExecutionPlanMaterializationValidator.validate(
+                plan.copy(nodes = listOf(candidate)), inventory, operands)
+            assertTrue(issues.any { it.code == "planning.effect.evidence.invalid" }, issues.toString())
+        }
+        for (replacement in listOf(role.copy(parameter = "alternate"), role.copy(scopeParameter = "zone"))) {
+            rejected(task, installation(replacement))
+            rejected(task.copy(effectModel = listOf(effect.copy(resourceBinding = replacement))), installed)
+        }
+        rejected(task.copy(effectModel = listOf(effect.copy(resourceBinding = null))), installed)
     }
 
     @Test fun onlyAuthoredFieldsAndActualInheritedValuesAndDefaultsSurviveReplay() {

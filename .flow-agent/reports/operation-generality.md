@@ -165,6 +165,37 @@ the previous PR head. Its owner is the reference distribution. The updated
 responsibility catalog records the lowering and effect checks that now use
 the binding authorities. The checks themselves keep their original strictness.
 
+## Module resource relationships after a381a11
+
+A module can now name the input carrying an address, or a pair of inputs
+carrying its key and scope. The type stays in the effect declaration.
+Matching by type, parameter spelling or argument equality would incorrectly
+merge two uses of the same type. Each bound effect retains its exact role in
+the canonical graph, independent of the installation used later for review.
+The [worked example](../../docs/MODULE_OPERATIONS.md#binding-effects-to-resource-addresses)
+uses equal keys in different scopes and requires independent evidence for both.
+
+| Boundary | Invariant | Verification |
+| --- | --- | --- |
+| Installation | The descriptor and programmatic catalog must provide a complete, public and type-correct set of bindings. | [Descriptor mutations](../../flow-frontends/src/test/kotlin/org/flowlang/frontend/ai/ModuleResourceDescriptorTests.kt) cover all eight buckets, repeated types, shared scopes, mixed formats, conflicting roles, safety and snapshot mutation. |
+| Compilation | Changing only the read parameter, key parameter or scope parameter changes graph identity. | [Compiler and snapshot tests](../../flow-frontends/src/test/kotlin/org/flowlang/frontend/outcomes/ModuleResourcePreconditionTests.kt) also reject malformed addresses and secret references through Intent and direct Flow source. |
+| Independent evidence | Address equality determines aliasing. Parameter identity determines coverage. Contemporaneous evidence is required for each claim. | [Signed reviews](../../flow-frontends/src/test/kotlin/org/flowlang/frontend/outcomes/ModuleResourceOutcomeTests.kt) exercise independent ownership, read and write aliases, late creation, missing producer evidence and invalid allocation claims. |
+| Distribution | Projection and replay must retain every role. | [Materialization](../../flow-adapter-runtime/src/test/kotlin/org/flowlang/generators/manifest/ModuleOperationMaterializationTests.kt) and [installed replay](../../tools/verify_infrastructure_goals.py) change a role to another field with the same value. Relocation alone succeeds. |
+
+Local checks passed 326 conformance cases. The installed probe added two
+fresh modules after packaging. The provider input and both plan views agreed.
+The public example returned two missing-observation results without execution.
+The original data-copy proposal produced byte-identical plan views and a
+byte-identical proposal review on the base and candidate builds. Validating
+the canonical view against the published execution-plan schema succeeded.
+The pre-existing implementation view uses class-style node kinds such as
+`Task`, while the schema pins canonical kinds such as `task`. This change
+preserves the closed canonical vocabulary.
+
+The review checks contracts and evidence. It does not establish that an
+external implementation disclosed every side effect. No live automation,
+private evaluation input, model promotion or release decision is involved.
+
 ## What remains specialized
 
 - Free prose, natural-language guards, time expressions and some HTTP
@@ -188,8 +219,9 @@ the binding authorities. The checks themselves keep their original strictness.
 - Portable and unbound steps still use standard capabilities. Module
   meanings require an exact action, a qualified identifier and the installed
   contract. Descriptors reuse existing data types and effect categories.
-  Module effects do not yet bind a resource to a specific operand for
-  runtime precondition review. The review remains unresolved in that case.
+  A legacy list of effect labels cannot prove any resource address.
+  An explicit input binding does not establish an output allocation, domain,
+  retry or recovery policy. Dynamic key and scope components remain unresolved.
   The text-only v7 format cannot distinguish identical repeated selectors.
   Use occurrence review for those. The v11 merge language is limited to
   explicit Boolean pairs. It still checks local assignments rendered by

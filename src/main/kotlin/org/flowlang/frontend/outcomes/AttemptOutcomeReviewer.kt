@@ -43,6 +43,7 @@ internal object AttemptOutcomeReviewer {
             trace = verified
         } catch (failure: UnresolvedOutcome) { diagnostics += failure.code }
         val inspector = OperationOutcomeReviewer.Inspector(graph, ledger, now)
+        val review = ResourceEffectReview(inspector)
         val resources = contract.resources.associateBy { it.id }
         val results = contract.operations.map { operation ->
             val resource = resources.getValue(operation.resource)
@@ -62,26 +63,34 @@ internal object AttemptOutcomeReviewer {
                 if (allocation != null) { identity = allocation.identity; instanceId = allocation.instanceId }
                 val expectedIdentity = requireNotNull(identity)
                 val allocating = allocation?.creator?.id == node.id
-                val operand = if (allocating) null else inspector.operand(node, operation)
+                val operand = if (allocating) null else review.operand(node, operation)
                 if (allocation != null && !allocating && operand !is ResourceOperand.Output)
                     throw Violation("OUTCOME_ALLOCATION_VALUE_REQUIRED")
                 if (operand is ResourceOperand.Literal && operand.identity != identity) throw Violation("OUTCOME_RESOURCE_MISMATCH")
                 if (operand is ResourceOperand.Output && graph.nodes.none { it is CanonicalTaskNode && it.id.value == operand.producerNodeId })
                     throw UnresolvedOutcome("OUTCOME_ATTEMPT_RESOURCE_BINDING_UNSUPPORTED")
-                val effects = node.semantics.effects
-                if (effects.isEmpty() || effects.any { it.domain == EffectDomain.UNKNOWN || it.operation == EffectOperation.UNKNOWN })
-                    throw UnresolvedOutcome("OUTCOME_UNKNOWN_EFFECTS")
+                // A portable action retains its whole-task policy. A module must
+                // resolve all of its resource aliases for each observed invocation.
+                val portableEffects = review.portableEffects(node)
                 val events = active.invocations.filter { it.nodeId == node.id.value }
                 val policy = requireNotNull(operation.evidence)
                 if (events.isEmpty()) {
                     if (policy.presence == OperationPresence.REQUIRED) throw Violation("OUTCOME_REQUIRED_OPERATION_NOT_REACHED")
                     return@map OperationOutcomeResult(operation.id, node.id.value, identity, OperationOutcomeState.SATISFIED, "OUTCOME_NOT_REACHED")
                 }
-                val changes = effects.any { it.operation != EffectOperation.READ }
-                if (resource.disposition == ResourceDisposition.SHARED && changes) throw Violation("OUTCOME_SHARED_RESOURCE_CHANGE")
                 last = events.last()
                 for (event in events) {
-                    if ((if (allocating) expectedIdentity else resource(requireNotNull(operand), operation, event, trace, inspector, used, lineage, allocation?.let { resource.id to it.instanceId })) != expectedIdentity)
+                    val resolved = mutableMapOf<ResourceOperand, ResourceIdentity>()
+                    fun resolve(value: ResourceOperand) = resolved.getOrPut(value) {
+                        // Other roles can refer to other allocations. Their own
+                        // requirements check those instances independently.
+                        val selected = allocation?.takeIf { value == operand }
+                        resource(value, operation, event, trace, inspector, used, lineage, selected?.let { resource.id to it.instanceId })
+                    }
+                    val effects = portableEffects ?: review.effectsAt(node, operation, expectedIdentity, ::resolve)
+                    val changes = effects.any { it.operation != EffectOperation.READ }
+                    if (resource.disposition == ResourceDisposition.SHARED && changes) throw Violation("OUTCOME_SHARED_RESOURCE_CHANGE")
+                    if (!allocating && resolve(requireNotNull(operand)) != expectedIdentity)
                         throw Violation("OUTCOME_RESOURCE_MISMATCH")
                     inspector.observation(ObservationKind.RESULT, node.id.value, expectedIdentity, operation.maxAgeSeconds, used, event.id, allocation?.let { resource.id })
                     if ((resource.disposition == ResourceDisposition.MANAGED || allocation != null && !allocating) && changes) {
@@ -96,7 +105,8 @@ internal object AttemptOutcomeReviewer {
                     val declarations = contract.operations.filter { it.resource == resource.id && inspector.select(it.selector).id == creator.id }
                     if (declarations.isEmpty()) throw UnresolvedOutcome("OUTCOME_CREATOR_NOT_COVERED")
                     val event = active.invocations.singleOrNull { it.nodeId == creator.id.value } ?: throw UnresolvedOutcome("OUTCOME_CREATION_INVOCATION")
-                    if (allocation == null && declarations.any { resource(inspector.operand(creator, it), it, event, trace, inspector, used, mutableListOf()) != identity })
+                    review.checkCreator(creator, declarations)
+                    if (allocation == null && declarations.any { resource(review.operand(creator, it), it, event, trace, inspector, used, mutableListOf()) != identity })
                         throw Violation("OUTCOME_CREATOR_RESOURCE_MISMATCH")
                     val creation = inspector.observation(ObservationKind.CREATION, creator.id.value, expectedIdentity, operation.maxAgeSeconds, used, event.id, allocation?.let { resource.id })
                     if (creation.status != ObservationStatus.SUCCEEDED) throw UnresolvedOutcome("OUTCOME_CREATION_UNKNOWN")
@@ -137,6 +147,7 @@ internal object AttemptOutcomeReviewer {
             }
         }
         // Complete history is not complete resource assessment. Require a declared operand for every task, even if skipped.
+        diagnostics += review.coverage(graph, contract, results)
         val covered = results.mapNotNull { it.nodeId }.toSet()
         if (graph.nodes.filterIsInstance<CanonicalTaskNode>().any { it.id.value !in covered }) diagnostics += "OUTCOME_UNCOVERED_RUN_OPERATION"
         val fidelity = RecoveryFidelityEvaluator(graph)

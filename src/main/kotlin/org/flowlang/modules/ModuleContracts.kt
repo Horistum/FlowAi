@@ -7,6 +7,8 @@ package org.flowlang.modules
 import java.math.BigDecimal
 import java.math.BigInteger
 import org.flowlang.continuity.StateLifetime
+import org.flowlang.effects.EffectOperation
+import org.flowlang.effects.ResourceOperandBinding
 
 /**
  * Module + action contracts (docs/06). Modules own meaning; the core owns syntax.
@@ -195,6 +197,31 @@ data class SchemaField(
     }
 }
 
+/** Names in the descriptor, in the historical projection order. */
+enum class ModuleEffectBucket(
+    val labels: (Effects) -> List<String>,
+    val operation: EffectOperation,
+    val external: Boolean = true
+) {
+    READS(Effects::reads, EffectOperation.READ),
+    WRITES(Effects::writes, EffectOperation.UPSERT),
+    CREATES(Effects::creates, EffectOperation.CREATE),
+    UPDATES(Effects::updates, EffectOperation.UPDATE),
+    DELETES(Effects::deletes, EffectOperation.DELETE),
+    EXECUTES(Effects::executes, EffectOperation.EXECUTE, external = false),
+    NETWORK(Effects::network, EffectOperation.EMIT),
+    FILESYSTEM(Effects::filesystem, EffectOperation.UPSERT, external = false);
+
+    val wireName: String get() = name.lowercase()
+}
+
+/** One occurrence. Two reads of the same type may address different inputs. */
+data class ModuleResourceEffect(
+    val bucket: ModuleEffectBucket,
+    val resource: String,
+    val binding: ResourceOperandBinding
+)
+
 data class Effects(
     val reads: List<String> = emptyList(),
     val writes: List<String> = emptyList(),
@@ -203,8 +230,28 @@ data class Effects(
     val deletes: List<String> = emptyList(),
     val executes: List<String> = emptyList(),
     val network: List<String> = emptyList(),
-    val filesystem: List<String> = emptyList()
-)
+    val filesystem: List<String> = emptyList(),
+    val resourceBindings: List<ModuleResourceEffect> = emptyList()
+) {
+    companion object {
+        /** Derive the legacy lists from the same declarations, including deletion evidence. */
+        fun bound(declarations: List<ModuleResourceEffect>): Effects {
+            val ordered = declarations.sortedBy { it.bucket.ordinal }
+            return fromLabels(ordered.groupBy({ it.bucket }, { it.resource })).copy(resourceBindings = ordered)
+        }
+
+        fun fromLabels(labels: Map<ModuleEffectBucket, List<String>>): Effects = Effects(
+            reads = labels[ModuleEffectBucket.READS].orEmpty(),
+            writes = labels[ModuleEffectBucket.WRITES].orEmpty(),
+            creates = labels[ModuleEffectBucket.CREATES].orEmpty(),
+            updates = labels[ModuleEffectBucket.UPDATES].orEmpty(),
+            deletes = labels[ModuleEffectBucket.DELETES].orEmpty(),
+            executes = labels[ModuleEffectBucket.EXECUTES].orEmpty(),
+            network = labels[ModuleEffectBucket.NETWORK].orEmpty(),
+            filesystem = labels[ModuleEffectBucket.FILESYSTEM].orEmpty()
+        )
+    }
+}
 
 enum class ContinuityKind {
     VALUE,

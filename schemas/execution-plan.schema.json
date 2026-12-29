@@ -686,6 +686,15 @@
             "null"
           ]
         },
+        "resourceBinding": {
+          "type": ["object", "null"],
+          "required": ["parameter"],
+          "properties": {
+            "parameter": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,127}$"},
+            "scopeParameter": {"type": ["string", "null"], "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,127}$"}
+          },
+          "additionalProperties": false
+        },
         "recovery": {
           "$ref": "#/$defs/recoverySemantics"
         }

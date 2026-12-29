@@ -265,7 +265,10 @@ def _selected_bindings_match(scope, previous, current):
             continue
         fresh = current.get(row["uses"])
         # Older captures only reviewed input declarations. Compare all recorded fields.
-        if fresh is None or any(key not in fresh or fresh[key] != value for key, value in row.items()):
+        # A newly bound resource is material even if the old signature was identical.
+        if fresh is None or fresh.get("resourceEffects") != row.get("resourceEffects"):
+            return False
+        if any(key not in fresh or fresh[key] != value for key, value in row.items()):
             return False
         selected.remove(row["uses"])
     return not selected

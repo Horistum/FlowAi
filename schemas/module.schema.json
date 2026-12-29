@@ -35,8 +35,17 @@
           "required": ["effects", "targetTypes", "input", "output"],
           "properties": {
             "additionalParams": {"const": false},
-            "effects": {"type": "object", "minProperties": 1}
+            "effects": {
+              "minProperties": 1,
+              "anyOf": [
+                {"$ref": "#/$defs/effectLabels"},
+                {"$ref": "#/$defs/resourceEffects"}
+              ]
+            }
           }
+        },
+        "else": {
+          "properties": {"effects": {"$ref": "#/$defs/effectLabels"}}
         },
         "properties": {
           "kind": {
@@ -58,11 +67,8 @@
           },
           "effects": {
             "type": "object",
-            "additionalProperties": {
-              "type": "array",
-              "items": {
-                "type": "string"
-              }
+            "propertyNames": {
+              "enum": ["reads", "writes", "creates", "updates", "deletes", "executes", "network", "filesystem"]
             }
           },
           "secrets": {
@@ -155,6 +161,42 @@
     }
   },
   "$defs": {
+    "effectLabels": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "array",
+        "uniqueItems": true,
+        "items": {"type": "string", "pattern": "\\S"}
+      }
+    },
+    "resourceEffects": {
+      "type": "object",
+      "description": "All effects of a bound operation must name an address input. The module catalog checks the declared input types and consistency across buckets.",
+      "additionalProperties": {
+        "type": "array",
+        "uniqueItems": true,
+        "items": {"$ref": "#/$defs/resourceEffect"}
+      }
+    },
+    "resourceEffect": {
+      "type": "object",
+      "required": ["resource", "parameter"],
+      "additionalProperties": false,
+      "properties": {
+        "resource": {
+          "type": "string",
+          "maxLength": 1000,
+          "pattern": "^\\S(?:.*\\S)?$",
+          "not": {"pattern": "[\\u0000-\\u001f\\u007f-\\u009f]"}
+        },
+        "parameter": {"$ref": "#/$defs/resourceParameter"},
+        "scopeParameter": {"$ref": "#/$defs/resourceParameter"}
+      }
+    },
+    "resourceParameter": {
+      "type": "string",
+      "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,127}$"
+    },
     "targetImplications": {
       "type": "object",
       "additionalProperties": {

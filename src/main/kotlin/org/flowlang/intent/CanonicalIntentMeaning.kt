@@ -10,6 +10,7 @@ import org.flowlang.effects.ModuleEffectCanonicalizer
 import org.flowlang.effects.SemanticEffect
 import org.flowlang.controls.CanonicalControlRequirementAuthority
 import org.flowlang.controls.ControlRequirement
+import org.flowlang.effects.ResourceOperandValidation
 import org.flowlang.modules.ModuleActionContract
 import org.flowlang.modules.ModuleCatalog
 import org.flowlang.modules.FlowModule
@@ -243,6 +244,11 @@ class CanonicalIntentMeaningAuthority(registry: ModuleCatalog) {
                     "Action '$requested' requires parameter '$required' on step '${step.id}'."
                 )
             }
+        }
+
+        for (name in ResourceOperandValidation.invalidIntent(action.effects, candidateParams)) {
+            issues += issue("BINDING_RESOURCE_OPERAND_INVALID",
+                "Action '$requested' requires a valid public resource address for '$name'.")
         }
 
         candidateParams.keys.filter { it in binding.unsupportedSemanticParameters }.forEach { name ->

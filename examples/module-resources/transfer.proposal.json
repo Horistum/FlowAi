@@ -1,0 +1,67 @@
+{
+  "formatVersion": 1,
+  "providerId": "manual-precondition-test",
+  "request": {
+    "userText": "Copy the record with key item from north into the existing record with the same key in south.",
+    "context": {},
+    "mode": "DRAFT"
+  },
+  "response": {
+    "normalizedIntent": {
+      "intentVersion": "3.0",
+      "kind": "FlowIntentDocument",
+      "name": "transfer",
+      "systems": [
+        {
+          "name": "site",
+          "type": "channel",
+          "config": {}
+        }
+      ],
+      "workflows": [
+        {
+          "name": "route",
+          "kind": "CUSTOM",
+          "body": [
+            {
+              "kind": "operation",
+              "id": "move",
+              "capability": "relay:FORWARD",
+              "uses": "relay.forward",
+              "params": {
+                "system": "site",
+                "origin": {
+                  "scope": "north",
+                  "type": "record",
+                  "key": "item"
+                },
+                "partition": "south",
+                "slot": "item"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "report": {
+      "mode": "DRAFT",
+      "classification": {
+        "type": "manual-fidelity-fixture",
+        "confidence": 0
+      },
+      "confidence": {
+        "overall": 0,
+        "intentType": 0,
+        "entities": 0,
+        "dependencies": 0,
+        "safety": 0
+      },
+      "explanation": [
+        "Manually authored test fixture. No model, cloud or provider execution is claimed."
+      ],
+      "guardrails": [
+        "Compiler safety obligations remain independent of request-fidelity checks."
+      ]
+    }
+  }
+}
