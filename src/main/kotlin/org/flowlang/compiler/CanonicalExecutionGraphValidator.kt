@@ -646,6 +646,8 @@ object CanonicalExecutionGraphValidator {
             if (role.parameter !in semantics.parameters ||
                 role.scopeParameter?.let { it !in semantics.parameters } == true)
                 return "references a missing resource parameter"
+            if (role.output != null && !role.exposesAllocation(node.resultName, semantics.outputs))
+                return "does not expose the requested allocation output"
             role to effect.resource
         }
         return ResourceOperandBinding.conflict(roles)

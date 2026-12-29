@@ -213,6 +213,36 @@ graph that has passed integrity checks. The public schema checks shape. The
 compiler and materialization validator check relationships across fields,
 including agreement between the two copies of a task.
 
+## Resource lifecycle in PR 305
+
+On top of 0a1912e, the missing unit of review was a generation of one address.
+Per-call checks can accept a correctly signed read of an instance already
+deleted earlier in the run. A second allocation of the same key can also make
+an old handle look current. The [declaration and transition contract](../../docs/MODULE_OPERATIONS.md#resource-lifecycle)
+now links those calls without a provider registry.
+
+| Decision | Owner | Falsifying check |
+| --- | --- | --- |
+| Effect compatibility for one unordered set of roles | Semantic kernel | Enumerate traces up to five calls against an independent existence model. Reverse alias order and contradict the precondition or the final state. |
+| Exact address at the point of use | Compiler validation | Pass a deleted key through two local names and an explicit merge. A different scope stays independent. Reconcile provisional lexical issues before checking joined values. |
+| Issued address | Module contract and canonical graph | Substitute a sibling map output, drop the result or pass the issued field to a role of another resource type. |
+| Invocation and physical generation | Attempt-aware outcome review | Reverse requirements and observations, redirect a signed binding, read after deletion, reuse a retired instance via upsert or relabel the old handle after a fresh allocation. |
+| Reuse of portable effect contracts | Shared portable role lookup | A mixed run must establish the exact portable operand or stay unresolved. The existing intent authority still owns portable contracts. |
+
+Allocation evidence names a result slot and binds both directions. Each logical
+resource must match its own allocation, and another resource cannot claim that
+same output through a binding assertion. An explicit module allocation currently
+requires a direct creator value edge. A map passed through a different producer
+does not by itself prove preservation of identity. Historical portable allocations
+keep their existing forwarding rules.
+
+The lifecycle fold uses authenticated invocation order. Unsupported concurrent
+shapes, missing roles, failed changes and unknown generations cannot produce
+a successful lifecycle assessment. No run order is reconstructed from observation
+file order, lexical IDs or timestamps. Static validation can reject known
+contradictions. It does not assert that external resources exist. Outcome version
+1 has no authenticated trace and cannot offer generation tracking.
+
 ## What remains specialized
 
 - Free prose, natural-language guards, time expressions and some HTTP
@@ -237,7 +267,7 @@ including agreement between the two copies of a task.
   meanings require an exact action, a qualified identifier and the installed
   contract. Descriptors reuse existing data types and effect categories.
   A legacy list of effect labels cannot prove any resource address.
-  An explicit input binding does not establish an output allocation, domain,
+  An input-only binding does not establish an output allocation, domain,
   retry or recovery policy. Dynamic key and scope components remain unresolved.
   The text-only v7 format cannot distinguish identical repeated selectors.
   Use occurrence review for those. The v11 merge language is limited to

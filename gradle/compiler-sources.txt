@@ -64,5 +64,6 @@ org/flowlang/topology/CanonicalTopologyRequirementAuthority.kt
 org/flowlang/topology/PlanningTopologyAuthority.kt
 org/flowlang/topology/TopologyRequirementIdentityAuthority.kt
 org/flowlang/validator/FlowValidator.kt
+org/flowlang/validator/ResourceLifecycleAnalysis.kt
 org/flowlang/validator/SafetyBoundaryValidator.kt
 org/flowlang/validator/Validation.kt

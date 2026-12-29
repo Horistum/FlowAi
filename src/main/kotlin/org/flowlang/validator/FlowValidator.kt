@@ -138,16 +138,33 @@ class FlowValidator(
             eh.steps.forEach { validateStatement(it, imported, document.flow.systems, ehScope, handlerResults, issues) }
         }
 
+        val lifecycle = ResourceLifecycleAnalysis(registry, availability)
         val provenance = ResourceOperandValidation.Provenance(document.flow.input, registry, availability)
         availability.forEachAction { path, action ->
             val contract = registry.findAction(action.module, action.action) ?: return@forEachAction
+            if (contract.effects.resourceBindings.isNotEmpty()) lifecycle.register(action, path)
+            if (contract.effects.resourceBindings.any { it.binding.output != null }) {
+                val result = action.result?.name
+                val outputs = action.declaredOutputs.toMutableSet()
+                if (result != null) outputs.add(result)
+                for ((_, _, role) in contract.effects.resourceBindings) {
+                    if (role.output != null && !role.exposesAllocation(result, outputs)) {
+                        issues += err("RESOURCE_ALLOCATION_OUTPUT_MISSING",
+                            "Allocation '${role.parameter}' must expose output '${role.output}' through a usable result binding.",
+                            action.sourceLocation)
+                    }
+                }
+            }
             for (name in provenance.invalidAction(path, contract.effects, action.params)) {
                 issues += err("RESOURCE_OPERAND_INVALID",
-                    "Parameter '$name' must supply its declared public address or a direct reference to a compatible public value.",
+                    "Parameter '$name' must supply its declared public address, matching allocation request or compatible public reference.",
                     action.sourceLocation)
             }
         }
         reconcileAvailabilityIssues(issues, availability)
+        // Explicit joins can resolve provisional lexical diagnostics. Check the
+        // lifecycle against the final producer evidence before accepting the AST.
+        if (issues.none { it.level == "error" }) issues += lifecycle.check(document.flow)
         issues += SafetyBoundaryValidator(this.registry, environmentPolicy, requireApprovalOrdering).validate(document)
         return ValidationReport(valid = issues.none { it.level == "error" }, issues = issues)
     }

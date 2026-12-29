@@ -106,32 +106,63 @@ data class RecoverySemantics(
 }
 
 /**
- * A direct address operand or a key with its separate scope operand.
- * The effect's resource is the expected type in both representations.
- * This captures roles, never runtime values or credentials.
+ * A complete address, a key paired with a separate scope, or a request
+ * whose generated address will be returned in one declared output field.
+ * The resource type belongs to the effect. All names are roles, never values.
  */
-data class ResourceOperandBinding(val parameter: String, val scopeParameter: String? = null) {
+data class ResourceOperandBinding(
+    val parameter: String,
+    val scopeParameter: String? = null,
+    val output: String? = null
+) {
     init {
         require(identifier.matches(parameter))
         require(scopeParameter == null || scopeParameter != parameter && identifier.matches(scopeParameter))
+        require(output == null || scopeParameter == null && field.matches(output))
     }
+
+    /** The planner records the result object and any direct outputs together. */
+    fun exposesAllocation(resultName: String?, outputs: Collection<String>): Boolean {
+        val name = output ?: return false
+        if (resultName != null && (resultName == name || resultName !in outputs)) return false
+        // Allocation evidence uses a bounded identifier even for a Unicode Flow result.
+        return resultName != null && validSlot(resultName) || name in outputs && validSlot(name)
+    }
+
+    /** The declaration fixes a single field. Arbitrary paths and sibling fields cannot identify it. */
+    fun matchesAllocation(resultName: String?, outputs: Collection<String>, binding: String, path: List<String>): Boolean =
+        exposesAllocation(resultName, outputs) && validSlot(binding) && when (binding) {
+            resultName -> path.singleOrNull() == output
+            output -> binding in outputs && path.isEmpty()
+            else -> false
+        }
 
     companion object {
         private val identifier = Regex("[A-Za-z][A-Za-z0-9_.-]{0,127}")
+        private val field = Regex("[A-Za-z][A-Za-z0-9_]{0,127}")
+        private val reserved = setOf("true", "false", "null", "not")
+
+        private fun validSlot(name: String) = field.matches(name) && name !in reserved
+
+        fun validRoot(name: String): Boolean = name.isNotEmpty() && name !in reserved &&
+            (name.first().isLetter() || name.first() == '_') && name.all { it.isLetterOrDigit() || it == '_' }
 
         fun isValidResourceType(value: String): Boolean =
             value.isNotBlank() && value.length <= 1000 && value == value.trim() && value.none(Char::isISOControl)
 
         /** Shared by catalog capture and graph validation. One input has one address interpretation. */
         fun conflict(entries: Iterable<Pair<ResourceOperandBinding, String>>): String? {
-            val addresses = mutableMapOf<String, Pair<String, String?>>()
+            val addresses = mutableMapOf<String, Pair<String, ResourceOperandBinding>>()
             val scopes = mutableSetOf<String>()
+            val outputs = mutableSetOf<String>()
             for ((role, type) in entries) {
                 if (!isValidResourceType(type)) return "has an invalid resource type"
-                val address = type to role.scopeParameter
+                if (role.output != null && !outputs.add(role.output))
+                    return "uses allocation output '${role.output}' for several operands"
+                val address = type to role
                 val previous = addresses.putIfAbsent(role.parameter, address)
                 if (previous != null && previous != address)
-                    return "assigns conflicting types or scopes to operand '${role.parameter}'"
+                    return "assigns conflicting address roles to operand '${role.parameter}'"
                 role.scopeParameter?.let(scopes::add)
             }
             val collision = scopes.firstOrNull { it in addresses }
@@ -157,6 +188,7 @@ data class SemanticEffect(
         }
         if (resourceBinding != null) {
             require(operation != EffectOperation.UNKNOWN && recovery == null)
+            require(resourceBinding.output == null || operation == EffectOperation.CREATE)
             require(ResourceOperandBinding.isValidResourceType(resource))
         }
         if (recovery != null) {
@@ -213,7 +245,9 @@ fun SemanticEffect.canonicalObservationValue(): String {
         sourceCapability?.let { if (it.isEmpty()) "%EMPTY" else observationField(it) }.orEmpty()
     ).joinToString(":")
     resourceBinding?.let {
-        return "$base:operand=" + canonicalRecord(it.parameter, it.scopeParameter.orEmpty())
+        // Preserve the graph identity of already reviewed input-only roles.
+        val role = canonicalRecord(it.parameter, it.scopeParameter.orEmpty())
+        return "$base:operand=$role" + (it.output?.let { name -> ":output=" + canonicalRecord(name) } ?: "")
     }
     return recovery?.let { "$base:recovery=${it.canonicalValue()}" } ?: base
 }

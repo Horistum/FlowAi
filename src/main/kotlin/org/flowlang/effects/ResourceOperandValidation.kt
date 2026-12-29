@@ -26,15 +26,15 @@ import org.flowlang.modules.SchemaType
 /** A public, typed source can defer an address. It never proves a particular instance. */
 internal object ResourceOperandValidation {
     private val addressFields = setOf("scope", "type", "key")
-    private val reservedRoots = setOf("true", "false", "null", "not")
+    private val requestFields = setOf("scope", "type")
 
-    private fun validPath(path: List<String>) = path.isNotEmpty() && path.first() !in reservedRoots && path.all { part ->
+    private fun validPath(path: List<String>) = path.isNotEmpty() && ResourceOperandBinding.validRoot(path.first()) && path.drop(1).all { part ->
         part.isNotEmpty() && (part.first().isLetter() || part.first() == '_') &&
             part.all { it.isLetterOrDigit() || it == '_' }
     }
 
-    fun invalidIntent(effects: Effects, values: Map<String, IntentValue>) = invalid(effects, values) { value, type ->
-        valid(value, type, fields = { (it as? IntentObject)?.fields }, text = { (it as? IntentString)?.value }) { item, _ ->
+    fun invalidIntent(effects: Effects, values: Map<String, IntentValue>) = invalid(effects, values) { value, type, allocating ->
+        valid(value, type, allocating, fields = { (it as? IntentObject)?.fields }, text = { (it as? IntentString)?.value }) { item, _ ->
             // Expression syntax and producer identities are checked on the actual lowered AST.
             item is IntentRef && validPath(item.path) || item is IntentExpression
         }
@@ -42,26 +42,30 @@ internal object ResourceOperandValidation {
 
     /** A null resource type denotes one text component of the address. */
     private fun <T : Any> valid(
-        value: T, type: String?, fields: (T) -> Map<String, T>?, text: (T) -> String?,
+        value: T, type: String?, allocating: Boolean = false, fields: (T) -> Map<String, T>?, text: (T) -> String?,
         deferred: (T, String?) -> Boolean
     ): Boolean {
-        fun component(item: T) = text(item)?.let { it.isNotBlank() && it.length <= 1000 } == true || deferred(item, null)
+        fun literal(item: T) = text(item)?.let { it.isNotBlank() && it.length <= 1000 } == true
+        fun component(item: T) = literal(item) || deferred(item, null)
         if (type == null) return component(value)
-        val address = fields(value) ?: return deferred(value, type)
+        val address = fields(value) ?: return !allocating && deferred(value, type)
+        // The key does not exist until the producer returns the allocated address.
+        if (allocating) return address.keys == requestFields && text(address.getValue("type")) == type &&
+            literal(address.getValue("scope"))
         return address.keys == addressFields && text(address.getValue("type")) == type &&
             component(address.getValue("key")) && component(address.getValue("scope"))
     }
 
-    private fun <T : Any> invalid(effects: Effects, values: Map<String, T>, accepts: (T, String?) -> Boolean): Set<String> {
+    private fun <T : Any> invalid(effects: Effects, values: Map<String, T>, accepts: (T, String?, Boolean) -> Boolean): Set<String> {
         if (effects.resourceBindings.isEmpty()) return emptySet()
         val invalid = mutableSetOf<String>()
-        fun check(name: String, type: String?) {
+        fun check(name: String, type: String?, allocating: Boolean = false) {
             val value = values[name]
-            if (value == null || !accepts(value, type)) invalid += name
+            if (value == null || !accepts(value, type, allocating)) invalid += name
         }
         for ((_, type, binding) in effects.resourceBindings) {
             val (key, scope) = binding
-            check(key, type.takeIf { scope == null })
+            check(key, type.takeIf { scope == null }, binding.output != null)
             if (scope != null) check(scope, null)
         }
         return invalid
@@ -78,13 +82,13 @@ internal object ResourceOperandValidation {
         private val checked = mutableSetOf<Origin>()
 
         fun invalidAction(path: FlowStatementPath, effects: Effects, values: Map<String, ExpressionNode>) =
-            invalid(effects, values) { value, type -> publicValue(path, value, type) }
+            invalid(effects, values) { value, type, allocating -> publicValue(path, value, type, allocating) }
 
-        private fun publicValue(consumer: FlowStatementPath, value: ExpressionNode, type: String?): Boolean {
+        private fun publicValue(consumer: FlowStatementPath, value: ExpressionNode, type: String?, allocating: Boolean): Boolean {
             val pending = ArrayDeque<Origin>()
             val visited = mutableSetOf<Origin>()
             fun inspect(at: FlowStatementPath, expression: ExpressionNode, expected: String?): Boolean =
-                valid(expression, expected, fields = { (it as? MapLiteralNode)?.entries },
+                valid(expression, expected, allocating, fields = { (it as? MapLiteralNode)?.entries },
                     text = { (it as? StringLiteralNode)?.value }) { ref, resource ->
                     if (ref !is ReferenceNode || ref.safe || ref.scope != "auto" ||
                         !validPath(ref.path) || ref.path.size > 2) return@valid false
@@ -119,7 +123,10 @@ internal object ResourceOperandValidation {
                     is ActionNode -> {
                         val name = if (producer.binding == source.result?.name) field ?: return false
                             else if (field == null && producer.binding in source.declaredOutputs) producer.binding else return false
-                        val output = registry.findAction(source.module, source.action)?.output?.get(name) ?: return false
+                        val contract = registry.findAction(source.module, source.action) ?: return false
+                        val output = contract.output[name] ?: return false
+                        val allocation = contract.effects.resourceBindings.firstOrNull { it.binding.output == name }
+                        if (allocation != null && allocation.resource != resource) return false
                         val expected = if (resource == null) SchemaType.TEXT else SchemaType.MAP
                         if (!output.required || output.sensitive || output.type != expected) return false
                     }

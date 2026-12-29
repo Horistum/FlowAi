@@ -45,7 +45,7 @@ def _validate_resource_roles(binding):
     systems = binding.get("publicSystemInputs", {})
     require(isinstance(systems, dict) and all(isinstance(item, dict) for item in systems.values()),
             "Invalid installed system signature")
-    addresses, scopes, occurrences = {}, set(), set()
+    addresses, scopes, occurrences, allocated = {}, set(), set(), set()
 
     def check_field(field, kind):
         require(isinstance(field, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]{0,127}", field)
@@ -61,14 +61,25 @@ def _validate_resource_roles(binding):
                 and resource == resource.strip() and not re.search(r"[\x00-\x1f\x7f-\x9f]", resource),
                 "Missing installed effect identity")
         role = effect.get("resourceBinding")
-        keys(role, ("parameter",), ("scopeParameter",))
+        keys(role, ("parameter",), ("scopeParameter", "output"))
         field, scope = role["parameter"], role.get("scopeParameter")
         check_field(field, "map" if scope is None else "text")
         if scope is not None:
             check_field(scope, "text")
             scopes.add(scope)
-        require(addresses.setdefault(field, (resource, scope)) == (resource, scope),
-                "One resource parameter cannot identify different types or scopes")
+        if "output" in role:
+            output = role["output"]
+            require(operation == "CREATE" and "scopeParameter" not in role
+                    and isinstance(output, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,127}", output)
+                    and isinstance(binding.get("outputs"), dict) and binding["outputs"].get(output) == "map"
+                    and isinstance(binding.get("requiredOutputs"), list) and output in binding["requiredOutputs"]
+                    and isinstance(binding.get("sensitiveOutputs", []), list)
+                    and output not in binding.get("sensitiveOutputs", ()) and output not in allocated,
+                    "An allocation requires a unique, public, guaranteed address output")
+            allocated.add(output)
+        address = (resource, scope, role.get("output"))
+        require(addresses.setdefault(field, address) == address,
+                "One resource parameter cannot identify different types, scopes or allocations")
         # Writes and local filesystem updates can both project to UPSERT.
         external = effect.get("external", True)
         occurrence = (operation, field, external)
@@ -196,8 +207,9 @@ def _checked_literal(binding, field, value):
         if field not in (role["parameter"], role.get("scopeParameter")):
             continue
         if role.get("scopeParameter") is None:
-            require(isinstance(value, dict) and value.keys() == {"scope", "type", "key"}
-                    and value["type"] == effect["resource"], "Expected an exact resource address of the declared type")
+            expected = {"scope", "type"} if "output" in role else {"scope", "type", "key"}
+            require(isinstance(value, dict) and value.keys() == expected and value["type"] == effect["resource"],
+                    "Expected the exact resource fields and declared type")
             components = value.values()
         else:
             components = (value,)
@@ -796,6 +808,10 @@ class _ConnectionInventory:
         capability_info = self.catalog.get(item.get("capability"), {})
         required = (field in consumer["requiredInputs"] or
                     field != "system" and field in capability_info.get("requiredParams", ()))
+        address = next((effect for effect in consumer.get("resourceEffects", ())
+                        if effect["resourceBinding"]["parameter"] == field), None)
+        require(address is None or "output" not in address["resourceBinding"],
+                "An allocation request must supply a literal scope and type")
         for source in sources:
             producer = self.bindings.get(declarations[source["step"] - 1]["uses"], {})
             output = source["output"]
@@ -807,6 +823,11 @@ class _ConnectionInventory:
             guaranteed = producer.get("requiredOutputs", [])
             require(not required or isinstance(guaranteed, list) and output in guaranteed,
                     "A required input needs guaranteed outputs on every path")
+            if address is not None:
+                for effect in producer.get("resourceEffects", ()):
+                    if effect["resourceBinding"].get("output") == output:
+                        require(effect["resource"] == address["resource"],
+                                "The allocated output has a different resource type")
             # Even an unconstrained destination cannot make two different
             # output types interchangeable.
             expected = actual

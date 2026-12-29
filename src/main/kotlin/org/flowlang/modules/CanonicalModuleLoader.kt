@@ -177,7 +177,7 @@ object CanonicalModuleLoader {
                 val parameter = text(item, "parameter", location)
                 val scope = if ("scopeParameter" in item) text(item, "scopeParameter", location) else null
                 val binding = try {
-                    ResourceOperandBinding(parameter, scope)
+                    ResourceOperandBinding(parameter, scope, if ("output" in item) text(item, "output", location) else null)
                 } catch (error: IllegalArgumentException) {
                     throw ContractException("$location requires valid, distinct resource operand names.", error)
                 }
@@ -328,7 +328,7 @@ object CanonicalModuleLoader {
     private val STANDARD_CAPABILITIES = org.flowlang.intent.StandardCapability.values().map { it.name }.toSet()
     private val SCHEMA_FIELD_KEYS = setOf("type", "required", "sensitive", "default")
     private val EFFECT_KEYS = ModuleEffectBucket.entries.mapTo(mutableSetOf()) { it.wireName }
-    private val RESOURCE_EFFECT_KEYS = setOf("resource", "parameter", "scopeParameter")
+    private val RESOURCE_EFFECT_KEYS = setOf("resource", "parameter", "scopeParameter", "output")
     private val CONTINUITY_KEYS = setOf("provides", "requires", "preserves")
     private val CONTINUITY_CHANNEL_KEYS = setOf("kind", "name", "lifetime")
     private val CONTINUITY_KINDS = setOf("value", "workspace", "state")

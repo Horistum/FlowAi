@@ -254,6 +254,8 @@ data class Effects(
                 if (!rows.hasNext()) return incomplete
                 val row = rows.next()
                 if (row.bucket != bucket || row.resource != resource) return incomplete
+                if (row.binding.output != null && bucket != ModuleEffectBucket.CREATES)
+                    return "can allocate an output only through creation"
                 if (!seen.add(row.binding.parameter)) return "declares a duplicate effect and resource operand"
             }
         }

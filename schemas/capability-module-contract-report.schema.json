@@ -125,7 +125,24 @@
                   "type": ["array", "null"],
                   "items": {
                     "type": "object",
-                    "required": ["resource", "operation", "resourceBinding"]
+                    "required": ["resource", "operation", "resourceBinding"],
+                    "if": {"properties": {"resourceBinding": {"required": ["output"]}}},
+                    "then": {"properties": {"operation": {"const": "CREATE"}}},
+                    "properties": {
+                      "resource": {"type": "string", "pattern": "\\S"},
+                      "operation": {"type": "string", "pattern": "^[A-Z][A-Z0-9_]*$"},
+                      "resourceBinding": {
+                        "type": "object",
+                        "required": ["parameter"],
+                        "not": {"required": ["scopeParameter", "output"]},
+                        "properties": {
+                          "parameter": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,127}$"},
+                          "scopeParameter": {"type": ["string", "null"], "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,127}$"},
+                          "output": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,127}$", "not": {"pattern": "[^A-Za-z0-9_]"}}
+                        },
+                        "additionalProperties": false
+                      }
+                    }
                   }
                 },
                 "destructive": {

@@ -38,8 +38,8 @@ consume an output through an existing canonical VALUE edge, with its own paramet
 Requirements v3 retain the v2 execution obligation, recovery obligations, freshness limits
 and per-operation evidence policies. Every task is covered. Existing sequential trace
 restrictions remain: no parallelism, branches, value merges, nested recovery or write retries.
-There is exactly one creator invocation per logical resource; imports, existing resources,
-aliasing and automatic replacement are not admitted by v3.
+There is exactly one creator invocation per logical resource. Imports, pre-existing
+resources, concurrent aliases and automatic replacement remain outside v3.
 
 ## Independent evidence
 
@@ -54,8 +54,8 @@ An `ALLOCATION` observation needs an explicit ALLOCATION kind grant, independent
 or BINDING. It identifies the selected creator, its one successful invocation, the frozen
 output/path and the completion timestamp. Identical assertions are idempotent in assessment;
 conflicting addresses or instance IDs are violations. The address and instance must agree
-across **all** claims for that logical resource. Two logical resources cannot alias an
-allocated address or the same scoped, typed instance ID.
+across **all** claims for that logical resource. Two logical resources cannot alias a live
+address or the same scoped, typed instance ID. See the generation rules below.
 
 Allocation does not replace these separate observations:
 
@@ -135,3 +135,30 @@ that prohibit Unix sockets; that is not deployed-observer evidence. The default 
 runs in both full CI checkouts. These controlled local providers establish neither cloud
 provider truth nor production deployment readiness. Live AI evaluation, held-out rendering,
 AR-06/AR-07 and F-16/F-20 remain open; EF-09 remains paused.
+
+## Module-declared allocations and generations
+
+For a [module allocation](MODULE_OPERATIONS.md#address-returned-by-the-creator),
+pin the exact creator and the output field. For a result named `issued` with
+a field `address`, the allocation slot is `"binding": "issued", "path": ["address"]`.
+A separately exposed direct field uses its own binding with an empty path.
+The operation selector still names the request parameter with no nested path.
+A sibling field, another creator or an unrelated producer returning an equal
+address cannot satisfy the slot. Neither form can attest a different logical
+resource at the same output. A later consumer needs the actual value edge
+from that creator and its own signed binding evidence.
+
+Two explicit module allocations may reuse an address only in this order.
+
+1. Complete the first allocation with its own owner, creation, result and slot evidence.
+2. Establish a successful delete for the first instance.
+3. Establish a second allocation from a separate call with a new logical resource,
+   its own evidence and a fresh provider instance ID.
+4. Bind subsequent accesses to that new output. The old handle remains retired.
+
+The reported generation counts observed lifetimes of one address within this run.
+It cannot replace a provider instance ID. A stale upsert, a failed delete or an
+old signed binding cannot start another generation. Portable allocation slots
+retain their original no-reuse rule. Version 2 has no provider instance evidence
+and cannot attest a new generation after removal. A trace proves the order of
+the observer's claims and does not independently establish external state.

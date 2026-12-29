@@ -202,8 +202,22 @@ creation observation. A write to another address cannot serve as the creator.
 Version 1 supports a literal address or an independently evidenced complete
 address reference. Invocation-aware review checks the actual producer and
 attempt for each binding. A successful trace alone leaves missing proof unresolved.
-The v3 allocation protocol still needs an output contract. A bound input used as
-the allocator yields `OUTCOME_ALLOCATION_CREATOR_UNBOUND`.
+Allocation in v3 requires a [declared output](MODULE_OPERATIONS.md#address-returned-by-the-creator).
+An input-only role still yields `OUTCOME_ALLOCATION_CREATOR_UNBOUND`.
+
+For a run containing resource-bound module calls, the reviewer groups all roles by
+the actual invocation and address. The optional `lifecycle` array records verified
+transitions in trace order, independent of evidence or requirement order. Each
+entry contains the node, invocation, parameter names, address, operations, before
+and after states, and a local generation number. Version 3 also includes the
+provider instance ID. A mixed run needs exact roles for portable effects as well.
+Portable-only reviews retain their existing contract.
+
+A contradictory transition blocks the implicated requirements. A failed
+modification leaves its effect uncertain, even if the contract expected failure.
+Incomplete local evidence prevents the fold. A lifecycle error can leave a
+verified prefix in the report. Always check the overall state. Version 1 has
+no verified trace and does not report a lifecycle.
 
 For addresses allocated only during creation, see [runtime resource identities](RUNTIME_RESOURCE_IDENTITIES.md).
 Outcome version 3 and observer event version 2 are explicit opt-ins; the historical contracts above retain their semantics.

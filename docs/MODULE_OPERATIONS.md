@@ -102,7 +102,7 @@ The first form requires a map with exactly three fields. Its type must match the
 
 ### Check a mixed operation locally
 
-Start with a fresh contract root created by the copy loop above. Install the [example module](../examples/module-resources/relay.yml) and compile the [manual proposal](../examples/module-resources/transfer.proposal.json). The [independent requirements](../examples/module-resources/preconditions.json) pin two existing instances. The commands fill only the example graph digest. A real reviewer must check the graph before pinning it, supply fresh time and challenge values, and obtain signed observations under independent trust.
+Start with a fresh contract root created by the copy loop above. Install the [example module](../examples/module-resources/relay.yml) and compile the [manual proposal](../examples/module-resources/transfer.proposal.json). The [independent requirements](../examples/module-resources/preconditions.json) pin two existing instances. The commands fill the example graph digest and the reviewed node ID. A real reviewer must check the graph before pinning it, supply fresh time and challenge values, and obtain signed observations under independent trust.
 
 ```bash
 demo=examples/module-resources
@@ -140,6 +140,51 @@ If two calls share their operation, scope and literal arguments, a semantic sele
 ```
 
 Find the task in `canonical-execution-plan.json`. Match its `id` and workflow to `resourceTargets[].planNodeId` and `workflow` in `proposal-review.json`. Use the corresponding `nodeId` for the selector. The compatibility plan ID and the graph ID can differ. Supply a separate requirement for every relevant pair of node and operand. The node ID narrows the existing filters. A mismatching workflow, capability or literal still fails. A signed observation for a different occurrence cannot satisfy the requirement. Source fidelity checks remain independent of generated node IDs.
+
+## Resource lifecycle
+
+The compiler and outcome reviewer share one transition rule. An address consists of the exact scope, type and key. Several input roles can denote one address. They contribute one **unordered** set of effects per invocation, regardless of descriptor order. Different scopes or types remain independent. Names of actions, modules and providers do not participate in this decision.
+
+| Declared operation | Required state | State after success |
+| --- | --- | --- |
+| CREATE | Absent | Present, new generation |
+| READ, EXECUTE, EMIT | Present | Present |
+| UPDATE | Present | Present, same generation |
+| DELETE | Present | Absent, generation closed |
+| UPSERT | Either | Present, with a new generation if previously absent |
+
+The first access starts a local generation count at one. A known absence rules out a read, update or second removal. A known presence rules out another create. Incompatible requirements or final states on aliases are contradictions. For example, an unordered create and delete cannot establish which happened first. Use separate calls for ordered effects. The lifecycle of a bound role describes the intended transition of the addressed resource. It provides no ownership, authorization or retry grant.
+
+### Address returned by the creator
+
+A creator can request a new address from a provider. The module defines the relationship between the request input and the returned field.
+
+```yaml
+input:
+  request: {type: map, required: true}
+output:
+  address: {type: map, required: true}
+effects:
+  creates:
+    - {resource: folio, parameter: request, output: address}
+```
+
+Supply exactly `{scope: gallery, type: folio}` as the request. The provider assigns the key. An allocation requires a public, required map field on both sides, an unambiguous output and a declared result. Only a create can declare an output. A second allocation in the same call needs its own request and output. A generated address and a split key with `scopeParameter` cannot share a role.
+
+A later call can use `ref:issued.address` in structured intent when the creator has result `issued`. Its own declaration might use `reads: [{resource: folio, parameter: locator}]`. The compiler checks the producer type even when two fields both have map signatures. Choosing the wrong sibling field cannot satisfy an independently pinned output slot. Use structured input for the request map. The scalar text assignment grammar cannot express this object.
+
+### What can be established
+
+- **Compilation** follows known literal addresses, local assignments and equal components from explicit merges. Alternative paths retain common facts. Unknown keys invalidate only overlapping facts for a known scope. The analysis does not infer a serial order for parallel branches or assume that a loop runs. It can reject a contradiction without knowing the initial contents of an external system.
+- **Preconditions** concern existing instances. A future allocation requires run evidence.
+- **Outcome review** follows the authenticated invocation trace. See [runtime identities](RUNTIME_RESOURCE_IDENTITIES.md#module-declared-allocations-and-generations) for instance and slot checks. A successful declaration alone cannot establish that an operation happened.
+
+[Signed regression examples](../flow-frontends/src/test/kotlin/org/flowlang/frontend/outcomes/ModuleResourceLifecycleTests.kt) cover creation, access, mutation, removal and reuse across two independent modules. Run them with the planning and transition checks from the repository root.
+
+```bash
+./gradlew :flow-semantic-kernel:test --tests '*ResourceLifecycleTests' \
+  :flow-frontends:test --tests '*ModuleResourcePlanningTests' --tests '*ModuleResourceLifecycleTests'
+```
 
 ## Compatibility and limits
 

@@ -222,16 +222,24 @@
     },
     "resourceEffects": {
       "type": "object",
-      "description": "All effects of a bound operation must name an address input. The module catalog checks the declared input types and consistency across buckets.",
+      "description": "All effects must name an address input or allocation request. The catalog checks field references against the full signature.",
+      "properties": {
+        "creates": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {"$ref": "#/$defs/resourceEffect"}
+        }
+      },
       "additionalProperties": {
         "type": "array",
         "uniqueItems": true,
-        "items": {"$ref": "#/$defs/resourceEffect"}
+        "items": {"$ref": "#/$defs/resourceEffect", "not": {"required": ["output"]}}
       }
     },
     "resourceEffect": {
       "type": "object",
       "required": ["resource", "parameter"],
+      "not": {"required": ["scopeParameter", "output"]},
       "additionalProperties": false,
       "properties": {
         "resource": {
@@ -245,7 +253,13 @@
           }
         },
         "parameter": {"$ref": "#/$defs/resourceParameter"},
-        "scopeParameter": {"$ref": "#/$defs/resourceParameter"}
+        "scopeParameter": {"$ref": "#/$defs/resourceParameter"},
+        "output": {
+          "description": "Required public result field holding the allocated address for a literal scope and type request.",
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9_]{0,127}$",
+          "not": {"pattern": "[^A-Za-z0-9_]"}
+        }
       }
     },
     "resourceParameter": {

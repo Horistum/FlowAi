@@ -37,6 +37,15 @@ def validate_direct_output(producer, consumer, field, output, *, required):
     kind = public_outputs(producer, required=required).get(output)
     if kind is None or reference_input(consumer, field) not in (kind, "any"):
         raise ValueError("A direct input needs a compatible public output, guaranteed for a required field.")
+    for requirement in consumer.get("resourceEffects", ()):
+        role = requirement["resourceBinding"]
+        if role["parameter"] != field:
+            continue
+        if "output" in role:
+            raise ValueError("An allocation request must supply a literal scope and type.")
+        if any(effect["resourceBinding"].get("output") == output and effect["resource"] != requirement["resource"]
+               for effect in producer.get("resourceEffects", ())):
+            raise ValueError("The allocated output has a different resource type.")
 
 
 def record(fields, required=None):
@@ -327,8 +336,12 @@ def bound_choices(catalog, bindings):
             for effect in binding.get("resourceEffects", []):
                 role = effect["resourceBinding"]
                 scope = role.get("scopeParameter")
-                address = (role["parameter"] + " {scope, type, key}" if scope is None
-                           else f"{role['parameter']} in {scope}")
+                if "output" in role:
+                    address = role["parameter"] + " {scope, type} returns " + role["output"] + " {scope, type, key}"
+                elif scope is None:
+                    address = role["parameter"] + " {scope, type, key}"
+                else:
+                    address = f"{role['parameter']} in {scope}"
                 details.append(f"{effect['operation']} {effect['resource']} via {address}")
             for relation in ("requires", "provides"):
                 channels = binding["continuity"][relation]
@@ -539,10 +552,18 @@ class OperationDialogue:
         if "uses" in choice.selector:
             # Older saved v2 inventories predate literalKinds. Their compiler
             # still reviews the candidate with the contracts pinned to the run.
-            kinds = self.actions[choice.selector["uses"]].get("literalKinds")
+            action = self.actions[choice.selector["uses"]]
+            kinds = action.get("literalKinds")
             if kinds is not None and literal_kind(value) not in kinds[field_type]:
                 raise ValueError(f"Expected one of the compiler's literal kinds {kinds[field_type]}")
             check_numeric_representation(value)
+            for effect in action.get("resourceEffects", ()):
+                role = effect["resourceBinding"]
+                if role["parameter"] == key and "output" in role:
+                    if (not isinstance(value, dict) or value.keys() != {"scope", "type"}
+                            or value["type"] != effect["resource"] or not isinstance(value["scope"], str)
+                            or not value["scope"].strip() or len(value["scope"]) > 1000):
+                        raise ValueError("An allocation request needs only a literal scope and the declared type.")
             if field_type == "number" and isinstance(raw, str) and Decimal(raw) != Decimal(str(value)):
                 raise ValueError("Numeric conversion would change the supplied value")
         return value

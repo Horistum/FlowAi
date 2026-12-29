@@ -4,7 +4,12 @@
 
 package org.flowlang.frontend.ai
 
+import kotlin.io.path.createTempFile
 import kotlin.test.*
+import org.flowlang.compiler.CompilationResult
+import org.flowlang.compiler.requireAccepted
+import org.flowlang.frontend.FrontendCompilerComposition
+import org.flowlang.frontend.source.FlowSourceFrontend
 import org.flowlang.effects.EffectDomain
 import org.flowlang.effects.EffectOperation
 import org.flowlang.effects.ModuleEffectCanonicalizer
@@ -118,6 +123,111 @@ class ModuleResourceDescriptorTests {
             descriptor("reads: [item]").replace("safety: {destructive: false}", "safety: {destructive: false, requires: null}"),
             descriptor().replace("required: true}", "required: true, sensitive: null}")
         )) assertFailsWith<CanonicalModuleLoader.ContractException>(text) { CanonicalModuleLoader.loadText(text) }
+    }
+
+    @Test fun aCreationCanBindExactlyOneGuaranteedAddressPerRequest() {
+        val role = "{resource: item, parameter: first, output: location}"
+        val valid = descriptor("creates: [$role]")
+            .replace("output: {}", "output: {location: {type: map, required: true}}")
+        val module = CanonicalModuleLoader.loadText(valid)
+        val action = module.actions.getValue("fold")
+        val effect = ModuleEffectCanonicalizer.canonicalize(action.effects).single()
+        assertEquals(EffectOperation.CREATE, effect.operation)
+        assertEquals(ResourceOperandBinding("first", output = "location"), effect.resourceBinding)
+        for (invalid in listOf(
+            valid.replace("creates:", "writes:"),
+            valid.replace("output: location", "output: location, scopeParameter: zone"),
+            valid.replace("output: location", "output: absent"),
+            valid.replace("output: location", "output: null"),
+            valid.replace("location", "nested.location"),
+            valid.replace("location: {type: map", "location: {type: text"),
+            valid.replace("location: {type: map", "location: {sensitive: true, type: map"),
+            valid.replace("location: {type: map, required: true", "location: {type: map, required: false"),
+            valid.replace("location: {type: map", "location: {type: map, default: {}"),
+            valid.replace("creates:", "reads: [$first], creates:"),
+            valid.replace("[$role]", "[$role, " + role.replace("first", "second") + "]")
+        )) {
+            assertNotEquals(valid, invalid)
+            assertFailsWith<CanonicalModuleLoader.ContractException>(invalid) { CanonicalModuleLoader.loadText(invalid) }
+        }
+        // Programmatic installations have the same guarantees as YAML installations.
+        val entry = action.effects.resourceBindings.single()
+        for (candidate in listOf(
+            action.copy(output = emptyMap()),
+            action.copy(secrets = listOf("location")),
+            action.copy(effects = Effects.bound(listOf(entry.copy(bucket = ModuleEffectBucket.UPDATES)))),
+            action.copy(effects = Effects.bound(listOf(entry, entry.copy(binding = entry.binding.copy(parameter = "second")))))
+        )) {
+            assertFailsWith<ModuleCatalogException> {
+                ModuleCatalogIndex.fromModules(listOf(module.copy(actions = mapOf("fold" to candidate))))
+            }
+        }
+    }
+
+    @Test fun rawFlowRequiresTheDeclaredAllocationRequestAndMatchesTheProducerTypeThroughAnAlias() {
+        fun compile(
+            request: String = """{type: "sample", scope: "north"}""",
+            result: String = " -> box",
+            type: String = "sample",
+            consume: Boolean = true
+        ): CompilationResult {
+            val module = """
+                kind: FlowModule
+                name: sensor
+                version: "1.0"
+                description: Field measurements
+                systemTypes: {device: {input: {}}}
+                actions:
+                  open:
+                    kind: action
+                    operation: {name: START, description: Allocate a measurement}
+                    targetTypes: [device]
+                    input: {request: {type: map, required: true}}
+                    output: {location: {type: map, required: true}}
+                    effects: {creates: [{resource: sample, parameter: request, output: location}]}
+                    safety: {destructive: false}
+                  inspect:
+                    kind: action
+                    operation: {name: SAMPLE, description: Inspect a measurement}
+                    targetTypes: [device]
+                    input: {where: {type: map, required: true}}
+                    output: {}
+                    effects: {reads: [{resource: $type, parameter: where}]}
+                    safety: {destructive: false}
+            """.trimIndent()
+            val frontend = FlowSourceFrontend(FrontendCompilerComposition.compiler(ModuleRegistry.fromDescriptors(listOf(module))))
+            val source = createTempFile("allocation-", ".flow").toFile()
+            try {
+                val next = if (consume) "set place = box.location sensor.inspect site { where: place }" else ""
+                source.writeText("""
+                    version "1.0"
+                    use module "sensor" version "1.0"
+                    flow "measure" {
+                      systems { system "site" { type: device } }
+                      steps {
+                        sensor.open site { request: $request }$result
+                        $next
+                      }
+                    }
+                """.trimIndent())
+                return frontend.compile(source)
+            } finally {
+                source.delete()
+            }
+        }
+        fun invalid(result: CompilationResult, code: String) {
+            val errors = assertIs<CompilationResult.Rejected>(result).rejection.diagnostics
+            assertTrue(errors.any { it.code == code }, errors.toString())
+        }
+        compile().requireAccepted()
+        invalid(compile(result = "", consume = false), "RESOURCE_ALLOCATION_OUTPUT_MISSING")
+        invalid(compile(type = "other"), "RESOURCE_OPERAND_INVALID")
+        for (request in listOf(
+            """{type: "sample", scope: "north", key: "chosen"}""",
+            """{type: "foreign", scope: "north"}""",
+            """{type: "sample", scope: " "}""",
+            """{type: "sample", scope: secret("CHANNEL")}"""
+        )) invalid(compile(request), "RESOURCE_OPERAND_INVALID")
     }
 
     @Test fun directProjectionAndCatalogRejectTheSameContradictoryRoles() {

@@ -12,7 +12,10 @@ import org.flowlang.effects.SemanticEffect
 import org.flowlang.intent.ModuleCapability
 
 /** Resolve the graph's captured roles, never the current installation or a caller-provided field alias. */
-internal class ResourceEffectReview(private val inspector: ResourceInspector) {
+internal class ResourceEffectReview(
+    private val inspector: ResourceInspector,
+    private val allocation: ((CanonicalTaskNode, String) -> ResourceIdentity)? = null
+) {
     data class Access(val parameter: String, val identity: ResourceIdentity, val effects: List<SemanticEffect>)
 
     private data class Role(val operand: ResourceOperand, val effects: List<SemanticEffect>)
@@ -36,9 +39,13 @@ internal class ResourceEffectReview(private val inspector: ResourceInspector) {
                 if (group.any { it.resourceBinding != binding || it.resource != first.resource })
                     throw UnresolvedOutcome("OUTCOME_EFFECT_CONTRACT_MISMATCH")
                 val scope = binding.scopeParameter
-                val operand = if (scope == null) inspector.operand(node, parameter, emptyList(), inputType = "map") else {
-                    val key = inspector.literalText(node, parameter)
-                    ResourceOperand.Literal(ResourceIdentity(inspector.literalText(node, scope), first.resource, key))
+                val operand = when {
+                    binding.output != null -> ResourceOperand.Literal(
+                        allocation?.invoke(node, parameter) ?: throw UnresolvedOutcome("OUTCOME_ALLOCATION_REQUIRES_RUN")
+                    )
+                    scope == null -> inspector.operand(node, parameter, emptyList(), inputType = "map")
+                    else -> ResourceOperand.Literal(ResourceIdentity(inspector.literalText(node, scope), first.resource,
+                        inspector.literalText(node, parameter)))
                 }
                 Role(operand, group)
             }

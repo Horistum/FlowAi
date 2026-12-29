@@ -144,7 +144,16 @@ class ModuleResourceOutcomeTests {
             assertEquals(listOf(fixture.upstream, fixture.downstream), accepted.results.map { it.resource })
             assertFalse("owner-archive" in accepted.results.first().observationIds)
             assertContains(accepted.results.last().observationIds, "owner-archive")
-            if (version >= 2) assertEquals(OperationOutcomeState.SATISFIED, accepted.execution?.state)
+            if (version == 1) {
+                assertTrue(accepted.lifecycle.isEmpty())
+            } else {
+                assertEquals(OperationOutcomeState.SATISFIED, accepted.execution?.state)
+                val addresses = accepted.lifecycle.associateBy { it.parameters.single() }
+                assertEquals(setOf(fixture.input, fixture.output), addresses.keys)
+                assertEquals(fixture.upstream, addresses.getValue(fixture.input).resource)
+                assertEquals(fixture.downstream, addresses.getValue(fixture.output).resource)
+                assertTrue(accepted.lifecycle.all { it.generation == 1 && it.instanceId == null })
+            }
             val drift = review(unit, contract) { claims ->
                 claims.map { if (it.kind == ObservationKind.OWNERSHIP) it.copy(owner = "stranger") else it }
             }
@@ -207,10 +216,28 @@ class ModuleResourceOutcomeTests {
             assertEquals("OUTCOME_CREATOR_RESOURCE_MISMATCH", invalid.results.first().code)
             val accepted = created(alias, version, true, 35)
             assertEquals(OperationOutcomeState.SATISFIED, accepted.state, accepted.toString())
+            if (version == 2) {
+                val event = accepted.lifecycle.single()
+                assertEquals(setOf(fixture.input, fixture.output), event.parameters.toSet())
+                assertEquals(setOf("READ", "UPSERT"), event.operations.map { it.name }.toSet())
+            }
             val late = created(alias, version, true, 25)
             assertEquals(OperationOutcomeState.UNRESOLVED, late.state, late.toString())
             assertEquals(if (version == 1) "OUTCOME_CREATION_AFTER_CONSUMPTION" else "OUTCOME_CREATION_TIME",
                 late.results.first().code)
+        }
+    }
+
+    @Test fun aSecondClaimForTheSameRoleCannotChooseTheGenerationByOrder() {
+        val fixture = ModuleResourceFixture(35)
+        val unit = fixture.compile().requireAccepted()
+        val contract = fixture.contract(unit, 2)
+        val duplicate = contract.operations.first().copy(id = "duplicate")
+        for (operations in listOf(contract.operations + duplicate, listOf(duplicate) + contract.operations)) {
+            val result = review(unit, contract.copy(operations = operations))
+            assertEquals(OperationOutcomeState.UNRESOLVED, result.state)
+            assertContains(result.diagnostics, "OUTCOME_AMBIGUOUS_RESOURCE_ROLE")
+            assertTrue(result.lifecycle.isEmpty())
         }
     }
 

@@ -41,9 +41,28 @@ internal object AttemptOutcomeReviewer {
             trace = verified
         } catch (failure: UnresolvedOutcome) { diagnostics += failure.code }
         val inspector = ResourceInspector(graph, ledger, now)
-        val review = ResourceEffectReview(inspector)
         val resources = contract.resources.associateBy { it.id }
-        val results = contract.operations.map { operation ->
+        val allocations = mutableMapOf<Pair<String, Int>, Pair<RuntimeResourceResolution.Resolved, Set<String>>>()
+        fun allocation(operation: OperationOutcomeRequirement, used: MutableSet<String>): RuntimeResourceResolution.Resolved {
+            val (resolved, capturedIds) = allocations.getOrPut(operation.resource to operation.maxAgeSeconds) {
+                val ids = linkedSetOf<String>()
+                RuntimeResourceResolution.resolve(resources.getValue(operation.resource), contract, requireNotNull(trace).observation,
+                    ledger, inspector, operation.maxAgeSeconds, now, ids) to ids
+            }
+            used += capturedIds
+            return resolved
+        }
+        val review = ResourceEffectReview(inspector) { task, parameter ->
+            if (contract.formatVersion != 3) throw UnresolvedOutcome("OUTCOME_ALLOCATION_REQUIRES_RUN")
+            val declaration = contract.operations.singleOrNull {
+                it.parameter == parameter && it.path.isEmpty() && inspector.select(it.selector).id == task.id
+            } ?: throw UnresolvedOutcome("OUTCOME_ALLOCATION_ROLE_UNCONFIRMED")
+            // Every role has its own result, which records its allocation evidence.
+            val resolved = allocation(declaration, mutableSetOf())
+            if (resolved.creator.id != task.id) throw Violation("OUTCOME_ALLOCATION_PRODUCER_SLOT")
+            resolved.identity
+        }
+        val localResults = contract.operations.map { operation ->
             val resource = resources.getValue(operation.resource)
             var node: CanonicalTaskNode? = null
             var last: ObservedInvocation? = null
@@ -56,8 +75,7 @@ internal object AttemptOutcomeReviewer {
                 node = inspector.select(operation.selector)
                 if (diagnostics.isNotEmpty()) throw UnresolvedOutcome(diagnostics.first())
                 val active = requireNotNull(trace).observation
-                val allocation = if (contract.formatVersion == 3) RuntimeResourceResolution.resolve(resource, contract, active, ledger,
-                    inspector, operation.maxAgeSeconds, now, used) else null
+                val allocation = if (contract.formatVersion == 3) allocation(operation, used) else null
                 if (allocation != null) { identity = allocation.identity; instanceId = allocation.instanceId }
                 val expectedIdentity = requireNotNull(identity)
                 val allocating = allocation?.creator?.id == node.id
@@ -83,7 +101,7 @@ internal object AttemptOutcomeReviewer {
                         // Other roles can refer to other allocations. Their own
                         // requirements check those instances independently.
                         val selected = allocation?.takeIf { value == operand }
-                        resource(value, operation, event, trace, inspector, used, lineage, selected?.let { resource.id to it.instanceId })
+                        resource(value, operation, event, trace, inspector, used, lineage, selected)
                     }
                     val effects = portableEffects ?: review.effectsAt(node, operation, expectedIdentity, ::resolve)
                     val changes = effects.any { it.operation != EffectOperation.READ }
@@ -145,9 +163,14 @@ internal object AttemptOutcomeReviewer {
             }
         }
         // Complete history is not complete resource assessment. Require a declared operand for every task, even if skipped.
-        diagnostics += review.coverage(graph, contract, results)
-        val covered = results.mapNotNull { it.nodeId }.toSet()
+        diagnostics += review.coverage(graph, contract, localResults)
+        val covered = localResults.mapNotNull { it.nodeId }.toSet()
         if (graph.nodes.filterIsInstance<CanonicalTaskNode>().any { it.id.value !in covered }) diagnostics += "OUTCOME_UNCOVERED_RUN_OPERATION"
+        val assessment = if (diagnostics.isEmpty() && trace != null)
+            ResourceLifecycleReview.assess(unit, contract, trace.observation, localResults)
+        else ResourceLifecycleReview.Assessment(localResults)
+        assessment.diagnostic?.let(diagnostics::add)
+        val results = assessment.results
         val fidelity = RecoveryFidelityEvaluator(graph)
         val recoveries = requireNotNull(contract.execution).recoveries.map { requirement ->
             recovery(graph, inspector, fidelity, trace, requirement, contract, results)
@@ -179,19 +202,24 @@ internal object AttemptOutcomeReviewer {
         }
         unit.authorization.requireIntegrity()
         return OperationOutcomeReview(contract.formatVersion, state, unit.graphDigest.value, unit.source, contract.runId, now.toString(), captured.source,
-            observations?.source, trust?.source, results, diagnostics, execution)
+            observations?.source, trust?.source, results, diagnostics, execution, assessment.history)
     }
 
     private fun resource(operand: ResourceOperand, requirement: OperationOutcomeRequirement, consumer: ObservedInvocation,
                          trace: RunTraceReviewer, inspector: ResourceInspector, used: MutableSet<String>,
-                         lineage: MutableList<ResourceInvocationLineage>, allocated: Pair<String, String>? = null): ResourceIdentity = when (operand) {
+                         lineage: MutableList<ResourceInvocationLineage>, allocated: RuntimeResourceResolution.Resolved? = null): ResourceIdentity = when (operand) {
         is ResourceOperand.Literal -> operand.identity
         is ResourceOperand.Output -> {
             val producer = operand.producerNodeId?.let { trace.producerFor(consumer.id, it) }
                 ?: throw UnresolvedOutcome("OUTCOME_RESOURCE_PRODUCER_UNAVAILABLE")
             val claim = inspector.binding(operand, requirement.maxAgeSeconds, used, producer.id)
-            if (allocated != null && (claim.resourceId != allocated.first || claim.instanceId != allocated.second))
-                throw Violation("OUTCOME_RESOURCE_INSTANCE_MISMATCH")
+            if (allocated != null) {
+                if (claim.resourceId != requirement.resource || claim.instanceId != allocated.instanceId)
+                    throw Violation("OUTCOME_RESOURCE_INSTANCE_MISMATCH")
+                // An arbitrary map output is not an identity-preserving relay.
+                if (allocated.creator.semantics.effects.any { it.resourceBinding?.output != null } &&
+                    producer.id != allocated.invocation.id) throw Violation("OUTCOME_ALLOCATION_PRODUCER_SLOT")
+            }
             if (Instant.parse(claim.observedAt) > Instant.parse(consumer.startedAt))
                 throw UnresolvedOutcome("OUTCOME_BINDING_AFTER_CONSUMPTION")
             lineage += ResourceInvocationLineage(consumer.id, producer.id, producer.nodeId, operand.binding, operand.path, claim.id, claim.resource, claim.instanceId)

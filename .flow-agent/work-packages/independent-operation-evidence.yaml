@@ -82,3 +82,15 @@ moduleResourceReview:
     - No live deployment, new scenario, evaluation corpus access, changes to release gates or inferred authority for an unobserved operation.
   verification:
     - Compare the candidate and the reviewed revision using adversarial inputs, installed checks and targeted regressions. Report remaining limits separately from passed checks.
+resourceLifecycle:
+  startingRevision: 0a1912eedb65b5ee631c2da1fa772b5b8ab26d99
+  requestedIn: 305
+  invariant: A declared resource use belongs to one generation of an exact address. Neither a later allocation nor an unrelated operation can revive an ended generation or establish its provenance.
+  scope:
+    - Project module-owned allocation outputs into the canonical effect and validate their exact producer and reviewed allocation slot.
+    - Track creation, reads, changes, removal and reuse by address, generation and invocation in the verified execution order. Keep uncertain evidence distinct from a contradiction.
+    - Reuse the same transition rules in compile-time checks where order and identity are provable. Preserve the existing portable contracts.
+  exclusions:
+    - No live execution, hidden evaluation data, new scenario, inferred adapter behavior or release change.
+  verification:
+    - Test unknown module names, aliasing, repeated use, removal, reincarnation, wrong output and instance substitution. Check installed schemas, conformance and isolation on the PR branch.
