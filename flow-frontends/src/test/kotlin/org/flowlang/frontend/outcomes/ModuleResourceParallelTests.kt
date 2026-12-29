@@ -392,6 +392,22 @@ class ModuleResourceParallelTests {
         }.code)
     }
 
+    @Test fun aTaskResultGuardRetainsStructuralOrderWithoutAddingAnUnsupportedDependency() {
+        val graph = compile("$read -> sample if sample.address exists { $read -> next }").requireAccepted().graph
+        val choice = graph.nodes.filterIsInstance<CanonicalConditionNode>().single()
+        assertFalse(graph.dependencyEdges.any { it.targetNodeId == choice.id })
+        val tasks = graph.nodes.filterIsInstance<CanonicalTaskNode>().associateBy { it.resultName }
+        val events = listOf(
+            ObservedInvocation("lookup", tasks.getValue("sample").id.value, 1, at(1), at(2), ObservationStatus.SUCCEEDED),
+            ObservedInvocation("choose", choice.id.value, 1, at(2), at(3), ObservationStatus.SUCCEEDED, branchIndex = 0),
+            ObservedInvocation("use", tasks.getValue("next").id.value, 1, at(3), at(4), ObservationStatus.SUCCEEDED)
+        )
+        trace(graph, events)
+        assertEquals("OUTCOME_INVOCATION_PATH", assertFailsWith<UnresolvedOutcome> {
+            trace(graph, events.drop(1))
+        }.code)
+    }
+
     @Test fun existenceGuardsDoNotImposeAnUnconditionalReadOfAPartialLocal() {
         for (predicate in listOf("marker exists", "marker exists and marker")) {
             val graph = compile("if false { set marker = true } if $predicate { $read }").requireAccepted().graph
@@ -419,6 +435,8 @@ class ModuleResourceParallelTests {
         for ((source, index) in cases) {
             val graph = compile(source).requireAccepted().graph
             val choice = graph.nodes.single { it is CanonicalConditionNode || it is CanonicalMatchNode }
+            // Decision guards are structural. Only the assignments read values through plan edges.
+            assertFalse(graph.dependencyEdges.any { it.targetNodeId == choice.id })
             val tasks = graph.nodes.filterIsInstance<CanonicalTaskNode>().associateBy { it.resultName }
             val decision = ObservedInvocation("choose", choice.id.value, 1, at(1), at(2),
                 ObservationStatus.SUCCEEDED, branchIndex = index)

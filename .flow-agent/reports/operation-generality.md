@@ -268,8 +268,8 @@ its effects or emit false evidence.
 The comparison starts at a381a11, the merge of #304. The changes preserve
 the module catalog as the owner of action signatures, the compiler as the
 owner of value edges and the independent reviewer as the consumer of
-observations. The graph digest changes when an `if` gains a resolved local
-dependency. Refresh evidence against the new graph. The signed payloads
+observations. The planner and materialization checks are unchanged from
+main. The signed payloads
 extend v2 and v3 with optional fields. Use matching observer and CLI builds
 for graphs with decisions or fail-fast forks.
 
@@ -277,9 +277,16 @@ for graphs with decisions or fail-fast forks.
 | --- | --- | --- |
 | Reviewers independently mapped a parameter to the effects of the whole call. | Use the captured module role or the portable catalog's operand contract in preconditions, outcomes, compensation and lifecycle review. | Give a read parameter credit for a sibling's creation. Repeat with a partially bound portable declaration. |
 | A second decoder could assign a different meaning to a planner SET. | Share the canonical assignment projection. Validate references and the compiler merge separately. Follow the selected producer per invocation. | Rename the module, role and both coordinates, reverse declaration and arm order, remove a local from the executed path and exchange equal-valued witnesses. |
-| Replay lost the producer of a local Boolean. Requiring every guard operand unconditionally then broke legal existence tests. | Record definite condition reads using the existing availability analysis. Preserve short-circuit refinement and the implicit result scope of match predicates. | Compare an aliased false literal with a contradictory choice. Compile and replay both a partial existence test and its conjunction with the guarded value. |
+| An attempted fix for local Booleans added ordering edges to structural decisions. The plan had no matching predecessor evidence. | Restore the original planner. Resolve a bare Boolean only from values visible on the verified path. Alias assignments still require compiler-owned value edges. Keep implicit match fields separate. | Contradict a false alias, exercise partial existence and short-circuit guards, and verify that result-based conditions add no ordering dependency. |
 | A fixed branch length hid early termination. A failure handled within one arm could be mistaken for the cause of sibling cancellation. | Partition invocation streams by canonical ancestry. Evaluate the disposition of each retry and try before confirming terminal failure. Use the actual join time. | Move a start past the failure, overlap a completion, cancel a reached or unrelated target, recover the alleged cause, or omit part of a suffix. |
 | The replay and fidelity evaluators disagreed on which reads and recovery regions were admissible. | Share the retry bounds and declared-read predicate. Return the region matched by structural verification. Require a verified visit for run evidence. | Present a sibling as handler or a mutation as a read. Static fidelity still withholds an unconditional verdict for a conditional visit. |
+
+Adapter certification on e70daca caught the ordering regression that the
+first local selection missed. A direct reproducer reported
+`planning.dependency.path.unordered`. Recheck the checkout-result, retry,
+loop and match compositions plus the behavior matrix and certification
+portfolio. Adding a permissive exception to materialization would hide the
+original contract violation. No target-specific exception is needed.
 
 The [trace contract](../../docs/RUN_EVIDENCE.md#admission-limits) records
 the supported subset. The observer attests dynamic predicate results

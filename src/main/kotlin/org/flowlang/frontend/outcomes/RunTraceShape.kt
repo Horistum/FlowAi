@@ -58,12 +58,14 @@ internal class RunTraceShape(
 
     /** Structural choices are explicit signed events. A constant condition has
      * only one reachable arm. Evaluating a dynamic predicate belongs to the caller. */
-    fun selected(node: CanonicalExecutionNode, index: Int?): List<CanonicalNodeId> {
+    fun selected(node: CanonicalExecutionNode, index: Int?, values: RunValueLineage): List<CanonicalNodeId> {
         val options = decisions.getValue(node.id)
         val arm = index?.let { options.getOrNull(it) } ?: unresolved("OUTCOME_BRANCH_SELECTION")
         // Match predicates use the matched result as their implicit scope.
         // A bare field there never identifies a workflow local.
-        fun constant(value: String) = boolean(node, value)
+        fun constant(value: String) = boolean(value) { name ->
+            if (node is CanonicalConditionNode) values.guardProducer(name) else null
+        }
         when (node) {
             is CanonicalConditionNode -> constant(node.condition)?.let {
                 if (it != (index == 0)) unresolved("OUTCOME_BRANCH_CONTRADICTION")
@@ -80,13 +82,12 @@ internal class RunTraceShape(
 
     /** Fold only compiler-bound Boolean constants. A dynamic predicate needs
      * independent evidence of the selected arm, never an inferred task order. */
-    private fun boolean(node: CanonicalExecutionNode, source: String): Boolean? {
+    private fun boolean(source: String, producer: (String) -> CanonicalNodeId?): Boolean? {
         val value = runCatching { ExpressionParser.parseSource(source) }.getOrNull()
         if (value is BooleanLiteralNode) return value.value
-        if (node is CanonicalMatchNode || value !is ReferenceNode || value.safe || value.scope != "auto") return null
+        if (value !is ReferenceNode || value.safe || value.scope != "auto") return null
         val name = value.path.singleOrNull() ?: return null
-        val producer = origins.producer(node, name) {} ?: return null
-        return constants[producer]
+        return producer(name)?.let(constants::get)
     }
 
     private fun alternatives(node: CanonicalExecutionNode): List<List<CanonicalNodeId>>? = when (node) {
@@ -147,7 +148,7 @@ internal class RunTraceShape(
                 is CanonicalControlOperationNode -> when (node.operation) {
                     CanonicalControlOperationKind.SET -> {
                         val assignment = CanonicalAssignment.read(node.detail) ?: unresolved("OUTCOME_UNSUPPORTED_RUN_SHAPE")
-                        val constant = boolean(node, assignment.expression)
+                        val constant = boolean(assignment.expression) { name -> origins.producer(node, name) {} }
                         if (constant != null) constants[id] = constant
                         else if (!origins.supports(node)) unresolved("OUTCOME_UNSUPPORTED_RUN_SHAPE")
                     }

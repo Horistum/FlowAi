@@ -5,6 +5,7 @@
 package org.flowlang.frontend.outcomes
 
 import org.flowlang.compiler.*
+import org.flowlang.frontend.CanonicalAssignment
 
 /** The value environment follows committed graph edges. A SET stores the
  * visible sources at assignment time. A task publishes only its own result.
@@ -19,9 +20,11 @@ internal class RunValueLineage(graph: CanonicalExecutionGraph) {
         it.kind == CanonicalDependencyKind.VALUE && it.resolution == CanonicalDependencyResolution.RESOLVED
     }.groupBy { it.targetNodeId }
     private val locals = graph.nodes.filterIsInstance<CanonicalControlOperationNode>()
-        .filter { it.operation == CanonicalControlOperationKind.SET }.map { it.id }.toSet()
+        .filter { it.operation == CanonicalControlOperationKind.SET }
+        .associate { it.id to CanonicalAssignment.read(it.detail)?.binding }
+    private val outputs = graph.nodes.associate { it.id to it.semantics.outputs.toSet() }
     private val merges = graph.valueMerges.associateBy { it.targetNodeId }
-    private val visible = mutableMapOf<CanonicalNodeId, Origins>()
+    private val visible = linkedMapOf<CanonicalNodeId, Origins>()
     private val byInvocation = mutableMapOf<String, Origins>()
     private var work = 0
 
@@ -52,9 +55,15 @@ internal class RunValueLineage(graph: CanonicalExecutionGraph) {
         return Origins(tasks, selected)
     }
 
-    fun checkDecision(id: CanonicalNodeId) {
-        // A decision consumes its inputs but publishes no task result.
-        sources(id)
+    /** Guards have no plan-level dependsOn field. Resolve a bare Boolean
+     * only against the definitions published on this path, in replay order.
+     * This lookup cannot supply a task parameter or a resource witness. */
+    fun guardProducer(name: String): CanonicalNodeId? =
+        visible.keys.lastOrNull { locals[it] == name || name in outputs.getValue(it) }
+
+    fun approval(id: CanonicalNodeId) {
+        // An approval can shadow a local but cannot issue a resource.
+        visible[id] = Origins(emptyMap())
     }
 
     fun assign(id: CanonicalNodeId) {

@@ -81,11 +81,11 @@ internal class RunTraceReviewer(
                     if (stream.cancelled) unresolved("OUTCOME_CANCELLATION_UNCONFIRMED")
                     val event = take(stream, id, attempt, cause)
                     if (node is CanonicalTaskNode) values.invoke(id, event)
-                    if (structure.decision(id) != null) values.checkDecision(id)
+                    if (node is CanonicalApprovalNode && event.status == ObservationStatus.SUCCEEDED) values.approval(id)
                     when {
                         event.status == ObservationStatus.FAILED -> event
                         structure.decision(id) != null ->
-                            sequence(structure.selected(node, event.branchIndex), attempt, cause, stream)
+                            sequence(structure.selected(node, event.branchIndex, values), attempt, cause, stream)
                         else -> null
                     }
                 }
