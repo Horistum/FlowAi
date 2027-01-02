@@ -37,6 +37,16 @@ def validate_direct_output(producer, consumer, field, output, *, required):
     kind = public_outputs(producer, required=required).get(output)
     if kind is None or reference_input(consumer, field) not in (kind, "any"):
         raise ValueError("A direct input needs a compatible public output, guaranteed for a required field.")
+    for requirement in consumer.get("resourceEffects", ()):
+        role = requirement["resourceBinding"]
+        if role["parameter"] != field:
+            continue
+        if "output" in role:
+            raise ValueError("An allocation request must supply a literal scope and type.")
+        for effect in producer.get("resourceEffects", ()):
+            source = effect["resourceBinding"]
+            if source.get("output", source.get("preservesAs")) == output and effect["resource"] != requirement["resource"]:
+                raise ValueError("The address output has a different resource type.")
 
 
 def record(fields, required=None):
@@ -324,6 +334,18 @@ def bound_choices(catalog, bindings):
             if not set(required) <= fields.keys():
                 continue
             details = [entry["description"]]
+            for effect in binding.get("resourceEffects", []):
+                role = effect["resourceBinding"]
+                scope = role.get("scopeParameter")
+                if "output" in role:
+                    address = role["parameter"] + " {scope, type} returns " + role["output"] + " {scope, type, key}"
+                elif "preservesAs" in role:
+                    address = role["parameter"] + " {scope, type, key} preserves identity in " + role["preservesAs"]
+                elif scope is None:
+                    address = role["parameter"] + " {scope, type, key}"
+                else:
+                    address = f"{role['parameter']} in {scope}"
+                details.append(f"{effect['operation']} {effect['resource']} via {address}")
             for relation in ("requires", "provides"):
                 channels = binding["continuity"][relation]
                 if channels:
@@ -533,10 +555,24 @@ class OperationDialogue:
         if "uses" in choice.selector:
             # Older saved v2 inventories predate literalKinds. Their compiler
             # still reviews the candidate with the contracts pinned to the run.
-            kinds = self.actions[choice.selector["uses"]].get("literalKinds")
+            action = self.actions[choice.selector["uses"]]
+            kinds = action.get("literalKinds")
             if kinds is not None and literal_kind(value) not in kinds[field_type]:
                 raise ValueError(f"Expected one of the compiler's literal kinds {kinds[field_type]}")
             check_numeric_representation(value)
+            for effect in action.get("resourceEffects", ()):
+                role = effect["resourceBinding"]
+                if key not in (role["parameter"], role.get("scopeParameter")):
+                    continue
+                if role.get("scopeParameter") is None:
+                    expected = {"scope", "type"} if "output" in role else {"scope", "type", "key"}
+                    if not isinstance(value, dict) or value.keys() != expected or value["type"] != effect["resource"]:
+                        raise ValueError("A resource operand needs its exact fields and declared type.")
+                    parts = value.values()
+                else:
+                    parts = (value,)
+                if not all(isinstance(part, str) and part.strip() and len(part) <= 1000 for part in parts):
+                    raise ValueError("Resource addresses require non-blank text.")
             if field_type == "number" and isinstance(raw, str) and Decimal(raw) != Decimal(str(value)):
                 raise ValueError("Numeric conversion would change the supplied value")
         return value

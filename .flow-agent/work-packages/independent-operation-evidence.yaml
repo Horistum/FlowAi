@@ -60,3 +60,59 @@ moduleOperationIdentity:
     - No deployment, live model calls or relaxation of governance and release gates.
   verification:
     - Exercise unknown contracts with installed CLI and host, repeat with new names, validate schema and existing conformance behavior, and inspect pull request gates.
+moduleEffectResources:
+  startingRevision: a381a114839ef1433ec4ceea26d36b069c327ae5
+  invariant: A module may bind each effect to the exact input that names its resource. The graph commits to that relationship. Independent review distinguishes different addresses and accounts for aliases without guessing from field names.
+  scope:
+    - Extend installed operation descriptors with checked resource operands. Preserve the existing label-only declaration and all portable meanings.
+    - Carry bindings through compilation, authorization, projections and independent resource review. Bind a literal map or an explicit key and scope to the declared resource type.
+    - Check multiple effects and shared identities, undeclared roles, dynamic values, incomplete coverage and changes of installation using independent generated modules.
+  exclusions:
+    - No live execution, credential access, new scenarios or adapters, provider promotion, public release, or change of the active roadmap gates.
+  verification:
+    - Check the installed compiler, signed observations, graph identity, materialization, source isolation and conformance. Record limitations in the PR and report.
+moduleResourceReview:
+  startingRevision: 4ff4155ba25798534e378dd5f9aa16de3ac8384f
+  invariant: A resource claim must retain the exact role, address and value origin of the compiled call. No representation may silently weaken that claim or make a selector identify another operand.
+  scope:
+    - Inspect descriptor validation, semantic identity, source rendering, installed replay, preconditions and outcome review for missing or duplicate authority.
+    - Refactor shared decisions at their owner, reject ambiguous evidence and add independent controls for the observed failure modes.
+    - Verify the schema and compatibility boundary against artifacts emitted by the installed product.
+  exclusions:
+    - No live deployment, new scenario, evaluation corpus access, changes to release gates or inferred authority for an unobserved operation.
+  verification:
+    - Compare the candidate and the reviewed revision using adversarial inputs, installed checks and targeted regressions. Report remaining limits separately from passed checks.
+resourceLifecycle:
+  startingRevision: 0a1912eedb65b5ee631c2da1fa772b5b8ab26d99
+  requestedIn: 305
+  invariant: A declared resource use belongs to one generation of an exact address. Neither a later allocation nor an unrelated operation can revive an ended generation or establish its provenance.
+  scope:
+    - Project module-owned allocation outputs into the canonical effect and validate their exact producer and reviewed allocation slot.
+    - Track creation, reads, changes, removal and reuse by address, generation and invocation in the verified execution order. Keep uncertain evidence distinct from a contradiction.
+    - Reuse the same transition rules in compile-time checks where order and identity are provable. Preserve the existing portable contracts.
+  exclusions:
+    - No live execution, hidden evaluation data, new scenario, inferred adapter behavior or release change.
+  verification:
+    - Test unknown module names, aliasing, repeated use, removal, reincarnation, wrong output and instance substitution. Check installed schemas, conformance and isolation on the PR branch.
+resourceContinuity:
+  startingRevision: dd8f17af725a9bf516b0f8ee91a268c8fbb1e14b
+  requestedIn: 305
+  invariant: A resource identity can cross a value transformation only via an explicit type-preserving relation. Parallel writes require disjoint addresses. A recovery claim must link the exact affected generation and a separately observed restoration. Split inputs need independent value evidence for every dynamic component.
+  scope:
+    - Extend canonical roles and verified evidence to cover address forwarding, dynamic components, parallel branches and compensation.
+    - Share state and coverage rules across all modules. Check the original PR for ambiguous or downgraded claims and source or schema drift.
+  exclusions:
+    - No live automation, automatic rollback, provider-specific dispatch, evaluation data, model access or release changes.
+  verification:
+    - Verify positive and adversarial histories on unrelated modules, altered edges and identities. Exercise public schemas, installed tools, isolation and conformance.
+controlAndValueContinuity:
+  startingRevision: 2ccebd418e591c832ef0b2e003362030d9640339
+  requestedIn: 305
+  invariant: The authorized graph owns operation roles, value producers and control regions. A signed history can identify the selected path or prove that work never started. It cannot grant an undeclared edge, successful mutation or rollback.
+  scope:
+    - Extend replay to local values, conditional paths, bounded retries within forks and correlated failure or cancellation. Keep capture and published metadata aligned.
+    - Remove duplicate effect interpretation from independent reviews. Check for module, vocabulary or provider assumptions in the complete candidate against main.
+  exclusions:
+    - No live execution, hidden evaluation inputs, new scenarios, automatic compensation, policy relaxation or changes to released identities.
+  verification:
+    - Compile and replay new module combinations. Mutate paths, value edges, timestamps, roles and failure evidence. Check public schemas, installed tools, isolation and conformance. Review the final change against main again.

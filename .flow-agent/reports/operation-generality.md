@@ -165,6 +165,140 @@ the previous PR head. Its owner is the reference distribution. The updated
 responsibility catalog records the lowering and effect checks that now use
 the binding authorities. The checks themselves keep their original strictness.
 
+## Module resource relationships after a381a11
+
+A module can now name the input carrying an address, or a pair of inputs
+carrying its key and scope. The type stays in the effect declaration.
+Matching by type, parameter spelling or argument equality would incorrectly
+merge two uses of the same type. Each bound effect retains its exact role in
+the canonical graph, independent of the installation used later for review.
+The [worked example](../../docs/MODULE_OPERATIONS.md#binding-effects-to-resource-addresses)
+uses equal keys in different scopes and requires independent evidence for both.
+
+| Boundary | Invariant | Verification |
+| --- | --- | --- |
+| Installation | The descriptor and programmatic catalog must provide a complete, public and type-correct set of bindings. | [Descriptor mutations](../../flow-frontends/src/test/kotlin/org/flowlang/frontend/ai/ModuleResourceDescriptorTests.kt) cover all eight buckets, repeated types, shared scopes, mixed formats, conflicting roles, safety and snapshot mutation. |
+| Compilation | Changing only the read parameter, key parameter or scope parameter changes graph identity. | [Compiler and snapshot tests](../../flow-frontends/src/test/kotlin/org/flowlang/frontend/outcomes/ModuleResourcePreconditionTests.kt) also reject malformed addresses and secret references through Intent and direct Flow source. |
+| Independent evidence | Address equality determines aliasing. Parameter identity determines coverage. Contemporaneous evidence is required for each claim. | [Signed reviews](../../flow-frontends/src/test/kotlin/org/flowlang/frontend/outcomes/ModuleResourceOutcomeTests.kt) exercise independent ownership, read and write aliases, late creation, missing producer evidence and invalid allocation claims. |
+| Distribution | Projection and replay must retain every role. | [Materialization](../../flow-adapter-runtime/src/test/kotlin/org/flowlang/generators/manifest/ModuleOperationMaterializationTests.kt) and [installed replay](../../tools/verify_infrastructure_goals.py) change a role to another field with the same value. Relocation alone succeeds. |
+
+Local checks passed 326 conformance cases. The installed probe added two
+fresh modules after packaging. The provider input and both plan views agreed.
+The public example returned two missing-observation results without execution.
+The original data-copy proposal produced byte-identical plan views and a
+byte-identical proposal review on the base and candidate builds. The review checks contracts and evidence. It does not establish that an
+external implementation disclosed every side effect. No live automation,
+private evaluation input, model promotion or release decision is involved.
+
+## Second review of PR 305 at 4ff4155
+
+The first revision checked the syntax of a deferred address before it knew
+the producer. A reference with a valid name could survive with a sensitive,
+untyped or optional value. A second weakness was using one operation selector
+for two indistinguishable calls. The fixes follow the lifecycle of the claim.
+
+| Priority | Counterexample | Change and regression |
+| --- | --- | --- |
+| P0 | A local alias hides a secret default, one arm of a merge carries the wrong address type, or a producer field is optional. | Validate references against the existing availability analysis at the consumer, visit each reachable producer and inspect its declared output. Exercise valid and invalid arms, shadowing and direct Flow source. |
+| P0 | A plan binds an effect to an absent parameter or owner. An unresolved local edge shares the name of a workflow input. | Graph validation checks ownership, feature, effect projection, safety and complete role coverage. Resource review uses the unique resolved value edge. A local candidate prevents external fallback. |
+| P1 | Two calls have identical meanings and input values. A snapshot of one might be submitted for the other. | The graph-bound selector can include the exact node ID. A signed four-operand review covers two calls. Omitting one role, redirecting a proof, removing the pin or changing its workflow prevents satisfaction. |
+| P1 | A replay silently collapses a duplicate action or treats a boolean and a number as equal. | Check unique selected owners in each installation and compare typed canonical declarations. Preserve the historic field subset only for portable captures. |
+| P1 | A valid implementation plan has class-style kinds, while the canonical plan has semantic kinds. | The presence of the flattened task view selects the implementation grammar. Both formats validate nested branches, handlers and effect bindings. Negative controls mutate the kind and delete a parameter in each projection. |
+
+Matching by strings at the destination would lose shadowing, merge arms and
+the real producer occurrence. Using a global union of both node vocabularies
+would also admit a mixed plan. Keep source validation at compilation, compare
+the role structure again at graph admission and match observations only to a
+graph that has passed integrity checks. The public schema checks shape. The
+compiler and materialization validator check relationships across fields,
+including agreement between the two copies of a task.
+
+## Resource lifecycle in PR 305
+
+On top of 0a1912e, the missing unit of review was a generation of one address.
+Per-call checks can accept a correctly signed read of an instance already
+deleted earlier in the run. A second allocation of the same key can also make
+an old handle look current. The [declaration and transition contract](../../docs/MODULE_OPERATIONS.md#resource-lifecycle)
+now links those calls without a provider registry.
+
+| Decision | Owner | Falsifying check |
+| --- | --- | --- |
+| Effect compatibility for one unordered set of roles | Semantic kernel | Enumerate traces up to five calls against an independent existence model. Reverse alias order and contradict the precondition or the final state. |
+| Exact address at the point of use | Compiler validation | Pass a deleted key through two local names and an explicit merge. A different scope stays independent. Reconcile provisional lexical issues before checking joined values. |
+| Issued address | Module contract and canonical graph | Substitute a sibling map output, drop the result or pass the issued field to a role of another resource type. |
+| Invocation and physical generation | Attempt-aware outcome review | Reverse requirements and observations, redirect a signed binding, read after deletion, reuse a retired instance via upsert or relabel the old handle after a fresh allocation. |
+| Reuse of portable effect contracts | Shared portable role lookup | A mixed run must establish the exact portable operand or stay unresolved. The existing intent authority still owns portable contracts. |
+
+Allocation evidence names a result slot and binds both directions. Each logical
+resource must match its own allocation, and another resource cannot claim that
+same output through a binding assertion. A module allocation can flow through one or more
+explicit preserving roles. Each role needs its own signed binding and independently
+checked input. Historical portable allocations keep their existing forwarding rules.
+
+The lifecycle fold checks unordered conflicts before applying authenticated
+transitions. Unsupported concurrent shapes, missing roles, unconfirmed failed
+changes and unknown generations prevent a successful assessment. No run order is reconstructed from observation
+file order, lexical IDs or timestamps. Static validation can reject known
+contradictions. It does not assert that external resources exist. Outcome version
+1 has no authenticated trace and cannot offer generation tracking.
+
+## Continuity review after dd8f17a
+
+The [evidence contract](../../docs/RUN_EVIDENCE.md#resource-continuity) defines
+the following checks independently of provider and operation names.
+
+| Risk | Decision | Negative control |
+| --- | --- | --- |
+| A map with the right shape hides a different producer. | Carry an exact input-to-output relation in the graph and verify each transfer. | Drop an intermediate binding, swap equal-typed fields or change the generation. |
+| A matching address hides unrelated scalar inputs. | Resolve the actual source for each coordinate before comparing the address. | Substitute an invocation, change the component role, contradict a shared input or remove evidence for one address. |
+| A lucky schedule hides an unsafe parallel plan. | Derive ancestry once for capture and replay. Require exclusive non-read access across siblings. | Serialize a conflicting pair, leak a sibling output, omit a leaf or start before the join. |
+| A rollback succeeded only as a command. | Compare typed baseline and final snapshots or prove absence on the exact deleted instance. | Change a fact type, insert another write, provide an early snapshot or omit presence evidence. |
+| Clock ties hide causality. | Use the verified sequence and fork relation for creation and compensation order. | Read before creation with identical timestamps. |
+| A failed handler appears to rethrow the original error. | Preserve the first actual terminal failure of the handler. | Stop before the trailing rethrow and substitute the original error ID. |
+
+Static and runtime checks answer different questions. The compiler follows
+known assignments and merges. The signed reviewer needs the actual source
+for each transfer. It cannot certify an unobserved state change or a second
+lifetime in v2. Recovery checks establish only the requested facts and
+instance presence at observation time. A provider can still misdeclare
+its effects or emit false evidence.
+
+## Review against main after 2ccebd4
+
+The comparison starts at a381a11, the merge of #304. The changes preserve
+the module catalog as the owner of action signatures, the compiler as the
+owner of value edges and the independent reviewer as the consumer of
+observations. The planner and materialization checks are unchanged from
+main. The signed payloads
+extend v2 and v3 with optional fields. Use matching observer and CLI builds
+for graphs with decisions or fail-fast forks.
+
+| Drift found during review | Correction | Falsification |
+| --- | --- | --- |
+| Reviewers independently mapped a parameter to the effects of the whole call. | Use the captured module role or the portable catalog's operand contract in preconditions, outcomes, compensation and lifecycle review. | Give a read parameter credit for a sibling's creation. Repeat with a partially bound portable declaration. |
+| A second decoder could assign a different meaning to a planner SET. | Share the canonical assignment projection. Validate references and the compiler merge separately. Follow the selected producer per invocation. | Rename the module, role and both coordinates, reverse declaration and arm order, remove a local from the executed path and exchange equal-valued witnesses. |
+| An attempted fix for local Booleans added ordering edges to structural decisions. The plan had no matching predecessor evidence. | Restore the original planner. Resolve a bare Boolean only from values visible on the verified path. Alias assignments still require compiler-owned value edges. Keep implicit match fields separate. | Contradict a false alias, exercise partial existence and short-circuit guards, and verify that result-based conditions add no ordering dependency. |
+| A fixed branch length hid early termination. A failure handled within one arm could be mistaken for the cause of sibling cancellation. | Partition invocation streams by canonical ancestry. Evaluate the disposition of each retry and try before confirming terminal failure. Use the actual join time. | Move a start past the failure, overlap a completion, cancel a reached or unrelated target, recover the alleged cause, or omit part of a suffix. |
+| The replay and fidelity evaluators disagreed on which reads and recovery regions were admissible. | Share the retry bounds and declared-read predicate. Return the region matched by structural verification. Require a verified visit for run evidence. | Present a sibling as handler or a mutation as a read. Static fidelity still withholds an unconditional verdict for a conditional visit. |
+
+Adapter certification on e70daca caught the ordering regression that the
+first local selection missed. A direct reproducer reported
+`planning.dependency.path.unordered`. Recheck the checkout-result, retry,
+loop and match compositions plus the behavior matrix and certification
+portfolio. Adding a permissive exception to materialization would hide the
+original contract violation. No target-specific exception is needed.
+
+The [trace contract](../../docs/RUN_EVIDENCE.md#admission-limits) records
+the supported subset. The observer attests dynamic predicate results
+and never-started calls. A missing event cannot replace that attestation.
+A signed failure does not establish that a remote write left no effects.
+Lifecycle rules are generic over declared roles and existing effect
+transitions. A new transition family still requires a semantic definition.
+Portable placement syntax still needs an exact action for a module-owned
+operation. The source-only version 6 checkout contract retains its original
+scope. No new scenario templates, provider dispatch or language aliases were
+introduced.
+
 ## What remains specialized
 
 - Free prose, natural-language guards, time expressions and some HTTP
@@ -188,8 +322,9 @@ the binding authorities. The checks themselves keep their original strictness.
 - Portable and unbound steps still use standard capabilities. Module
   meanings require an exact action, a qualified identifier and the installed
   contract. Descriptors reuse existing data types and effect categories.
-  Module effects do not yet bind a resource to a specific operand for
-  runtime precondition review. The review remains unresolved in that case.
+  A legacy list of effect labels cannot prove any resource address.
+  An input-only binding does not establish an output allocation, domain,
+  retry or recovery policy. Dynamic key and scope components require exact evidence.
   The text-only v7 format cannot distinguish identical repeated selectors.
   Use occurrence review for those. The v11 merge language is limited to
   explicit Boolean pairs. It still checks local assignments rendered by

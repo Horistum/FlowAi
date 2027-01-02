@@ -192,9 +192,10 @@ sealed interface SourceGoalContract {
             if (statements.hasNext() && !exclusiveScope(SourceWords(statements.next()))) return null
             if (statements.hasNext()) return null
             val (url, branch) = selection.parameters.getValue("url") to selection.parameters.getValue("branch")
-            val selector = RequirementSelector(StandardCapability.CHECKOUT)
+            val capability = StandardCapability.CHECKOUT
+            val selector = RequirementSelector(capability)
             val checks = listOf(
-                RequestRequirement("checkout-scope", text, SoleOperation(selector.capability)),
+                RequestRequirement("checkout-scope", text, SoleOperation(capability)),
                 RequestRequirement("checkout-url", url, LiteralParameter(selector, "url", url)),
                 RequestRequirement("checkout-branch", branch, LiteralParameter(selector, "branch", branch))
             )

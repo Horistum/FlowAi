@@ -33,6 +33,7 @@ flow-core preconditions proposal.json --source-kind proposal \
   --out precondition-review
 ```
 
+`--source-kind flow` compiles a native Flow document with the selected module root.
 `--source-kind intent` accepts an Intent document through the same canonical
 compiler. `--target` and `--render` are not supported. `--out` must be a new
 directory; the review and canonical planning artifacts are published atomically
@@ -71,7 +72,10 @@ An operation contains `id`, the existing capability/workflow/parameter `selector
 strings, booleans and exact decimal numbers are compared without coercion. An
 empty fact map still requires the identity and applicable ownership checks.
 Missing facts remain unresolved. The selector must identify exactly one canonical
-task and its operand must be the declared literal resource address. Dynamic
+task and its operand must be the declared literal resource address.
+For repeated calls, pin [the exact canonical node](MODULE_OPERATIONS.md#reviewing-repeated-calls)
+with `selector.nodeId` alongside the capability. The reviewer checks the fixed graph
+digest, every selector filter and the signed snapshot's node ID. Dynamic
 inputs and output references remain unresolved in this version.
 
 The canonical effect definitions own each effect's resource operand. Every effect
@@ -109,6 +113,16 @@ read-only tasks need declarations only when their state is relevant to the
 precondition contract. Missing coverage is reported as
 `PRECONDITION_UNCOVERED_EFFECT_RESOURCE`; unresolved semantic bindings are reported
 as `PRECONDITION_EFFECT_BINDING_UNRESOLVED`.
+
+### Installed operation selectors
+
+A selector may carry a qualified operation such as `relay:FORWARD`. For a
+[bound module effect](MODULE_OPERATIONS.md#binding-effects-to-resource-addresses),
+use the exact `parameter` from its declaration and omit `path`. The reviewer
+takes the scope input and resource type from the captured graph. A separate
+scope field cannot replace the key. Even identical addresses need a requirement
+for each distinct operand of a changing task. Every alias of a shared address
+must be read-only. A label-only operation cannot establish its resource operands.
 
 ## Independent preflight of an agent-selected plan
 

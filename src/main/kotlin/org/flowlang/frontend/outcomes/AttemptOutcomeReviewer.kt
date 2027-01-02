@@ -6,11 +6,8 @@ package org.flowlang.frontend.outcomes
 
 import java.time.Instant
 import org.flowlang.compiler.*
-import org.flowlang.effects.EffectDomain
 import org.flowlang.effects.EffectOperation
 import org.flowlang.frontend.ai.*
-import org.flowlang.frontend.outcomes.OperationOutcomeReviewer.Violation
-import org.flowlang.frontend.outcomes.OperationOutcomeReviewer.ResourceOperand
 
 /** Attempt-aware assessment for versions 2 and 3. Version 1 retains its operation-local historical semantics. */
 internal object AttemptOutcomeReviewer {
@@ -20,6 +17,11 @@ internal object AttemptOutcomeReviewer {
         val contract = captured.document()
         val graph = unit.graph
         val diagnostics = mutableListOf<String>()
+        val origins = ResourceValueOrigins(graph)
+        val shape = try { RunTraceShape(graph, origins) } catch (failure: UnresolvedOutcome) {
+            diagnostics += failure.code
+            null
+        }
         var run: OperationRunObservation? = null
         var trace: RunTraceReviewer? = null
         var ledger = emptyList<OperationObservation>()
@@ -29,10 +31,19 @@ internal object AttemptOutcomeReviewer {
             ledger = OperationObservationAuthentication.verify(bundle, grants, contract, captured.source.sha256, graph, now)
             run = OperationObservationAuthentication.verifyRun(bundle.execution ?: throw UnresolvedOutcome("OUTCOME_RUN_MISSING"),
                 grants, contract, captured.source.sha256, now)
-            val verified = RunTraceReviewer(graph, run).verify()
+            val verified = RunTraceReviewer(graph, run, shape ?: throw UnresolvedOutcome(diagnostics.first())).verify()
             val invocations = run.invocations.associateBy { it.id }
+            val tasks = graph.nodes.filterIsInstance<CanonicalTaskNode>().associateBy { it.id.value }
             ledger.forEach { claim ->
                 val event = invocations[claim.invocationId] ?: throw UnresolvedOutcome("OUTCOME_UNKNOWN_INVOCATION")
+                if (claim.kind == ObservationKind.BINDING && claim.component != null && claim.nodeId == null) {
+                    val target = tasks[event.nodeId] ?: throw UnresolvedOutcome("OUTCOME_UNKNOWN_BINDING")
+                    if (contract.formatVersion != 2 || claim.binding !in origins.componentInputs(target))
+                        throw UnresolvedOutcome("OUTCOME_UNKNOWN_BINDING")
+                    if (claim.status != ObservationStatus.SUCCEEDED || Instant.parse(claim.observedAt) > Instant.parse(event.startedAt))
+                        throw UnresolvedOutcome("OUTCOME_INPUT_BINDING_TIME")
+                    return@forEach
+                }
                 if (claim.nodeId != event.nodeId) throw UnresolvedOutcome("OUTCOME_INVOCATION_NODE")
                 if (claim.kind == ObservationKind.RESULT && (claim.status != event.status ||
                     Instant.parse(claim.observedAt) != Instant.parse(event.completedAt))) throw UnresolvedOutcome("OUTCOME_INVOCATION_RESULT")
@@ -41,10 +52,31 @@ internal object AttemptOutcomeReviewer {
                     throw UnresolvedOutcome("OUTCOME_BINDING_COMPLETION")
             }
             trace = verified
-        } catch (failure: UnresolvedOutcome) { diagnostics += failure.code }
-        val inspector = OperationOutcomeReviewer.Inspector(graph, ledger, now)
+        } catch (failure: UnresolvedOutcome) { if (failure.code !in diagnostics) diagnostics += failure.code }
+        val inspector = ResourceInspector(graph, ledger, now, origins)
+        val transfers = ResourceTransferReview(graph, ledger, inspector)
         val resources = contract.resources.associateBy { it.id }
-        val results = contract.operations.map { operation ->
+        val allocations = mutableMapOf<Pair<String, Int>, Pair<RuntimeResourceResolution.Resolved, Set<String>>>()
+        fun allocation(operation: OperationOutcomeRequirement, used: MutableSet<String>): RuntimeResourceResolution.Resolved {
+            val (resolved, capturedIds) = allocations.getOrPut(operation.resource to operation.maxAgeSeconds) {
+                val ids = linkedSetOf<String>()
+                RuntimeResourceResolution.resolve(resources.getValue(operation.resource), contract, requireNotNull(trace).observation,
+                    ledger, inspector, operation.maxAgeSeconds, now, ids) to ids
+            }
+            used += capturedIds
+            return resolved
+        }
+        val review = ResourceEffectReview.forRun(unit, contract, inspector, ledger) { task, parameter ->
+            if (contract.formatVersion != 3) throw UnresolvedOutcome("OUTCOME_ALLOCATION_REQUIRES_RUN")
+            val declaration = contract.operations.singleOrNull {
+                it.parameter == parameter && it.path.isEmpty() && inspector.select(it.selector).id == task.id
+            } ?: throw UnresolvedOutcome("OUTCOME_ALLOCATION_ROLE_UNCONFIRMED")
+            // Every role has its own result, which records its allocation evidence.
+            val resolved = allocation(declaration, mutableSetOf())
+            if (resolved.creator.id != task.id) throw Violation("OUTCOME_ALLOCATION_PRODUCER_SLOT")
+            resolved.identity
+        }
+        val localResults = contract.operations.map { operation ->
             val resource = resources.getValue(operation.resource)
             var node: CanonicalTaskNode? = null
             var last: ObservedInvocation? = null
@@ -57,32 +89,40 @@ internal object AttemptOutcomeReviewer {
                 node = inspector.select(operation.selector)
                 if (diagnostics.isNotEmpty()) throw UnresolvedOutcome(diagnostics.first())
                 val active = requireNotNull(trace).observation
-                val allocation = if (contract.formatVersion == 3) RuntimeResourceResolution.resolve(resource, contract, active, ledger,
-                    inspector, operation.maxAgeSeconds, now, used) else null
+                val events = active.invocations.filter { it.nodeId == node.id.value }
+                val policy = requireNotNull(operation.evidence)
+                if (events.isEmpty() && policy.presence == OperationPresence.WHEN_REACHED) {
+                    review.checkRole(node, operation)
+                    return@map OperationOutcomeResult(operation.id, node.id.value, identity, OperationOutcomeState.SATISFIED, "OUTCOME_NOT_REACHED")
+                }
+                val allocation = if (contract.formatVersion == 3) allocation(operation, used) else null
                 if (allocation != null) { identity = allocation.identity; instanceId = allocation.instanceId }
                 val expectedIdentity = requireNotNull(identity)
                 val allocating = allocation?.creator?.id == node.id
-                val operand = if (allocating) null else inspector.operand(node, operation)
-                if (allocation != null && !allocating && operand !is ResourceOperand.Output)
+                val operand = if (allocating) null else review.operand(node, operation)
+                if (allocation != null && !allocating && operand !is ResourceOperand.Output && operand !is ResourceOperand.Assembled)
                     throw Violation("OUTCOME_ALLOCATION_VALUE_REQUIRED")
                 if (operand is ResourceOperand.Literal && operand.identity != identity) throw Violation("OUTCOME_RESOURCE_MISMATCH")
-                if (operand is ResourceOperand.Output && graph.nodes.none { it is CanonicalTaskNode && it.id.value == operand.producerNodeId })
+                if (operand is ResourceOperand.Output && operand.producerNodeId == null)
                     throw UnresolvedOutcome("OUTCOME_ATTEMPT_RESOURCE_BINDING_UNSUPPORTED")
-                val effects = node.semantics.effects
-                if (effects.isEmpty() || effects.any { it.domain == EffectDomain.UNKNOWN || it.operation == EffectOperation.UNKNOWN })
-                    throw UnresolvedOutcome("OUTCOME_UNKNOWN_EFFECTS")
-                val events = active.invocations.filter { it.nodeId == node.id.value }
-                val policy = requireNotNull(operation.evidence)
-                if (events.isEmpty()) {
-                    if (policy.presence == OperationPresence.REQUIRED) throw Violation("OUTCOME_REQUIRED_OPERATION_NOT_REACHED")
-                    return@map OperationOutcomeResult(operation.id, node.id.value, identity, OperationOutcomeState.SATISFIED, "OUTCOME_NOT_REACHED")
-                }
-                val changes = effects.any { it.operation != EffectOperation.READ }
-                if (resource.disposition == ResourceDisposition.SHARED && changes) throw Violation("OUTCOME_SHARED_RESOURCE_CHANGE")
-                last = events.last()
+                // A portable action retains its whole-task policy. A module must
+                // resolve all of its resource aliases for each observed invocation.
+                val portableEffects = review.portableEffects(node)
+                last = events.lastOrNull() ?: throw Violation("OUTCOME_REQUIRED_OPERATION_NOT_REACHED")
                 for (event in events) {
-                    if ((if (allocating) expectedIdentity else resource(requireNotNull(operand), operation, event, trace, inspector, used, lineage, allocation?.let { resource.id to it.instanceId })) != expectedIdentity)
+                    val resolved = mutableMapOf<ResourceOperand, ResourceIdentity>()
+                    fun resolve(value: ResourceOperand) = resolved.getOrPut(value) {
+                        // Other roles can refer to other allocations. Their own
+                        // requirements check those instances independently.
+                        val selected = allocation?.takeIf { value == operand }
+                        resource(value, operation, event, trace, inspector, transfers, used, lineage, selected)
+                    }
+                    val effects = portableEffects ?: review.effectsAt(node, operation, expectedIdentity, ::resolve)
+                    val changes = effects.any { it.operation != EffectOperation.READ }
+                    if (resource.disposition == ResourceDisposition.SHARED && changes) throw Violation("OUTCOME_SHARED_RESOURCE_CHANGE")
+                    if (!allocating && resolve(requireNotNull(operand)) != expectedIdentity)
                         throw Violation("OUTCOME_RESOURCE_MISMATCH")
+                    transfers.verify(node, event, operation, expectedIdentity, instanceId, used)
                     inspector.observation(ObservationKind.RESULT, node.id.value, expectedIdentity, operation.maxAgeSeconds, used, event.id, allocation?.let { resource.id })
                     if ((resource.disposition == ResourceDisposition.MANAGED || allocation != null && !allocating) && changes) {
                         val ownership = inspector.observation(ObservationKind.OWNERSHIP, node.id.value, expectedIdentity, operation.maxAgeSeconds, used, event.id, allocation?.let { resource.id })
@@ -96,7 +136,8 @@ internal object AttemptOutcomeReviewer {
                     val declarations = contract.operations.filter { it.resource == resource.id && inspector.select(it.selector).id == creator.id }
                     if (declarations.isEmpty()) throw UnresolvedOutcome("OUTCOME_CREATOR_NOT_COVERED")
                     val event = active.invocations.singleOrNull { it.nodeId == creator.id.value } ?: throw UnresolvedOutcome("OUTCOME_CREATION_INVOCATION")
-                    if (allocation == null && declarations.any { resource(inspector.operand(creator, it), it, event, trace, inspector, used, mutableListOf()) != identity })
+                    review.checkCreator(creator, declarations)
+                    if (allocation == null && declarations.any { resource(review.operand(creator, it), it, event, trace, inspector, transfers, used, mutableListOf()) != identity })
                         throw Violation("OUTCOME_CREATOR_RESOURCE_MISMATCH")
                     val creation = inspector.observation(ObservationKind.CREATION, creator.id.value, expectedIdentity, operation.maxAgeSeconds, used, event.id, allocation?.let { resource.id })
                     if (creation.status != ObservationStatus.SUCCEEDED) throw UnresolvedOutcome("OUTCOME_CREATION_UNKNOWN")
@@ -104,7 +145,8 @@ internal object AttemptOutcomeReviewer {
                     val at = Instant.parse(creation.observedAt)
                     if (at < Instant.parse(event.startedAt) || at > Instant.parse(event.completedAt)) throw UnresolvedOutcome("OUTCOME_CREATION_TIME")
                     // Every consumer, including a read or the first failed retry, must follow creation.
-                    if (events.any { it.id != event.id && at > Instant.parse(it.startedAt) })
+                    if (events.any { it.id != event.id &&
+                            (!trace.precedes(event.id, it.id) || at > Instant.parse(it.startedAt)) })
                         throw UnresolvedOutcome("OUTCOME_CREATION_AFTER_CONSUMPTION")
                     if (allocation != null) {
                         val ownership = inspector.observation(ObservationKind.OWNERSHIP, creator.id.value, expectedIdentity,
@@ -125,7 +167,7 @@ internal object AttemptOutcomeReviewer {
                     if (Instant.parse(state.observedAt) < Instant.parse(active.completedAt)) throw UnresolvedOutcome("OUTCOME_STATE_BEFORE_RUN_COMPLETION")
                     operation.postconditions.forEach { (fact, expected) ->
                         val actual = state.facts[fact] ?: throw UnresolvedOutcome("OUTCOME_FACT_MISSING")
-                        if (!OperationOutcomeReviewer.equal(expected, actual)) throw Violation("OUTCOME_POSTCONDITION_FAILED")
+                        if (!equalFact(expected, actual)) throw Violation("OUTCOME_POSTCONDITION_FAILED")
                     }
                 }
                 OperationOutcomeResult(operation.id, node.id.value, identity, OperationOutcomeState.SATISFIED, "OUTCOME_EXPECTATION_SATISFIED",
@@ -137,32 +179,53 @@ internal object AttemptOutcomeReviewer {
             }
         }
         // Complete history is not complete resource assessment. Require a declared operand for every task, even if skipped.
-        val covered = results.mapNotNull { it.nodeId }.toSet()
+        diagnostics += review.coverage(graph, contract, localResults)
+        val covered = localResults.mapNotNull { it.nodeId }.toSet()
         if (graph.nodes.filterIsInstance<CanonicalTaskNode>().any { it.id.value !in covered }) diagnostics += "OUTCOME_UNCOVERED_RUN_OPERATION"
         val fidelity = RecoveryFidelityEvaluator(graph)
         val recoveries = requireNotNull(contract.execution).recoveries.map { requirement ->
-            recovery(graph, inspector, fidelity, trace, requirement, contract, results)
+            recovery(graph, inspector, fidelity, trace, requirement, contract, localResults)
+        }
+        val pairs = contract.execution.compensations
+        val reviewer = CompensationReview(unit, contract, trace, inspector, localResults, recoveries, review)
+        val evaluated = pairs.map(reviewer::evaluate)
+        val restored = pairs.zip(evaluated).mapNotNull { (pair, result) ->
+            if (pair.kind != CompensationKind.RESTORE || result.state != OperationOutcomeState.SATISFIED) return@mapNotNull null
+            val change = localResults.single { it.id == pair.change }
+            requireNotNull(change.invocationId) to requireNotNull(change.resource)
+        }.toSet()
+        val assessment = if (diagnostics.isEmpty() && trace != null)
+            ResourceLifecycleReview.assess(unit, contract, trace, localResults, restored, ledger, review)
+        else ResourceLifecycleReview.Assessment(localResults)
+        assessment.diagnostic?.let(diagnostics::add)
+        val results = assessment.results
+        val compensations = evaluated.map { result ->
+            if (result.state == OperationOutcomeState.SATISFIED &&
+                (diagnostics.isNotEmpty() || results.any { it.state != OperationOutcomeState.SATISFIED }))
+                result.copy(state = OperationOutcomeState.UNRESOLVED, code = "OUTCOME_COMPENSATION_LIFECYCLE_UNCONFIRMED")
+            else result
         }
         val unexpectedStatus = run != null && contract.execution.status != ExpectedOperationStatus.COMPLETED && run.status.name != contract.execution.status.name
         val runState = when {
+            compensations.any { it.state == OperationOutcomeState.VIOLATED } -> OperationOutcomeState.VIOLATED
             recoveries.any { it.state == OperationOutcomeState.VIOLATED } -> OperationOutcomeState.VIOLATED
             trace == null -> OperationOutcomeState.UNRESOLVED
             unexpectedStatus -> OperationOutcomeState.VIOLATED
+            compensations.any { it.state == OperationOutcomeState.UNRESOLVED } -> OperationOutcomeState.UNRESOLVED
             recoveries.any { it.state == OperationOutcomeState.UNRESOLVED } -> OperationOutcomeState.UNRESOLVED
             else -> OperationOutcomeState.SATISFIED
         }
         val execution = RunEvidenceReview(runState, when {
             trace == null -> diagnostics.first()
             unexpectedStatus -> "OUTCOME_UNEXPECTED_RUN_STATUS"
+            compensations.any { it.state != OperationOutcomeState.SATISFIED } -> "OUTCOME_COMPENSATION_UNCONFIRMED"
             runState != OperationOutcomeState.SATISFIED -> "OUTCOME_RECOVERY_UNCONFIRMED"
             else -> "OUTCOME_RUN_EVIDENCE_SATISFIED"
-        }, run?.id, run?.status, run?.invocations.orEmpty(), recoveries, graph.nodes.mapNotNull { node ->
-            when (node) {
-                is CanonicalApprovalNode -> InvocationTarget(node.id.value, "APPROVE")
-                is CanonicalTaskNode -> InvocationTarget(node.id.value, node.semantics.capability?.value ?: "UNKNOWN", node.semantics.outputs)
-                else -> null
-            }
-        })
+        }, run?.id, run?.status, run?.invocations.orEmpty(), recoveries,
+            shape?.targets { node -> if (contract.formatVersion == 2) inspector.componentInputs(node) else emptyList() }.orEmpty(),
+            compensations, if (graph.nodes.any { it is CanonicalParallelNode })
+            "bounded-parallel-trace-and-declared-recovery-postconditions"
+        else "bounded-sequential-trace-and-declared-recovery-postconditions")
         val state = when {
             runState == OperationOutcomeState.VIOLATED || results.any { it.state == OperationOutcomeState.VIOLATED } -> OperationOutcomeState.VIOLATED
             runState == OperationOutcomeState.UNRESOLVED || diagnostics.isNotEmpty() || results.any { it.state == OperationOutcomeState.UNRESOLVED } -> OperationOutcomeState.UNRESOLVED
@@ -170,19 +233,31 @@ internal object AttemptOutcomeReviewer {
         }
         unit.authorization.requireIntegrity()
         return OperationOutcomeReview(contract.formatVersion, state, unit.graphDigest.value, unit.source, contract.runId, now.toString(), captured.source,
-            observations?.source, trust?.source, results, diagnostics, execution)
+            observations?.source, trust?.source, results, diagnostics, execution, assessment.history)
     }
 
-    private fun resource(operand: ResourceOperand, requirement: OperationOutcomeRequirement, consumer: ObservedInvocation,
-                         trace: RunTraceReviewer, inspector: OperationOutcomeReviewer.Inspector, used: MutableSet<String>,
-                         lineage: MutableList<ResourceInvocationLineage>, allocated: Pair<String, String>? = null): ResourceIdentity = when (operand) {
-        is ResourceOperand.Literal -> operand.identity
+    private fun resource(rawOperand: ResourceOperand, requirement: OperationOutcomeRequirement, consumer: ObservedInvocation,
+                         trace: RunTraceReviewer, inspector: ResourceInspector, transfers: ResourceTransferReview, used: MutableSet<String>,
+                         lineage: MutableList<ResourceInvocationLineage>, allocated: RuntimeResourceResolution.Resolved? = null): ResourceIdentity = when (
+        val operand = inspector.materialize(rawOperand, consumer, trace)
+    ) {
+        is ResourceOperand.Literal -> {
+            if (allocated != null) throw Violation("OUTCOME_ALLOCATION_VALUE_REQUIRED")
+            operand.identity
+        }
+        is ResourceOperand.Assembled -> inspector.assemble(operand, requirement.maxAgeSeconds, used, consumer, trace, lineage, allocated, requirement.resource)
         is ResourceOperand.Output -> {
             val producer = operand.producerNodeId?.let { trace.producerFor(consumer.id, it) }
                 ?: throw UnresolvedOutcome("OUTCOME_RESOURCE_PRODUCER_UNAVAILABLE")
             val claim = inspector.binding(operand, requirement.maxAgeSeconds, used, producer.id)
-            if (allocated != null && (claim.resourceId != allocated.first || claim.instanceId != allocated.second))
-                throw Violation("OUTCOME_RESOURCE_INSTANCE_MISMATCH")
+            if (allocated != null) {
+                if (claim.resourceId != requirement.resource || claim.instanceId != allocated.instanceId)
+                    throw Violation("OUTCOME_RESOURCE_INSTANCE_MISMATCH")
+                // An arbitrary map output is not an identity-preserving relay.
+                if (allocated.creator.semantics.effects.any { it.resourceBinding?.output != null } &&
+                    producer.id != allocated.invocation.id && !transfers.preserves(producer, operand))
+                    throw Violation("OUTCOME_ALLOCATION_PRODUCER_SLOT")
+            }
             if (Instant.parse(claim.observedAt) > Instant.parse(consumer.startedAt))
                 throw UnresolvedOutcome("OUTCOME_BINDING_AFTER_CONSUMPTION")
             lineage += ResourceInvocationLineage(consumer.id, producer.id, producer.nodeId, operand.binding, operand.path, claim.id, claim.resource, claim.instanceId)
@@ -190,23 +265,16 @@ internal object AttemptOutcomeReviewer {
         }
     }
 
-    private fun recovery(graph: CanonicalExecutionGraph, inspector: OperationOutcomeReviewer.Inspector, fidelity: RecoveryFidelityEvaluator, trace: RunTraceReviewer?,
+    private fun recovery(graph: CanonicalExecutionGraph, inspector: ResourceInspector, fidelity: RecoveryFidelityEvaluator, trace: RunTraceReviewer?,
                          requirement: RecoveryEvidenceRequirement, contract: OperationOutcomeRequirements,
                          results: List<OperationOutcomeResult>): RecoveryEvidenceResult {
         var observed: ObservedRecovery? = null
         try {
-            val (state, _) = fidelity.evaluate(FailureRegion(requirement.protected, requirement.handler, requirement.disposition))
+            val (state, region) = fidelity.runRegion(FailureRegion(requirement.protected, requirement.handler, requirement.disposition))
             if (state == FidelityRequirementState.VIOLATED) throw Violation("OUTCOME_RECOVERY_STRUCTURE")
-            if (state != FidelityRequirementState.SATISFIED) throw UnresolvedOutcome("OUTCOME_UNCHECKABLE_RECOVERY_STRUCTURE")
+            if (region == null) throw UnresolvedOutcome("OUTCOME_UNCHECKABLE_RECOVERY_STRUCTURE")
             if (trace == null) throw UnresolvedOutcome("OUTCOME_RUN_UNCONFIRMED")
-            val protected = requirement.protected.map { inspector.select(it).id }
             val handler = requirement.handler.map { inspector.select(it).id }
-            fun flatten(ids: List<CanonicalNodeId>): List<CanonicalNodeId> = ids.flatMap { id ->
-                val node = graph.nodes.single { it.id == id }
-                if (node is CanonicalRetryNode) node.bodyNodeIds else listOf(id)
-            }
-            val region = graph.nodes.filterIsInstance<CanonicalTryNode>().singleOrNull { flatten(it.bodyNodeIds) == protected }
-                ?: throw UnresolvedOutcome("OUTCOME_UNCHECKABLE_RECOVERY_STRUCTURE")
             observed = trace.recoveries[region.id.value] ?: throw UnresolvedOutcome("OUTCOME_RECOVERY_NOT_REACHED")
             val expected = when (requirement.expected) {
                 ExpectedRecoveryPath.NOT_NEEDED -> setOf(RecoveryPath.NOT_NEEDED)
@@ -220,9 +288,8 @@ internal object AttemptOutcomeReviewer {
                 val operation = contract.operations.single { it.id == id }
                 val node = inspector.select(operation.selector)
                 val result = results.single { it.id == id }
-                if (node.id !in handler || node.semantics.effects.isEmpty() || node.semantics.effects.any {
-                    it.domain == EffectDomain.UNKNOWN || it.operation != EffectOperation.READ
-                }) throw UnresolvedOutcome("OUTCOME_RECOVERY_VERIFIER_INVALID")
+                if (node.id !in handler || !node.hasOnlyDeclaredReads())
+                    throw UnresolvedOutcome("OUTCOME_RECOVERY_VERIFIER_INVALID")
                 if (observed.path == RecoveryPath.NOT_NEEDED) continue
                 if (result.invocationId !in observed.handlerInvocationIds) throw UnresolvedOutcome("OUTCOME_RECOVERY_VERIFIER_NOT_REACHED")
                 if (result.state == OperationOutcomeState.VIOLATED) throw Violation("OUTCOME_RECOVERY_POSTCONDITION_FAILED")

@@ -18,7 +18,6 @@ import java.security.spec.X509EncodedKeySpec
 import java.time.Duration
 import java.time.Instant
 import java.util.Base64
-import org.flowlang.frontend.ai.RequirementSelector
 import org.flowlang.io.BoundedIo
 import org.flowlang.serialization.ContractReadPolicy
 
@@ -48,11 +47,6 @@ object OperationPreconditionReader {
     private fun identity(value: ResourceIdentity) { text(value.scope); text(value.type); text(value.key) }
     private fun facts(value: Map<String, JsonNode>) = require(value.size <= 32 &&
         value.all { (key, fact) -> id.matches(key) && OperationOutcomeReader.scalar(fact) })
-    private fun selector(value: RequirementSelector) {
-        value.workflow?.let(::text)
-        require(value.parameters.size <= 16)
-        value.parameters.forEach { (key, value) -> require(id.matches(key)); text(value) }
-    }
     internal fun requirements(bytes: ByteArray): OperationPreconditionRequirements = guarded {
         decode(bytes, OperationPreconditionRequirements::class.java).also { d ->
             require(d.formatVersion == 1); digest(d.graphDigest)
@@ -73,7 +67,7 @@ object OperationPreconditionReader {
             require(resources.all { resource -> d.operations.any { it.resource == resource } })
             d.operations.forEach { op ->
                 require(id.matches(op.id) && op.resource in resources && id.matches(op.parameter))
-                selector(op.selector); facts(op.facts)
+                OperationOutcomeReader.selector(op.selector); facts(op.facts)
                 require(op.path.size <= 8 && op.path.all { it.isNotBlank() && it.length <= 128 })
                 require(op.maxAgeSeconds in 1..3600)
             }

@@ -73,6 +73,9 @@ internal object StandardCliCommands {
         output.section("VALIDATION REPORT", compilation.validation)
         output.section("EXECUTION PLAN", plan)
         output.section("CANONICAL EXECUTION PLAN", compilation.canonicalPlan)
+        val resources = resourceTargets(compilation)
+        if (resources.isNotEmpty()) output.section("RESOURCE REVIEW TARGETS",
+            mapOf("graphDigest" to compilation.graphDigest.value, "resourceTargets" to resources))
         output.section("PLAN PREVIEW", PlanPreview().render(plan))
         output.section("TARGET-NEUTRAL NEGOTIATION REPORT", CompatibilityAnalyzer(targets).negotiate(plan))
     }
@@ -116,6 +119,7 @@ internal object StandardCliCommands {
         val uses: String,
         val capabilities: List<String>,
         val operations: List<InstalledOperation>?,
+        val resourceEffects: List<org.flowlang.effects.SemanticEffect>?,
         val requiredSystemConfig: Map<String, List<String>>,
         val publicSystemInputs: Map<String, Map<String, String>>,
         val inputs: Map<String, String>,
@@ -159,6 +163,9 @@ internal object StandardCliCommands {
                         listOf(InstalledOperation(it.name, it.description,
                             action.input.filterValues { field -> field.required }.keys.sorted(),
                             action.input.filterValues { field -> !field.required }.keys.sorted()))
+                    },
+                    resourceEffects = action.effects.takeIf { it.resourceBindings.isNotEmpty() }?.let {
+                        org.flowlang.effects.ModuleEffectCanonicalizer.canonicalize(it)
                     },
                     requiredSystemConfig = systems,
                     publicSystemInputs = publicSystemFields.mapValues { (_, fields) ->

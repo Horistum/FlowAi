@@ -14,29 +14,7 @@ import org.flowlang.intent.IntentString
 import org.flowlang.intent.StandardCapability
 import org.flowlang.intent.operations
 import org.flowlang.parser.ExpressionParser
-import org.flowlang.planner.ExpressionRenderer
 import org.flowlang.standard.StandardIntentCatalog
-
-internal enum class TextParameterMatch { MATCH, MISMATCH, ABSENT, NON_TEXT, DYNAMIC }
-
-/** Compare a reviewer literal to the value stored on the authorized graph. */
-internal fun CanonicalExecutionNode.matchTextParameter(name: String, expected: String): TextParameterMatch {
-    fun match(value: String) = if (value == expected) TextParameterMatch.MATCH else TextParameterMatch.MISMATCH
-    if (this is CanonicalApprovalNode && name == "message") {
-        val value = message ?: return TextParameterMatch.ABSENT
-        if (value.contains("\${")) {
-            val parsed = runCatching { ExpressionParser.parseSource("\"$value\"") }.getOrNull()
-            return if (parsed is StringLiteralNode) match(parsed.value) else TextParameterMatch.DYNAMIC
-        }
-        return match(ExpressionRenderer.approvalDisplayText(value))
-    }
-    val source = semantics.parameters[name] ?: return TextParameterMatch.ABSENT
-    return when (val value = runCatching { ExpressionParser.parseSource(source) }.getOrNull()) {
-        is StringLiteralNode -> match(value.value)
-        is NumberLiteralNode, is BooleanLiteralNode, is NullLiteralNode -> TextParameterMatch.NON_TEXT
-        else -> TextParameterMatch.DYNAMIC
-    }
-}
 
 /** Bounded checks over authorized meaning. This never infers requirements from candidate prose. */
 object RequestFidelityEvaluator {
@@ -61,19 +39,11 @@ object RequestFidelityEvaluator {
         fun selection(selector: RequirementSelector) = selections.getOrPut(selector) {
             var uncertain = false
             val nodes = graph.nodes.filter { node ->
-                if (capability(node) != selector.capability.name ||
-                    (selector.workflow != null && workflows[node.workflow]?.name != selector.workflow)) return@filter false
-                var dynamic = false
-                // A known mismatch rules a node out, even if another filter is dynamic.
-                for ((parameter, expected) in selector.parameters) {
-                    when (node.matchTextParameter(parameter, expected)) {
-                        TextParameterMatch.MATCH -> Unit
-                        TextParameterMatch.DYNAMIC -> dynamic = true
-                        else -> return@filter false
-                    }
+                when (selector.match(node, workflows[node.workflow]?.name)) {
+                    TextParameterMatch.MATCH -> true
+                    TextParameterMatch.DYNAMIC -> { uncertain = true; false }
+                    else -> false
                 }
-                if (dynamic) uncertain = true
-                !dynamic
             }
             Selection(nodes, uncertain)
         }
@@ -283,7 +253,7 @@ object RequestFidelityEvaluator {
         if (step.capability != selector.capability || selector.parameters.any { (key, expected) ->
                 (step.params[key] as? IntentString)?.value != expected
             }) return false
-        val operands = StandardIntentCatalog.portableOperands(selector.capability)
+        val operands = StandardIntentCatalog.portableOperands(selector.capability as? StandardCapability ?: return false)
         return step.params.all { (key, value) ->
             key in selector.parameters || key == "system" || operands[key]?.equivalentWhenOmitted == value
         }

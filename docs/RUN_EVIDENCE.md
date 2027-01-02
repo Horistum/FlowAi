@@ -110,7 +110,9 @@ A run payload records:
   optional terminal `errorId`.
 - Ordered `invocations`: unique ID, canonical node ID, retry `attempt` (including the
   initial attempt), start/end times, status, failed invocation `errorId`, and handler
-  `causedBy` pointing to the actual final triggering invocation.
+  `causedBy` pointing to the actual final triggering invocation. A successful
+  choice also records `branchIndex`. A terminal failure may record
+  `cancelledNodeIds` under the [fork rules](#parallel-calls).
 
 Error IDs are opaque observer correlations. They do not prove native exception object
 identity, stack preservation or exact error-text equivalence. Failed invocation IDs
@@ -118,7 +120,8 @@ and error IDs must be unique. Retry-body operations share the iteration number a
 the entire body restarts after failure. The original triggering invocation stays the
 cause for every handler invocation, including attempts within a handler retry.
 
-Events must be sequential, within the run interval and not in the evaluation future.
+Each sequential path must respect invocation order. Sibling arms may overlap.
+All events must be within the run interval and at or before evaluation.
 Fixed minimum retry delays are checked. No extra events may follow a terminal failure
 or successful completion. Incomplete, truncated, conflicting or unknown histories
 remain unresolved. A complete assertion comes from the trusted observer; signing
@@ -143,21 +146,154 @@ execution graph, executable plan or authorization. Resource results also retain 
 selected canonical IDs. Producers must bind their captured events to this reviewed
 compilation, never infer node IDs from command names.
 
+## Resource continuity
+
+### Addresses and value sources
+
+A declaration may bind the whole address or a key with a separate scope.
+For a map, keep the declared type literal. A dynamic key and scope may each
+use a different public text field. Each field needs an authenticated
+`BINDING` observation. Include `component` equal to `KEY` or `SCOPE`, its
+exact `binding` and `path`, and the complete address in `resource`. The
+indicated coordinate is the observed scalar. It must agree across all
+claims for that slot. Each distinct address using the slot needs evidence.
+A whole-map binding has no component. The two forms are not interchangeable.
+
+A producer claim identifies its successful invocation at completion. Version
+2 can also use a public scalar workflow input through a local alias or directly. Omit `nodeId`, use the consuming
+`invocationId`, an empty path and a sampled time at or before the call starts.
+The compiler lists eligible slots in `invocationTargets[].componentInputs`.
+An input cannot shadow a local producer. Version 3 additionally requires
+[allocation provenance](RUNTIME_RESOURCE_IDENTITIES.md#module-declared-allocations-and-generations).
+
+A [preserving output](MODULE_OPERATIONS.md#returning-the-same-identity)
+requires its own whole-address binding after every successful invocation.
+Each consumer reports its immediate producer in `resourceLineage`. The
+creator and instance still identify the original generation. A fresh
+allocation, another output path and an equal address from another producer
+cannot stand in for that proof.
+
+### Local values and decisions
+
+A pure `SET` is part of the graph. It produces no invocation or signed result.
+Replay follows resolved value edges through scalar aliases, exact address
+maps, task handles and explicit merges. Each merge selects the one input
+published on the verified path. Two equal keys do not make the other arm's
+producer interchangeable. A failed attempt, a sibling arm and a failed
+protected region cannot supply values to the next attempt, the join or the
+handler. The pending list includes all eligible public component inputs.
+Only the input actually read supplies evidence for the consuming call.
+
+For an `if` or `match` target the compiler publishes `branchCount`. Record a
+decision invocation even for an empty arm. A successful decision must carry
+a zero-based `branchIndex`. The two `if` indices mean then and otherwise.
+Match cases follow declaration order with the default last. No task,
+approval or failed decision may carry this field. Replay rejects an
+out-of-range selection, an impossible Boolean literal, a contradiction
+with a known local Boolean in an `if`, and calls from an unselected arm.
+Match fields belong to the matched value. Dynamic predicate results remain
+assertions of the authorized observer. Replay does not execute expressions.
+
+### Parallel calls
+
+For a supported fork the pending review includes a `parallelPath` object on
+each enclosed invocation target. Each key is a canonical fork ID and the
+value is its zero-based branch index. The reviewer reconstructs membership
+from the authorized graph. Include every reached invocation in local
+order with its actual attempt. A nested fork inherits the enclosing path. The join waits for the latest branch completion. An output produced
+inside one arm stays local to that arm.
+
+Two calls on different branches of a common fork are unordered, even if a
+particular schedule happened to serialize them. The reviewer resolves
+aliases and checks all such pairs before committing any transition.
+Multiple reads may share an address. Any other effect needs exclusive access.
+A collision yields `OUTCOME_RESOURCE_PARALLEL_CONFLICT`.
+
+A target's `failFastForks` lists the enclosing forks that stop sibling
+work on failure. A terminal failed invocation can attest a nonempty
+`cancelledNodeIds` array of up to 256 distinct targets. List every
+never-started call or decision on the interrupted path. If a decision never
+started, omit its children. The cause must be terminal after retries and
+handling and must belong to a different arm of a common fail-fast fork.
+A handled failure or successful retry cannot justify missing work.
+Already running siblings must finish. No sibling may start new work after
+the failure becomes terminal. A waiting fork still needs every branch.
+An interrupted suffix cannot resume at the next call.
+
+Operations absent from the trace still need valid declared roles and an
+explicit `WHEN_REACHED` policy. A failed write still needs independent
+restoration evidence. An absent event alone, cancellation of a started
+call, multiple terminal failures without unique propagation, or an
+incomplete run leaves the review unresolved.
+
+### Compensation
+
+Declare optional `execution.compensations` in outcome requirements v2 or v3.
+References are operation requirement IDs on one logical resource. For example,
+the following item links a change and its inverse in a recovery region.
+
+```json
+{
+  "id": "restore",
+  "kind": "RESTORE",
+  "baseline": "readBefore",
+  "change": "edit",
+  "undo": "undoEdit",
+  "verification": "readAfter",
+  "facts": ["version", "locked"],
+  "recovery": "handler"
+}
+```
+
+1. The baseline is a successful read without final postconditions. Capture a
+   signed `STATE` with `presence: PRESENT` after that read completes and no
+   later than the start of the change.
+2. Both the change and its inverse must update or upsert the same instance.
+   The inverse must succeed. A failed change or a handler undo needs the exact
+   `recovery` ID. The change belongs to its protected work. The undo and final
+   read must occur in the corresponding handler. A successful unconditional
+   cleanup can omit the region.
+3. The final read must succeed. After run closure, capture a second signed
+   `STATE` with `presence: PRESENT`. Compare each requested scalar with the
+   baseline, preserving its type. Missing facts leave the proof unresolved.
+   A mismatch violates the obligation. Ordinary final postconditions still apply.
+
+To remove a newly created resource, use
+`{"id":"release","kind":"REMOVE_CREATED","change":"issue","undo":"remove"}`.
+The actual creator must have succeeded with creation evidence. The inverse
+must delete that instance and provide a signed `STATE` with
+`presence: ABSENT` at or after run closure. A success flag alone cannot
+establish absence. Omit baseline, verification and facts for this form.
+
+Each referenced step must have one observed invocation. The steps must be
+causally ordered. The same mutation cannot serve two obligations. Any other
+change to that address from the baseline or creation through closure invalidates
+the proof, even if the final values match. At most 32 obligations and 32 named
+facts per restoration are supported. Each result in `execution.compensations`
+lists the invocation and observation IDs checked. A successful restoration
+keeps the original failed event in the trace and establishes only the selected
+facts. This check neither runs a rollback nor proves transactional isolation.
+
 ## Admission limits
 
-The first version checks a **single sequential workflow** with tasks, approvals,
-root try regions and bounded read-only retries at root or inside a try body/handler.
-It checks both the reached path and the supported shape of unreached alternatives.
-Branches, parallelism, loops, nested tries/retries, local aliases, workflow failure
-handlers and multiple workflows remain unresolved. Runtime interpretation does not
-expand canonical semantics or target admission.
+The reviewer checks one workflow with tasks, approvals, supported local
+values and decisions, parallel arms, a single level of try and bounded
+read-only retries. A fork may contain another fork, retry or try.
+An explicit recovery obligation still describes a sequential body and
+handler, optionally with local values and read retries. A try inside a
+decision or fork requires a verified visit to that region. An unselected
+region provides no proof of recovery.
+
+Loops, nested tries, nested retries, forks or tries inside retries, match
+error arms, arbitrary local transformations, workflow failure handlers and
+multiple workflows remain unresolved in signed replay. Structural depth
+is limited to eight. The compiler can analyze more cases than a trace can prove.
 
 Version 2 admits literal exact resource addresses and canonical task-output handles
 with [producer-invocation lineage](RESOURCE_INVOCATION_LINEAGE.md). Each reached
 consumer is bound to the actual available successful producer and its exact output path;
 node-only version 1 evidence cannot be reused across attempts. Identities must still
-be independently declared before capture. Workflow-input handles and aliases remain
-unresolved in version 2. The public limit remains 64
+be independently declared before capture. Whole-address workflow inputs remain unresolved in version 2. The public limit remains 64
 resources, 64 outcome operations, 256 resource claims and 64 KiB per signed payload
 and source. A run contains at most 256 invocations; at most 32 recovery obligations
 are admitted. Graph, selector, structure and fidelity work have bounded budgets.
@@ -194,8 +330,7 @@ observer deployment. The fixture approval explicitly claims no human approval.
 [S2.5 durable external observation](DURABLE_RUN_OBSERVER.md) now provides transactional
 capture, process-restart reconciliation and signed checkpoint export through this same
 evaluator. [S2.6 resource lineage](RESOURCE_INVOCATION_LINEAGE.md) adds exact producer
-and creator invocation correlation. Deployed production observers, external checkpoint
-retention and runtime-allocated identity contracts remain next boundaries. AI-A3,
+and creator invocation correlation. Production deployment and independent external monitoring remain separate concerns. AI-A3,
 AR-06/AR-07, F-16/F-20 and live/render gates
 remain open; EF-09 remains paused.
 

@@ -184,11 +184,11 @@ class RunEvidenceTests {
         contract=contract.copy(execution=contract.execution!!.copy(recoveries=contract.execution!!.recoveries.map {it.copy(handler=it.handler.reversed())}))
         assertCode(review(),"OUTCOME_RECOVERY_STRUCTURE",OperationOutcomeState.VIOLATED)
     }
-    @Test fun boundedTraceDoesNotPromoteConditionalControlFlow() = case {
+    @Test fun conditionalControlFlowRequiresItsOwnSignedInvocation() = case {
         unit=compile(source.replace("\"body\":[\n          {\"kind\":\"operation\",\"id\":\"approval\"",
             "\"body\":[{\"kind\":\"branch\",\"id\":\"branch\",\"when\":true,\"then\":[{\"kind\":\"value\",\"id\":\"x\",\"value\":true}]},\n          {\"kind\":\"operation\",\"id\":\"approval\""))
         contract=contract.copy(graphDigest=unit.graphDigest.value)
-        assertCode(review(),"OUTCOME_UNSUPPORTED_RUN_SHAPE")
+        assertCode(review(),"OUTCOME_INVOCATION_PATH")
     }
     @Test fun runCompletionStatusCannotReplaceCanonicalPropagation() = case {
         unit=compile(source.replace("\"disposition\":\"recover\"","\"disposition\":\"propagate\"")); contract=contract.copy(graphDigest=unit.graphDigest.value)
@@ -217,6 +217,23 @@ class RunEvidenceTests {
         assertEquals(ObservationStatus.FAILED,result.execution!!.status)
         assertEquals(RecoveryPath.PROPAGATED,result.execution!!.recoveries.single().observation!!.path)
         assertCode(review(run().copy(status=ObservationStatus.FAILED,errorId="invented-error")),"OUTCOME_RUN_STATUS_MISMATCH")
+    }
+    @Test fun failedHandlerDoesNotReachTheTrailingRethrow() = case {
+        unit = compile(source.replace("\"disposition\":\"recover\"", "\"disposition\":\"propagate\""))
+        contract = contract.copy(graphDigest = unit.graphDigest.value, execution = contract.execution!!.copy(
+            status = ExpectedOperationStatus.FAILED, recoveries = contract.execution!!.recoveries.map {
+                it.copy(disposition = RequiredFailureDisposition.PROPAGATE, expected = ExpectedRecoveryPath.PROPAGATED)
+            }))
+        val history = run()
+        val failed = history.copy(status = ObservationStatus.FAILED, errorId = "repair-error",
+            invocations = history.invocations.dropLast(1).map {
+                if (it.id == "repair") it.copy(status = ObservationStatus.FAILED, errorId = "repair-error") else it
+            })
+        val trace = RunTraceReviewer(unit.graph, failed).verify()
+        val region = trace.recoveries.values.single()
+        assertEquals(RecoveryPath.FAILED, region.path)
+        assertEquals("error-probe-2", region.errorId)
+        assertCode(review(failed.copy(errorId = "error-probe-2")), "OUTCOME_RUN_STATUS_MISMATCH")
     }
     @Test fun unknownVersionsAndLegacyExtensionFieldsAreRejected() = case {
         val file=File(root,"bad.json")

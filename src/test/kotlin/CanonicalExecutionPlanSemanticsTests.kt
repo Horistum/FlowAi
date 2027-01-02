@@ -4,6 +4,8 @@
 
 package org.flowlang.tests
 
+import com.fasterxml.jackson.databind.JsonNode
+import com.fasterxml.jackson.databind.node.ObjectNode
 import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -12,7 +14,10 @@ import org.flowlang.cli.Json
 import org.flowlang.conformance.CanonicalExecutionPlanKindConformanceOracle
 import org.flowlang.effects.EffectDomain
 import org.flowlang.effects.EffectOperation
+import org.flowlang.conformance.JsonSchemaSmokeValidator
+import org.flowlang.effects.ResourceOperandBinding
 import org.flowlang.effects.SemanticEffect
+import org.flowlang.planner.TryPlanNode
 import org.flowlang.intent.StandardCapability
 import org.flowlang.planner.CanonicalExecutionPlanSemanticsAuthority
 import org.flowlang.planner.CanonicalPlanNodeKind
@@ -32,6 +37,33 @@ class CanonicalExecutionPlanSemanticsTests {
         val typedKinds = CanonicalPlanNodeKind.entries.map { it.wireValue }.toSet()
 
         assertEquals(typedKinds, schemaKinds)
+    }
+
+    @Test
+    fun planViewsRetainTheirOwnNodeKindsAndShareTheResourceContract() {
+        val schema = Json.mapper.readTree(File("schemas/execution-plan.schema.json"))
+        val role = ResourceOperandBinding("item", "partition")
+        val effect = SemanticEffect(EffectDomain.UNKNOWN, EffectOperation.UPDATE, "entry", resourceBinding = role)
+        val task = TaskNode("a", module = "inventory", action = "move", target = "here",
+            semanticCapability = "inventory:MOVE", effectModel = listOf(effect))
+        val plan = ExecutionPlan("example", nodes = listOf(TryPlanNode("group", errorHandler = listOf(task))))
+        val implementation = Json.mapper.valueToTree<JsonNode>(plan)
+        val canonical = Json.mapper.valueToTree<JsonNode>(ExecutionPlanCanonicalizer.canonicalize(plan))
+        for (view in listOf(implementation, canonical)) {
+            JsonSchemaSmokeValidator.validate(view, schema)
+            val nested = "/nodes/0/errorHandler/0"
+            val otherKind = if (view.has("tasks")) "task" else "Task"
+            val changed = view.deepCopy<JsonNode>()
+            (changed.at(nested) as ObjectNode).put("kind", otherKind)
+            assertFailsWith<IllegalArgumentException> { JsonSchemaSmokeValidator.validate(changed, schema) }
+            val paths = if (view.has("tasks")) listOf(nested, "/tasks/0") else listOf(nested)
+            for (path in paths) {
+                val damaged = view.deepCopy<JsonNode>()
+                val binding = damaged.at("$path/effectModel/0/resourceBinding") as ObjectNode
+                assertEquals("item", binding.remove("parameter").asText())
+                assertFailsWith<IllegalArgumentException> { JsonSchemaSmokeValidator.validate(damaged, schema) }
+            }
+        }
     }
 
     @Test

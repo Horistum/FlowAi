@@ -37,13 +37,72 @@ def _operation_name(name):
     return name if ":" in name else name.lower()
 
 
+def _validate_resource_roles(binding):
+    """Check the public projection of the installed declarations as one signature."""
+    effects = binding["resourceEffects"]
+    require(isinstance(effects, list) and effects, "Missing installed resource roles")
+    required = set(binding["requiredInputs"])
+    systems = binding.get("publicSystemInputs", {})
+    require(isinstance(systems, dict) and all(isinstance(item, dict) for item in systems.values()),
+            "Invalid installed system signature")
+    addresses, scopes, occurrences, output_owners = {}, set(), set(), {}
+
+    def check_field(field, kind):
+        require(isinstance(field, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]{0,127}", field)
+                and field in required and binding["inputs"].get(field) == kind
+                and all(field not in fields for fields in systems.values()),
+                "Resource role is not part of the public required signature")
+
+    for effect in effects:
+        require(isinstance(effect, dict), "Missing installed effect identity")
+        operation, resource = effect.get("operation"), effect.get("resource")
+        require(isinstance(operation, str) and re.fullmatch(r"[A-Z][A-Z0-9_]*", operation)
+                and operation != "UNKNOWN" and isinstance(resource, str) and 0 < len(resource) <= 1000
+                and resource == resource.strip() and not re.search(r"[\x00-\x1f\x7f-\x9f]", resource),
+                "Missing installed effect identity")
+        role = effect.get("resourceBinding")
+        keys(role, ("parameter",), ("scopeParameter", "output", "preservesAs"))
+        field, scope = role["parameter"], role.get("scopeParameter")
+        check_field(field, "map" if scope is None else "text")
+        if scope is not None:
+            check_field(scope, "text")
+            scopes.add(scope)
+        # A local filesystem update can also project to UPSERT.
+        external = effect.get("external", True)
+        if "output" in role or "preservesAs" in role:
+            allocating = "output" in role
+            output = role["output" if allocating else "preservesAs"]
+            allowed = ("CREATE",) if allocating else ("READ", "UPDATE", "UPSERT")
+            require(external is True and operation in allowed and len(role) == 2
+                    and isinstance(output, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,127}", output)
+                    and isinstance(binding.get("outputs"), dict) and binding["outputs"].get(output) == "map"
+                    and isinstance(binding.get("requiredOutputs"), list) and output in binding["requiredOutputs"]
+                    and isinstance(binding.get("sensitiveOutputs", []), list)
+                    and output not in binding.get("sensitiveOutputs", ())
+                    and output_owners.setdefault(output, field) == field,
+                    "A resource output needs one compatible public, guaranteed address role")
+        address = (resource, scope, role.get("output"), role.get("preservesAs"))
+        require(addresses.setdefault(field, address) == address,
+                "One resource parameter cannot identify different types, scopes or outputs")
+        occurrence = (operation, field, external)
+        require(type(external) is bool and occurrence not in occurrences, "Invalid or duplicate resource effect")
+        occurrences.add(occurrence)
+    require(scopes.isdisjoint(addresses), "A resource parameter cannot also supply a scope")
+
+
 def installed_catalog(portable, bindings):
     """Derive bound meanings exclusively from the compiler's installed action inventory."""
     catalog = list(portable)
-    names = {row["capability"] for row in portable}
+    names = {row["capability"] for row in catalog}
+    owners = set()
     require(not any(":" in name for name in names), "A module operation cannot be a portable capability")
     for row in bindings:
+        require(isinstance(row, dict) and isinstance(row.get("uses"), str) and row["uses"] not in owners,
+                "An installed action must have one exact declaration")
+        owners.add(row["uses"])
         declared = row.get("operations", [])
+        if "resourceEffects" in row:
+            require(declared, "Missing owner of installed resource roles")
         if not declared and not any(":" in name for name in row.get("capabilities", ())):
             continue
         require(isinstance(declared, list) and len(declared) == 1, "Expected exactly one installed module operation")
@@ -59,11 +118,16 @@ def installed_catalog(portable, bindings):
                 "A module operation needs one exact installed owner and meaning")
         required, optional = entry["requiredParams"], entry["optionalParams"]
         require(isinstance(required, list) and isinstance(optional, list)
-                and all(isinstance(p, str) for p in required + optional)
+                and isinstance(row.get("requiredInputs"), list) and isinstance(row.get("inputs"), dict)
+                and all(isinstance(p, str) and p.strip() and p.casefold() != "system"
+                        for p in required + optional + row["requiredInputs"])
                 and sorted(required) == sorted(row["requiredInputs"])
                 and sorted(required + optional) == sorted(row["inputs"])
-                and row["sensitiveInputs"] == [] and row["additionalParams"] is False and entry["bindingOnlyParams"] == []
-                and "system" not in row["inputs"], "The installed operation and public signature disagree")
+                and row.get("sensitiveInputs") == [] and row.get("additionalParams") is False
+                and entry["bindingOnlyParams"] == [],
+                "The installed operation and public signature disagree")
+        if "resourceEffects" in row:
+            _validate_resource_roles(row)
         names.add(name)
         catalog.append(entry)
     return catalog
@@ -140,6 +204,20 @@ def _checked_literal(binding, field, value):
             return {key: check(child) for key, child in item.items()}
         return item
 
+    for effect in binding.get("resourceEffects", ()):
+        role = effect["resourceBinding"]
+        if field not in (role["parameter"], role.get("scopeParameter")):
+            continue
+        if role.get("scopeParameter") is None:
+            expected = {"scope", "type"} if "output" in role else {"scope", "type", "key"}
+            require(isinstance(value, dict) and value.keys() == expected and value["type"] == effect["resource"],
+                    "Expected the exact resource fields and declared type")
+            components = value.values()
+        else:
+            components = (value,)
+        require(all(isinstance(part, str) and part.strip() and len(part) <= 1000 for part in components),
+                "Resource addresses require non-blank text")
+        break
     return check(value)
 
 
@@ -387,8 +465,7 @@ def validate_named_sequence(operations, contracts):
         name = operation["uses"]
         binding = inventory.bindings.get(name)
         owner = name.partition(".")[0]
-        require(binding and modules.get(owner.casefold()) == {owner}
-                and sum(row["uses"] == name for row in contracts["moduleBindings"]) == 1,
+        require(binding and modules.get(owner.casefold()) == {owner},
                 "A named action must have one exact installed owner")
         capability = inventory.catalog.get(operation["capability"])
         require(capability, "The selected operation is not present in the installed catalog")
@@ -733,6 +810,10 @@ class _ConnectionInventory:
         capability_info = self.catalog.get(item.get("capability"), {})
         required = (field in consumer["requiredInputs"] or
                     field != "system" and field in capability_info.get("requiredParams", ()))
+        address = next((effect for effect in consumer.get("resourceEffects", ())
+                        if effect["resourceBinding"]["parameter"] == field), None)
+        require(address is None or "output" not in address["resourceBinding"],
+                "An allocation request must supply a literal scope and type")
         for source in sources:
             producer = self.bindings.get(declarations[source["step"] - 1]["uses"], {})
             output = source["output"]
@@ -744,6 +825,12 @@ class _ConnectionInventory:
             guaranteed = producer.get("requiredOutputs", [])
             require(not required or isinstance(guaranteed, list) and output in guaranteed,
                     "A required input needs guaranteed outputs on every path")
+            if address is not None:
+                for effect in producer.get("resourceEffects", ()):
+                    role = effect["resourceBinding"]
+                    if role.get("output", role.get("preservesAs")) == output:
+                        require(effect["resource"] == address["resource"],
+                                "The address output has a different resource type")
             # Even an unconstrained destination cannot make two different
             # output types interchangeable.
             expected = actual

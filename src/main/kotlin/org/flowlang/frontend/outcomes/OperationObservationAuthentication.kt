@@ -14,6 +14,7 @@ import java.time.Instant
 import java.util.Base64
 import org.flowlang.compiler.*
 import org.flowlang.effects.EffectOperation
+import org.flowlang.frontend.CanonicalAssignment
 
 internal class UnresolvedOutcome(val code: String) : RuntimeException()
 
@@ -81,10 +82,19 @@ object OperationObservationAuthentication {
                 if (at < Instant.parse(requirements.startedAt) || at > now) throw UnresolvedOutcome("OUTCOME_OBSERVATION_TIME")
                 val node = observation.nodeId?.let { nodes[it] ?: throw UnresolvedOutcome("OUTCOME_UNKNOWN_NODE") }
                 if (observation.kind == ObservationKind.BINDING) {
-                    if (requirements.formatVersion >= 2 && node !is CanonicalTaskNode)
-                        throw UnresolvedOutcome("OUTCOME_ATTEMPT_RESOURCE_BINDING_UNSUPPORTED")
-                    val outputs = node?.let { outputBindings(graph, it) } ?: graph.inputs.map { it.name }.toSet()
-                    if (observation.binding !in outputs) throw UnresolvedOutcome("OUTCOME_UNKNOWN_BINDING")
+                    if (observation.component != null) {
+                        val supported = when (node) {
+                            null -> graph.inputs.singleOrNull { it.name == observation.binding }?.supportsComponent() == true
+                            is CanonicalTaskNode -> node.exposesComponent(observation.binding, observation.path)
+                            else -> false
+                        }
+                        if (!supported) throw UnresolvedOutcome("OUTCOME_UNKNOWN_BINDING")
+                    } else {
+                        if (requirements.formatVersion >= 2 && node !is CanonicalTaskNode)
+                            throw UnresolvedOutcome("OUTCOME_ATTEMPT_RESOURCE_BINDING_UNSUPPORTED")
+                        val outputs = node?.let { outputBindings(graph, it) } ?: graph.inputs.map { it.name }.toSet()
+                        if (observation.binding !in outputs) throw UnresolvedOutcome("OUTCOME_UNKNOWN_BINDING")
+                    }
                 } else if (node !is CanonicalTaskNode) throw UnresolvedOutcome("OUTCOME_NOT_OPERATION")
                 if (observation.kind == ObservationKind.CREATION && node!!.semantics.effects.none {
                     it.operation in setOf(EffectOperation.CREATE, EffectOperation.UPSERT)
@@ -94,10 +104,15 @@ object OperationObservationAuthentication {
               catch (_: Exception) { throw UnresolvedOutcome("OUTCOME_INVALID_OBSERVATION") }
         }
         if (observations.map { it.id }.distinct().size != observations.size || (requirements.formatVersion < 3 && observations.map {
-            // A single output/path cannot attest two addresses in one invocation.
-            listOf(it.kind, it.nodeId, if (requirements.formatVersion == 2 && it.kind == ObservationKind.BINDING) null else it.resource,
-                it.binding, it.path, it.invocationId)
+            // A whole output is unique. One scalar can participate in several addresses.
+            val wholeOutput = requirements.formatVersion == 2 && it.kind == ObservationKind.BINDING && it.component == null
+            listOf(it.kind, it.nodeId, if (wholeOutput) null else it.resource, it.binding, it.path, it.invocationId, it.component)
         }.distinct().size != observations.size)) throw UnresolvedOutcome("OUTCOME_AMBIGUOUS_OBSERVATIONS")
+        // An immutable workflow input has one scalar value even across multiple consumers.
+        observations.filter { it.nodeId == null && it.component != null }.groupBy { it.binding }.values.forEach { uses ->
+            if (uses.map { it.componentValue() }.distinct().size > 1)
+                throw UnresolvedOutcome("OUTCOME_CONFLICTING_INPUT_COMPONENT")
+        }
         return observations
     }
 
@@ -131,5 +146,5 @@ object OperationObservationAuthentication {
     internal fun outputBindings(graph: CanonicalExecutionGraph, node: CanonicalExecutionNode): Set<String> =
         node.semantics.outputs.toSet() + graph.valueMerges.filter { it.targetNodeId == node.id }.map { it.resultBinding } +
             if (node is CanonicalControlOperationNode && node.operation == CanonicalControlOperationKind.SET)
-                setOfNotNull(node.detail?.takeIf { " = " in it }?.substringBefore(" = ")) else emptySet()
+                setOfNotNull(CanonicalAssignment.read(node.detail)?.binding) else emptySet()
 }

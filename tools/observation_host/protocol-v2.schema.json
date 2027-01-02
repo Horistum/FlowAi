@@ -123,6 +123,20 @@
         },
         "errorId": {
           "$ref": "#/$defs/id"
+        },
+        "branchIndex": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 255
+        },
+        "cancelledNodeIds": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 256,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/text"
+          }
         }
       },
       "allOf": [
@@ -137,13 +151,15 @@
           "then": {
             "required": [
               "errorId"
-            ]
+            ],
+            "properties": {
+              "branchIndex": false
+            }
           },
           "else": {
-            "not": {
-              "required": [
-                "errorId"
-              ]
+            "properties": {
+              "errorId": false,
+              "cancelledNodeIds": false
             }
           }
         }
@@ -240,6 +256,22 @@
         },
         "instanceId": {
           "$ref": "#/$defs/text"
+        },
+        "component": {
+          "type": "string",
+          "enum": [
+            "KEY",
+            "SCOPE"
+          ],
+          "description": "Attest only this scalar of the signed resource. The binding and path identify the exact source."
+        },
+        "presence": {
+          "type": "string",
+          "enum": [
+            "PRESENT",
+            "ABSENT"
+          ],
+          "description": "Independently observed presence of this exact resource at the signed observation time."
         }
       },
       "allOf": [
@@ -332,6 +364,34 @@
                   ]
                 }
               ]
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "component"
+            ]
+          },
+          "then": {
+            "properties": {
+              "kind": {
+                "const": "BINDING"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "presence"
+            ]
+          },
+          "then": {
+            "properties": {
+              "kind": {
+                "const": "STATE"
+              }
             }
           }
         }

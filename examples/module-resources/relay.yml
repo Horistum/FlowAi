@@ -1,0 +1,20 @@
+kind: FlowModule
+name: relay
+version: "1.0"
+description: Example of two independent addresses of the same type
+systemTypes:
+  channel: {input: {}}
+actions:
+  forward:
+    kind: action
+    operation: {name: FORWARD, description: Copy a record to another location}
+    targetTypes: [channel]
+    input:
+      origin: {type: map, required: true}
+      partition: {type: text, required: true}
+      slot: {type: text, required: true}
+    output: {}
+    effects:
+      reads: [{resource: record, parameter: origin}]
+      writes: [{resource: record, parameter: slot, scopeParameter: partition}]
+    safety: {destructive: false}

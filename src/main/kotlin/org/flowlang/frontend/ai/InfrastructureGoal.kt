@@ -5,6 +5,7 @@
 package org.flowlang.frontend.ai
 
 import org.flowlang.intent.IntentStructure
+import org.flowlang.intent.OperationCapability
 import org.flowlang.intent.StandardCapability
 
 /** Source literals for one operation. The historical cluster fields also carry other environments. */
@@ -93,12 +94,12 @@ internal object InfrastructureGoalReader {
         if (located.place.state != "existing") return null
         val inputs = mutableMapOf<String, Any>(located.placement.key to located.place.name)
         val references = mutableMapOf<String, OccurrenceOutput>()
-        val capability: StandardCapability
+        val capability: OperationCapability
         // Scoped signatures belong to the installed action. Do not project a
         // typed argument or producer reference through a portable text selector.
         if (located.action.any { '=' in it }) {
             val named = SourceArguments.read(located.action) ?: return null
-            capability = named.capability as? StandardCapability ?: return null
+            capability = named.capability
             inputs.putAll(named.literals)
             references.putAll(named.references)
         } else {
@@ -106,6 +107,8 @@ internal object InfrastructureGoalReader {
             capability = recognized.capability
             inputs.putAll(recognized.parameters)
         }
+        // The shared occurrence validator requires an exact owner and action
+        // for every module-defined operation, including placed requests.
         return OperationOccurrence(position, capability, tool, inputs = inputs, valueFrom = references)
             .takeIf(OperationSequence::valid)
     }

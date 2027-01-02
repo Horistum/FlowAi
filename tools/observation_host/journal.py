@@ -22,6 +22,7 @@ MAX_CAPTURE = 65536
 MAX_EVENTS = 1024
 MAX_TOTAL = 8 * 1024 * 1024
 DB_LIMIT = 32 * 1024 * 1024
+SOURCE_KINDS = ("intent", "proposal", "flow")
 ID = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{0,127}")
 SHA = re.compile(r"[a-f0-9]{64}")
 STAMP = re.compile(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?Z")
@@ -73,7 +74,7 @@ def _commit(connection):
 
 
 def _context(source_kind, source, requirements, review, compiler_fingerprint):
-    require(source_kind in ("intent", "proposal"), "Unsupported observation source kind")
+    require(source_kind in SOURCE_KINDS, "Unsupported observation source kind")
     require(all(isinstance(b, bytes) and 0 < len(b) <= 2_000_000 for b in (source, requirements, review)), "Observer input size exceeded")
     req, assessment = loads(requirements), loads(review)
     require(req.get("formatVersion") in (2, 3) and assessment.get("formatVersion") == req["formatVersion"], "Observer requires matching outcome contracts version 2 or 3")
@@ -88,16 +89,41 @@ def _context(source_kind, source, requirements, review, compiler_fingerprint):
     text(req["execution"]["workflow"])
     targets = assessment["execution"]["invocationTargets"]
     require(isinstance(targets, list) and 0 < len(targets) <= 256, "Unsupported observer target inventory")
-    nodes = {}
+    nodes, forks = {}, {}
     for target in targets:
-        keys(target, ("nodeId", "capability"), ("outputs",)); text(target["nodeId"]); text(target["capability"])
+        optional = ("outputs", "componentInputs") if req["formatVersion"] == 2 else ("outputs",)
+        keys(target, ("nodeId", "capability"), optional + ("parallelPath", "failFastForks", "branchCount"))
+        text(target["nodeId"]); text(target["capability"])
+        if "branchCount" in target:
+            integer(target["branchCount"], 1, 256)
+        path = target.get("parallelPath", {})
+        if "parallelPath" in target:
+            require(isinstance(path, dict) and 1 <= len(path) <= 8, "Invalid parallel ancestry")
+        fail_fast = target.get("failFastForks", [])
+        if "failFastForks" in target:
+            require(isinstance(fail_fast, list) and 1 <= len(fail_fast) <= len(path), "Invalid fail-fast ancestry")
+            for fork in fail_fast:
+                text(fork)
+                require(fork in path, "Fail-fast fork is outside the invocation path")
+            require(len(set(fail_fast)) == len(fail_fast), "Duplicate fail-fast fork")
+        for fork, branch in path.items():
+            text(fork)
+            integer(branch, 0, 255)
+            enabled = fork in fail_fast
+            require(forks.setdefault(fork, enabled) == enabled, "Conflicting fail-fast fork settings")
+        inputs = target.get("componentInputs", [])
+        require(isinstance(inputs, list) and len(inputs) <= 256, "Invalid component input inventory")
+        for name in inputs:
+            identifier(name)
+        require(len(set(inputs)) == len(inputs), "Ambiguous component input inventory")
         outputs = target.get("outputs", [])
         require(isinstance(outputs, list) and len(outputs) <= 256, "Invalid observer output inventory")
         for output in outputs:
             text(output)
         require(len(set(outputs)) == len(outputs), "Ambiguous observer output inventory")
         require(target["nodeId"] not in nodes and target["capability"] != "UNKNOWN", "Ambiguous observer targets")
-        nodes[target["nodeId"]] = target["capability"]
+        nodes[target["nodeId"]] = target
+    require(forks.keys().isdisjoint(nodes), "A parallel fork cannot be an invocation target")
     require(all(r.get("nodeId") in nodes for r in assessment["results"]), "Unresolved operation selectors")
     binding = dict(formatVersion=1, sourceKind=source_kind, sourceSha256=digest(source), requirementsSha256=digest(requirements),
                    reviewSha256=digest(review), compilerFingerprint=compiler_fingerprint)
@@ -162,12 +188,33 @@ def _event_digest(previous, raw, capture):
                           len(capture).to_bytes(4, "big") + capture).hexdigest()
 
 
+def _baseline_targets(req, results):
+    """Only compiler-selected restore baselines can be sampled before run closure."""
+    pairs = [p for p in req["execution"].get("compensations", []) if p["kind"] == "RESTORE"]
+    if not pairs:
+        return {}
+    resources = {resource["id"]: resource for resource in req["resources"]}
+    operations = {op["id"]: op["resource"] for op in req["operations"]}
+    nodes = {result["id"]: result["nodeId"] for result in results}
+    targets = {}
+    for pair in pairs:
+        baseline, change = pair["baseline"], pair["change"]
+        resource = operations[baseline]
+        require(resource == operations[change], "Restore operations must address the same resource")
+        address = resource if req["formatVersion"] == 3 else canonical(resources[resource]["identity"])
+        targets.setdefault((nodes[baseline], address), set()).add(nodes[change])
+    return targets
+
+
 class History:
-    def __init__(self, req, nodes, outputs):
-        self.req, self.nodes = req, nodes
-        self.outputs = outputs
+    def __init__(self, req, targets, results):
+        self.req, self.targets = req, targets
+        self.binding_values = {}
+        self.baselines = _baseline_targets(req, results)
+        self.baseline_times = {}
         self.started, self.finished, self.claims, self.closed = {}, [], [], None
-        self.pending = None
+        self.pending, self.completed_by_node = {}, {}
+        self.cancelled = set()
         self.last_time = timestamp(req["startedAt"])
         self.claim_ids, self.slots, self.errors = set(), set(), set()
 
@@ -176,57 +223,134 @@ class History:
         require(timestamp(self.req["startedAt"]) <= at <= time.time_ns(), "Observation time is outside the run interval")
         return at
 
+    def _unordered(self, first, second, *, fail_fast=False):
+        """Only compiler-provided ancestry can establish sibling work."""
+        left, right = self.targets[first], self.targets[second]
+        origin, other = left.get("parallelPath", {}), right.get("parallelPath", {})
+        forks = left.get("failFastForks", ()) if fail_fast else origin
+        return any(fork in other and origin[fork] != other[fork] for fork in forks)
+
+    def _start(self, data):
+        keys(data, ("invocationId", "nodeId", "attempt", "startedAt"), ("causedBy",))
+        invocation, node = data["invocationId"], data["nodeId"]
+        identifier(invocation); integer(data["attempt"], 1, 100)
+        require(node in self.targets and node not in self.cancelled, "Unknown or cancelled canonical invocation target")
+        require(invocation not in self.started and len(self.started) < 256, "Invocation is duplicated or over the limit")
+        require(all(self._unordered(node, active) for active in self.pending.values()),
+                "Concurrent invocations require distinct parallel branches")
+        at = self._time(data["startedAt"])
+        # A late sibling START may precede the latest received FINISH. A join
+        # must still wait for every ordered predecessor, including inner forks.
+        if at < self.last_time:
+            require(all(at >= end or self._unordered(node, prior) for prior, end in self.completed_by_node.items()),
+                    "Invocation starts before the preceding completion")
+        require(at >= self.baseline_times.get(node, at), "Change precedes its baseline sample")
+        if "causedBy" in data:
+            require(any(i["id"] == data["causedBy"] and i["status"] == "FAILED"
+                        and not self._unordered(node, i["nodeId"]) for i in self.finished), "Unknown failed invocation cause")
+        self.pending[invocation] = node
+        self.started[invocation] = dict(id=invocation, **{k: v for k, v in data.items() if k != "invocationId"})
+
+    def _completion_evidence(self, node, data):
+        """Check each attestation against the immutable inventory. Never infer a skipped invocation."""
+        succeeded = data["status"] == "SUCCEEDED"
+        count = self.targets[node].get("branchCount")
+        require(("branchIndex" in data) == (succeeded and count is not None),
+                "Only a successful choice must identify its selected branch")
+        if "branchIndex" in data:
+            integer(data["branchIndex"], 0, count - 1)
+        if "cancelledNodeIds" not in data:
+            return ()
+        cancellations = data["cancelledNodeIds"]
+        require(not succeeded and isinstance(cancellations, list) and 1 <= len(cancellations) <= 256,
+                "Only a failed invocation can attest cancellations")
+        for target in cancellations:
+            text(target)
+            require(target in self.targets and self._unordered(node, target, fail_fast=True),
+                    "Cancellation must identify a sibling in an enclosing fail-fast fork")
+            require(target not in self.cancelled and target not in self.completed_by_node and target not in self.pending.values(),
+                    "A started or previously cancelled target cannot be cancelled")
+        require(len(set(cancellations)) == len(cancellations), "Duplicate cancellation")
+        return cancellations
+
     def apply(self, event, capture):
         kind, data = event["type"], event["data"]
         require(event["formatVersion"] == (2 if self.req["formatVersion"] == 3 else 1), "Event version does not match its captured outcome contract")
         require(self.closed is None or kind == "OBSERVATION", "The run is already closed")
         if kind == "START":
-            keys(data, ("invocationId", "nodeId", "attempt", "startedAt"), ("causedBy",))
-            identifier(data["invocationId"]); integer(data["attempt"], 1, 100)
-            require(data["nodeId"] in self.nodes, "Unknown canonical invocation target")
-            require(self.pending is None and data["invocationId"] not in self.started and len(self.started) < 256,
-                    "Invocation is duplicated, concurrent or over the limit")
-            require(self._time(data["startedAt"]) >= self.last_time, "Invocation starts before the preceding completion")
-            if "causedBy" in data:
-                require(any(i["id"] == data["causedBy"] and i["status"] == "FAILED" for i in self.finished), "Unknown failed invocation cause")
-            self.pending = data["invocationId"]
-            self.started[self.pending] = dict(id=self.pending, **{k: v for k, v in data.items() if k != "invocationId"})
+            self._start(data)
         elif kind == "FINISH":
-            keys(data, ("invocationId", "completedAt", "status"), ("errorId",))
-            require(data["invocationId"] == self.pending and self.pending is not None, "Invocation has no unmatched start")
+            keys(data, ("invocationId", "completedAt", "status"), ("errorId", "branchIndex", "cancelledNodeIds"))
+            invocation = data["invocationId"]
+            identifier(invocation)
+            require(invocation in self.pending, "Invocation has no unmatched start")
             require(data["status"] in ("SUCCEEDED", "FAILED") and bool(capture), "Known completion and actual capture are required")
             require((data["status"] == "FAILED") == ("errorId" in data), "Failure needs an explicit error identity")
             if "errorId" in data:
                 identifier(data["errorId"])
                 require(data["errorId"] not in self.errors, "Duplicate failure identity")
+            start = self.started[invocation]
+            cancellations = self._completion_evidence(start["nodeId"], data)
+            end = self._time(data["completedAt"])
+            require(end >= timestamp(start["startedAt"]), "Completion precedes invocation start")
+            require(all(timestamp(claim["observedAt"]) <= end
+                        for claim, _ in self.claims if claim["invocationId"] == invocation
+                        and claim["kind"] in ("CREATION", "OWNERSHIP")),
+                    "Completion precedes a creation or ownership sample")
+            if "errorId" in data:
                 self.errors.add(data["errorId"])
-            start = self.started[self.pending]
-            require(self._time(data["completedAt"]) >= timestamp(start["startedAt"]), "Completion precedes invocation start")
-            require(all(timestamp(claim["observedAt"]) <= timestamp(data["completedAt"])
-                        for claim, _ in self.claims if claim["kind"] == "CREATION" and claim["invocationId"] == self.pending),
-                    "Completion precedes a captured creation")
+            self.cancelled.update(cancellations)
             self.finished.append(dict(start, **{k: v for k, v in data.items() if k != "invocationId"}))
-            self.last_time, self.pending = timestamp(data["completedAt"]), None
+            self.completed_by_node[self.pending.pop(invocation)] = end
+            self.last_time = max(self.last_time, end)
         elif kind == "CLOSE":
             keys(data, ("completedAt", "status"), ("errorId",))
-            require(self.pending is None and bool(capture), "An outstanding invocation cannot be closed")
+            require(not self.pending and bool(capture), "An outstanding invocation cannot be closed")
             require(data["status"] in ("SUCCEEDED", "FAILED") and (data["status"] == "FAILED") == ("errorId" in data), "Invalid run closure")
             require("errorId" not in data or data["errorId"] in self.errors, "Closure references an unknown error")
-            require(self._time(data["completedAt"]) >= self.last_time, "Run closure precedes an invocation")
+            require(self._time(data["completedAt"]) >= max([self.last_time, *self.baseline_times.values()]),
+                    "Run closure precedes an invocation or baseline")
             self.closed = data
         elif kind == "OBSERVATION":
             self._claim(data, capture)
         else:
             raise HostError("Unknown observer event type")
 
+    def _state_time(self, data, at):
+        address = data["resourceId"] if self.req["formatVersion"] == 3 else canonical(data["resource"])
+        changes = self.baselines.get((data["nodeId"], address))
+        if not changes:
+            require(self.closed is not None and at >= timestamp(self.closed["completedAt"]),
+                    "Final state requires an explicitly closed run and a fresh capture")
+            return
+        before = next((event for event in self.finished if event["id"] == data["invocationId"]), None)
+        require(before is not None and before["status"] == "SUCCEEDED" and at >= timestamp(before["completedAt"]),
+                "A baseline must follow its successful sampling invocation")
+        # A capture may arrive before the change starts or be delivered after
+        # closure. Enforce the timestamp ordering in both journal directions.
+        require(all(at <= timestamp(event["startedAt"]) for event in self.started.values() if event["nodeId"] in changes)
+                and (self.closed is None or at <= timestamp(self.closed["completedAt"])),
+                "A baseline must precede its change and run closure")
+        for change in changes:
+            self.baseline_times[change] = max(self.baseline_times.get(change, at), at)
+
     def _claim(self, data, capture):
         allocated = self.req["formatVersion"] == 3
-        keys(data, ("id", "kind", "status", "nodeId", "invocationId", "resource", "observedAt") + (("resourceId",) if allocated else ()),
-             ("facts", "owner", "created", "binding", "path") + (("instanceId",) if allocated else ()))
+        keys(data, ("id", "kind", "status", "invocationId", "resource", "observedAt") + (("resourceId",) if allocated else ()),
+             ("nodeId", "facts", "owner", "created", "binding", "path", "component", "presence") + (("instanceId",) if allocated else ()))
         identifier(data["id"]); identifier(data["invocationId"])
         require(data["kind"] in (("RESULT", "STATE", "OWNERSHIP", "CREATION", "BINDING", "ALLOCATION") if allocated else ("RESULT", "STATE", "OWNERSHIP", "CREATION", "BINDING")) and data["status"] in ("SUCCEEDED", "FAILED", "UNKNOWN"), "Unsupported observation claim")
-        require(data["invocationId"] in self.started and data["nodeId"] == self.started[data["invocationId"]]["nodeId"]
-                and self.nodes[data["nodeId"]] != "APPROVE", "Observation does not identify an actual operation invocation")
+        if "component" in data:
+            require(data["kind"] == "BINDING" and data["component"] in ("KEY", "SCOPE"), "Invalid binding component")
+        if "presence" in data:
+            require(data["kind"] == "STATE" and data["presence"] in ("PRESENT", "ABSENT"), "Invalid resource presence")
+        external = "nodeId" not in data
+        start = self.started.get(data["invocationId"])
+        require(start is not None, "Observation requires an actual invocation")
+        target = self.targets[start["nodeId"]]
+        require("branchCount" not in target and target["capability"] != "APPROVE" and
+                ((external and not allocated and "component" in data) or data.get("nodeId") == start["nodeId"]),
+                "Observation does not identify an actual operation invocation")
         keys(data["resource"], ("scope", "type", "key"))
         for value in data["resource"].values():
             text(value)
@@ -240,22 +364,24 @@ class History:
         else:
             require(data["resource"] in [r["identity"] for r in self.req["resources"]], "Undeclared resource identity")
         at = self._time(data["observedAt"])
-        if data["kind"] == "STATE":
-            require(self.closed is not None and at >= timestamp(self.closed["completedAt"]),
-                    "Final state requires an explicitly closed run and a fresh capture")
         require((data["kind"] == "OWNERSHIP") == ("owner" in data) and (data["kind"] == "CREATION") == ("created" in data)
                 and (data["kind"] == "STATE" or "facts" not in data)
                 and (data["kind"] in ("BINDING", "ALLOCATION")) == ("binding" in data)
                 and (data["kind"] in ("BINDING", "ALLOCATION") or "path" not in data), "Invalid observation fields for its kind")
         if data["kind"] in ("BINDING", "ALLOCATION"):
             identifier(data["binding"])
-            require(data["binding"] in self.outputs.get(data["nodeId"], []), "Binding is not a declared output of its producer")
             path = data.get("path", [])
             require(isinstance(path, list) and len(path) <= 8 and all(
                 isinstance(part, str) and 0 < len(part.strip()) and len(part) <= 128 for part in path), "Invalid output path")
-            result = next((i for i in self.finished if i["id"] == data["invocationId"]), None)
-            require(result is not None and data["status"] == result["status"] == "SUCCEEDED"
-                    and at == timestamp(result["completedAt"]), "Binding requires its producer's actual successful completion")
+            if external:
+                require(not path and data["binding"] in target.get("componentInputs", []) and
+                        data["status"] == "SUCCEEDED" and at <= timestamp(start["startedAt"]),
+                        "Input binding requires its consumer's declared scalar input at invocation start")
+            else:
+                require(data["binding"] in target.get("outputs", []), "Binding is not a declared output of its producer")
+                result = next((i for i in self.finished if i["id"] == data["invocationId"]), None)
+                require(result is not None and data["status"] == result["status"] == "SUCCEEDED"
+                        and at == timestamp(result["completedAt"]), "Binding requires its producer's actual successful completion")
         if "owner" in data:
             text(data["owner"])
             if allocated:
@@ -278,12 +404,23 @@ class History:
         if data["kind"] == "RESULT":
             result = next((i for i in self.finished if i["id"] == data["invocationId"]), None)
             require(result is not None and data["status"] == result["status"] and at == timestamp(result["completedAt"]), "Result does not match the recorded completion")
-        slot = canonical([data["kind"], data["nodeId"], data["invocationId"], data["binding"], data.get("path", [])]
-                         if data["kind"] == "BINDING" else [data["kind"], data["nodeId"], data["invocationId"], data["resource"]])
-        if data["kind"] == "ALLOCATION":
+        if data["kind"] == "BINDING":
+            # A single scalar may participate in several addresses. Its value
+            # stays fixed across those uses and across consumers of one input.
+            source = (data.get("nodeId"), None if external else data["invocationId"], data["binding"], tuple(path))
+            value = data["resource"][data["component"].lower()] if "component" in data else None
+            require(self.binding_values.get(source, value) == value, "Contradictory claims for the same binding")
+            slot = canonical([source, data["invocationId"], data.get("component"), data["resource"] if value is not None else None])
+        elif data["kind"] == "ALLOCATION":
             slot = canonical(["ALLOCATION", data["resourceId"]])
+        else:
+            slot = canonical([data["kind"], data["nodeId"], data["invocationId"], data["resource"]])
         require(bool(capture) and data["id"] not in self.claim_ids and slot not in self.slots and len(self.claims) < 256,
                 "Observation is empty, duplicated or over the limit")
+        if data["kind"] == "STATE":
+            self._state_time(data, at)
+        if data["kind"] == "BINDING":
+            self.binding_values[source] = value
         self.claim_ids.add(data["id"]); self.slots.add(slot)
         self.claims.append((data, capture))
 
@@ -298,8 +435,7 @@ def _read(db):
     require(binding == expected, "Observer context changed")
     session = digest(b"Horistum observer session\0v1\0" + canonical(binding))
     tip = dict(sessionId=session, sequence=0, digest=session)
-    targets = loads(metadata["review"])["execution"]["invocationTargets"]
-    history = History(req, nodes, {target["nodeId"]: target.get("outputs", []) for target in targets})
+    history = History(req, nodes, loads(metadata["review"])["results"])
     entries = db.execute("SELECT sequence, event_id, event, capture, digest FROM events ORDER BY sequence LIMIT ?", (MAX_EVENTS + 1,)).fetchall()
     require(len(entries) <= MAX_EVENTS, "Journal event limit exceeded")
     total, ids = sum(len(v) for v in metadata.values()), set()
@@ -357,7 +493,7 @@ def snapshot(directory, expected=None):
             require(tip == expected, "Journal does not match the caller-retained checkpoint")
         state = "CLOSED" if history.closed else "PENDING_INVOCATION" if history.pending else "OPEN"
         review = loads(metadata["review"])
-        return dict(formatVersion=1, checkpoint=tip, state=state, pendingInvocations=[history.pending] if history.pending else [],
+        return dict(formatVersion=1, checkpoint=tip, state=state, pendingInvocations=list(history.pending),
                     completedInvocations=history.finished, observationCount=len(history.claims), executionAuthorized=False,
                     invocationTargets=review["execution"]["invocationTargets"],
                     operationTargets=[{k: r[k] for k in ("id", "nodeId", "resource")} for r in review["results"]],

@@ -113,6 +113,231 @@ class ModuleOperationTests(unittest.TestCase):
                                userAnswers=[], compilerFeedback=None, previousResponse=None),
                     output_schema={"oneOf": [{"properties": {"kind": {"const": "clarify"}}}]})
 
+    def _resource_action(self):
+        row = self.binding("rail", "run", "PROJECT", "origin", "ok")
+        fields = {"origin": "map", "entry": "text", "zone": "text", "alternate": "text"}
+        row.update(inputs=fields, requiredInputs=list(fields))
+        row["operations"][0]["requiredParams"] = list(fields)
+        row["resourceEffects"] = [
+            dict(operation="READ", resource="measurement", resourceBinding=dict(parameter="origin")),
+            dict(operation="CREATE", resource="measurement", resourceBinding=dict(parameter="entry", scopeParameter="zone"))]
+        row["literalKinds"] = {"text": ["text"], "map": ["map"]}
+        return row
+
+    def _allocation(self):
+        create = self.binding("shelf", "assign", "ISSUE", "request", "assigned")
+        consume = self.binding("relay", "sample", "INSPECT", "subject", "checked")
+        create.update(outputs={"assigned": "map", "sibling": "map"}, requiredOutputs=["assigned", "sibling"])
+        for action, operation, role in [(create, "CREATE", dict(parameter="request", output="assigned")),
+                                        (consume, "READ", dict(parameter="subject"))]:
+            action.update(inputs={role["parameter"]: "map"}, literalKinds={"map": ["map"]},
+                          resourceEffects=[dict(operation=operation, resource="specimen", resourceBinding=role)])
+        request = dict(scope="south", type="specimen")
+        steps = [dict(uses=create["uses"], capability=create["capabilities"][0],
+                      parameters=dict(request=request), valueFrom={}),
+                 dict(uses=consume["uses"], capability=consume["capabilities"][0],
+                      parameters={}, valueFrom=dict(subject=dict(step=1, output="assigned")))]
+        return [create, consume], steps
+
+    def test_allocation_field_survives_authoring_and_is_pinned_on_replay(self):
+        from authoring_host.session import _selected_bindings_match
+        actions, steps = self._allocation()
+        dialogue = SourceOperationDialogue(self.payload(actions, steps))
+        guide = next(choice.guide for choice in dialogue.catalog.values()
+                     if choice.selector["uses"] == actions[0]["uses"])
+        self.assertIn("request {scope, type} returns assigned {scope, type, key}", guide)
+        reply = dialogue.reply({f"step{i}": dict(uses=action["uses"], systemType="meter")
+                                for i, action in enumerate(actions, 1)})
+        first, second = reply["normalizedIntent"]["workflows"][0]["steps"]
+        self.assertEqual(first["params"]["request"], steps[0]["parameters"]["request"])
+        self.assertEqual(second["params"]["subject"], "ref:step_1.assigned")
+        changed = copy.deepcopy(actions)
+        changed[0]["resourceEffects"][0]["resourceBinding"]["output"] = "sibling"
+        infrastructure.installed_catalog([], changed)
+        self.assertFalse(_selected_bindings_match({"selectedBinding": actions[0]["uses"]}, actions, changed))
+
+    def test_allocation_needs_one_exact_public_guaranteed_output(self):
+        (create, _), _ = self._allocation()
+        effect, = create["resourceEffects"]
+        for bad in (dict(create, requiredOutputs=[]), dict(create, outputs={"assigned": "text"}),
+                    dict(create, sensitiveOutputs=["assigned"]), dict(create, requiredOutputs="assigned"),
+                    dict(create, resourceEffects=[dict(effect, operation="UPSERT")]),
+                    dict(create, resourceEffects=[dict(effect, resourceBinding=dict(effect["resourceBinding"],
+                                                                                   scopeParameter="zone"))])):
+            with self.subTest(bad=bad), self.assertRaises(HostError):
+                infrastructure.installed_catalog([], [bad])
+        for output in (None, "nested.name", "noField", "x-y", "a" * 129, []):
+            bad = copy.deepcopy(create)
+            bad["resourceEffects"][0]["resourceBinding"]["output"] = output
+            with self.subTest(output=output), self.assertRaises(HostError):
+                infrastructure.installed_catalog([], [bad])
+        duplicate = copy.deepcopy(create)
+        duplicate["inputs"]["another"] = "map"
+        duplicate["requiredInputs"].append("another")
+        duplicate["operations"][0]["requiredParams"].append("another")
+        duplicate["resourceEffects"].append(dict(effect, resourceBinding=dict(parameter="another", output="assigned")))
+        with self.assertRaises(HostError):
+            infrastructure.installed_catalog([], [duplicate])
+
+    def test_allocation_accepts_only_literal_requests_and_type_preserving_consumers(self):
+        actions, steps = self._allocation()
+        request = steps[0]["parameters"]["request"]
+        for value in (dict(request, key="guessed"), dict(request, type="other"), dict(request, scope=" "),
+                      dict(request, scope="ref:later"), dict(request, scope=0), {"scope": "south"}):
+            with self.subTest(value=value), self.assertRaises(HostError):
+                self.payload(actions, [dict(steps[0], parameters=dict(request=value)), steps[1]])
+        repeated = dict(steps[0], parameters={}, valueFrom=dict(request=dict(step=1, output="assigned")))
+        with self.assertRaises(HostError):
+            self.payload(actions, [steps[0], repeated])
+        actions[1]["resourceEffects"][0]["resource"] = "different"
+        with self.assertRaises(HostError):
+            self.payload(actions, steps)
+
+    def _preserving_action(self):
+        action = self.binding("image", "revise", "CHANGE", "pointer", "carried")
+        action.update(inputs={"pointer": "map"}, outputs={"carried": "map", "sibling": "map"},
+                      requiredOutputs=["carried", "sibling"], literalKinds={"map": ["map"]},
+                      resourceEffects=[dict(operation="UPDATE", resource="specimen",
+                                            resourceBinding=dict(parameter="pointer", preservesAs="carried"))])
+        return action
+
+    def test_preserved_identity_is_declared_on_the_exact_output_and_pinned_on_replay(self):
+        from authoring_host.session import _selected_bindings_match
+        actions, steps = self._allocation()
+        bridge = self._preserving_action()
+        actions.insert(1, bridge)
+        steps.insert(1, dict(uses=bridge["uses"], capability=bridge["capabilities"][0],
+                             parameters={}, valueFrom=dict(pointer=dict(step=1, output="assigned"))))
+        steps[-1]["valueFrom"]["subject"] = dict(step=2, output="carried")
+        payload = self.payload(actions, steps)
+        dialogue = SourceOperationDialogue(payload)
+        guide = next(choice.guide for choice in dialogue.catalog.values()
+                     if choice.selector["uses"] == bridge["uses"])
+        self.assertIn("pointer {scope, type, key} preserves identity in carried", guide)
+        selection = {f"step{i}": dict(uses=action["uses"], systemType="meter")
+                     for i, action in enumerate(actions, 1)}
+        reply = dialogue.reply(selection)
+        _, middle, final = reply["normalizedIntent"]["workflows"][0]["steps"]
+        self.assertEqual(middle["params"]["pointer"], "ref:step_1.assigned")
+        self.assertEqual(final["params"]["subject"], "ref:step_2.carried")
+        changed = copy.deepcopy(actions)
+        changed[1]["resourceEffects"][0]["resourceBinding"]["preservesAs"] = "sibling"
+        infrastructure.installed_catalog([], changed)
+        self.assertFalse(_selected_bindings_match({"selectedBinding": bridge["uses"]}, actions, changed))
+        # A preservation input cannot be replaced with just an allocation request.
+        malformed = copy.deepcopy(payload)
+        middle_input = malformed["input"]["sourceSequence"][1]
+        middle_input.update(parameters={"pointer": dict(type="specimen", scope="south")}, valueFrom={})
+        self.assertEqual(SourceOperationDialogue(malformed).reply(selection)["kind"], "cannot-plan")
+        actions[-1]["resourceEffects"][0]["resource"] = "another"
+        with self.assertRaises(HostError):
+            self.payload(actions, steps)
+        with self.assertRaises(ValueError):
+            SourceOperationDialogue(payload).reply(selection)
+
+    def test_preservation_is_restricted_to_a_whole_public_address_and_one_output_owner(self):
+        action = self._preserving_action()
+        effect, = action["resourceEffects"]
+        role = effect["resourceBinding"]
+        combined = [dict(effect, operation=op) for op in ("READ", "UPDATE", "UPSERT")]
+        infrastructure.installed_catalog([], [dict(action, resourceEffects=combined)])
+        for bad in (dict(action, requiredOutputs=[]), dict(action, outputs={"carried": "text"}),
+                    dict(action, sensitiveOutputs=["carried"]), dict(action, inputs={"pointer": "text"})):
+            with self.subTest(bad=bad), self.assertRaises(HostError):
+                infrastructure.installed_catalog([], [bad])
+        for bad in (dict(effect, operation="CREATE"), dict(effect, operation="DELETE"),
+                    dict(effect, operation="UPSERT", external=False),
+                    dict(effect, resourceBinding=dict(role, scopeParameter="zone")),
+                    dict(effect, resourceBinding=dict(role, output="carried")),
+                    dict(effect, resourceBinding=dict(role, preservesAs=None)),
+                    dict(effect, resourceBinding=dict(role, preservesAs="nested.field"))):
+            with self.subTest(bad=bad), self.assertRaises(HostError):
+                infrastructure.installed_catalog([], [dict(action, resourceEffects=[bad])])
+        action["inputs"]["another"] = "map"
+        action["requiredInputs"].append("another")
+        action["operations"][0]["requiredParams"].append("another")
+        action["resourceEffects"].append(dict(effect, resourceBinding=dict(role, parameter="another")))
+        with self.assertRaises(HostError):
+            infrastructure.installed_catalog([], [action])
+
+    def test_resource_roles_follow_the_selected_signature_and_are_visible_to_the_author(self):
+        from authoring_host.session import _selected_bindings_match
+        row = self._resource_action()
+        old = copy.deepcopy(row)
+        del old["resourceEffects"]
+        catalog = {item["capability"]: item for item in infrastructure.installed_catalog([], [row])}
+        choice, = bound_choices(catalog, [row])
+        self.assertIn("READ measurement via origin", choice.guide)
+        self.assertIn("CREATE measurement via entry in zone", choice.guide)
+        scope = {"selectedBinding": row["uses"]}
+        self.assertTrue(_selected_bindings_match(scope, [row], [row]))
+        self.assertFalse(_selected_bindings_match(scope, [old], [row]))
+        changed = copy.deepcopy(row)
+        changed["resourceEffects"][1]["resourceBinding"]["scopeParameter"] = "alternate"
+        self.assertFalse(_selected_bindings_match(scope, [row], [changed]))
+        for parameter in ("origin", "entry", "hidden"):
+            changed["resourceEffects"][1]["resourceBinding"]["scopeParameter"] = parameter
+            with self.assertRaises(HostError):
+                infrastructure.installed_catalog([], [changed])
+
+    def test_a_scope_needs_one_exact_current_and_captured_definition_per_selected_action(self):
+        from authoring_host.session import _selected_bindings_match
+        row = self._resource_action()
+        scope = {"operations": [{"selectedBinding": row["uses"]}] * 2}
+        changed = copy.deepcopy(row)
+        changed["resourceEffects"][1]["operation"] = "READ"
+        removed = copy.deepcopy(row)
+        del removed["resourceEffects"]
+        other = self.binding("rill", "run", "PROJECT", "opaque", "ok")
+        self.assertTrue(_selected_bindings_match(scope, [row], [other, row]))
+        for candidate in ([changed], [removed], [row, changed], [changed, row], [row, row], []):
+            self.assertFalse(_selected_bindings_match(scope, [row], candidate))
+            self.assertFalse(_selected_bindings_match(scope, candidate, [row]))
+        portable = dict(uses="sample.read", capabilities=["VERIFY"], inputs={"topic": "text"})
+        self.assertTrue(_selected_bindings_match({"selectedBinding": portable["uses"]}, [portable],
+                                                 [dict(portable, outputs={"index": "number"})]))
+
+    def test_resource_roles_are_checked_as_a_whole_before_authoring(self):
+        row = self._resource_action()
+        read, create = row["resourceEffects"]
+        extra = dict(create, operation="READ")
+        scope_is_key = dict(extra, resourceBinding=dict(parameter="zone", scopeParameter="alternate"))
+        switched = dict(extra, resourceBinding=dict(parameter="entry", scopeParameter="alternate"))
+        infrastructure.installed_catalog([], [dict(row, resourceEffects=[read, create, extra])])
+        for bad in (read, dict(extra, resource="other"), switched, scope_is_key,
+                    dict(extra, resource=" "), dict(extra, operation="UNKNOWN"), dict(extra, external=0)):
+            for position in (0, 2):
+                effects = [read, create]
+                effects.insert(position, bad)
+                with self.subTest(bad=bad, position=position), self.assertRaises(HostError):
+                    infrastructure.installed_catalog([], [dict(row, resourceEffects=effects)])
+        with self.assertRaises(HostError):
+            infrastructure.installed_catalog([], [dict(row, publicSystemInputs={"meter": {"zone": "text"}})])
+        with self.assertRaises(HostError):
+            infrastructure.installed_catalog([], [row, dict(row, capabilities=["VERIFY"], operations=[])])
+
+    def test_module_address_literals_and_metadata_like_fields_reach_the_exact_input(self):
+        row = self._resource_action()
+        fields = {"uses": "map", "capability": "text", "target": "text"}
+        row.update(inputs=fields, requiredInputs=list(fields))
+        row["operations"][0]["requiredParams"] = list(fields)
+        row["resourceEffects"][0]["resourceBinding"] = dict(parameter="uses")
+        row["resourceEffects"][1]["resourceBinding"] = dict(parameter="capability", scopeParameter="target")
+        address = dict(scope="south", type="measurement", key="item")
+        params = dict(uses=address, capability="external", target="north")
+        step = dict(uses=row["uses"], capability=row["capabilities"][0], parameters=params, valueFrom={})
+        payload = self.payload([row], [step])
+        result = SourceOperationDialogue(payload).reply({"step1": dict(uses=row["uses"], systemType="meter")})
+        call, = result["normalizedIntent"]["workflows"][0]["steps"]
+        self.assertEqual(call["uses"], row["uses"])
+        self.assertEqual(call["capability"], step["capability"])
+        self.assertEqual(call["params"], dict(params, system="binding-1"))
+        for changes in (dict(uses=dict(address, type="other")), dict(uses=dict(address, key=1)),
+                        dict(uses=dict(address, sibling="unbound")), dict(uses={"key": "item"}),
+                        dict(capability=" "), dict(target="t" * 1001)):
+            with self.subTest(changes=changes), self.assertRaises(HostError):
+                self.payload([row], [dict(step, parameters={**params, **changes})])
+
     def test_independent_modules_can_share_a_local_meaning_and_keep_the_exact_owner(self):
         random = Random(9348)
         for _ in range(8):

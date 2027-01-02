@@ -15,8 +15,8 @@ remain unchanged.
 
 ## Inputs and decisions
 
-`outcomes <source> --source-kind intent|proposal --requirements requirements.json`
-accepts the existing Intent and reviewed AI proposal compiler frontends. Add `--observations observations.json
+`outcomes <source> --source-kind intent|proposal|flow --requirements requirements.json`
+accepts Intent, reviewed AI proposals and native Flow sources through their existing compiler frontends. Add `--observations observations.json
 --trust trust.json` to assess captured observations. `--out <new-directory>` publishes
 `operation-outcome-review.json` and the accepted target-neutral plan(s). Existing
 atomic output publication rules apply. Target selection and rendering are unavailable.
@@ -63,12 +63,14 @@ A control merge is bound at the actual merge output; the assessment does not inf
 which branch ran. A one-part interpolation of a direct public text input or a canonically typed text
 merge output is identity-preserving and
 is supported. Other interpolation, transformed addresses and partially dynamic maps
-remain unresolved. Selectors must identify one task; candidate-chosen step IDs are
-not the requirement oracle.
+remain unresolved. Selectors must identify one task. An independent reviewer can
+narrow repeated operations using [a canonical node ID](MODULE_OPERATIONS.md#reviewing-repeated-calls)
+under the pinned graph digest. This also applies to creator and recovery selectors.
+The selected capability and all other filters must still match.
 
 | Disposition | Obligation |
 | --- | --- |
-| `SHARED` | The selected operation's effects must all be reads. |
+| `SHARED` | Every applicable effect must be a read. For bound module actions this includes all aliases of the addressed resource. |
 | `MANAGED` | Requirements name `owner`; a modifying operation needs a fresh matching ownership claim no later than its result. |
 | `CREATED_IN_RUN` | Requirements select a creator covered for the same exact resource; a fresh successful `CREATION` claim must explicitly say `created: true`. |
 
@@ -186,6 +188,45 @@ individual attempts or the runtime correctness of that structure.
 [Attempt-aware run evidence](RUN_EVIDENCE.md) adds opt-in outcome contracts version 2
 for authenticated invocation history and post-recovery state. Version 1 retains its
 previous limits. Production cloud observer integration remains a separate gate.
+
+## Installed operation selectors
+
+Use the exact qualified identity and [declared address parameter](MODULE_OPERATIONS.md#binding-effects-to-resource-addresses).
+Leave `path` empty. Each declared resource operand needs coverage, including reads.
+`OUTCOME_UNCOVERED_EFFECT_RESOURCE` prevents a partial review from succeeding.
+If two operands resolve to one address, both are subject to all effects on it.
+Different addresses in one invocation can have different ownership policies.
+A creator must have a create or upsert effect for that identity and a timely
+creation observation. A write to another address cannot serve as the creator.
+
+Version 1 supports a literal address, an independently evidenced complete
+address reference or individually evidenced scalar components. It cannot certify
+a preserving output without a trace. Invocation-aware review checks the actual producer and
+attempt for each binding. A successful trace alone leaves missing proof unresolved.
+Allocation in v3 requires a [declared output](MODULE_OPERATIONS.md#address-returned-by-the-creator).
+An input-only role still yields `OUTCOME_ALLOCATION_CREATOR_UNBOUND`.
+
+For a run containing resource-bound module calls, the reviewer groups all roles by
+the actual invocation and address. The optional `lifecycle` array records verified
+transitions in trace order, independent of evidence or requirement order. Each
+entry contains the node, invocation, parameter names, address, operations, before
+and after states, and a local generation number. Version 3 also includes the
+provider instance ID. A mixed run needs exact roles for portable effects as well.
+Historical sequential contracts can still check an entire portable task when
+it has no declared roles. A known read role cannot claim the task's creation
+effect. Parallel calls, decisions, local values and explicit compensation
+checks need exact portable roles too. A skipped role still has to exist.
+Only a reached allocation needs an observed instance.
+
+A contradictory transition blocks the implicated requirements. A failed
+modification leaves its effect uncertain, even if the contract expected failure.
+A proven [restoration](RUN_EVIDENCE.md#resource-continuity) can discharge that
+uncertainty for the exact failed mutation. Its observed status remains failed.
+A successful final `STATE.presence` assertion must agree with the last transition
+for that instance, including an old generation after the key was reused.
+Incomplete local evidence prevents the fold. A lifecycle error can leave a
+verified prefix in the report. Always check the overall state. Version 1 has
+no verified trace and does not report a lifecycle.
 
 For addresses allocated only during creation, see [runtime resource identities](RUNTIME_RESOURCE_IDENTITIES.md).
 Outcome version 3 and observer event version 2 are explicit opt-ins; the historical contracts above retain their semantics.

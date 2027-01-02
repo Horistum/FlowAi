@@ -1,0 +1,40 @@
+{
+  "formatVersion": 1,
+  "graphDigest": "0000000000000000000000000000000000000000000000000000000000000000",
+  "assessmentId": "example-transfer",
+  "challenge": "example-only-challenge-never-reuse",
+  "issuedAt": "2026-12-01T10:00:00Z",
+  "expiresAt": "2026-12-01T10:05:00Z",
+  "reviewerId": "example-reviewer",
+  "resources": [
+    {
+      "id": "source",
+      "identity": {"scope": "north", "type": "record", "key": "item"},
+      "disposition": "SHARED",
+      "instanceId": "original-generation"
+    },
+    {
+      "id": "destination",
+      "identity": {"scope": "south", "type": "record", "key": "item"},
+      "disposition": "MANAGED",
+      "owner": "example-team",
+      "instanceId": "replica-generation"
+    }
+  ],
+  "operations": [
+    {
+      "id": "readable",
+      "selector": {"capability": "relay:FORWARD", "workflow": "route"},
+      "resource": "source",
+      "parameter": "origin",
+      "facts": {"readable": true}
+    },
+    {
+      "id": "writable",
+      "selector": {"capability": "relay:FORWARD", "workflow": "route"},
+      "resource": "destination",
+      "parameter": "slot",
+      "facts": {"writable": true}
+    }
+  ]
+}

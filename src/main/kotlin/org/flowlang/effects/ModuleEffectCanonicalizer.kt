@@ -5,30 +5,37 @@
 package org.flowlang.effects
 
 import org.flowlang.modules.Effects
+import org.flowlang.modules.ModuleEffectBucket
 
-/**
- * Converts legacy descriptor buckets into the universal typed shape.
- *
- * Module resource names are implementation evidence, so this adapter preserves
- * their operation and resource identity but deliberately does not infer a
- * semantic domain from names such as git, Docker, Kubernetes or Argo CD.
- */
+/** Preserve the declared operation and identity without inferring a domain from the resource label. */
 object ModuleEffectCanonicalizer {
-    fun canonicalize(effects: Effects): List<SemanticEffect> = buildList {
-        effects.reads.forEach { add(effect(EffectOperation.READ, it)) }
-        effects.writes.forEach { add(effect(EffectOperation.UPSERT, it)) }
-        effects.creates.forEach { add(effect(EffectOperation.CREATE, it)) }
-        effects.updates.forEach { add(effect(EffectOperation.UPDATE, it)) }
-        effects.deletes.forEach { add(effect(EffectOperation.DELETE, it)) }
-        effects.executes.forEach { add(effect(EffectOperation.EXECUTE, it, external = false)) }
-        effects.network.forEach { add(effect(EffectOperation.EMIT, it)) }
-        effects.filesystem.forEach { add(effect(EffectOperation.UPSERT, it, external = false)) }
-    }.distinct()
+    fun canonicalize(effects: Effects): List<SemanticEffect> {
+        val entries = effects.resourceBindings
+        if (entries.isNotEmpty()) {
+            effects.resourceBindingError()?.let { throw IllegalArgumentException("Invalid module effect. It $it.") }
+            return entries.map { effect(it.bucket, it.resource, it.binding) }
+        }
+        return ModuleEffectBucket.entries.flatMap { bucket ->
+            bucket.labels(effects).map { resource -> effect(bucket, resource) }
+        }.distinct()
+    }
 
-    private fun effect(operation: EffectOperation, resource: String, external: Boolean = true) = SemanticEffect(
+    /** Reuse the projection itself when checking claims arriving from an execution plan. */
+    fun isDeclaredProjection(candidate: SemanticEffect): Boolean =
+        ModuleEffectBucket.entries.any { bucket ->
+            bucket.operation == candidate.operation && bucket.external == candidate.external &&
+                effect(bucket, candidate.resource, candidate.resourceBinding) == candidate
+        }
+
+    private fun effect(
+        bucket: ModuleEffectBucket,
+        resource: String,
+        binding: ResourceOperandBinding? = null
+    ) = SemanticEffect(
         domain = EffectDomain.UNKNOWN,
-        operation = operation,
+        operation = bucket.operation,
         resource = resource,
-        external = external
+        external = bucket.external,
+        resourceBinding = binding
     )
 }

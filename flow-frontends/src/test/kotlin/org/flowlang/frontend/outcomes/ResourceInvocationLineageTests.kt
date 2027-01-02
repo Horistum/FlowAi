@@ -221,6 +221,13 @@ class ResourceInvocationLineageTests {
     @Test fun evenAReadCannotConsumeAResourceBeforeItsRecordedCreation() = case(Shape.EARLY) {
         assertCode(review(), "OUTCOME_CREATION_AFTER_CONSUMPTION")
     }
+    @Test fun equalTimestampsCannotReverseTheVerifiedOrderOfCreationAndConsumption() = case(Shape.EARLY) {
+        val history = run()
+        val tied = history.copy(invocations = history.invocations.map {
+            if (it.id == "approval") it else it.copy(startedAt = at(5), completedAt = at(5))
+        })
+        assertCode(review(tied), "OUTCOME_CREATION_AFTER_CONSUMPTION")
+    }
     @Test fun bindingScopeGrantIsRequiredIndependentlyOfRunTrust() = case {
         trust = trust.copy(grants = trust.grants.map { it.copy(kinds = it.kinds - ObservationKind.BINDING) })
         assertCode(review(), "OUTCOME_OBSERVER_SCOPE")

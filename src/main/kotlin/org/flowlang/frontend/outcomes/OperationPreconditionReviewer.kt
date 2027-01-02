@@ -7,47 +7,18 @@ package org.flowlang.frontend.outcomes
 import java.time.Instant
 import java.time.Duration
 import org.flowlang.compiler.*
-import org.flowlang.frontend.intent.FlowIntentExpressionParser
-import org.flowlang.effects.EffectDomain
 import org.flowlang.effects.EffectOperation
-import org.flowlang.effects.CanonicalIntentEffectAuthority.PlanOperands
-import org.flowlang.intent.StandardCapability
-import org.flowlang.frontend.outcomes.OperationOutcomeReviewer.Inspector
-import org.flowlang.frontend.outcomes.OperationOutcomeReviewer.ResourceOperand
-import org.flowlang.frontend.outcomes.OperationOutcomeReviewer.Violation
 
 /** Point-in-time review only. It neither performs work nor leases the observed resource. */
 object OperationPreconditionReviewer {
-    private data class ResourceEffect(val parameter: String, val identity: ResourceIdentity, val operation: EffectOperation)
     private data class OperandKey(val node: CanonicalNodeId, val parameter: String)
-
-    private fun resourceEffects(node: CanonicalTaskNode, inspector: Inspector, operands: PlanOperands, sourceId: String?): List<ResourceEffect> {
-        val effects = node.semantics.effects
-        if (effects.isEmpty() || effects.any { it.domain == EffectDomain.UNKNOWN || it.operation == EffectOperation.UNKNOWN })
-            throw UnresolvedOutcome("PRECONDITION_UNKNOWN_EFFECTS")
-        val capability = StandardCapability.entries.singleOrNull { it.name == node.semantics.capability?.value }
-            ?: throw UnresolvedOutcome("PRECONDITION_UNKNOWN_EFFECTS")
-        val contracts = operands.contracts(capability, sourceId, node.semantics.parameters)
-            ?: throw UnresolvedOutcome("PRECONDITION_EFFECT_CONTRACT_MISMATCH")
-        if (contracts.map { it.effect } != effects)
-            throw UnresolvedOutcome("PRECONDITION_EFFECT_CONTRACT_MISMATCH")
-        return contracts.map { contract ->
-            val parameter = contract.parameterIn(node.semantics.parameters.keys)
-                ?: throw UnresolvedOutcome("PRECONDITION_EFFECT_BINDING_UNRESOLVED")
-            val operand = try { inspector.operand(node, parameter, emptyList()) }
-                catch (failure: Violation) { throw UnresolvedOutcome("PRECONDITION_EFFECT_BINDING_UNRESOLVED") }
-            if (operand !is ResourceOperand.Literal) throw UnresolvedOutcome("PRECONDITION_DYNAMIC_RESOURCE")
-            ResourceEffect(parameter, operand.identity, contract.effect.operation)
-        }
-    }
 
     fun evaluate(unit: CompilationUnit, requirements: CapturedOutcomeInput<OperationPreconditionRequirements>,
                  observations: CapturedOutcomeInput<PreconditionObservationBundle>? = null,
                  trust: CapturedOutcomeInput<PreconditionObservationTrust>? = null,
                  evaluatedAt: Instant = Instant.now()): OperationPreconditionReview {
-        val projection = unit.authorization.inspectionView().bindings
-        val sourceIds = projection.nodeMetadata.associate { it.nodeId to it.sourceId }
-        val operands = PlanOperands((unit.frontendEvidence as? IntentCompilationEvidence)?.intent, FlowIntentExpressionParser)
+        unit.authorization.requireIntegrity()
+        val portable = PortableResourceRoles(unit)
         val contract = requirements.document()
         if (contract.graphDigest != unit.graphDigest.value) throw PreconditionInputException("PRECONDITION_GRAPH_MISMATCH")
         if (evaluatedAt < Instant.parse(contract.issuedAt)) throw PreconditionInputException("PRECONDITION_INVALID_EVALUATION_TIME")
@@ -62,12 +33,17 @@ object OperationPreconditionReviewer {
             diagnostics += failure.code
             emptyList()
         }
-        val inspector = Inspector(unit.graph, emptyList(), evaluatedAt)
+        val inspector = ResourceInspector(unit.graph, emptyList(), evaluatedAt)
+        val review = ResourceEffectReview(inspector, portable)
         val resources = contract.resources.associateBy { it.id }
         val bindings = mutableSetOf<OperandKey>()
-        val effectsByNode = mutableMapOf<CanonicalNodeId, Result<List<ResourceEffect>>>()
+        val effectsByNode = mutableMapOf<CanonicalNodeId, Result<List<ResourceEffectReview.Access>>>()
         fun effects(node: CanonicalTaskNode) = effectsByNode.getOrPut(node.id) {
-            runCatching { resourceEffects(node, inspector, operands, sourceIds[node.id]) }
+            runCatching {
+                requireNotNull(review.accesses(node) { operand ->
+                    (operand as? ResourceOperand.Literal)?.identity ?: throw UnresolvedOutcome("PRECONDITION_DYNAMIC_RESOURCE")
+                })
+            }
         }.getOrThrow()
         val covered = mutableSetOf<OperandKey>()
         val results = contract.operations.map { operation ->
@@ -89,7 +65,7 @@ object OperationPreconditionReviewer {
                 covered += OperandKey(node.id, operation.parameter)
                 // Aliased input/output addresses still denote the same resource.
                 if (resource.disposition == PreconditionResourceDisposition.SHARED && affected.any {
-                        it.identity == resource.identity && it.operation != EffectOperation.READ })
+                        it.identity == resource.identity && it.effects.any { effect -> effect.operation != EffectOperation.READ } })
                     throw Violation("PRECONDITION_SHARED_RESOURCE_CHANGE")
                 if (diagnostics.isNotEmpty()) throw UnresolvedOutcome(diagnostics.first())
                 val observed = ledger.singleOrNull { it.requirementId == operation.id }
@@ -110,7 +86,7 @@ object OperationPreconditionReviewer {
                 }
                 for ((name, expected) in operation.facts) {
                     val actual = observed.facts[name] ?: throw UnresolvedOutcome("PRECONDITION_FACT_MISSING")
-                    if (!OperationOutcomeReviewer.equal(expected, actual)) throw Violation("PRECONDITION_STATE_CHANGED")
+                    if (!equalFact(expected, actual)) throw Violation("PRECONDITION_STATE_CHANGED")
                 }
                 result(OperationOutcomeState.SATISFIED, "PRECONDITION_SATISFIED", until)
             } catch (failure: Violation) {
@@ -125,6 +101,9 @@ object OperationPreconditionReviewer {
             try {
                 if (effects(node).any { OperandKey(node.id, it.parameter) !in covered })
                     diagnostics += "PRECONDITION_UNCOVERED_EFFECT_RESOURCE"
+            } catch (failure: Violation) {
+                // An uncovered operand cannot itself supply a positive result.
+                diagnostics += failure.code.replaceFirst("OUTCOME_", "PRECONDITION_")
             } catch (failure: UnresolvedOutcome) {
                 diagnostics += failure.code.replaceFirst("OUTCOME_", "PRECONDITION_")
             }

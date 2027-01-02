@@ -48,24 +48,72 @@ class ModuleCatalogIndex private constructor(
                 fun reject(reason: String): Nothing =
                     throw ModuleCatalogException("INVALID_MODULE_OPERATION", "Action '" + module.name + ".$key' $reason.")
                 if (action.implementedCapabilities.any { ':' in it }) reject("cannot claim another operation through implements")
+                if (action.operation == null && action.effects.resourceBindings.isNotEmpty())
+                    reject("requires a module operation for bound resources")
                 val op = action.operation ?: continue
                 if (!ModuleOperation.validName(op.name) || op.name.substringBefore(':') != module.name ||
-                    key != action.name || key.isBlank() || op.description.isBlank() || !definitions.add(op.name))
+                    key != action.name || !ModuleOperation.validMember(key) || op.description.isBlank() || !definitions.add(op.name))
                     reject("requires a unique operation owned and described by this module")
                 if (action.implementedCapabilities.isNotEmpty() || action.additionalParams ||
                     action.targetTypes.isEmpty() || !module.systemTypes.keys.containsAll(action.targetTypes) ||
-                    action.input.keys.any { it.equals("system", ignoreCase = true) })
+                    action.targetTypes.any { !ModuleOperation.validMember(it) } ||
+                    action.input.keys.any { it.isBlank() || it.equals("system", ignoreCase = true) } ||
+                    action.output.keys.any(String::isBlank))
                     reject("requires a closed input signature and declared system types")
+                fun validateLabels(labels: List<String>) {
+                    if (labels.any(String::isBlank) || labels.toSet().size != labels.size)
+                        reject("requires distinct, nonblank declarations")
+                }
+                validateLabels(action.secrets)
+                validateLabels(action.requiredCapabilities)
                 if (action.effects == Effects()) reject("requires explicit effects")
+                if (action.effects.resourceBindings.isEmpty()) {
+                    ModuleEffectBucket.entries.forEach { validateLabels(it.labels(action.effects)) }
+                } else {
+                    validateResources(module, action, ::reject)
+                }
+                if (action.safety.destructive && ModuleEffectBucket.entries.none {
+                        it != ModuleEffectBucket.READS && it.labels(action.effects).isNotEmpty()
+                    }) reject("cannot describe a destructive operation using only reads")
                 if (action.effects.deletes.isNotEmpty() && !action.safety.destructive ||
                     action.safety.destructive && !action.safety.requiresSafety)
                     reject("requires destructive classification and safety controls for deletion")
             }
         }
 
+        private fun validateResources(module: FlowModule, action: ModuleActionContract, reject: (String) -> Nothing) {
+            action.effects.resourceBindingError()?.let(reject)
+            val checked = mutableSetOf<String>()
+            val secrets = action.secrets.toSet()
+            fun checkInput(name: String, type: SchemaType) {
+                if (!checked.add(name)) return
+                val field = action.input[name]
+                if (field == null || field.type != type || !field.required ||
+                    field.defaultValue != null || field.sensitive || name in secrets)
+                    reject("requires an explicit, public, required $type input for resource operand '$name'")
+            }
+            for ((_, _, binding) in action.effects.resourceBindings) {
+                val (key, scope) = binding
+                binding.outputField()?.let { output ->
+                    val field = action.output[output]
+                    if (field == null || field.type != SchemaType.MAP || !field.required ||
+                        field.defaultValue != null || field.sensitive || output in secrets)
+                        reject("requires a public, required map output for resource identity '$output'")
+                }
+                checkInput(key, if (scope == null) SchemaType.MAP else SchemaType.TEXT)
+                if (scope != null) checkInput(scope, SchemaType.TEXT)
+            }
+            for (target in action.targetTypes) {
+                // Inspect the smaller key set without copying a large shared system schema per action.
+                val fields = module.systemTypes.getValue(target).input.keys
+                val conflict = if (fields.size < checked.size) fields.firstOrNull(checked::contains)
+                    else checked.firstOrNull(fields::contains)
+                if (conflict != null) reject("cannot source resource operand '$conflict' from system configuration")
+            }
+        }
+
         private fun snapshot(action: ModuleActionContract): ModuleActionContract {
-            if (action.operation == null) return action
-            fun frozen(items: List<String>) = Collections.unmodifiableList(items.toList())
+            fun <T> frozen(items: List<T>) = Collections.unmodifiableList(items.toList())
             return action.copy(
                 targetTypes = Collections.unmodifiableSet(action.targetTypes.toSet()),
                 implementedCapabilities = Collections.unmodifiableSet(action.implementedCapabilities.toSet()),
@@ -73,7 +121,7 @@ class ModuleCatalogIndex private constructor(
                 secrets = frozen(action.secrets), requiredCapabilities = frozen(action.requiredCapabilities),
                 effects = with(action.effects) {
                     Effects(frozen(reads), frozen(writes), frozen(creates), frozen(updates),
-                        frozen(deletes), frozen(executes), frozen(network), frozen(filesystem))
+                        frozen(deletes), frozen(executes), frozen(network), frozen(filesystem), frozen(resourceBindings))
                 }
             )
         }

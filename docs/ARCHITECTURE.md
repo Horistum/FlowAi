@@ -121,7 +121,7 @@ assuming contiguous ownership of separators. Only grammar-owned contracts
 can supply a normalization draft. A separate path reads reviewer criteria
 and checks the authorized graph after compilation.
 
-A [module-defined operation](MODULE_OPERATIONS.md) uses a qualified identity. Portable capabilities remain inventory-independent. For an installed meaning the selected action owns the typed signature and effects. Exact target feature checks remain separate.
+A [module-defined operation](MODULE_OPERATIONS.md) uses a qualified identity. Portable capabilities remain inventory-independent. For an installed meaning the selected action owns the typed signature and effects. [Resource bindings](MODULE_OPERATIONS.md#binding-effects-to-resource-addresses) associate each declared effect with the address input and optional scope input. An allocation identifies a new output address. A preserving role ties one returned field to its input identity. The compiler snapshots these roles in the graph. [Run evidence](RUN_EVIDENCE.md#resource-continuity) checks producer paths, concurrency and compensation independently of module names. Precondition and outcome checks resolve identities from that graph and independent observations. Exact target feature checks remain separate.
 
 The semantic kernel owns canonical capability, control, effect, workflow and dependency meaning. Module contracts describe explicit actions, bindings, schemas and obligations; a module name or concrete platform does not define universal meaning.
 

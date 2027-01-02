@@ -14,6 +14,7 @@ import org.flowlang.core.FlowAvailabilityLimitException
 import org.flowlang.core.FlowAvailabilityAnalyzer
 import org.flowlang.core.FlowAvailabilityIssueKind
 import org.flowlang.core.FlowValueAvailability
+import org.flowlang.effects.ResourceOperandValidation
 import org.flowlang.modules.ModuleCatalog
 import org.flowlang.modules.ModuleCatalogIndex
 import org.flowlang.modules.SchemaType
@@ -137,7 +138,35 @@ class FlowValidator(
             eh.steps.forEach { validateStatement(it, imported, document.flow.systems, ehScope, handlerResults, issues) }
         }
 
+        val lifecycle = ResourceLifecycleAnalysis(registry, availability)
+        val provenance = ResourceOperandValidation.Provenance(document.flow.input, registry, availability)
+        availability.forEachAction { path, action ->
+            val contract = registry.findAction(action.module, action.action) ?: return@forEachAction
+            if (contract.effects.resourceBindings.isNotEmpty()) lifecycle.register(action, path)
+            if (contract.effects.resourceBindings.any { it.binding.outputField() != null }) {
+                val result = action.result?.name
+                val outputs = action.declaredOutputs.toMutableSet()
+                if (result != null) outputs.add(result)
+                for ((_, _, role) in contract.effects.resourceBindings) {
+                    val field = role.outputField() ?: continue
+                    if (!role.exposesOutput(result, outputs)) {
+                        val code = if (role.output != null) "RESOURCE_ALLOCATION_OUTPUT_MISSING" else "RESOURCE_PRESERVED_OUTPUT_MISSING"
+                        issues += err(code,
+                            "Resource role '${role.parameter}' must expose output '$field' through a usable result binding.",
+                            action.sourceLocation)
+                    }
+                }
+            }
+            for (name in provenance.invalidAction(path, contract.effects, action.params)) {
+                issues += err("RESOURCE_OPERAND_INVALID",
+                    "Parameter '$name' must supply its declared public address, matching allocation request or compatible public reference.",
+                    action.sourceLocation)
+            }
+        }
         reconcileAvailabilityIssues(issues, availability)
+        // Explicit joins can resolve provisional lexical diagnostics. Check the
+        // lifecycle against the final producer evidence before accepting the AST.
+        if (issues.none { it.level == "error" }) issues += lifecycle.check(document.flow)
         issues += SafetyBoundaryValidator(this.registry, environmentPolicy, requireApprovalOrdering).validate(document)
         return ValidationReport(valid = issues.none { it.level == "error" }, issues = issues)
     }

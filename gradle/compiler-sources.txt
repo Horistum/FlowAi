@@ -24,6 +24,7 @@ org/flowlang/core/GlobalVariableInitializerSupport.kt
 org/flowlang/core/InputApprovalValueSupport.kt
 org/flowlang/effects/CanonicalIntentEffectAuthority.kt
 org/flowlang/effects/ModuleEffectCanonicalizer.kt
+org/flowlang/effects/ResourceOperandValidation.kt
 org/flowlang/identity/CollisionSafeIdentityAuthority.kt
 org/flowlang/intent/CanonicalIntentMeaning.kt
 org/flowlang/intent/ConventionResolver.kt
@@ -63,5 +64,6 @@ org/flowlang/topology/CanonicalTopologyRequirementAuthority.kt
 org/flowlang/topology/PlanningTopologyAuthority.kt
 org/flowlang/topology/TopologyRequirementIdentityAuthority.kt
 org/flowlang/validator/FlowValidator.kt
+org/flowlang/validator/ResourceLifecycleAnalysis.kt
 org/flowlang/validator/SafetyBoundaryValidator.kt
 org/flowlang/validator/Validation.kt

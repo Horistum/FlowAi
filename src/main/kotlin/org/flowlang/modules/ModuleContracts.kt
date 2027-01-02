@@ -7,6 +7,8 @@ package org.flowlang.modules
 import java.math.BigDecimal
 import java.math.BigInteger
 import org.flowlang.continuity.StateLifetime
+import org.flowlang.effects.EffectOperation
+import org.flowlang.effects.ResourceOperandBinding
 
 /**
  * Module + action contracts (docs/06). Modules own meaning; the core owns syntax.
@@ -56,11 +58,18 @@ data class ModuleActionContract(
 
 /** The module supplies the namespace. Only the local part is authored in its descriptor. */
 data class ModuleOperation(val name: String, val description: String) {
-    val requiredFeature: String get() = "operation.$name"
+    val requiredFeature: String get() = featureFor(name)
 
     companion object {
+        private val member = Regex("[a-z][A-Za-z0-9-]*")
+        fun validMember(value: String): Boolean = member.matches(value)
+
         private val qualified = Regex("[a-z][a-z0-9-]*:[A-Z][A-Z0-9_]{0,63}")
         fun validName(name: String): Boolean = qualified.matches(name)
+        fun featureFor(name: String): String {
+            require(validName(name))
+            return "operation.$name"
+        }
     }
 }
 
@@ -195,6 +204,31 @@ data class SchemaField(
     }
 }
 
+/** Names in the descriptor, in the historical projection order. */
+enum class ModuleEffectBucket(
+    val labels: (Effects) -> List<String>,
+    val operation: EffectOperation,
+    val external: Boolean = true
+) {
+    READS(Effects::reads, EffectOperation.READ),
+    WRITES(Effects::writes, EffectOperation.UPSERT),
+    CREATES(Effects::creates, EffectOperation.CREATE),
+    UPDATES(Effects::updates, EffectOperation.UPDATE),
+    DELETES(Effects::deletes, EffectOperation.DELETE),
+    EXECUTES(Effects::executes, EffectOperation.EXECUTE, external = false),
+    NETWORK(Effects::network, EffectOperation.EMIT),
+    FILESYSTEM(Effects::filesystem, EffectOperation.UPSERT, external = false);
+
+    val wireName: String get() = name.lowercase()
+}
+
+/** One occurrence. Two reads of the same type may address different inputs. */
+data class ModuleResourceEffect(
+    val bucket: ModuleEffectBucket,
+    val resource: String,
+    val binding: ResourceOperandBinding
+)
+
 data class Effects(
     val reads: List<String> = emptyList(),
     val writes: List<String> = emptyList(),
@@ -203,8 +237,53 @@ data class Effects(
     val deletes: List<String> = emptyList(),
     val executes: List<String> = emptyList(),
     val network: List<String> = emptyList(),
-    val filesystem: List<String> = emptyList()
-)
+    val filesystem: List<String> = emptyList(),
+    val resourceBindings: List<ModuleResourceEffect> = emptyList()
+) {
+    /** Check the typed rows and their compatibility projection in one ordered pass.
+     * Each bucket may affect several addresses of the same type. The same address
+     * parameter may be used by more than one bucket, but only once within it.
+     */
+    fun resourceBindingError(): String? {
+        if (resourceBindings.isEmpty()) return null
+        val rows = resourceBindings.iterator()
+        val incomplete = "requires complete resource bindings matching every effect"
+        for (bucket in ModuleEffectBucket.entries) {
+            val seen = mutableSetOf<String>()
+            for (resource in bucket.labels(this)) {
+                if (!rows.hasNext()) return incomplete
+                val row = rows.next()
+                if (row.bucket != bucket || row.resource != resource) return incomplete
+                if (!row.binding.supports(bucket.operation, bucket.external))
+                    return "has an incompatible resource output for '${bucket.wireName}'"
+                if (!seen.add(row.binding.parameter)) return "declares a duplicate effect and resource operand"
+            }
+        }
+        if (rows.hasNext()) return incomplete
+        return ResourceOperandBinding.conflict(resourceBindings.map { it.binding to it.resource })
+    }
+
+    companion object {
+        /** Derive the legacy lists from the same declarations, including deletion evidence. */
+        fun bound(declarations: List<ModuleResourceEffect>): Effects {
+            val groups = declarations.groupBy { it.bucket }
+            val labels = groups.mapValues { (_, rows) -> rows.map { it.resource } }
+            val ordered = ModuleEffectBucket.entries.flatMap { groups[it].orEmpty() }
+            return fromLabels(labels).copy(resourceBindings = ordered)
+        }
+
+        fun fromLabels(labels: Map<ModuleEffectBucket, List<String>>): Effects = Effects(
+            reads = labels[ModuleEffectBucket.READS].orEmpty(),
+            writes = labels[ModuleEffectBucket.WRITES].orEmpty(),
+            creates = labels[ModuleEffectBucket.CREATES].orEmpty(),
+            updates = labels[ModuleEffectBucket.UPDATES].orEmpty(),
+            deletes = labels[ModuleEffectBucket.DELETES].orEmpty(),
+            executes = labels[ModuleEffectBucket.EXECUTES].orEmpty(),
+            network = labels[ModuleEffectBucket.NETWORK].orEmpty(),
+            filesystem = labels[ModuleEffectBucket.FILESYSTEM].orEmpty()
+        )
+    }
+}
 
 enum class ContinuityKind {
     VALUE,

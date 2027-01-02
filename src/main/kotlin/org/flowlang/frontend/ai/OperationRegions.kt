@@ -33,6 +33,9 @@ internal object OperationRegions {
     private val input = Regex("[A-Za-z_][A-Za-z0-9_]{0,63}")
     private val seconds = Regex("(0|[1-9][0-9]{0,3})s")
 
+    fun boundedRetry(max: Int, delay: String, backoff: String): Boolean =
+        max in 1..100 && backoff == "fixed" && seconds.matches(delay) && delay.dropLast(1).toInt() <= 3600
+
     /** A direct value must already exist upon entering the consumer's arm. No implicit joins. */
     fun covers(source: OperationOccurrence, consumer: OperationOccurrence) =
         source.position < consumer.position && consumer.regionPath.take(source.regionPath.size) == source.regionPath
@@ -89,8 +92,7 @@ internal object OperationRegions {
                     }
                     is RetryBody -> {
                         require(region.arm == "body" && parent.none { it is RetryBody })
-                        require(region.max in 1..100 && region.backoff == "fixed" && seconds.matches(region.delay) &&
-                            region.delay.dropLast(1).toInt() <= 3600)
+                        require(boundedRetry(region.max, region.delay, region.backoff))
                         consume(parent + region)
                     }
                 }

@@ -7,6 +7,8 @@ package org.flowlang.frontend.outcomes
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.annotation.JsonInclude
 import org.flowlang.compiler.CompilationSource
+import org.flowlang.effects.EffectOperation
+import org.flowlang.effects.ResourceState
 import org.flowlang.frontend.ai.RequirementSelector
 
 /** Exact managed address. No provider-specific normalization or ownership inference. */
@@ -46,6 +48,8 @@ data class OperationOutcomeRequirements(
 )
 
 enum class ObservationKind { RESULT, STATE, CREATION, BINDING, OWNERSHIP, ALLOCATION }
+/** A component binding attests exactly one scalar of the signed resource. */
+enum class ResourceComponent { KEY, SCOPE }
 enum class ObservationStatus { SUCCEEDED, FAILED, UNKNOWN }
 data class OperationObservation(
     val formatVersion: Int,
@@ -68,7 +72,9 @@ data class OperationObservation(
     val owner: String? = null,
     @get:JsonInclude(JsonInclude.Include.NON_NULL) val invocationId: String? = null,
     @get:JsonInclude(JsonInclude.Include.NON_NULL) val resourceId: String? = null,
-    @get:JsonInclude(JsonInclude.Include.NON_NULL) val instanceId: String? = null
+    @get:JsonInclude(JsonInclude.Include.NON_NULL) val instanceId: String? = null,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL) val component: ResourceComponent? = null,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL) val presence: ResourceState? = null
 )
 /** Sign the original payload bytes; the separate source capture is bound by the signed digest. */
 data class SignedOperationObservation(val keyId: String, val payload: String, val signature: String, val source: String)
@@ -110,6 +116,19 @@ data class OperationOutcomeResult(
     @get:JsonInclude(JsonInclude.Include.NON_NULL) val creatorInvocationId: String? = null,
     @get:JsonInclude(JsonInclude.Include.NON_NULL) val instanceId: String? = null
 )
+/** Successful, independently evidenced transitions, in verified invocation order. */
+data class ResourceLifecycleEvent(
+    val nodeId: String,
+    val invocationId: String,
+    val parameters: List<String>,
+    val resource: ResourceIdentity,
+    val operations: List<EffectOperation>,
+    val before: ResourceState,
+    val after: ResourceState,
+    val generation: Int,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL) val instanceId: String? = null
+)
+
 data class OperationOutcomeReview(
     val formatVersion: Int = 1,
     val state: OperationOutcomeState,
@@ -122,7 +141,8 @@ data class OperationOutcomeReview(
     val trustSource: OutcomeInputSource?,
     val results: List<OperationOutcomeResult>,
     val diagnostics: List<String> = emptyList(),
-    @get:JsonInclude(JsonInclude.Include.NON_NULL) val execution: RunEvidenceReview? = null
+    @get:JsonInclude(JsonInclude.Include.NON_NULL) val execution: RunEvidenceReview? = null,
+    @get:JsonInclude(JsonInclude.Include.NON_EMPTY) val lifecycle: List<ResourceLifecycleEvent> = emptyList()
 ) {
     val scope: String get() = if (formatVersion >= 2) "declared-run-and-operation-postconditions" else "declared-operation-postconditions"
     val executionAuthorized: Boolean get() = false

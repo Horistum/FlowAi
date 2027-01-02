@@ -4,7 +4,9 @@
 
 package org.flowlang.core
 
+import org.flowlang.ast.ActionNode
 import org.flowlang.ast.SourceLocation
+import org.flowlang.ast.StatementNode
 
 /**
  * Availability of one logical name at a precise control-flow program point.
@@ -444,6 +446,7 @@ class UnsafeFlowAvailabilityException(
  * explicit merge contract and path evidence from this one analysis product.
  */
 class FlowAvailabilityAnalysis internal constructor(
+    private val sources: Map<FlowStatementPath, StatementNode>,
     private val entryStates: Map<FlowStatementPath, FlowAvailabilityState>,
     private val exitStates: Map<FlowStatementPath, FlowAvailabilityState>,
     private val producedBindings: Map<ProducerKey, FlowProducerIdentity>,
@@ -453,6 +456,13 @@ class FlowAvailabilityAnalysis internal constructor(
     val issues: List<FlowAvailabilityIssue>
 ) {
     private val mergeByPath = merges.associateBy { it.identity.joinPath }
+
+    /** Look up the exact producer occurrence, including shadowing and mutually exclusive arms. */
+    internal fun valueSource(producer: FlowProducerIdentity) = sources[producer.statementPath]
+
+    internal fun forEachAction(visit: (FlowStatementPath, ActionNode) -> Unit) {
+        for ((path, statement) in sources) if (statement is ActionNode) visit(path, statement)
+    }
 
     fun stateBefore(path: FlowStatementPath): FlowAvailabilityState =
         requireNotNull(entryStates[path]) { "Unknown Flow statement path '$path'." }

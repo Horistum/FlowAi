@@ -9,6 +9,10 @@ import org.flowlang.controls.ControlDecisionStatus
 import org.flowlang.controls.ControlEvidenceStatus
 import org.flowlang.controls.ControlRequirementScopeKind
 import org.flowlang.controls.ControlRequirementSource
+import org.flowlang.effects.EffectOperation
+import org.flowlang.effects.ModuleEffectCanonicalizer
+import org.flowlang.effects.ResourceOperandBinding
+import org.flowlang.modules.ModuleOperation
 
 data class CanonicalExecutionGraphIssue(
     val code: String,
@@ -621,6 +625,34 @@ object CanonicalExecutionGraphValidator {
         }
     }
 
+    /** The graph may arrive from a plan projection without an installed module inventory. */
+    private fun resourceBindingError(node: CanonicalExecutionNode, owner: String?): String? {
+        val semantics = node.semantics
+        val effects = semantics.effects
+        if (effects.none { it.resourceBinding != null }) return null
+        val capability = semantics.capability?.value
+        if (node !is CanonicalTaskNode || capability == null || !ModuleOperation.validName(capability) ||
+            capability.substringBefore(':') != owner) return "requires its declared operation owner"
+        val feature = ModuleOperation.featureFor(capability)
+        if (semantics.requiredCapabilities.none { it.value == feature }) return "omits its operation feature"
+        if (!semantics.safety.destructive && effects.any { it.operation == EffectOperation.DELETE })
+            return "omits destructive classification for deletion"
+        if (semantics.safety.destructive && effects.all { it.operation == EffectOperation.READ })
+            return "describes a destructive task using only reads"
+        if (effects.distinct().size != effects.size) return "duplicates a resource effect"
+        val roles = effects.map { effect ->
+            val role = effect.resourceBinding ?: return "mixes bound and unbound effects"
+            if (!ModuleEffectCanonicalizer.isDeclaredProjection(effect)) return "changes the declared effect semantics"
+            if (role.parameter !in semantics.parameters ||
+                role.scopeParameter?.let { it !in semantics.parameters } == true)
+                return "references a missing resource parameter"
+            if (role.outputField() != null && !role.exposesOutput(node.resultName, semantics.outputs))
+                return "does not expose the declared resource output"
+            role to effect.resource
+        }
+        return ResourceOperandBinding.conflict(roles)
+    }
+
     private fun validateBindings(
         build: CanonicalExecutionGraphBuild,
         nodes: Map<CanonicalNodeId, CanonicalExecutionNode>,
@@ -631,6 +663,12 @@ object CanonicalExecutionGraphValidator {
         val bindingsById = bindings.tasks.groupBy(CanonicalTaskBinding::nodeId)
         bindingsById.filterValues { it.size > 1 }.keys.forEach { id ->
             issues += issue("graph.binding.duplicate", "bindings.tasks.$id", "Task '$id' has more than one implementation binding.")
+        }
+        for ((id, node) in nodes) {
+            val owner = bindingsById[id]?.singleOrNull()?.module
+            resourceBindingError(node, owner)?.let { reason ->
+                issues += issue("graph.resource.binding.invalid", "nodes.$id.effects", "Node '$id' $reason.")
+            }
         }
         val bindingIds = bindingsById.keys
         (taskIds - bindingIds).forEach { id ->

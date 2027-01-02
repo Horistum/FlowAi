@@ -961,8 +961,8 @@ private fun printHelp(output: CliOutputCollector, additionalCommands: Set<String
     output.text("normalize accepts complete ordered operation declarations. Use flow-author plan for free text.")
     output.text("normalize --scenario-pack previews legacy suggestions. Planning and rendering require complete declarations.")
     output.text("proposal <request.json> [--requirements <reviewed-requirements.json>] [--out <new-directory>] [--target <target>] [--render] imports an external AI proposal; its request may also declare the explicit target.")
-    output.text("outcomes <source> --source-kind intent|proposal --requirements <file> [--observations <file> --trust <file>] [--evaluated-at <instant>] [--out <new-directory>] assesses declared operation postconditions; it does not execute work.")
-    output.text("preconditions <source> --source-kind intent|proposal --requirements <file> [--observations <file> --trust <file>] [--evaluated-at <instant>] [--out <new-directory>] reassesses existing-resource state, ownership and instance identity; it does not authorize execution.")
+    output.text("outcomes <source> --source-kind intent|proposal|flow --requirements <file> [--observations <file> --trust <file>] [--evaluated-at <instant>] [--out <new-directory>] assesses declared operation postconditions; it does not execute work.")
+    output.text("preconditions <source> --source-kind intent|proposal|flow --requirements <file> [--observations <file> --trust <file>] [--evaluated-at <instant>] [--out <new-directory>] reassesses existing-resource state, ownership and instance identity; it does not authorize execution.")
 }
 
 private val contractCommands = setOf("intent", "normalize", "proposal", "outcomes", "preconditions", "flow", "targets", "modules", "resources", "goal-contract")

@@ -83,39 +83,7 @@
             ],
             "properties": {
               "capability": {
-                "enum": [
-                  "CHECKOUT",
-                  "BUILD",
-                  "TEST",
-                  "PACKAGE",
-                  "BUILD_IMAGE",
-                  "PUSH_IMAGE",
-                  "DEPLOY",
-                  "VERIFY",
-                  "APPROVE",
-                  "ROLLBACK",
-                  "NOTIFY",
-                  "SYNC",
-                  "DATA_SYNC",
-                  "DATA_TRANSFORM",
-                  "TRANSFORM",
-                  "VALIDATE",
-                  "BACKUP",
-                  "RESTORE",
-                  "CLEANUP",
-                  "PROVISION",
-                  "DEPROVISION",
-                  "DATABASE_MIGRATE",
-                  "CERTIFICATE_RENEW",
-                  "CLUSTER_MAINTENANCE",
-                  "RUNBOOK",
-                  "INCIDENT",
-                  "SECRET_ROTATE",
-                  "POLICY_CHECK",
-                  "RUN_COMMAND",
-                  "CALL_API",
-                  "CUSTOM"
-                ]
+                "$ref": "#/$defs/operationIdentity"
               },
               "workflow": {
                 "type": "string",
@@ -148,6 +116,14 @@
                     }
                   }
                 ]
+              },
+              "nodeId": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "\\S",
+                "not": {
+                  "minLength": 1001
+                }
               }
             }
           },
@@ -274,39 +250,7 @@
             ],
             "properties": {
               "capability": {
-                "enum": [
-                  "CHECKOUT",
-                  "BUILD",
-                  "TEST",
-                  "PACKAGE",
-                  "BUILD_IMAGE",
-                  "PUSH_IMAGE",
-                  "DEPLOY",
-                  "VERIFY",
-                  "APPROVE",
-                  "ROLLBACK",
-                  "NOTIFY",
-                  "SYNC",
-                  "DATA_SYNC",
-                  "DATA_TRANSFORM",
-                  "TRANSFORM",
-                  "VALIDATE",
-                  "BACKUP",
-                  "RESTORE",
-                  "CLEANUP",
-                  "PROVISION",
-                  "DEPROVISION",
-                  "DATABASE_MIGRATE",
-                  "CERTIFICATE_RENEW",
-                  "CLUSTER_MAINTENANCE",
-                  "RUNBOOK",
-                  "INCIDENT",
-                  "SECRET_ROTATE",
-                  "POLICY_CHECK",
-                  "RUN_COMMAND",
-                  "CALL_API",
-                  "CUSTOM"
-                ]
+                "$ref": "#/$defs/operationIdentity"
               },
               "workflow": {
                 "type": "string",
@@ -339,6 +283,14 @@
                     }
                   }
                 ]
+              },
+              "nodeId": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "\\S",
+                "not": {
+                  "minLength": 1001
+                }
               }
             }
           },
@@ -501,39 +453,7 @@
                   ],
                   "properties": {
                     "capability": {
-                      "enum": [
-                        "CHECKOUT",
-                        "BUILD",
-                        "TEST",
-                        "PACKAGE",
-                        "BUILD_IMAGE",
-                        "PUSH_IMAGE",
-                        "DEPLOY",
-                        "VERIFY",
-                        "APPROVE",
-                        "ROLLBACK",
-                        "NOTIFY",
-                        "SYNC",
-                        "DATA_SYNC",
-                        "DATA_TRANSFORM",
-                        "TRANSFORM",
-                        "VALIDATE",
-                        "BACKUP",
-                        "RESTORE",
-                        "CLEANUP",
-                        "PROVISION",
-                        "DEPROVISION",
-                        "DATABASE_MIGRATE",
-                        "CERTIFICATE_RENEW",
-                        "CLUSTER_MAINTENANCE",
-                        "RUNBOOK",
-                        "INCIDENT",
-                        "SECRET_ROTATE",
-                        "POLICY_CHECK",
-                        "RUN_COMMAND",
-                        "CALL_API",
-                        "CUSTOM"
-                      ]
+                      "$ref": "#/$defs/operationIdentity"
                     },
                     "workflow": {
                       "type": "string",
@@ -566,6 +486,14 @@
                           }
                         }
                       ]
+                    },
+                    "nodeId": {
+                      "type": "string",
+                      "minLength": 1,
+                      "pattern": "\\S",
+                      "not": {
+                        "minLength": 1001
+                      }
                     }
                   }
                 },
@@ -588,39 +516,7 @@
                   ],
                   "properties": {
                     "capability": {
-                      "enum": [
-                        "CHECKOUT",
-                        "BUILD",
-                        "TEST",
-                        "PACKAGE",
-                        "BUILD_IMAGE",
-                        "PUSH_IMAGE",
-                        "DEPLOY",
-                        "VERIFY",
-                        "APPROVE",
-                        "ROLLBACK",
-                        "NOTIFY",
-                        "SYNC",
-                        "DATA_SYNC",
-                        "DATA_TRANSFORM",
-                        "TRANSFORM",
-                        "VALIDATE",
-                        "BACKUP",
-                        "RESTORE",
-                        "CLEANUP",
-                        "PROVISION",
-                        "DEPROVISION",
-                        "DATABASE_MIGRATE",
-                        "CERTIFICATE_RENEW",
-                        "CLUSTER_MAINTENANCE",
-                        "RUNBOOK",
-                        "INCIDENT",
-                        "SECRET_ROTATE",
-                        "POLICY_CHECK",
-                        "RUN_COMMAND",
-                        "CALL_API",
-                        "CUSTOM"
-                      ]
+                      "$ref": "#/$defs/operationIdentity"
                     },
                     "workflow": {
                       "type": "string",
@@ -653,6 +549,14 @@
                           }
                         }
                       ]
+                    },
+                    "nodeId": {
+                      "type": "string",
+                      "minLength": 1,
+                      "pattern": "\\S",
+                      "not": {
+                        "minLength": 1001
+                      }
                     }
                   }
                 },
@@ -707,8 +611,148 @@
               }
             }
           ]
+        },
+        "compensations": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "kind",
+              "change",
+              "undo"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,127}$"
+              },
+              "kind": {
+                "enum": [
+                  "RESTORE",
+                  "REMOVE_CREATED"
+                ]
+              },
+              "change": {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,127}$"
+              },
+              "undo": {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,127}$"
+              },
+              "baseline": {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,127}$"
+              },
+              "verification": {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,127}$"
+              },
+              "facts": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,127}$"
+                },
+                "not": {
+                  "minItems": 33
+                },
+                "minItems": 1,
+                "uniqueItems": true
+              },
+              "recovery": {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,127}$"
+              }
+            },
+            "if": {
+              "properties": {
+                "kind": {
+                  "const": "RESTORE"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "baseline",
+                "verification",
+                "facts"
+              ]
+            },
+            "else": {
+              "not": {
+                "anyOf": [
+                  {
+                    "required": [
+                      "baseline"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "verification"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "facts"
+                    ]
+                  }
+                ]
+              }
+            }
+          },
+          "not": {
+            "minItems": 33
+          }
         }
       }
+    }
+  },
+  "$defs": {
+    "operationIdentity": {
+      "oneOf": [
+        {
+          "enum": [
+            "CHECKOUT",
+            "BUILD",
+            "TEST",
+            "PACKAGE",
+            "BUILD_IMAGE",
+            "PUSH_IMAGE",
+            "DEPLOY",
+            "VERIFY",
+            "APPROVE",
+            "ROLLBACK",
+            "NOTIFY",
+            "SYNC",
+            "DATA_SYNC",
+            "DATA_TRANSFORM",
+            "TRANSFORM",
+            "VALIDATE",
+            "BACKUP",
+            "RESTORE",
+            "CLEANUP",
+            "PROVISION",
+            "DEPROVISION",
+            "DATABASE_MIGRATE",
+            "CERTIFICATE_RENEW",
+            "CLUSTER_MAINTENANCE",
+            "RUNBOOK",
+            "INCIDENT",
+            "SECRET_ROTATE",
+            "POLICY_CHECK",
+            "RUN_COMMAND",
+            "CALL_API",
+            "CUSTOM"
+          ]
+        },
+        {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]*:[A-Z][A-Z0-9_]{0,63}$"
+        }
+      ]
     }
   }
 }

@@ -4,6 +4,7 @@
 
 package org.flowlang.modules
 
+import org.flowlang.effects.ResourceOperandBinding
 import org.flowlang.io.BoundedIo
 import org.flowlang.io.InputLimits
 import org.flowlang.io.IoBudget
@@ -76,6 +77,7 @@ object CanonicalModuleLoader {
             validateSchema(system["input"], "$path.input", required = true)
         }
 
+        val actionEffects = mutableMapOf<String, Effects>()
         actions.forEach { (id, body) ->
             validateMemberId(id, "$source.actions")
             val path = "$source.actions.$id"
@@ -92,18 +94,20 @@ object CanonicalModuleLoader {
             if (unknownTargets.isNotEmpty()) {
                 throw ContractException("$path targets unknown system types: ${unknownTargets.sorted().joinToString()}")
             }
-            validateSchema(action["input"], "$path.input", required = true)
-            validateSchema(action["output"], "$path.output", required = true)
-            validateEffects(action["effects"], "$path.effects")
+            val moduleOperation = "operation" in action
+            if (moduleOperation) rejectNullFields(action, path)
+            validateSchema(action["input"], "$path.input", required = true, moduleOperation = moduleOperation)
+            validateSchema(action["output"], "$path.output", required = true, moduleOperation = moduleOperation)
+            actionEffects[id] = decodeEffects(action["effects"], "$path.effects", moduleOperation)
             validateContinuity(action["continuity"], "$path.continuity")
-            validateSafety(action["safety"], "$path.safety")
+            validateSafety(action["safety"], "$path.safety", moduleOperation)
             validateSupportBlock(action["retry"], "$path.retry")
             validateSupportBlock(action["timeout"], "$path.timeout")
             bool(action["additionalParams"], "$path.additionalParams")
             list(action["secrets"], "$path.secrets")
             list(action["requiredCapabilities"], "$path.requiredCapabilities")
             val implemented = list(action["implements"], "$path.implements")
-            if ("operation" in action) {
+            if (moduleOperation) {
                 val definition = map(action["operation"], "$path.operation", required = true)
                 rejectUnknownFields(definition, setOf("name", "description"), "$path.operation")
                 val local = text(definition, "name", "$path.operation")
@@ -120,7 +124,7 @@ object CanonicalModuleLoader {
             validateErrors(action["errors"], "$path.errors")
         }
 
-        val module = ModuleYamlLoader.decodeText(yaml, source)
+        val module = ModuleYamlLoader.decodeText(yaml, source, actionEffects)
         return if (module.actions.values.any { it.operation != null }) validateCatalog(listOf(module)).single() else module
     }
 
@@ -130,12 +134,13 @@ object CanonicalModuleLoader {
         throw ContractException(error.message ?: "Invalid module catalog.", error)
     }
 
-    private fun validateSchema(value: Any?, path: String, required: Boolean) {
+    private fun validateSchema(value: Any?, path: String, required: Boolean, moduleOperation: Boolean = false) {
         map(value, path, required).forEach { (fieldName, rawField) ->
             if (fieldName.isBlank()) throw ContractException("$path contains a blank field name.")
             val fieldPath = "$path.$fieldName"
             val field = map(rawField, fieldPath, required = true)
             rejectUnknownFields(field, SCHEMA_FIELD_KEYS, fieldPath)
+            if (moduleOperation) rejectNullFields(field, fieldPath)
             val wireType = text(field, "type", fieldPath)
             val schemaType = SchemaType.fromWireName(wireType)
                 ?: throw ContractException(
@@ -153,10 +158,33 @@ object CanonicalModuleLoader {
         }
     }
 
-    private fun validateEffects(value: Any?, path: String) {
+    /** Decode the checked entries here so no permissive decoder can stringify a resource record. */
+    private fun decodeEffects(value: Any?, path: String, moduleOperation: Boolean): Effects {
         val effects = map(value, path, required = true)
         rejectUnknownFields(effects, EFFECT_KEYS, path)
-        EFFECT_KEYS.forEach { key -> list(effects[key], "$path.$key") }
+        if (moduleOperation) rejectNullFields(effects, path)
+        val bound = effects.values.any { bucket -> bucket is List<*> && bucket.any { it is Map<*, *> } }
+        if (!bound) return Effects.fromLabels(ModuleEffectBucket.entries.associateWith { bucket ->
+            list(effects[bucket.wireName], "$path.${bucket.wireName}")
+        })
+        if (!moduleOperation) throw ContractException("$path requires a module operation for bound effects.")
+        val entries = ModuleEffectBucket.entries.flatMap { bucket ->
+            val field = "$path.${bucket.wireName}"
+            objectList(effects[bucket.wireName], field).mapIndexed { index, item ->
+                val location = "$field[$index]"
+                rejectUnknownFields(item, RESOURCE_EFFECT_KEYS, location)
+                val resource = text(item, "resource", location)
+                val parameter = text(item, "parameter", location)
+                fun optional(name: String) = if (name in item) text(item, name, location) else null
+                val binding = try {
+                    ResourceOperandBinding(parameter, optional("scopeParameter"), optional("output"), optional("preservesAs"))
+                } catch (error: IllegalArgumentException) {
+                    throw ContractException("$location requires valid, distinct resource operand names.", error)
+                }
+                ModuleResourceEffect(bucket, resource, binding)
+            }
+        }
+        return Effects.bound(entries)
     }
 
     private fun validateContinuity(value: Any?, path: String) {
@@ -195,9 +223,10 @@ object CanonicalModuleLoader {
         }
     }
 
-    private fun validateSafety(value: Any?, path: String) {
+    private fun validateSafety(value: Any?, path: String, moduleOperation: Boolean) {
         val safety = map(value, path, required = true)
         rejectUnknownFields(safety, SAFETY_KEYS, path)
+        if (moduleOperation) rejectNullFields(safety, path)
         val destructive = bool(safety["destructive"], "$path.destructive", required = true)
         val requirements = list(safety["requires"], "$path.requires")
         val unknown = requirements.toSet() - SAFETY_REQUIREMENTS
@@ -236,7 +265,12 @@ object CanonicalModuleLoader {
     }
 
     private fun validateMemberId(id: String, path: String) {
-        if (!MEMBER_ID.matches(id)) throw ContractException("$path contains invalid id: $id")
+        if (!ModuleOperation.validMember(id)) throw ContractException("$path contains invalid id: $id")
+    }
+
+    private fun rejectNullFields(map: Map<String, Any?>, path: String) {
+        for ((key, value) in map) if (value == null)
+            throw ContractException("$path.$key must not be null. Omit optional fields instead.")
     }
 
     private fun rejectUnknownFields(map: Map<String, Any?>, allowed: Set<String>, path: String) {
@@ -285,7 +319,6 @@ object CanonicalModuleLoader {
     }
 
     private val MODULE_ID = Regex("[a-z][a-z0-9-]*")
-    private val MEMBER_ID = Regex("[a-z][A-Za-z0-9-]*")
     private val MODULE_KEYS = setOf("kind", "name", "version", "description", "systemTypes", "actions")
     private val SYSTEM_TYPE_KEYS = setOf("input")
     private val ACTION_KEYS = setOf(
@@ -294,7 +327,8 @@ object CanonicalModuleLoader {
     )
     private val STANDARD_CAPABILITIES = org.flowlang.intent.StandardCapability.values().map { it.name }.toSet()
     private val SCHEMA_FIELD_KEYS = setOf("type", "required", "sensitive", "default")
-    private val EFFECT_KEYS = setOf("reads", "writes", "creates", "updates", "deletes", "executes", "network", "filesystem")
+    private val EFFECT_KEYS = ModuleEffectBucket.entries.mapTo(mutableSetOf()) { it.wireName }
+    private val RESOURCE_EFFECT_KEYS = setOf("resource", "parameter", "scopeParameter", "output", "preservesAs")
     private val CONTINUITY_KEYS = setOf("provides", "requires", "preserves")
     private val CONTINUITY_CHANNEL_KEYS = setOf("kind", "name", "lifetime")
     private val CONTINUITY_KINDS = setOf("value", "workspace", "state")

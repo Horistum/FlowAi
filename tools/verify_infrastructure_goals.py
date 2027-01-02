@@ -691,21 +691,27 @@ def verify_module_operations(work, cfg, sequence, command, contracts, tag):
     owners = ["instrument" + tag, "ledger" + tag]
     local = "OBSERVATION_" + tag.upper()
     field, argument = "reading" + tag, "entry" + tag
+    key, zone, decoy = "selector" + tag, "partition" + tag, "other" + tag
     choices, names = [], []
     for index, owner in enumerate(owners):
         system, action = owner + "Port", "action" + tag
         label = "Measure the sample" if index == 0 else "Record the sample"
         slot = {"type": "number", "required": True}
+        inputs = {k: {"type": "text", "required": True} for k in (key, zone, decoy)}
+        if index:
+            inputs[argument] = slot
+        resource = dict(resource=owner + ".sample", parameter=key, scopeParameter=zone)
         definition = dict(kind="action", targetTypes=[system], operation=dict(name=local, description=label),
-                          input={argument: slot} if index else {}, output={} if index else {field: slot},
-                          effects={"creates" if index else "reads": [owner + ".sample"]}, safety={"destructive": False})
+                          input=inputs, output={} if index else {field: slot},
+                          effects={"creates" if index else "reads": [resource]}, safety={"destructive": False})
         module = dict(kind="FlowModule", name=owner, version="1.0", description=label,
                       systemTypes={system: dict(input={})}, actions={action: definition})
         (contracts / "modules" / (owner + (".yaml" if index else ".yml"))).write_bytes(canonical(module))
         choices.append(dict(uses=owner + "." + action, systemType=system))
         names.append(owner + ":" + local)
-    read_call = "Use " + choices[0]["uses"] + " " + names[0]
-    write_call = "Use " + choices[1]["uses"] + " " + names[1]
+    address = f" {key}=North {zone}=Grid {decoy}=North"
+    read_call = "Use " + choices[0]["uses"] + " " + names[0] + address
+    write_call = "Use " + choices[1]["uses"] + " " + names[1] + address
     goal = f"{read_call}, then {read_call}, then {write_call} {argument}=@1.{field}."
     sequence([{"response": {"sourceSelections": dict(step1=choices[0], step2=choices[0], step3=choices[1])}}])
     invalid = work / "module-operation-missing"
@@ -722,6 +728,21 @@ def verify_module_operations(work, cfg, sequence, command, contracts, tag):
             and [task["effectModel"][0]["operation"] for task in plan["tasks"]] == ["READ", "READ", "CREATE"]
             and all("operation." + name in plan["requiredCapabilities"] for name in names),
             "An installed operation lost its namespace, effects or target obligations")
+    canonical_plan = loads(read(folder / "attempt-000/review/canonical-execution-plan.json"))
+    require([node["effectModel"] for node in canonical_plan["nodes"]] == [task["effectModel"] for task in plan["tasks"]],
+            "The canonical projection changed a resource role")
+    targets = loads(read(folder / "attempt-000/review/proposal-review.json"))["resourceTargets"]
+    require(len(targets) == 3 and len({row["nodeId"] for row in targets}) == 3
+            and {row["planNodeId"]: (row["capability"], row["parameters"]) for row in targets}
+            == {node["id"]: (node["semanticCapability"], [key]) for node in canonical_plan["nodes"]},
+            "Repeated actions did not retain separate review targets")
+    offered = {row["uses"]: row["resourceEffects"] for row in public["moduleBindings"]}
+    for index, task in zip((0, 0, 1), plan["tasks"]):
+        effect, = task["effectModel"]
+        require(task["effectModel"] == offered[choices[index]["uses"]]
+                and effect["resource"] == owners[index] + ".sample"
+                and effect["resourceBinding"] == dict(parameter=key, scopeParameter=zone),
+                "A role changed between the installed contract, provider and plan")
     steps = loads(read(result["proposalFile"]))["response"]["normalizedIntent"]["workflows"][0]["steps"]
     require(steps[2]["params"][argument] == "ref:step_1." + field,
             "The reference was redirected to the adjacent producer")
@@ -737,7 +758,12 @@ def verify_module_operations(work, cfg, sequence, command, contracts, tag):
             "The unchanged, relocated installation failed source review")
     descriptor = moved / "modules" / (owners[0] + ".yml")
     edited = loads(read(descriptor))
-    edited["actions"][choices[0]["uses"].split(".")[1]]["effects"] = {"writes": [owners[0] + ".sample"]}
+    action = edited["actions"][choices[0]["uses"].split(".")[1]]
+    # Both inputs have the same value. Their distinct roles still affect replay.
+    action["effects"]["reads"][0]["parameter"] = decoy
+    descriptor.write_bytes(canonical(edited))
+    command(2, *check)
+    action["effects"] = {"writes": [owners[0] + ".sample"]}
     descriptor.write_bytes(canonical(edited))
     command(2, *check)
 
